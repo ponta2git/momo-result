@@ -113,21 +113,6 @@ object PostgresMatchDrafts extends PostgresMatchDraftsRowSupport:
           Row
         ].option.flatMap(_.traverse(toDraft))
 
-      override def markOcrFailed(
-          draftId: MatchDraftId,
-          updatedAt: Instant,
-      ): ConnectionIO[MatchDraftOcrFailureResult] =
-        sql"""
-      UPDATE match_drafts SET
-        status = ${MatchDraftStatus.OcrFailed},
-        updated_at = $updatedAt
-      WHERE id = ${ids.lookup(Entity.MatchDrafts, draftId.value)}
-        AND status = ${MatchDraftStatus.OcrRunning}
-    """.update.run.map {
-          case affected if affected > 0 => MatchDraftOcrFailureResult.MarkedFailed
-          case _ => MatchDraftOcrFailureResult.NotRunning
-        }
-
       override def attachOcrArtifacts(
           draftId: MatchDraftId,
           screenType: ScreenType,

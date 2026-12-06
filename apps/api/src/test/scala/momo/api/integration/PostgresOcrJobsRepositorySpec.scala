@@ -112,34 +112,24 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
       assertEquals(row, ("cancelled", "ocr_failed"))
 
   test("cancelQueued keeps the draft running while another attached slot is still queued"):
-    for
-      _ <- insertOcrDraft("draft-cancel-pending-a", "job-cancel-pending-a")
-      _ <- insertOcrDraft("draft-cancel-pending-b", "job-cancel-pending-b")
-      _ <- insertMatchDraft(
-        id = "match-draft-cancel-pending",
-        status = "ocr_running",
-        totalAssetsDraftId = Some("draft-cancel-pending-a"),
-        revenueDraftId = Some("draft-cancel-pending-b"),
-      )
-      _ <- insertOcrJob(
-        id = "job-cancel-pending-a",
-        draftId = "draft-cancel-pending-a",
-        imageId = "image-cancel-pending-a",
-        status = "queued",
-      )
-      _ <- insertOcrJob(
-        id = "job-cancel-pending-b",
-        draftId = "draft-cancel-pending-b",
-        imageId = "image-cancel-pending-b",
-        status = "queued",
-      )
-      cancelled <- repo.cancelQueued(OcrJobId.unsafeFromString("job-cancel-pending-a"), now)
-      draftStatus <- sql"""
-        SELECT status FROM match_drafts WHERE id = 'match-draft-cancel-pending'
-      """.query[String].unique.transact(transactor)
-    yield
-      assertEquals(cancelled, true)
-      assertEquals(draftStatus, "ocr_running")
+    assertDraftAfterCancellation("ocr_running", Some("queued"), "[]", expected = "ocr_running")
+
+  test("cancelQueued keeps the draft running when a retained slot has no job row"):
+    assertDraftAfterCancellation("ocr_running", None, "[]", expected = "ocr_running")
+
+  test("cancelQueued marks the draft failed even when a successful sibling has warnings"):
+    assertDraftAfterCancellation(
+      initial = "ocr_running",
+      siblingJob = Some("succeeded"),
+      siblingWarnings = """[{
+        "code": "MISSING_AMOUNT", "message": "Amount is missing.", "severity": "warning",
+        "field_path": "players[0].total_assets_man_yen"
+      }]""",
+      expected = "ocr_failed",
+    )
+
+  test("cancelQueued preserves a draft that has already reached review"):
+    assertDraftAfterCancellation("needs_review", Some("succeeded"), "[]", expected = "needs_review")
 
   test("cancelQueuedByDraftIds cancels queued jobs for discarded draft slots"):
     for
@@ -263,12 +253,35 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
       assertEquals(result._1, "ocr_failed")
       assertEquals(result._2.toList, List("cancelled", "cancelled"))
 
-  private def insertOcrDraft(id: String, jobId: String): IO[Int] = sql"""
+  private def assertDraftAfterCancellation(
+      initial: String,
+      siblingJob: Option[String],
+      siblingWarnings: String,
+      expected: String,
+  ): IO[Unit] =
+    val job = OcrJobId.unsafeFromString("job-to-cancel")
+    val cancelledAt = now.plusSeconds(1)
+    for
+      _ <- insertOcrDraft("draft-to-cancel", job.value)
+      _ <- insertOcrDraft("draft-sibling", "job-sibling", siblingWarnings)
+      _ <- insertMatchDraft("match-draft", initial, Some("draft-to-cancel"), Some("draft-sibling"))
+      _ <- insertOcrJob(job.value, "draft-to-cancel", "image-to-cancel", "queued")
+      _ <- siblingJob.traverse_(insertOcrJob("job-sibling", "draft-sibling", "image-sibling", _))
+      cancelled <- repo.cancelQueued(job, cancelledAt)
+      row <- sql"SELECT status, updated_at FROM match_drafts WHERE id = 'match-draft'"
+        .query[(String, Instant)].unique.transact(transactor)
+    yield
+      assert(cancelled)
+      assertEquals(row, (expected, if expected == initial then now else cancelledAt))
+
+  private def insertOcrDraft(id: String, jobId: String): IO[Int] = insertOcrDraft(id, jobId, "[]")
+
+  private def insertOcrDraft(id: String, jobId: String, warnings: String): IO[Int] = sql"""
     INSERT INTO ocr_drafts (
       id, job_id, requested_screen_type, payload_json, warnings_json, timings_ms_json,
       created_at, updated_at
     ) VALUES (
-      $id, $jobId, 'total_assets', '{}', '[]', '{}', $now, $now
+      $id, $jobId, 'total_assets', '{}', $warnings::jsonb, '{}', $now, $now
     )
   """.update.run.transact(transactor)
 

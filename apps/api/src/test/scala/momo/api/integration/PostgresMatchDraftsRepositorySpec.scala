@@ -11,11 +11,7 @@ import momo.api.adapters.postgres.{PostgresHeldEvents, PostgresMatchDraftsReposi
 import momo.api.domain.ids.{AccountId, HeldEventId, ImageId, MatchDraftId, MemberId, OcrDraftId}
 import momo.api.domain.{HeldEvent, MatchDraft, MatchDraftEdit, MatchDraftStatus, ScreenType}
 import momo.api.errors.AppError
-import momo.api.repositories.{
-  MatchDraftAttachmentResult,
-  MatchDraftOcrFailureResult,
-  MatchDraftUpdateResult
-}
+import momo.api.repositories.{MatchDraftAttachmentResult, MatchDraftUpdateResult}
 
 final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 
@@ -113,16 +109,6 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
     yield
       assertEquals(result, MatchDraftUpdateResult.PrerequisitesChanged)
       assertEquals(after, before)
-
-  test("markOcrFailed refuses terminal drafts"):
-    val draftId = MatchDraftId.unsafeFromString("match-draft-terminal-transition")
-    for
-      _ <- insertDraft(draftId.value, "cancelled")
-      failed <- repo.markOcrFailed(draftId, updatedAt)
-      status <- draftStatus(draftId.value)
-    yield
-      assertEquals(failed, MatchDraftOcrFailureResult.NotRunning)
-      assertEquals(status, "cancelled")
 
   test("attachOcrArtifacts refuses auto screen type for existing match drafts"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-auto-attach")

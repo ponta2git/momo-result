@@ -108,8 +108,13 @@ RUN apt-get -o Acquire::Retries=0 update \
   && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0 \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
+    libpam-modules \
+    libpam-modules-bin \
+    libpam-runtime \
+    libpam0g \
     libpcre2-8-0 \
     libstdc++6 \
+    libzstd1 \
     perl-base \
     zlib1g \
   && rm -rf /var/lib/apt/lists/* \

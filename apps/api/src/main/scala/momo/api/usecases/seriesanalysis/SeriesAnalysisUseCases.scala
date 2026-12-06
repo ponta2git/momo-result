@@ -1,31 +1,13 @@
 package momo.api.usecases.seriesanalysis
 
-import momo.api.domain.*
+import momo.api.domain.SeriesAnalysisRecalculationAccepted
 import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.errors.AppError
 import momo.api.repositories.SeriesAnalysisRepository
 import momo.api.util.Sha256
 
-final class GetSeriesAnalysisOptions[F[_]](repository: SeriesAnalysisRepository[F]):
-  def run: F[Either[AppError, SeriesAnalysisOptions]] = repository.options
-
-final class GetSeriesAnalysisStatus[F[_]](repository: SeriesAnalysisRepository[F]):
-  def run(gameTitleId: GameTitleId): F[Either[AppError, SeriesAnalysisStatus]] = repository
-    .status(gameTitleId)
-
-  def scope(request: SeriesAnalysisScopeStatusRequest)
-      : F[Either[AppError, SeriesAnalysisScopeStatus]] =
-    repository.scopeStatus(request)
-
-final class GetSeriesAnalysisChunk[F[_]](repository: SeriesAnalysisRepository[F]):
-  def run(request: SeriesAnalysisChunkRequest): F[Either[AppError, SeriesAnalysisChunk]] =
-    repository
-      .chunk(request)
-
-final class GetSeriesAnalysisAdminOverview[F[_]](repository: SeriesAnalysisRepository[F]):
-  def run(
-      gameTitleId: Option[GameTitleId]
-  ): F[Either[AppError, SeriesAnalysisAdminOverview]] = repository.adminOverview(gameTitleId)
+final class SeriesAnalysisReads[F[_]](repository: SeriesAnalysisRepository[F]):
+  export repository.{options, status, scopeStatus, chunk, adminOverview}
 
 final class RequestSeriesAnalysisRecalculation[F[_]](
     repository: SeriesAnalysisRepository[F]

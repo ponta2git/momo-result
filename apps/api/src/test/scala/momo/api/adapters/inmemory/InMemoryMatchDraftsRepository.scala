@@ -6,7 +6,7 @@ import cats.effect.{Ref, Sync}
 import cats.syntax.all.*
 
 import momo.api.domain.ids.*
-import momo.api.domain.{HeldEventScope, MatchDraft, MatchDraftStatus, ScreenType}
+import momo.api.domain.{HeldEventScope, MatchDraft, MatchDraftEdit, MatchDraftStatus, ScreenType}
 import momo.api.errors.AppError
 import momo.api.repositories.*
 
@@ -19,15 +19,18 @@ final class InMemoryMatchDraftsRepository[F[_]: Sync] private (
     else (current + (draft.id -> draft), Right(()))
   }
 
-  override def update(draft: MatchDraft, updatedAt: Instant): F[MatchDraftUpdateResult] =
-    ref.modify { current =>
-      (current.get(draft.id), draft) match
-        case (Some(existing: MatchDraft.Editable), _: MatchDraft.Editable)
-            if canApplyUserUpdate(existing, draft) =>
-          val next = draft.withCommon(_.copy(updatedAt = updatedAt))
-          (current + (draft.id -> next), MatchDraftUpdateResult.Updated)
-        case _ => (current, MatchDraftUpdateResult.NotEditableOrChanged)
-    }
+  override def update(edit: MatchDraftEdit): F[MatchDraftUpdateResult] = ref.modify { current =>
+    current.get(edit.draftId) match
+      case Some(existing)
+          if MatchDraftStatus.userEditable(existing.status).isDefined &&
+            existing.createdByAccountId == edit.actorAccountId &&
+            existing.updatedAt.equals(edit.expectedUpdatedAt) =>
+        (
+          current.updated(edit.draftId, edit.applyTo(existing.common)),
+          MatchDraftUpdateResult.Updated
+        )
+      case _ => (current, MatchDraftUpdateResult.NotEditableOrChanged)
+  }
 
   override def find(id: MatchDraftId): F[Option[MatchDraft]] = ref.get.map(_.get(id))
 
@@ -165,12 +168,6 @@ final class InMemoryMatchDraftsRepository[F[_]: Sync] private (
     existsBlockingReference(_.seasonMasterId.contains(seasonMasterId))
 
   private def canAttachScreenType(screenType: ScreenType): Boolean = screenType != ScreenType.Auto
-
-  private def canApplyUserUpdate(existing: MatchDraft.Editable, draft: MatchDraft): Boolean =
-    MatchDraftStatus.userEditableStatuses.contains(existing.status) &&
-      MatchDraftStatus.userEditableStatuses.contains(draft.status) &&
-      existing.createdByAccountId == draft.createdByAccountId &&
-      existing.updatedAt.equals(draft.updatedAt)
 
   private def deleteDiscarded(matchesScope: MatchDraft => Boolean): F[Int] = ref.modify { current =>
     val discarded = current

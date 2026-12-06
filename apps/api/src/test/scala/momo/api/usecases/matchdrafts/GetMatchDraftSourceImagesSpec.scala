@@ -18,7 +18,7 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
 import momo.api.adapters.storage.local.LocalFsImageStore
 import momo.api.domain.ids.*
-import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, StoredImage}
+import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.errors.AppError
 import momo.api.ports.storage.ImageStorage
 import momo.api.testing.AppErrorAssertions.assertAppException
@@ -44,8 +44,13 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         kind = MatchDraftSourceImageKind.TotalAssets
         before <- service.list(draft.id)
         pinned <- service.stream(draft.id, kind, Some(original.imageId))
-        replaced = draft.withCommon(_.copy(totalAssetsImageId = Some(replacement.imageId)))
-        _ <- matchDrafts.update(replaced, createdAt.plusSeconds(1))
+        _ <- matchDrafts.attachOcrArtifacts(
+          draft.id,
+          ScreenType.TotalAssets,
+          replacement.imageId,
+          OcrDraftId.unsafeFromString("replacement-ocr-draft"),
+          createdAt.plusSeconds(1),
+        )
         stale <- service.stream(draft.id, kind, Some(original.imageId))
         current <- service.stream(draft.id, kind, Some(replacement.imageId))
         legacy <- service.stream(draft.id, kind, None)
@@ -75,12 +80,14 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     for
       matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
       draft = draftWithImages(Some(imageId), None, None, None, None, Some(createdAt))
+      retained = draftWithImages(Some(imageId), None, None, None, None, None)
+        .withCommon(_.copy(id = MatchDraftId.unsafeFromString("match-draft-retained")))
       _ <- matchDrafts.create(draft)
+      _ <- matchDrafts.create(retained)
       service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
       closed <- service.stream(draft.id, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
       archive <- service.archive(draft.id, accountId, Some(createdAt))
-      _ <- matchDrafts.update(draft.withCommon(_.copy(sourceImagesDeletedAt = None)), createdAt)
-      missing <- service.stream(draft.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
+      missing <- service.stream(retained.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
     yield
       assertEquals(closed.swap.toOption.map(_.code), Some("NOT_FOUND"))
       assertEquals(archive.swap.toOption.map(_.code), Some("NOT_FOUND"))

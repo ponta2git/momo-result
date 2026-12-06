@@ -1073,6 +1073,77 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       _ <- assertPages(after => repository.orphanCandidates(now, 1, after))
     yield ()
 
+  test("a manual draft PATCH preserves retained OCR identities, source images and retention dates"):
+    import doobie.postgres.circe.jsonb.implicits.*
+
+    val draftId = UUID.randomUUID()
+    val alias = "existing-manual-draft"
+    val actor = canonical(Entity.Accounts, account.value)
+    val creatorMember = canonical(Entity.Members, "member_ponta")
+    val nextOwner = canonical(Entity.Members, "member_eu")
+    val legacyOcrDraft = "historical-revenue-draft"
+    val assets = UUID.randomUUID()
+    val incidents = UUID.randomUUID()
+    val path = Uri.unsafeFromString(s"/api/match-drafts/$draftId")
+    val patch = writeRequest(Method.PATCH, path, Some(fresh)).withEntity(Json.obj(
+      "matchNoInEvent" -> Json.fromInt(7),
+      "ownerMemberId" -> Json.fromString(nextOwner.toString),
+      "status" -> Json.fromString("needs_review"),
+    ))
+    def preserved = sql"""
+      SELECT to_jsonb(d) - ARRAY['match_no_in_event', 'owner_member_id', 'status', 'updated_at']
+      FROM match_drafts d WHERE id = $draftId
+    """.query[Json].unique.transact(transactor)
+
+    seedMasters *> httpAppResource("canonical-draft-edit").use { app =>
+      for
+        _ <-
+          sql"""
+          INSERT INTO match_drafts (
+            id, legacy_id, created_by_account_id, created_by_member_id, status, held_event_id,
+            match_no_in_event, owner_member_id, played_at,
+            total_assets_image_id, revenue_image_id, incident_log_image_id,
+            total_assets_draft_id, legacy_total_assets_draft_id, revenue_draft_id, legacy_revenue_draft_id,
+            incident_log_draft_id, legacy_incident_log_draft_id,
+            source_images_retained_until, source_images_deleted_at, created_at, updated_at
+          ) VALUES (
+            $draftId, $alias, $actor, $creatorMember, 'ocr_failed', ${canonical(
+              Entity.HeldEvents,
+              held
+            )},
+            1, $creatorMember, $now, 'historical-assets-image', 'historical-revenue-image', 'historical-incidents-image',
+            $assets, ${assets.toString}, ${canonical(
+              Entity.OcrDrafts,
+              legacyOcrDraft
+            )}, $legacyOcrDraft,
+            $incidents, ${incidents.toString}, $now, $now, $now, $now
+          )
+        """.update.run.transact(transactor)
+        before <- preserved
+        edited <- json(app, patch)
+        at = Instant.parse(jsonField[String](edited, "updatedAt"))
+        saved <- sql"""
+          SELECT match_no_in_event, owner_member_id, status
+          FROM match_drafts WHERE id = $draftId AND updated_at = $at
+        """.query[(Int, UUID, String)].unique.transact(transactor)
+        replay <- json(app, patch)
+        after <- preserved
+      yield
+        assertEquals(
+          edited,
+          Json.obj(
+            "matchDraftId" -> Json.fromString(alias),
+            "status" -> Json.fromString("needs_review"),
+            "createdAt" -> Json.fromString(now.toString),
+            "updatedAt" -> Json.fromString(at.toString),
+          )
+        )
+        assert(at.isAfter(now))
+        assertEquals(saved, (7, nextOwner, "needs_review"))
+        assertEquals(replay, edited)
+        assertEquals(after, before)
+    }
+
   test(
     "canonical OCR admission preserves opaque image IDs and retained draft-job pairs through cancellation"
   ):

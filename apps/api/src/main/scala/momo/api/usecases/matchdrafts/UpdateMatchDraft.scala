@@ -7,7 +7,7 @@ import cats.data.EitherT
 import cats.syntax.all.*
 
 import momo.api.domain.ids.*
-import momo.api.domain.{MatchDraft, MatchDraftStatus}
+import momo.api.domain.{MatchDraft, MatchDraftEdit, MatchDraftStatus}
 import momo.api.errors.AppError
 import momo.api.repositories.{
   EntityReferenceResolver,
@@ -66,35 +66,46 @@ final class UpdateMatchDraft[F[_]: Monad](
       (),
       AppError.Forbidden("Only the creator can update this match draft."),
     )
-    _ <- EitherT.fromEither[F](ensureEditable(existing.status))
+    _ <- EitherT.cond[F](
+      MatchDraftStatus.userEditable(existing.status).isDefined,
+      (),
+      AppError.Conflict(s"match draft in status=${existing.status.wire} cannot be edited."),
+    )
     matchNoInEvent <-
       EitherT.fromEither[F](UseCaseField.optionalMatchNoInEvent(command.matchNoInEvent))
     layoutFamily <- EitherT
       .fromEither[F](
         UseCaseField.optionalLayoutFamily(command.layoutFamily.orElse(existing.layoutFamily))
       )
-    _ <- validateForeignKeys(nextReferences(command, existing))
-    status <- EitherT.fromEither[F](resolveStatus(command.status, existing.status))
-    at <- EitherT.liftF(now)
-    updated <- EitherT.fromEither[F](
-      existing match
-        case e: MatchDraft.Editable => MatchDraft.editable(
-            e.common.copy(
-              heldEventId = command.heldEventId.orElse(e.heldEventId),
-              matchNoInEvent = matchNoInEvent.orElse(e.matchNoInEvent),
-              gameTitleId = command.gameTitleId.orElse(e.gameTitleId),
-              layoutFamily = layoutFamily,
-              seasonMasterId = command.seasonMasterId.orElse(e.seasonMasterId),
-              ownerMemberId = command.ownerMemberId.orElse(e.ownerMemberId),
-              mapMasterId = command.mapMasterId.orElse(e.mapMasterId),
-              playedAt = command.playedAt.orElse(e.playedAt),
-            ),
-            status = status,
-          ).leftMap(err => AppError.ValidationFailed(err.message))
-        case _ => Left(AppError.Conflict(s"match draft in status=${existing.status
-              .wire} cannot be edited."))
+    refs = MatchReferenceValidation.Input(
+      heldEventId = command.heldEventId.orElse(existing.heldEventId),
+      gameTitleId = command.gameTitleId.orElse(existing.gameTitleId),
+      mapMasterId = command.mapMasterId.orElse(existing.mapMasterId),
+      seasonMasterId = command.seasonMasterId.orElse(existing.seasonMasterId),
     )
-    saved <- EitherT.liftF(matchDrafts.update(updated, at))
+    _ <- referenceValidation.validateOptional(refs)
+    requested = command.status.getOrElse(existing.status)
+    status <- EitherT.fromOption[F][AppError, MatchDraftStatus.UserEditable](
+      MatchDraftStatus.userEditable(requested),
+      AppError.Conflict(s"status ${requested.wire} cannot be set from this endpoint."),
+    )
+    at <- EitherT.liftF(now)
+    edit = MatchDraftEdit(
+      draftId = existing.id,
+      actorAccountId = actorAccountId,
+      expectedUpdatedAt = existing.updatedAt,
+      updatedAt = at,
+      status = status,
+      heldEventId = refs.heldEventId,
+      matchNoInEvent = matchNoInEvent.orElse(existing.matchNoInEvent),
+      gameTitleId = refs.gameTitleId,
+      layoutFamily = layoutFamily,
+      seasonMasterId = refs.seasonMasterId,
+      ownerMemberId = command.ownerMemberId.orElse(existing.ownerMemberId),
+      mapMasterId = refs.mapMasterId,
+      playedAt = command.playedAt.orElse(existing.playedAt),
+    )
+    saved <- EitherT.liftF(matchDrafts.update(edit))
     _ <- EitherT.fromEither[F](saved match
       case MatchDraftUpdateResult.Updated => Right(())
       case MatchDraftUpdateResult.NotEditableOrChanged =>
@@ -103,33 +114,4 @@ final class UpdateMatchDraft[F[_]: Monad](
         ))
       case MatchDraftUpdateResult.PrerequisitesChanged =>
         Left(AppError.Conflict("Match draft prerequisites changed before the update completed.")))
-  yield updated.withCommon(_.copy(updatedAt = at))).value
-
-  private def ensureEditable(status: MatchDraftStatus): Either[AppError, Unit] = Either.cond(
-    MatchDraftStatus.userEditableStatuses.contains(status),
-    (),
-    AppError.Conflict(s"match draft in status=${status.wire} cannot be edited."),
-  )
-
-  private def resolveStatus(
-      status: Option[MatchDraftStatus],
-      current: MatchDraftStatus,
-  ): Either[AppError, MatchDraftStatus] = status match
-    case None => Right(current)
-    case Some(parsed) =>
-      if MatchDraftStatus.userEditableStatuses.contains(parsed) then Right(parsed)
-      else Left(AppError.Conflict(s"status ${parsed.wire} cannot be set from this endpoint."))
-
-  private def nextReferences(
-      command: UpdateMatchDraftCommand,
-      existing: MatchDraft,
-  ): MatchReferenceValidation.Input = MatchReferenceValidation.Input(
-    heldEventId = command.heldEventId.orElse(existing.heldEventId),
-    gameTitleId = command.gameTitleId.orElse(existing.gameTitleId),
-    mapMasterId = command.mapMasterId.orElse(existing.mapMasterId),
-    seasonMasterId = command.seasonMasterId.orElse(existing.seasonMasterId),
-  )
-
-  private def validateForeignKeys(
-      input: MatchReferenceValidation.Input
-  ): EitherT[F, AppError, Unit] = referenceValidation.validateOptional(input)
+  yield edit.applyTo(existing.common)).value

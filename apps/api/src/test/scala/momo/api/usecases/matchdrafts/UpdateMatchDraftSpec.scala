@@ -170,7 +170,14 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
         .createWithNextDisplayOrder(MapMaster(otherMapId, otherTitleId, "西日本編", 2, createdAt))
       _ <- fixture.matchDrafts.create(referencedDraft(draftId))
       titleChange <- fixture.usecase
-        .run(draftId, blankCommand.copy(gameTitleId = Some(otherTitleId)), owner)
+        .run(
+          draftId,
+          blankCommand.copy(
+            gameTitleId = Some(otherTitleId),
+            status = Some(MatchDraftStatus.Cancelled),
+          ),
+          owner
+        )
       mapChange <-
         fixture.usecase.run(draftId, blankCommand.copy(mapMasterId = Some(otherMapId)), owner)
       found <- fixture.matchDrafts.find(draftId)

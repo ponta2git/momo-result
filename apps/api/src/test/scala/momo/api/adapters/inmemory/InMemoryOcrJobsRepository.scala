@@ -6,15 +6,7 @@ import cats.effect.{Ref, Sync}
 import cats.syntax.all.*
 
 import momo.api.domain.ids.*
-import momo.api.domain.{
-  MatchDraft,
-  MatchDraftOcrSlot,
-  MatchDraftOcrStatus,
-  MatchDraftStatus,
-  OcrJob,
-  OcrJobInput,
-  OcrJobStatus
-}
+import momo.api.domain.{OcrJob, OcrJobInput, OcrJobStatus}
 import momo.api.errors.{AppError, AppException}
 import momo.api.repositories.{
   OcrJobAcceptance,
@@ -25,7 +17,6 @@ import momo.api.repositories.{
 
 final class InMemoryOcrJobsRepository[F[_]: Sync] private (
     ref: Ref[F, InMemoryOcrJobsRepository.State],
-    onQueuedCancel: (OcrJob.Cancelled, List[OcrJob]) => F[Unit],
     matchDrafts: Option[MatchDraftFixtureStore[F]],
 ) extends OcrJobsRepository[F]:
   override def findAcceptance(jobId: OcrJobId): F[Option[OcrJobAcceptance]] =
@@ -69,52 +60,33 @@ final class InMemoryOcrJobsRepository[F[_]: Sync] private (
     .map(_.jobs.values.exists(job => job.draftId == draftId && isActive(job.status)))
 
   override def cancelQueued(jobId: OcrJobId, now: Instant): F[Boolean] = ref.modify { state =>
-    val jobs = state.jobs
-    jobs.get(jobId.value) match
-      case Some(q: OcrJob.Queued) =>
-        val cancelled = OcrJob.Cancelled(
-          id = q.id,
-          draftId = q.draftId,
-          imageId = q.imageId,
-          imageLocation = q.imageLocation,
-          requestedScreenType = q.requestedScreenType,
-          attemptCount = q.attemptCount,
-          cancelledFinishedAt = now,
-          createdAt = q.createdAt,
-          updatedAt = now,
-        )
-        val updated = jobs.updated(jobId.value, cancelled)
-        state.copy(jobs = updated) -> Some((cancelled, updated.values.toList))
-      case _ => state -> None
-  }.flatMap {
-    case Some((cancelled, jobs)) => onQueuedCancel(cancelled, jobs).as(true)
-    case None => false.pure[F]
+    state.jobs.get(jobId.value) match
+      case Some(queued: OcrJob.Queued) =>
+        state.copy(jobs = state.jobs.updated(jobId.value, cancelled(queued, now))) -> true
+      case _ => state -> false
   }
 
   override def cancelQueuedByDraftIds(draftIds: List[OcrDraftId], now: Instant): F[Int] =
     val ids = draftIds.toSet
     ref.modify { state =>
-      val jobs = state.jobs
-      val (updated, cancelled) = jobs.foldLeft((jobs, List.empty[OcrJob.Cancelled])) {
-        case ((acc, cancelledAcc), (jobId, q: OcrJob.Queued)) if ids.contains(q.draftId) =>
-          val cancelled = OcrJob.Cancelled(
-            id = q.id,
-            draftId = q.draftId,
-            imageId = q.imageId,
-            imageLocation = q.imageLocation,
-            requestedScreenType = q.requestedScreenType,
-            attemptCount = q.attemptCount,
-            cancelledFinishedAt = now,
-            createdAt = q.createdAt,
-            updatedAt = now,
-          )
-          (acc.updated(jobId, cancelled), cancelled :: cancelledAcc)
-        case ((acc, cancelledAcc), _) => (acc, cancelledAcc)
+      val changes = state.jobs.collect {
+        case (id, queued: OcrJob.Queued) if ids.contains(queued.draftId) =>
+          id -> cancelled(queued, now)
       }
-      state.copy(jobs = updated) -> (cancelled.reverse, updated.values.toList)
-    }.flatMap { case (cancelled, jobs) =>
-      cancelled.traverse_(job => onQueuedCancel(job, jobs)).as(cancelled.size)
+      state.copy(jobs = state.jobs ++ changes) -> changes.size
     }
+
+  private def cancelled(queued: OcrJob.Queued, now: Instant): OcrJob.Cancelled = OcrJob.Cancelled(
+    id = queued.id,
+    draftId = queued.draftId,
+    imageId = queued.imageId,
+    imageLocation = queued.imageLocation,
+    requestedScreenType = queued.requestedScreenType,
+    attemptCount = queued.attemptCount,
+    cancelledFinishedAt = now,
+    createdAt = queued.createdAt,
+    updatedAt = now,
+  )
 
   override def cancelQueuedOwned(
       jobId: OcrJobId,
@@ -144,38 +116,9 @@ object InMemoryOcrJobsRepository:
   )
   private val empty = State(Map.empty, Map.empty)
 
-  def create[F[_]: Sync]: F[InMemoryOcrJobsRepository[F]] = Ref
-    .of[F, State](empty)
-    .map(new InMemoryOcrJobsRepository(_, (_, _) => Sync[F].unit, None))
+  def create[F[_]: Sync]: F[InMemoryOcrJobsRepository[F]] = create[F](None)
 
-  def createWithDraftCancelSync[F[_]: Sync](
-      matchDrafts: MatchDraftFixtureStore[F]
+  def create[F[_]: Sync](
+      matchDrafts: Option[MatchDraftFixtureStore[F]]
   ): F[InMemoryOcrJobsRepository[F]] = Ref.of[F, State](empty)
-    .map(new InMemoryOcrJobsRepository(
-      _,
-      syncCancelledOcrJob(matchDrafts, _, _),
-      Some(matchDrafts)
-    ))
-
-  private def syncCancelledOcrJob[F[_]: Sync](
-      matchDrafts: MatchDraftFixtureStore[F],
-      cancelled: OcrJob.Cancelled,
-      jobs: List[OcrJob],
-  ): F[Unit] = matchDrafts.list(MatchDraftFixtureStore.ListFilter()).flatMap { drafts =>
-    drafts.find(draft => draftOcrDraftIds(draft).contains(cancelled.draftId)) match
-      case Some(draft) if draft.status == MatchDraftStatus.OcrRunning =>
-        val slotDraftIds = draftOcrDraftIds(draft)
-        val slots = slotDraftIds.toList.map { draftId =>
-          MatchDraftOcrSlot(
-            jobStatus = jobs.find(_.draftId == draftId).map(_.status),
-            hasWarnings = false,
-          )
-        }
-        MatchDraftOcrStatus.project(draft.status, slots) match
-          case MatchDraftStatus.OcrFailed => matchDrafts
-              .markOcrFailed(draft.id, cancelled.updatedAt).void
-          case _ => Sync[F].unit
-      case _ => Sync[F].unit
-  }
-
-  private def draftOcrDraftIds(draft: MatchDraft): Set[OcrDraftId] = draft.ocrDraftIds.toSet
+    .map(new InMemoryOcrJobsRepository(_, matchDrafts))

@@ -99,7 +99,7 @@ private[api] object HttpTestRuntime:
   ): F[RuntimeParts[F]] =
     for
       matchDrafts <- InMemoryMatchDraftsRepository.create[F]
-      jobs <- InMemoryOcrJobsRepository.createWithDraftCancelSync[F](matchDrafts)
+      jobs <- InMemoryOcrJobsRepository.create[F](Some(matchDrafts))
       matchDraftCancellation =
         InMemoryMatchDraftCancellationRepository[F](matchDrafts, jobs)
       drafts <- InMemoryOcrDraftsRepository.create[F]

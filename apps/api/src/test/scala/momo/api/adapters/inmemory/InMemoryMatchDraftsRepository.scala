@@ -86,18 +86,6 @@ final class InMemoryMatchDraftsRepository[F[_]: Sync] private (
       case _ => (current, false)
   }
 
-  override def markOcrFailed(
-      draftId: MatchDraftId,
-      updatedAt: Instant,
-  ): F[MatchDraftOcrFailureResult] = ref
-    .modify { current =>
-      current.get(draftId) match
-        case Some(e: MatchDraft.OcrRunning) =>
-          val next = MatchDraft.OcrFailed(e.common.copy(updatedAt = updatedAt))
-          (current + (draftId -> next), MatchDraftOcrFailureResult.MarkedFailed)
-        case _ => (current, MatchDraftOcrFailureResult.NotRunning)
-    }
-
   private[inmemory] def takeForCancellation(
       draftId: MatchDraftId,
       actorAccountId: AccountId,

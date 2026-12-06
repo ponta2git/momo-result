@@ -17,10 +17,7 @@ import momo.api.usecases.seriesanalysis.*
 
 object SeriesAnalysisModule:
   final case class UseCases[F[_]](
-      getOptions: GetSeriesAnalysisOptions[F],
-      getStatus: GetSeriesAnalysisStatus[F],
-      getChunk: GetSeriesAnalysisChunk[F],
-      getAdminOverview: GetSeriesAnalysisAdminOverview[F],
+      reads: SeriesAnalysisReads[F],
       requestRecalculation: RequestSeriesAnalysisRecalculation[F],
   )
 
@@ -48,7 +45,7 @@ object SeriesAnalysisModule:
         None,
         None,
         None
-      ))(getChunk.run)(_.payload)
+      ))(reads.chunk)(_.payload)
     }
 
     List(
@@ -63,16 +60,16 @@ object SeriesAnalysisModule:
             None,
             None,
             None
-          ))(getChunk.run)(_.payload)
+          ))(reads.chunk)(_.payload)
         }
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.options) { _ => _ =>
-        security.respond(getOptions.run)(SeriesAnalysisOptionsResponse.from)
+        security.respond(reads.options)(SeriesAnalysisOptionsResponse.from)
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.status) { _ => rawTitleId =>
         execution.execute(
           SeriesAnalysisCodec.gameTitleId(rawTitleId)
-        )(titleId => getStatus.run(titleId))(
+        )(reads.status)(
           SeriesAnalysisStatusResponse.from
         )
       },
@@ -83,11 +80,7 @@ object SeriesAnalysisModule:
             artifact <- input.artifactId.traverse(SeriesPlayerRadarCodec.opaqueId("artifactId", _))
             scope <- SeriesAnalysisCodec.scope(input.seasonMasterId, input.mapMasterId)
           yield SeriesAnalysisScopeStatusRequest(title, artifact, scope)
-        execution.execute(
-          decoded
-        )(request => getStatus.scope(request))(
-          SeriesAnalysisScopeStatusResponse.from
-        )
+        execution.execute(decoded)(reads.scopeStatus)(SeriesAnalysisScopeStatusResponse.from)
       },
       scoped(
         SeriesAnalysisEndpoints.aggregateV5,
@@ -107,7 +100,7 @@ object SeriesAnalysisModule:
           rawMemberId = Some(input.memberId),
           rawMetricId = Some(input.metricId),
           rawMatchId = None,
-        ))(getChunk.run)(_.payload)
+        ))(reads.chunk)(_.payload)
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.matchContext) { _ => input =>
         execution.execute(SeriesAnalysisCodec.chunk(
@@ -119,7 +112,7 @@ object SeriesAnalysisModule:
           rawMemberId = None,
           rawMetricId = None,
           rawMatchId = Some(input.matchId),
-        ))(getChunk.run)(_.payload)
+        ))(reads.chunk)(_.payload)
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.outlookSummary) { _ => input =>
         execution.execute(SeriesAnalysisCodec.outlook(
@@ -129,7 +122,7 @@ object SeriesAnalysisModule:
           None,
           SeriesAnalysisChunkProjection.Stored,
           input.unsupportedScope
-        ))(getChunk.run)(_.payload)
+        ))(reads.chunk)(_.payload)
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.outlookWindow) { _ => input =>
         execution.execute(SeriesAnalysisCodec.outlook(
@@ -139,7 +132,7 @@ object SeriesAnalysisModule:
           Some(input.memberId),
           SeriesAnalysisChunkProjection.OutlookWindow(input.windowSize),
           input.unsupportedScope
-        ))(getChunk.run)(_.payload)
+        ))(reads.chunk)(_.payload)
       },
       SecuredEndpoint.readLogic(security, SeriesAnalysisEndpoints.outlookExamples) {
         _ => input =>
@@ -150,13 +143,13 @@ object SeriesAnalysisModule:
             Some(input.memberId),
             SeriesAnalysisChunkProjection.OutlookExamples,
             input.unsupportedScope
-          ))(getChunk.run)(_.payload)
+          ))(reads.chunk)(_.payload)
       },
       SecuredEndpoint.operatorReadLogic(security, SeriesAnalysisEndpoints.adminOverview) {
         _ => rawTitleId =>
           execution.execute(
             SeriesAnalysisCodec.optionalGameTitleId(rawTitleId)
-          )(titleId => getAdminOverview.run(titleId))(
+          )(reads.adminOverview)(
             SeriesAnalysisAdminOverviewResponse.from
           )
       },

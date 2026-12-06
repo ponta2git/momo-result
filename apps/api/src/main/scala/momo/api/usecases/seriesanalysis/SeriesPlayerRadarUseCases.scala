@@ -3,34 +3,18 @@ package momo.api.usecases.seriesanalysis
 import cats.Monad
 import cats.syntax.all.*
 
-import momo.api.domain.*
-import momo.api.domain.ids.{AccountId, GameTitleId}
+import momo.api.domain.ids.AccountId
+import momo.api.domain.{
+  SeriesPlayerRadarCommand,
+  SeriesPlayerRadarOperation,
+  SeriesPlayerRadarOperationKind
+}
 import momo.api.errors.AppError
 import momo.api.repositories.SeriesPlayerRadarRepository
 import momo.api.util.Sha256
 
-final class GetSeriesPlayerRadarState[F[_]](repository: SeriesPlayerRadarRepository[F]):
-  def run(gameTitleId: GameTitleId): F[Either[AppError, SeriesPlayerRadarDocument]] =
-    repository.radarState(gameTitleId)
-
-final class GetSeriesPlayerRadarPreview[F[_]](repository: SeriesPlayerRadarRepository[F]):
-  def run(request: SeriesPlayerRadarPreviewRequest)
-      : F[Either[AppError, SeriesPlayerRadarDocument]] =
-    repository.radarPreview(request)
-
-final class GetSeriesPlayerRadarOperation[F[_]](repository: SeriesPlayerRadarRepository[F]):
-  def run(
-      gameTitleId: GameTitleId,
-      operationId: String,
-  ): F[Either[AppError, SeriesPlayerRadarOperation]] =
-    repository.radarOperation(gameTitleId, operationId)
-
-final class GetSeriesPlayerRadarHistory[F[_]](repository: SeriesPlayerRadarRepository[F]):
-  def list(request: SeriesPlayerRadarHistoryRequest)
-      : F[Either[AppError, SeriesPlayerRadarDocument]] =
-    repository.radarHistory(request)
-  def detail(revisionId: String): F[Either[AppError, SeriesPlayerRadarDocument]] =
-    repository.radarRevision(revisionId)
+final class SeriesPlayerRadarReads[F[_]](repository: SeriesPlayerRadarRepository[F]):
+  export repository.{radarState, radarHistory, radarRevision, radarPreview, radarOperation}
 
 final class RequestSeriesPlayerRadarOperation[F[_]: Monad](
     repository: SeriesPlayerRadarRepository[F]

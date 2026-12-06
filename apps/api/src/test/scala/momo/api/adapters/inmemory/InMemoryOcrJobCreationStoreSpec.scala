@@ -8,8 +8,6 @@ import momo.api.domain.ids.*
 import momo.api.domain.{
   MatchDraft,
   MatchDraftStatus,
-  OcrDraft,
-  OcrJob,
   OcrJobHints,
   OcrJobInput,
   OcrSubmission,
@@ -20,7 +18,7 @@ import momo.api.domain.{
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.contract.OcrJobCreationStoreContract
 import momo.api.repositories.contract.OcrJobCreationStoreContract.{CreationFixture, CreationState}
-import momo.api.repositories.{OcrJobCreationPlan, OcrJobDraftAttachment, OcrJobSubmissionBinding}
+import momo.api.repositories.{OcrJobCreationPlan, OcrJobSubmissionBinding}
 import momo.api.testing.AppErrorAssertions.assertAppException
 
 final class InMemoryOcrJobCreationStoreSpec
@@ -34,10 +32,9 @@ final class InMemoryOcrJobCreationStoreSpec
   test("store rejects duplicate OCR drafts before attaching match draft artifacts"):
     for
       fixture <- newFixture
-      draft = ocrDraft("ocr-draft-duplicate", "ocr-job-new")
-      job = queuedJob("ocr-job-new", draft.id)
-      _ <- fixture.drafts.create(draft)
-      result <- fixture.store.store(plan(job, draft, attachment(draft.id), 10)).attempt
+      admission = plan("ocr-job-new", "ocr-draft-duplicate")
+      _ <- fixture.drafts.create(admission.initialDraft)
+      result <- fixture.store.store(admission).attempt
       matchDraft <- fixture.matchDrafts.find(matchDraftId)
     yield
       assertAppException(result, "CONFLICT", "ocr draft already exists")
@@ -51,11 +48,10 @@ final class InMemoryOcrJobCreationStoreSpec
         matchDraftId,
         AccountId.unsafeFromString("account_ponta")
       )
-      draft = ocrDraft("ocr-draft-attach-failed", "ocr-job-attach-failed")
-      job = queuedJob("ocr-job-attach-failed", draft.id)
-      result <- fixture.store.store(plan(job, draft, attachment(draft.id), 10))
-      storedDraft <- fixture.drafts.find(draft.id)
-      storedJob <- fixture.jobs.find(job.id)
+      admission = plan("ocr-job-attach-failed", "ocr-draft-attach-failed")
+      result <- fixture.store.store(admission)
+      storedDraft <- fixture.drafts.find(admission.input.draftId)
+      storedJob <- fixture.jobs.find(admission.input.jobId)
     yield
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(storedDraft, None)
@@ -64,14 +60,13 @@ final class InMemoryOcrJobCreationStoreSpec
   override protected def freshCreationFixture(admissionDeadline: Instant): IO[CreationFixture] =
     for
       fixture <- newFixture(admissionDeadline)
-      draft = ocrDraft("ocr-draft-contract", "ocr-job-contract")
-      job = queuedJob("ocr-job-contract", draft.id)
+      admission = plan("ocr-job-contract", "ocr-draft-contract")
     yield CreationFixture(
       fixture.store,
-      plan(job, draft, attachment(draft.id), 10),
+      admission,
       for
-        savedJob <- fixture.jobs.find(job.id)
-        savedDraft <- fixture.drafts.find(draft.id)
+        savedJob <- fixture.jobs.find(admission.input.jobId)
+        savedDraft <- fixture.drafts.find(admission.input.draftId)
         sourceDraft <- fixture.matchDrafts.find(matchDraftId)
         submission <- fixture.submissions.find(
           "00000000-0000-4000-8000-000000000001",
@@ -140,69 +135,27 @@ final class InMemoryOcrJobCreationStoreSpec
     updatedAt = now,
   ).getOrElse(fail("test fixture draft should be valid"))
 
-  private def ocrDraft(id: String, jobId: String): OcrDraft = OcrDraft(
-    id = OcrDraftId.unsafeFromString(id),
-    jobId = OcrJobId.unsafeFromString(jobId),
-    requestedScreenType = ScreenType.TotalAssets,
-    detectedScreenType = None,
-    profileId = None,
-    payloadJson = "{}",
-    warningsJson = "[]",
-    timingsMsJson = "{}",
-    createdAt = now,
-    updatedAt = now,
-  )
-
-  private def queuedJob(id: String, draftId: OcrDraftId): OcrJob = OcrJob.Queued(
-    id = OcrJobId.unsafeFromString(id),
-    draftId = draftId,
-    imageId = imageId,
-    imageLocation = imageLocation,
-    requestedScreenType = ScreenType.TotalAssets,
-    attemptCount = 0,
-    createdAt = now,
-    updatedAt = now,
-  )
-
-  private def attachment(ocrDraftId: OcrDraftId): OcrJobDraftAttachment = OcrJobDraftAttachment(
-    draftId = matchDraftId,
-    screenType = ScreenType.TotalAssets,
-    sourceImageId = imageId,
-    ocrDraftId = ocrDraftId,
-    updatedAt = now,
-  )
-
-  private def enqueueRequest(job: OcrJob, draft: OcrDraft): OcrJobInput =
-    OcrJobInput(
-      jobId = job.id,
-      draftId = draft.id,
-      imageId = job.imageId,
-      imageLocation = job.imageLocation,
+  private def plan(jobId: String, draftId: String): OcrJobCreationPlan = OcrJobCreationPlan(
+    submission = OcrJobSubmissionBinding(
+      "00000000-0000-4000-8000-000000000001",
+      AccountId.unsafeFromString("account_ponta")
+    ),
+    matchDraftId = matchDraftId,
+    input = OcrJobInput(
+      jobId = OcrJobId.unsafeFromString(jobId),
+      draftId = OcrDraftId.unsafeFromString(draftId),
+      imageId = imageId,
+      imageLocation = imageLocation,
       imageSha256 = "ab" * 32,
       imageByteLength = 1L,
       imageMediaType = "image/png",
-      requestedScreenType = job.requestedScreenType,
+      requestedScreenType = ScreenType.TotalAssets,
       hints = OcrJobHints.empty,
       requestId = None,
-    )
-
-  private def plan(
-      job: OcrJob,
-      draft: OcrDraft,
-      attachment: OcrJobDraftAttachment,
-      activeJobLimit: Int,
-  ): OcrJobCreationPlan =
-    OcrJobCreationPlan(
-      submission = OcrJobSubmissionBinding(
-        "00000000-0000-4000-8000-000000000001",
-        AccountId.unsafeFromString("account_ponta")
-      ),
-      draft = draft,
-      job = job,
-      matchDraftAttachment = attachment,
-      input = enqueueRequest(job, draft),
-      activeJobLimit = activeJobLimit,
-    )
+    ),
+    createdAt = now,
+    activeJobLimit = 10,
+  )
 
   private final case class Fixture(
       drafts: InMemoryOcrDraftsRepository[IO],

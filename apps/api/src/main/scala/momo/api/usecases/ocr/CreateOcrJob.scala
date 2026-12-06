@@ -18,7 +18,6 @@ import momo.api.repositories.{
   OcrJobAcceptance,
   OcrJobCreationPlan,
   OcrJobCreationStore,
-  OcrJobDraftAttachment,
   OcrJobSubmissionBinding,
   OcrJobsRepository,
   OcrSubmissionsRepository,
@@ -116,30 +115,18 @@ final class CreateOcrJob[F[_]: MonadThrow](
     createdAt <- EitherT.liftF(now)
     jobId <- EitherT.liftF(nextJobId)
     draftId <- EitherT.liftF(nextDraftId)
-    draft = initialDraft(draftId, jobId, command.requestedScreenType, createdAt)
-    job =
-      queuedJob(
-        jobId,
-        draftId,
-        image.imageId,
-        image.location,
-        command.requestedScreenType,
-        createdAt
-      )
-    input = OcrJobInput.initial(job, image, enrichedHints, requestId)
-    attachment = OcrJobDraftAttachment(
-      draftId = draftForMatch.id,
-      screenType = command.requestedScreenType,
-      sourceImageId = image.imageId,
-      ocrDraftId = draft.id,
-      updatedAt = createdAt,
-    )
     creationPlan = OcrJobCreationPlan(
       submission = OcrJobSubmissionBinding(submission.id, owner),
-      draft = draft,
-      job = job,
-      matchDraftAttachment = attachment,
-      input = input,
+      matchDraftId = draftForMatch.id,
+      input = OcrJobInput.initial(
+        jobId,
+        draftId,
+        command.requestedScreenType,
+        image,
+        enrichedHints,
+        requestId
+      ),
+      createdAt = createdAt,
       activeJobLimit = activeJobLimit,
     )
     stored <- storeDbRecords(creationPlan)
@@ -182,39 +169,3 @@ object CreateOcrJob:
 
   private def validateOcrHints(hints: OcrJobHints): Either[AppError, Unit] =
     OcrHintsCodec.validate(hints).left.map(AppError.ValidationFailed.apply)
-
-  private def initialDraft(
-      draftId: OcrDraftId,
-      jobId: OcrJobId,
-      screenType: ScreenType,
-      createdAt: Instant,
-  ): OcrDraft = OcrDraft(
-    id = draftId,
-    jobId = jobId,
-    requestedScreenType = screenType,
-    detectedScreenType = None,
-    profileId = None,
-    payloadJson = OcrDraftInitialPayloads.payload(screenType),
-    warningsJson = OcrDraftInitialPayloads.warnings,
-    timingsMsJson = OcrDraftInitialPayloads.timings,
-    createdAt = createdAt,
-    updatedAt = createdAt,
-  )
-
-  private def queuedJob(
-      jobId: OcrJobId,
-      draftId: OcrDraftId,
-      imageId: ImageId,
-      imageLocation: StoredImageLocation,
-      screenType: ScreenType,
-      createdAt: Instant,
-  ): OcrJob.Queued = OcrJob.Queued(
-    id = jobId,
-    draftId = draftId,
-    imageId = imageId,
-    imageLocation = imageLocation,
-    requestedScreenType = screenType,
-    attemptCount = 0,
-    createdAt = createdAt,
-    updatedAt = createdAt,
-  )

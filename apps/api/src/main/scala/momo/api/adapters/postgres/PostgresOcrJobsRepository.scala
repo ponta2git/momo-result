@@ -16,7 +16,6 @@ import momo.api.domain.{
   FailureCode,
   OcrFailure,
   OcrJob,
-  OcrJobInput,
   OcrJobStatus,
   ScreenType,
   StoredImageLocation
@@ -24,6 +23,7 @@ import momo.api.domain.{
 import momo.api.repositories.{
   OcrJobAcceptance,
   OcrJobBacklogSnapshot,
+  OcrJobCreationPlan,
   OcrJobsAlg,
   OcrJobsRepository
 }
@@ -149,8 +149,10 @@ object PostgresOcrJobs:
            created_at, updated_at
          FROM ocr_jobs"""
 
-  def create(job: OcrJob, input: OcrJobInput)(using ids: PostgresIdentities): ConnectionIO[Unit] =
-    OcrJobInputSnapshot.fromInput(input)
+  def createQueued(plan: OcrJobCreationPlan)(using
+      ids: PostgresIdentities): ConnectionIO[OcrJob.Queued] =
+    val job = plan.queuedJob
+    OcrJobInputSnapshot.fromInput(plan.input)
       .leftMap(reason =>
         PostgresDataIntegrityException.invalidPayload(
           "ocr_jobs",
@@ -169,24 +171,15 @@ object PostgresOcrJobs:
         ${ids.idColumns}, draft_id ${ids.legacyColumn(
               "draft_id"
             )}, image_id, image_path, source_image_id, input_snapshot,
-        requested_screen_type, detected_screen_type,
-        status, attempt_count, worker_id,
-        failure_code, failure_message, failure_retryable, failure_user_action,
-        started_at, finished_at, duration_ms,
-        created_at, updated_at
+        requested_screen_type, status, attempt_count, created_at, updated_at
       ) VALUES (
         $newId, $draftId ${ids.legacyValue(
               job.draftId.value
             )}, ${job.imageId}, ${job.imageLocation}, $sourceImageId, $inputJson,
-        ${job.requestedScreenType}, ${OcrJob.detectedScreenType(job)},
-        ${job.status}, ${job.attemptCount}, ${OcrJob.workerId(job)},
-        ${OcrJob.failure(job).map(_.code)}, ${OcrJob.failure(job).map(_.message)},
-        ${OcrJob.failure(job).map(_.retryable)}, ${OcrJob.failure(job).flatMap(_.userAction)},
-        ${OcrJob.startedAt(job)}, ${OcrJob.finishedAt(job)}, ${OcrJob.durationMs(job)},
-        ${job.createdAt}, ${job.updatedAt}
+        ${job.requestedScreenType}, ${job.status}, ${job.attemptCount}, ${job.createdAt}, ${job.updatedAt}
       )
     """.update.run
-        yield ()
+        yield job
       }
 
   def alg(using ids: PostgresIdentities): OcrJobsAlg[ConnectionIO] =

@@ -3,10 +3,12 @@ package momo.api.repositories.contract
 import java.time.Instant
 
 import cats.effect.IO
+import io.circe.Json
+import io.circe.parser.parse
 import munit.CatsEffectSuite
 
 import momo.api.domain.ids.{AccountId, MatchDraftId}
-import momo.api.domain.{MatchDraft, OcrDraft, OcrJob, OcrSubmission}
+import momo.api.domain.{MatchDraft, OcrDraft, OcrJob, OcrJobStatus, OcrSubmission}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.{
   OcrJobAcceptance,
@@ -36,31 +38,58 @@ trait OcrJobCreationStoreContract:
       created <- f.store.store(f.plan)
       saved <- f.readState
     yield
-      assertEquals(created, Right(StoredOcrJob(OcrJobAcceptance.fromJob(f.plan.job), true)))
-      assertEquals(saved.job, Some(f.plan.job))
-      assertEquals(saved.ocrDraft, Some(f.plan.draft))
-      assertEquals(saved.matchDraft.flatMap(_.totalAssetsImageId), Some(f.plan.job.imageId))
-      assertEquals(saved.matchDraft.flatMap(_.totalAssetsDraftId), Some(f.plan.draft.id))
+      val input = f.plan.input
+      val createdAt = f.plan.createdAt
+      val screen = input.requestedScreenType
+      val receipt = OcrJobAcceptance(input.jobId, input.draftId, input.imageId, OcrJobStatus.Queued)
+      assertEquals(created, Right(StoredOcrJob(receipt, true)))
       assertEquals(
-        saved.submission.toList.flatMap(_.members).map(m => (m.status, m.jobId)),
-        List(("registered", Some(f.plan.job.id)))
+        saved.job,
+        Some(OcrJob.Queued(
+          input.jobId,
+          input.draftId,
+          input.imageId,
+          input.imageLocation,
+          screen,
+          0,
+          createdAt,
+          createdAt
+        ))
+      )
+      val draft = saved.ocrDraft.getOrElse(fail("accepted OCR draft is missing"))
+      assertEquals(
+        (draft.id, draft.jobId, draft.requestedScreenType),
+        (input.draftId, input.jobId, screen)
+      )
+      assertEquals((draft.createdAt, draft.updatedAt), (createdAt, createdAt))
+      assertEquals(draft.detectedScreenType, None)
+      assertEquals(draft.profileId, None)
+      assertEquals(
+        parse(draft.payloadJson),
+        Right(Json.obj(
+          "requested_screen_type" -> Json.fromString(screen.wire),
+          "detected_screen_type" -> Json.Null,
+          "profile_id" -> Json.Null,
+          "players" -> Json.arr(),
+          "category_payload" -> Json.obj(),
+          "warnings" -> Json.arr(),
+          "raw_snippets" -> Json.Null,
+        ))
+      )
+      assertEquals(parse(draft.warningsJson), Right(Json.arr()))
+      assertEquals(parse(draft.timingsMsJson), Right(Json.obj()))
+      assertEquals(saved.matchDraft.flatMap(_.sourceImageId(screen)), Some(input.imageId))
+      assertEquals(saved.matchDraft.flatMap(_.ocrDraftId(screen)), Some(input.draftId))
+      assertEquals(saved.matchDraft.map(_.updatedAt), Some(createdAt))
+      assertEquals(
+        saved.submission.toList.flatMap(_.members).map(m => (m.screenType, m.status, m.jobId)),
+        List((screen, "registered", Some(input.jobId)))
       )
 
   test("active admission limit rejects creation without changing the source or submission"):
     assertRejectedWithoutMutation(
       _.copy(activeJobLimit = 0),
       OcrJobCreationRejection.ActiveJobLimitExceeded(0)
-    )
-
-  test("inconsistent source image identity is rejected before any mutation"):
-    assertRejectedWithoutMutation(
-      p =>
-        p.copy(matchDraftAttachment =
-          p.matchDraftAttachment.copy(
-            sourceImageId = momo.api.domain.ids.ImageId.unsafeFromString("other-image")
-          )
-        ),
-      OcrJobCreationRejection.InvalidPlan,
     )
 
   test("a submission cannot register a job against another source draft"):
@@ -80,13 +109,14 @@ trait OcrJobCreationStoreContract:
   test("a registered job replays without taking quota but retains its original source binding"):
     for
       f <- fixture
-      _ <- f.store.store(f.plan)
+      first <- f.store.store(f.plan)
       before <- f.readState
       replay <- f.store.store(f.plan.copy(activeJobLimit = 0))
       wrongDraft <- f.store.store(otherSourceDraft(f.plan))
       after <- f.readState
     yield
-      assertEquals(replay, Right(StoredOcrJob(OcrJobAcceptance.fromJob(f.plan.job), false)))
+      assertEquals(replay.map(_.created), Right(false))
+      assertEquals(replay.map(_.job), first.map(_.job))
       assertEquals(wrongDraft, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(after, before)
 
@@ -98,7 +128,7 @@ trait OcrJobCreationStoreContract:
       result <- f.store.store(f.plan)
       after <- f.readState
     yield
-      assert(f.plan.job.createdAt.isBefore(now.minusSeconds(3600)))
+      assert(f.plan.createdAt.isBefore(now.minusSeconds(3600)))
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(after, before)
 
@@ -117,10 +147,7 @@ trait OcrJobCreationStoreContract:
   }
 
   private def otherSourceDraft(plan: OcrJobCreationPlan): OcrJobCreationPlan =
-    val other = MatchDraftId.unsafeFromString("other-match-draft")
-    plan.copy(
-      matchDraftAttachment = plan.matchDraftAttachment.copy(draftId = other),
-    )
+    plan.copy(matchDraftId = MatchDraftId.unsafeFromString("other-match-draft"))
 
 object OcrJobCreationStoreContract:
   final case class CreationState(

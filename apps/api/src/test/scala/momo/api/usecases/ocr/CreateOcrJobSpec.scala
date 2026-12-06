@@ -66,7 +66,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
         created <- usecase.run(
           RequestedOcrJob(
             image.imageId,
-            ScreenType.TotalAssets,
+            ScreenType.Revenue,
             OcrJobHints.empty,
             defaultMatchDraftId
           ),
@@ -78,11 +78,14 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
         matchDraft <- fixture.matchDrafts.find(defaultMatchDraftId)
       yield
         assertEquals(matchDraft.flatMap(_.heldEventId), None)
-        assertEquals(matchDraft.flatMap(_.totalAssetsDraftId), Some(created.draftId))
+        assertEquals(matchDraft.flatMap(_.revenueDraftId), Some(created.draftId))
+        assertEquals(matchDraft.flatMap(_.revenueImageId), Some(image.imageId))
+        assertEquals(matchDraft.flatMap(_.totalAssetsDraftId), None)
         assertEquals(foundJob.map(_.status.wire), Some("queued"))
         assertEquals(foundDraft.map(_.id), Some(created.draftId))
+        assertEquals(foundDraft.map(_.requestedScreenType), Some(ScreenType.Revenue))
         assertEquals(inputs.map(_.jobId.value), Vector("job-1"))
-        assertEquals(inputs.head.requestedScreenType, ScreenType.TotalAssets)
+        assertEquals(inputs.head.requestedScreenType, ScreenType.Revenue)
         assertEquals(inputs.head.requestId, Some("test-req-id"))
         assertEquals(
           inputs.head.hints.knownPlayerAliases.map(hint => hint.memberId.value -> hint.aliases),

@@ -10,7 +10,14 @@ import doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given
-import momo.api.domain.{MatchDraftStatus, OcrJobStatus, OcrSubmissionMember, ScreenType}
+import momo.api.domain.ids.MatchDraftId
+import momo.api.domain.{
+  MatchDraftStatus,
+  OcrJobInput,
+  OcrJobStatus,
+  OcrSubmissionMember,
+  ScreenType
+}
 import momo.api.errors.{AppError, AppException}
 import momo.api.ports.storage.{Sha256Hex, SourceImageObjectKey}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
@@ -19,7 +26,6 @@ import momo.api.repositories.{
   OcrJobAcceptance,
   OcrJobCreationPlan,
   OcrJobCreationStore,
-  OcrJobDraftAttachment,
   SourceImageStatus,
   StoredOcrJob
 }
@@ -40,29 +46,27 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
   )
 
   override def store(plan: OcrJobCreationPlan): F[OcrJobCreationStore.OcrJobCreationResult] =
-    val attachment = plan.matchDraftAttachment
+    val input = plan.input
     val program =
       for
         draftOwner <-
-          sql"SELECT ${ids.wireReference(Entity.Accounts, fr"match_drafts.created_by_account_id")} FROM match_drafts WHERE id = ${ids.lookup(Entity.MatchDrafts, attachment.draftId.value)} FOR UPDATE"
+          sql"SELECT ${ids.wireReference(Entity.Accounts, fr"match_drafts.created_by_account_id")} FROM match_drafts WHERE id = ${ids.lookup(Entity.MatchDrafts, plan.matchDraftId.value)} FOR UPDATE"
             .query[momo.api.domain.ids.AccountId].option
         _ <- PostgresOcrSubmissions.lock(plan.submission.submissionId)
         submission <- PostgresOcrSubmissions.read(plan.submission.submissionId)
-        member = submission.flatMap(_.members.find(_.screenType == attachment.screenType))
+        member = submission.flatMap(_.members.find(_.screenType == input.requestedScreenType))
         existing <- member.flatMap(_.jobId).traverse(PostgresOcrJobs.alg.findAcceptance)
           .map(_.flatten.map(StoredOcrJob(_, false)))
         result <-
-          if !OcrJobCreationPlan.isConsistent(plan) then
-            OcrJobCreationRejection.InvalidPlan.asLeft[StoredOcrJob].pure[ConnectionIO]
-          else if !submission.exists(s =>
+          if !submission.exists(s =>
               s.ownerAccountId == plan.submission.ownerAccountId &&
-                s.matchDraftId == attachment.draftId
+                s.matchDraftId == plan.matchDraftId
             )
           then
             OcrJobCreationRejection.SubmissionRejected.asLeft[StoredOcrJob].pure[ConnectionIO]
           else
             existing match
-              case Some(saved) if saved.job.imageId == plan.job.imageId =>
+              case Some(saved) if saved.job.imageId == input.imageId =>
                 saved.asRight[OcrJobCreationRejection].pure[ConnectionIO]
               case Some(_) =>
                 OcrJobCreationRejection.SubmissionRejected.asLeft[StoredOcrJob].pure[ConnectionIO]
@@ -74,7 +78,7 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
                     (),
                     OcrJobCreationRejection.SubmissionRejected,
                   )
-                  _ <- EitherT(attachmentGuard(attachment))
+                  _ <- EitherT(attachmentGuard(plan.matchDraftId, input.requestedScreenType))
                   _ <- EitherT(sourceImageGuard(plan, member))
                   // Unrelated creators must not hold this global gate while waiting for a draft,
                   // submission, or image. Replays never consume an admission slot.
@@ -87,22 +91,22 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
                     EitherT.liftF(sql"SELECT clock_timestamp()".query[java.time.Instant].unique)
                   _ <- EitherT.cond[ConnectionIO](
                     draftOwner.contains(plan.submission.ownerAccountId) &&
-                      submission.exists(_.canAdmit(attachment.screenType, currentTime)),
+                      submission.exists(_.canAdmit(input.requestedScreenType, currentTime)),
                     (),
                     OcrJobCreationRejection.SubmissionRejected
                   )
                   _ <- EitherT(activeLimitGuard(plan.activeJobLimit))
-                  _ <- EitherT.liftF(PostgresOcrDrafts.alg.create(plan.draft))
-                  _ <- EitherT.liftF(PostgresOcrJobs.create(plan.job, plan.input))
-                  _ <- EitherT.liftF(attachMatchDraft(attachment))
+                  _ <- EitherT.liftF(PostgresOcrDrafts.alg.create(plan.initialDraft))
+                  job <- EitherT.liftF(PostgresOcrJobs.createQueued(plan))
+                  _ <- EitherT.liftF(attachMatchDraft(plan))
                   _ <- EitherT.liftF(sql"""UPDATE ocr_submission_members
-                SET status = 'registered', job_id = ${ids.lookup(Entity.OcrJobs, plan.job.id.value)}
+                SET status = 'registered', job_id = ${ids.lookup(Entity.OcrJobs, input.jobId.value)}
                 WHERE submission_id = ${ids.lookup(
                       Entity.OcrSubmissions,
                       plan.submission.submissionId
                     )}
-                  AND screen_type = ${attachment.screenType} AND status = 'pending'""".update.run)
-                yield StoredOcrJob(OcrJobAcceptance.fromJob(plan.job), true)).value
+                  AND screen_type = ${input.requestedScreenType} AND status = 'pending'""".update.run)
+                yield StoredOcrJob(OcrJobAcceptance.fromJob(job), true)).value
       yield result
     program.transact(transactor)
 
@@ -116,7 +120,7 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
         fr"source_images.owner_account_id"
       )}, idempotency_key_hash, status, object_key, sha256_hex, byte_length::bigint, media_type
       FROM source_images
-      WHERE id = ${ids.lookup(Entity.SourceImages, plan.job.imageId.value)}
+      WHERE id = ${ids.lookup(Entity.SourceImages, plan.input.imageId.value)}
       FOR UPDATE
     """.query[SourceImageGuardRow].option.flatMap {
       case Some(row) =>
@@ -138,29 +142,28 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
                     Some(sha256),
                     Some(byteLength),
                     Some(mediaType),
-                  ) if sourceMetadataMatches(plan, objectKey, sha256, byteLength, mediaType) =>
+                  )
+                  if sourceMetadataMatches(plan.input, objectKey, sha256, byteLength, mediaType) =>
                 Right(())
               case SourceImageGuardRow(_, _, SourceImageStatus.Available, _, _, _, _) =>
                 Left(OcrJobCreationRejection.InvalidPlan)
-              case _ => Left(OcrJobCreationRejection.SourceImageUnavailable(plan.job.imageId))
+              case _ => Left(OcrJobCreationRejection.SourceImageUnavailable(plan.input.imageId))
         result.pure[ConnectionIO]
       case None =>
-        Left(OcrJobCreationRejection.SourceImageUnavailable(plan.job.imageId)).pure[ConnectionIO]
+        Left(OcrJobCreationRejection.SourceImageUnavailable(plan.input.imageId)).pure[ConnectionIO]
     }
 
   private def sourceMetadataMatches(
-      plan: OcrJobCreationPlan,
+      input: OcrJobInput,
       objectKey: SourceImageObjectKey,
       sha256: Sha256Hex,
       byteLength: Long,
       mediaType: String,
   ): Boolean =
-    val request = plan.input
-    plan.job.imageLocation.value == objectKey.value &&
-    request.imageLocation.value == objectKey.value &&
-    request.imageSha256 == sha256.value &&
-    request.imageByteLength == byteLength &&
-    request.imageMediaType == mediaType
+    input.imageLocation.value == objectKey.value &&
+      input.imageSha256 == sha256.value &&
+      input.imageByteLength == byteLength &&
+      input.imageMediaType == mediaType
 
   private def activeLimitGuard(
       activeJobLimit: Int
@@ -179,18 +182,17 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
     }
 
   private def attachmentGuard(
-      attachment: OcrJobDraftAttachment
-  ): ConnectionIO[Either[OcrJobCreationRejection, Unit]] = slotDraftColumn(
-    attachment.screenType
-  ) match
-    case None => OcrJobCreationRejection.MatchDraftAttachmentRejected(attachment.draftId).asLeft
+      draftId: MatchDraftId,
+      screenType: ScreenType,
+  ): ConnectionIO[Either[OcrJobCreationRejection, Unit]] = slotDraftColumn(screenType) match
+    case None => OcrJobCreationRejection.MatchDraftAttachmentRejected(draftId).asLeft
         .pure[ConnectionIO]
     case Some(slotDraftColumn) =>
       val query =
         fr"""
         SELECT 1
         FROM match_drafts
-        WHERE id = ${ids.lookup(Entity.MatchDrafts, attachment.draftId.value)}
+        WHERE id = ${ids.lookup(Entity.MatchDrafts, draftId.value)}
           AND status <> ${MatchDraftStatus.Confirmed}
           AND status <> ${MatchDraftStatus.Cancelled}
           AND (
@@ -206,16 +208,16 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
       query.query[Int].option.map {
         case Some(_) => ().asRight
         case None =>
-          OcrJobCreationRejection.MatchDraftAttachmentRejected(attachment.draftId).asLeft
+          OcrJobCreationRejection.MatchDraftAttachmentRejected(draftId).asLeft
       }
 
-  private def attachMatchDraft(attachment: OcrJobDraftAttachment): ConnectionIO[Unit] =
+  private def attachMatchDraft(plan: OcrJobCreationPlan): ConnectionIO[Unit] =
     PostgresMatchDrafts.alg.attachOcrArtifacts(
-      draftId = attachment.draftId,
-      screenType = attachment.screenType,
-      sourceImageId = attachment.sourceImageId,
-      ocrDraftId = attachment.ocrDraftId,
-      updatedAt = attachment.updatedAt,
+      draftId = plan.matchDraftId,
+      screenType = plan.input.requestedScreenType,
+      sourceImageId = plan.input.imageId,
+      ocrDraftId = plan.input.draftId,
+      updatedAt = plan.createdAt,
     ).flatMap {
       case MatchDraftAttachmentResult.Attached => MonadThrow[ConnectionIO].unit
       case MatchDraftAttachmentResult.NotAttachable =>

@@ -25,7 +25,7 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
   test("OCR creation wakes only after an accepted durable result"):
     for
       result <- Ref.of[IO, OcrJobCreationStore.OcrJobCreationResult](Right(StoredOcrJob(
-        OcrJobAcceptance.fromJob(ocrPlan.job),
+        OcrJobAcceptance.fromJob(ocrPlan.queuedJob),
         true
       )))
       sink <- RecordingSink.create
@@ -36,7 +36,7 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
         closed.update(_ + 1),
       )
       accepted <- store.store(ocrPlan)
-      _ <- result.set(Right(StoredOcrJob(OcrJobAcceptance.fromJob(ocrPlan.job), false)))
+      _ <- result.set(Right(StoredOcrJob(OcrJobAcceptance.fromJob(ocrPlan.queuedJob), false)))
       replayed <- store.store(ocrPlan)
       _ <- result.set(Left(OcrJobCreationRejection.InvalidPlan))
       rejected <- store.store(ocrPlan)
@@ -285,59 +285,29 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     val draftId = OcrDraftId.unsafeFromString("draft-worker-wake")
     val imageId = ImageId.unsafeFromString("image-worker-wake")
     val imageLocation = StoredImageLocation.unsafeFromString("source-images/worker-wake.png")
-    val draft = OcrDraft(
-      draftId,
-      jobId,
-      ScreenType.TotalAssets,
-      None,
-      None,
-      "{}",
-      "[]",
-      "{}",
-      now,
-      now,
-    )
-    val job = OcrJob.Queued(
-      jobId,
-      draftId,
-      imageId,
-      imageLocation,
-      ScreenType.TotalAssets,
-      0,
-      now,
-      now,
-    )
-    val request = OcrJobInput(
-      jobId,
-      draftId,
-      imageId,
-      imageLocation,
-      "a" * 64,
-      1L,
-      "image/png",
-      ScreenType.TotalAssets,
-      OcrJobHints.empty,
-      None,
-    )
     OcrJobCreationPlan(
-      OcrJobSubmissionBinding("00000000-0000-4000-8000-000000000001", accountId),
-      draft,
-      job,
-      OcrJobDraftAttachment(
-        MatchDraftId.unsafeFromString("match-draft-wake"),
-        ScreenType.TotalAssets,
-        imageId,
+      submission = OcrJobSubmissionBinding("00000000-0000-4000-8000-000000000001", accountId),
+      matchDraftId = MatchDraftId.unsafeFromString("match-draft-wake"),
+      input = OcrJobInput(
+        jobId,
         draftId,
-        now
+        imageId,
+        imageLocation,
+        "a" * 64,
+        1L,
+        "image/png",
+        ScreenType.TotalAssets,
+        OcrJobHints.empty,
+        None
       ),
-      request,
-      12,
+      createdAt = now,
+      activeJobLimit = 12,
     )
 
   private def ocrSubmission = OcrSubmission(
     ocrPlan.submission.submissionId,
     accountId,
-    ocrPlan.matchDraftAttachment.draftId,
+    ocrPlan.matchDraftId,
     OcrJobHints.empty,
     "open",
     now.plusSeconds(600),

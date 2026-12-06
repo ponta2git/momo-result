@@ -2,16 +2,9 @@ package momo.api.repositories
 
 import java.time.Instant
 
+import momo.api.codec.OcrDraftInitialPayloads
 import momo.api.domain.ids.*
-import momo.api.domain.{OcrDraft, OcrJob, OcrJobInput, ScreenType}
-
-final case class OcrJobDraftAttachment(
-    draftId: MatchDraftId,
-    screenType: ScreenType,
-    sourceImageId: ImageId,
-    ocrDraftId: OcrDraftId,
-    updatedAt: Instant,
-)
+import momo.api.domain.{OcrDraft, OcrJob, OcrJobInput}
 
 final case class OcrJobSubmissionBinding(submissionId: String, ownerAccountId: AccountId)
 
@@ -19,30 +12,34 @@ final case class StoredOcrJob(job: OcrJobAcceptance, created: Boolean)
 
 final case class OcrJobCreationPlan(
     submission: OcrJobSubmissionBinding,
-    draft: OcrDraft,
-    job: OcrJob,
-    matchDraftAttachment: OcrJobDraftAttachment,
+    matchDraftId: MatchDraftId,
     input: OcrJobInput,
+    createdAt: Instant,
     activeJobLimit: Int,
-)
+):
+  def initialDraft: OcrDraft = OcrDraft(
+    id = input.draftId,
+    jobId = input.jobId,
+    requestedScreenType = input.requestedScreenType,
+    detectedScreenType = None,
+    profileId = None,
+    payloadJson = OcrDraftInitialPayloads.payload(input.requestedScreenType),
+    warningsJson = OcrDraftInitialPayloads.warnings,
+    timingsMsJson = OcrDraftInitialPayloads.timings,
+    createdAt = createdAt,
+    updatedAt = createdAt,
+  )
 
-object OcrJobCreationPlan:
-  /** Validates the accepted input and attached records before storing the job. */
-  def isConsistent(plan: OcrJobCreationPlan): Boolean =
-    val request = plan.input
-    val attachment = plan.matchDraftAttachment
-    plan.job.status == momo.api.domain.OcrJobStatus.Queued &&
-    plan.draft.jobId == plan.job.id &&
-    plan.job.draftId == plan.draft.id &&
-    request.jobId == plan.job.id &&
-    request.draftId == plan.draft.id &&
-    request.imageId == plan.job.imageId &&
-    request.imageLocation == plan.job.imageLocation &&
-    request.requestedScreenType == plan.job.requestedScreenType &&
-    attachment.sourceImageId == plan.job.imageId &&
-    attachment.ocrDraftId == plan.draft.id &&
-    attachment.screenType == plan.job.requestedScreenType &&
-    attachment.updatedAt.equals(plan.job.createdAt)
+  def queuedJob: OcrJob.Queued = OcrJob.Queued(
+    id = input.jobId,
+    draftId = input.draftId,
+    imageId = input.imageId,
+    imageLocation = input.imageLocation,
+    requestedScreenType = input.requestedScreenType,
+    attemptCount = 0,
+    createdAt = createdAt,
+    updatedAt = createdAt,
+  )
 
 trait OcrJobCreationStore[F[_]]:
   def store(plan: OcrJobCreationPlan): F[OcrJobCreationStore.OcrJobCreationResult]

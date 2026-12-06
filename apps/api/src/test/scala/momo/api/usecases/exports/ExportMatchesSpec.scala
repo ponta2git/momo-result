@@ -6,116 +6,101 @@ import cats.effect.IO
 import cats.syntax.all.*
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.adapters.inmemory.{
-  InMemoryGameTitlesRepository,
-  InMemoryMapMastersRepository,
-  InMemoryMatchExportsRepository,
-  InMemoryMatchesRepository,
-  InMemoryMembersRepository,
-  InMemorySeasonMastersRepository
-}
-import momo.api.domain.ids.*
-import momo.api.domain.{MatchExportFormat, MatchExportScope, MatchRecord}
+import momo.api.domain.ids.{HeldEventId, MatchId, SeasonMasterId}
+import momo.api.domain.{IncidentCounts, MatchExportFormat, MatchExportRow, MatchExportScope}
+import momo.api.repositories.MatchExportsRepository
+import momo.api.repositories.MatchExportsRepository.Selection
 import momo.api.testing.AppErrorAssertions.assertAppError
-import momo.api.usecases.testing.MatchFixtures
 
 final class ExportMatchesSpec extends MomoCatsEffectSuite:
-  private val now = Instant.parse("2026-05-06T20:00:00Z")
-  private val heldEventId = HeldEventId.unsafeFromString("held_2026_05_06")
-  private val titleId = GameTitleId.unsafeFromString("title_world")
-  private val seasonId = SeasonMasterId.unsafeFromString("season_spring")
-  private val mapId = MapMasterId.unsafeFromString("map_east")
-  private val memberValues = MatchFixtures.DevMemberValues
-  private val generousLimits = ExportMatches.Limits(maxRows = 20000, maxBytes = Long.MaxValue)
+  private val limits = ExportMatches.Limits(maxRows = 4, maxBytes = 4096L)
+  private val firstPlayer = MatchExportRow(
+    seasonName = "Spring",
+    seasonNo = 2,
+    ownerName = "ponta",
+    mapName = "East",
+    playedAt = Instant.parse("2026-05-06T20:00:00Z"),
+    gameTitleMatchNo = 4,
+    playOrder = 1,
+    playerName = "ponta",
+    rank = 1,
+    totalAssetsManYen = 100,
+    revenueManYen = 50,
+    incidents = IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0),
+  )
+  private val matchRows = List(
+    firstPlayer,
+    firstPlayer.copy(playOrder = 2, playerName = "akane-mami", rank = 2),
+    firstPlayer.copy(playOrder = 3, playerName = "otaka", rank = 3),
+    firstPlayer.copy(playOrder = 4, playerName = "eu", rank = 4),
+  )
 
   test("returns not found for an unknown match scope"):
-    for
-      usecase <- createUsecase()
-      result <- usecase
-        .run(MatchExportFormat.Csv, MatchExportScope.Match(MatchId.unsafeFromString("missing")))
-    yield assertAppError(result, "NOT_FOUND", "match was not found")
+    val id = MatchId.unsafeFromString("missing")
+    val usecase = withProjection(Selection(matchId = Some(id), limit = 2), Nil, limits)
+    usecase.run(MatchExportFormat.Csv, MatchExportScope.Match(id)).map { result =>
+      assertAppError(result, "NOT_FOUND", "match was not found")
+    }
 
-  test("builds a scoped TSV export with stable filename and content type"):
-    for
-      usecase <- createUsecaseWithMatch()
-      result <- usecase
-        .run(MatchExportFormat.Tsv, MatchExportScope.Match(MatchId.unsafeFromString("match-1")))
-    yield
+  test("exports four projected rows with their season and title numbers in a scoped TSV"):
+    val id = MatchId.unsafeFromString("match-1")
+    val usecase = withProjection(Selection(matchId = Some(id), limit = 2), matchRows, limits)
+    usecase.run(MatchExportFormat.Tsv, MatchExportScope.Match(id)).map { result =>
       val file = result.getOrElse(fail(s"expected export file, got $result"))
       assertEquals(file.fileName, "momo-results-match-match-1.tsv")
       assertEquals(file.contentType, "text/tab-separated-values; charset=utf-8")
+      val dataLines = file.body.linesIterator.drop(1).toList
+      assertEquals(dataLines.size, 4)
       assertEquals(
-        file.body,
-        "シーズン\tシーズンNo.\tオーナー\tマップ\t対戦日\t対戦No.\tプレー順\tプレーヤー名\t順位\t総資産\t収益\t目的地\tプラス駅\tマイナス駅\tカード駅\tカード売り場\tスリの銀次\r\n" +
-          "Spring\t1\tponta\tEast\t2026-05-07\t1\t1\tponta\t1\t100\t50\t0\t0\t0\t0\t0\t0\r\n" +
-          "Spring\t1\tponta\tEast\t2026-05-07\t1\t2\takane-mami\t2\t100\t50\t0\t0\t0\t0\t0\t0\r\n" +
-          "Spring\t1\tponta\tEast\t2026-05-07\t1\t3\totaka\t3\t100\t50\t0\t0\t0\t0\t0\t0\r\n" +
-          "Spring\t1\tponta\tEast\t2026-05-07\t1\t4\teu\t4\t100\t50\t0\t0\t0\t0\t0\t0\r\n",
+        dataLines.head,
+        "Spring\t2\tponta\tEast\t2026-05-07\t4\t1\tponta\t1\t100\t50\t0\t0\t0\t0\t0\t0",
       )
+    }
 
-  test("keeps full-history sequence numbers in a single-match export"):
-    for
-      usecase <- createUsecaseWithMatches(count = 3, limits = generousLimits)
-      result <- usecase
-        .run(MatchExportFormat.Tsv, MatchExportScope.Match(MatchId.unsafeFromString("match-2")))
-    yield
-      val body = result.getOrElse(fail(s"expected export file, got $result")).body
-      val dataRows = body.split("\r\n").toList.drop(1).filter(_.nonEmpty).map(_.split("\t").toList)
-      assertEquals(dataRows.size, 4)
-      assertEquals(dataRows.map(_(1)).distinct, List("2"))
-      assertEquals(dataRows.map(_(5)).distinct, List("2"))
+  test("selects the requested season or held event and names the download for that scope"):
+    val season = SeasonMasterId.unsafeFromString("spring")
+    val event = HeldEventId.unsafeFromString("opening")
+    List(
+      (
+        MatchExportScope.Season(season),
+        Selection(seasonMasterId = Some(season), limit = 2),
+        "momo-results-season-spring.csv"
+      ),
+      (
+        MatchExportScope.HeldEvent(event),
+        Selection(heldEventId = Some(event), limit = 2),
+        "momo-results-held-event-opening.csv"
+      ),
+    ).traverse_ { (scope, selection, filename) =>
+      withProjection(selection, matchRows, limits).run(MatchExportFormat.Csv, scope).map { result =>
+        val file = result.getOrElse(fail(s"expected export file, got $result"))
+        assertEquals(file.fileName, filename)
+        assertEquals(file.body.linesIterator.drop(1).size, 4)
+      }
+    }
 
   test("rejects an export when rendered rows exceed the configured row limit"):
-    for
-      usecase <- createUsecaseWithMatches(
-        count = 2,
-        limits = ExportMatches.Limits(maxRows = 5, maxBytes = Long.MaxValue),
-      )
-      result <- usecase.run(MatchExportFormat.Csv, MatchExportScope.All)
-    yield assertAppError(result, "PAYLOAD_TOO_LARGE", "exceeding the configured limit of 5 rows")
+    val nextMatch = matchRows.map(_.copy(seasonNo = 3, gameTitleMatchNo = 5))
+    val usecase =
+      withProjection(Selection(limit = 3), matchRows ++ nextMatch, limits.copy(maxRows = 5))
+    usecase.run(MatchExportFormat.Csv, MatchExportScope.All).map { result =>
+      assertAppError(result, "PAYLOAD_TOO_LARGE", "exceeding the configured limit of 5 rows")
+    }
 
   test("rejects an export when rendered bytes exceed the configured byte limit"):
-    for
-      usecase <- createUsecaseWithMatches(count = 1, limits = generousLimits.copy(maxBytes = 10L))
-      result <- usecase.run(MatchExportFormat.Csv, MatchExportScope.All)
-    yield assertAppError(result, "PAYLOAD_TOO_LARGE", "configured limit of 10 bytes")
+    val usecase = withProjection(Selection(limit = 2), matchRows, limits.copy(maxBytes = 10L))
+    usecase.run(MatchExportFormat.Csv, MatchExportScope.All).map { result =>
+      assertAppError(result, "PAYLOAD_TOO_LARGE", "configured limit of 10 bytes")
+    }
 
-  private def createUsecase(): IO[ExportMatches[IO]] = createUsecaseSeeded(seedMatch = false)
-
-  private def createUsecaseWithMatch(): IO[ExportMatches[IO]] =
-    createUsecaseSeeded(seedMatch = true)
-
-  private def createUsecaseSeeded(seedMatch: Boolean): IO[ExportMatches[IO]] =
-    createUsecaseWithMatches(count = if seedMatch then 1 else 0, limits = generousLimits)
-
-  private def createUsecaseWithMatches(
-      count: Int,
-      limits: ExportMatches.Limits,
-  ): IO[ExportMatches[IO]] =
-    for
-      matches <- InMemoryMatchesRepository.create[IO]
-      members <- InMemoryMembersRepository.create[IO](MatchFixtures.members(memberValues, now))
-      gameTitles <- InMemoryGameTitlesRepository.create[IO]
-      maps <- InMemoryMapMastersRepository.create[IO]
-      seasons <- InMemorySeasonMastersRepository.create[IO]
-      _ <- MatchFixtures.seedWorldMasters(gameTitles, maps, seasons, titleId, mapId, seasonId, now)
-      _ <- (1 to count).toList.traverse_(index => matches.create(matchRecord(index)))
-    yield ExportMatches[IO](
-      new InMemoryMatchExportsRepository(matches, members, maps, seasons),
-      limits
-    )
-
-  private def matchRecord(index: Int): MatchRecord = MatchFixtures.matchRecord(
-    id = MatchId.unsafeFromString(s"match-$index"),
-    heldEventId = heldEventId,
-    matchNoInEvent = index,
-    titleId = titleId,
-    seasonId = seasonId,
-    mapId = mapId,
-    playedAt = now.plusSeconds(index.toLong),
-    createdAt = now.plusSeconds(index.toLong),
-    memberValues = memberValues,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
-  )
+  private def withProjection(
+      expected: Selection,
+      rows: List[MatchExportRow],
+      exportLimits: ExportMatches.Limits,
+  ): ExportMatches[IO] =
+    val repository: MatchExportsRepository[IO] = selection =>
+      IO {
+        assertEquals(selection, expected)
+        rows
+      }
+    ExportMatches(repository, exportLimits)

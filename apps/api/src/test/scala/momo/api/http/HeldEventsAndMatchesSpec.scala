@@ -13,7 +13,7 @@ import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.bootstrap.ApiApp
-import momo.api.http.HttpAssertions.{assertProblem, headerValue, jsonField, optionalHeaderValue}
+import momo.api.http.HttpAssertions.{assertProblem, jsonField, optionalHeaderValue}
 import momo.api.testing.TestImages
 
 final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
@@ -887,64 +887,6 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       res <- httpApp.run(writePost(uri"/api/matches", body))
       _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "players.rank")
     yield ()
-  }
-
-  app.test("GET /api/exports/matches downloads CSV for confirmed matches") { httpApp =>
-    for
-      id <- createEvent(httpApp)
-      create <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 1)))
-      _ = assertEquals(create.status, Status.Ok)
-      _ <- create.as[Json]
-      exportRes <- httpApp.run(readGet(uri"/api/exports/matches?format=csv"))
-      body <- exportRes.as[String]
-    yield
-      assertEquals(exportRes.status, Status.Ok)
-      assertEquals(
-        optionalHeaderValue(exportRes, CIString("Content-Disposition")),
-        Some("attachment; filename=\"momo-results-all.csv\""),
-      )
-      val contentType = headerValue(exportRes, CIString("Content-Type"))
-      assert(contentType.contains("text/csv"), s"unexpected content type: $contentType")
-      val lines = body.split("\r\n", -1).toList
-      assertEquals(
-        lines.take(2),
-        List(
-          "シーズン,シーズンNo.,オーナー,マップ,対戦日,対戦No.,プレー順,プレーヤー名,順位,総資産,収益,目的地,プラス駅,マイナス駅,カード駅,カード売り場,スリの銀次",
-          "2024-spring,1,member_ponta,東日本編,2024-01-02,1,1,member_ponta,1,100,50,1,0,0,0,0,0",
-        ),
-      )
-      assertEquals(lines.size, 6)
-  }
-
-  app.test("GET /api/exports/matches supports TSV and match scope") { httpApp =>
-    for
-      id <- createEvent(httpApp)
-      create <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 1)))
-      createBody <- create.as[Json]
-      matchId = jsonField[String](createBody, "matchId")
-      exportRes <- httpApp
-        .run(readGet(Uri.unsafeFromString(s"/api/exports/matches?format=tsv&matchId=$matchId")))
-      body <- exportRes.as[String]
-    yield
-      assertEquals(exportRes.status, Status.Ok)
-      assertEquals(
-        optionalHeaderValue(exportRes, CIString("Content-Disposition")),
-        Some(s"""attachment; filename="momo-results-match-$matchId.tsv""""),
-      )
-      val contentType = headerValue(exportRes, CIString("Content-Type"))
-      assert(
-        contentType.contains("text/tab-separated-values"),
-        s"unexpected content type: $contentType",
-      )
-      val lines = body.split("\r\n", -1).toList
-      assertEquals(
-        lines.take(2),
-        List(
-          "シーズン\tシーズンNo.\tオーナー\tマップ\t対戦日\t対戦No.\tプレー順\tプレーヤー名\t順位\t総資産\t収益\t目的地\tプラス駅\tマイナス駅\tカード駅\tカード売り場\tスリの銀次",
-          "2024-spring\t1\tmember_ponta\t東日本編\t2024-01-02\t1\t1\tmember_ponta\t1\t100\t50\t1\t0\t0\t0\t0\t0",
-        ),
-      )
-      assertEquals(lines.size, 6)
   }
 
   app.test("GET /api/exports/matches validates format and scope") { httpApp =>

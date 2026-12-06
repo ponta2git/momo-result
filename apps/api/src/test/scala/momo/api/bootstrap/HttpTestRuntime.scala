@@ -200,8 +200,8 @@ private[api] object HttpTestRuntime:
         matches = matches,
         matchDetails = InMemoryMatchDetailReadModel[F](matches, loginAccounts, metadata),
         matchNotes = matchNotes,
-        matchExports =
-          InMemoryMatchExportsRepository[F](matches, members, mapMasters, seasonMasters),
+        // MatchExportHttpSpec exercises downloads of saved rows against PostgreSQL.
+        matchExports = _ => Async[F].pure(Nil),
         matchDrafts = matchDrafts,
         matchDraftReviews = InMemoryMatchDraftReviewReadModel[F](matchDrafts, drafts, imageStore),
         matchDraftCancellation = matchDraftCancellation,

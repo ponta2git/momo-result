@@ -5,12 +5,12 @@ import java.time.Instant
 import cats.{~>, MonadThrow}
 
 import momo.api.domain.ids.*
-import momo.api.domain.{MatchDraft, MatchDraftStatus, ScreenType}
+import momo.api.domain.{MatchDraft, MatchDraftEdit, MatchDraftStatus, ScreenType}
 import momo.api.errors.AppError
 
 trait MatchDraftsAlg[F0[_]]:
   def create(draft: MatchDraft): F0[Unit]
-  def update(draft: MatchDraft, updatedAt: Instant): F0[MatchDraftUpdateResult]
+  def update(edit: MatchDraftEdit): F0[MatchDraftUpdateResult]
   def find(id: MatchDraftId): F0[Option[MatchDraft]]
   def markOcrFailed(draftId: MatchDraftId, updatedAt: Instant): F0[MatchDraftOcrFailureResult]
   def attachOcrArtifacts(
@@ -24,7 +24,7 @@ trait MatchDraftsAlg[F0[_]]:
 /** Usecase-facing facade: expected create rejections are values; unexpected failures remain in F. */
 trait MatchDraftsRepository[F[_]]:
   def create(draft: MatchDraft): F[Either[AppError, Unit]]
-  def update(draft: MatchDraft, updatedAt: Instant): F[MatchDraftUpdateResult]
+  def update(edit: MatchDraftEdit): F[MatchDraftUpdateResult]
   def find(id: MatchDraftId): F[Option[MatchDraft]]
   def markOcrFailed(draftId: MatchDraftId, updatedAt: Instant): F[MatchDraftOcrFailureResult]
   def attachOcrArtifacts(
@@ -69,8 +69,7 @@ object MatchDraftsRepository:
     new MatchDraftsRepository[F]:
       def create(draft: MatchDraft): F[Either[AppError, Unit]] = RepositoryResult
         .capture(liftK(alg.create(draft)))
-      def update(draft: MatchDraft, updatedAt: Instant): F[MatchDraftUpdateResult] =
-        liftK(alg.update(draft, updatedAt))
+      def update(edit: MatchDraftEdit): F[MatchDraftUpdateResult] = liftK(alg.update(edit))
       def find(id: MatchDraftId): F[Option[MatchDraft]] = liftK(alg.find(id))
       def markOcrFailed(
           draftId: MatchDraftId,

@@ -23,8 +23,13 @@ object MatchDraftStatus:
     MatchDraftStatus.NeedsReview,
   )
 
-  val userEditableStatuses: Set[MatchDraftStatus] =
-    Set(MatchDraftStatus.OcrFailed, MatchDraftStatus.DraftReady, MatchDraftStatus.NeedsReview)
+  type UserEditable = OcrFailed.type | DraftReady.type | NeedsReview.type
+
+  def userEditable(status: MatchDraftStatus): Option[UserEditable] = status match
+    case OcrFailed => Some(OcrFailed)
+    case DraftReady => Some(DraftReady)
+    case NeedsReview => Some(NeedsReview)
+    case _ => None
 
   def fromWire(value: String): Option[MatchDraftStatus] = values.find(_.wire == value)
 

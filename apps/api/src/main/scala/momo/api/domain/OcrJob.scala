@@ -23,12 +23,8 @@ final case class OcrFailure(
  * `Succeeded` job without `finishedAt` or a `Queued` job with a `failure`) are eliminated at the
  * type level.
  *
- * The trait exposes Option-typed accessors for fields that vary across cases so that read-only
- * call sites (DTO mappers, repository SQL writers) keep working unchanged. Mutation/transition
- * sites construct the appropriate case class directly.
- *
- * Mapping to/from `ocr_jobs` rows lives in [[momo.api.adapters.postgres.PostgresOcrJobsRepository]]:
- * `toJob` dispatches on the `status` column, and the SQL writer reads through the trait accessors.
+ * The HTTP job view reads the detected screen and failure across states. PostgreSQL reads each
+ * stored row into its lifecycle case and creates new jobs in the queued state.
  */
 sealed trait OcrJob derives CanEqual:
   def id: OcrJobId
@@ -49,34 +45,8 @@ object OcrJob:
     case value: Failed => value.failedDetectedScreenType
     case _: Cancelled => None
 
-  def workerId(job: OcrJob): Option[String] = job match
-    case _: Queued => None
-    case value: Running => Some(value.runningWorkerId)
-    case value: Succeeded => value.succeededWorkerId
-    case value: Failed => value.failedWorkerId
-    case _: Cancelled => None
-
   def failure(job: OcrJob): Option[OcrFailure] = job match
     case value: Failed => Some(value.failedFailure)
-    case _ => None
-
-  def startedAt(job: OcrJob): Option[Instant] = job match
-    case _: Queued => None
-    case value: Running => Some(value.runningStartedAt)
-    case value: Succeeded => Some(value.succeededStartedAt)
-    case value: Failed => value.failedStartedAt
-    case _: Cancelled => None
-
-  def finishedAt(job: OcrJob): Option[Instant] = job match
-    case _: Queued => None
-    case _: Running => None
-    case value: Succeeded => Some(value.succeededFinishedAt)
-    case value: Failed => Some(value.failedFinishedAt)
-    case value: Cancelled => Some(value.cancelledFinishedAt)
-
-  def durationMs(job: OcrJob): Option[Int] = job match
-    case value: Succeeded => Some(value.succeededDurationMs)
-    case value: Failed => value.failedDurationMs
     case _ => None
 
   /** Newly created job sitting in the queue, awaiting a worker to claim it. */

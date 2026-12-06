@@ -15,11 +15,7 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
       job: OcrJob,
       status: OcrJobStatus,
       detectedScreenType: Option[ScreenType] = None,
-      workerId: Option[String] = None,
       failure: Option[OcrFailure] = None,
-      startedAt: Option[Instant] = None,
-      finishedAt: Option[Instant] = None,
-      durationMs: Option[Int] = None,
   )
 
   private def queued: OcrJob.Queued = OcrJob.Queued(
@@ -92,36 +88,19 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
     )
     val contracts = List(
       AccessorContract(q, OcrJobStatus.Queued),
-      AccessorContract(
-        r,
-        OcrJobStatus.Running,
-        workerId = Some("w1"),
-        startedAt = Some(laterAt),
-      ),
+      AccessorContract(r, OcrJobStatus.Running),
       AccessorContract(
         s,
         OcrJobStatus.Succeeded,
         detectedScreenType = Some(ScreenType.Revenue),
-        workerId = Some("w2"),
-        startedAt = Some(createdAt),
-        finishedAt = Some(laterAt),
-        durationMs = Some(300000),
       ),
       AccessorContract(
         f,
         OcrJobStatus.Failed,
         detectedScreenType = Some(ScreenType.IncidentLog),
-        workerId = Some("w3"),
         failure = Some(failure),
-        startedAt = Some(createdAt),
-        finishedAt = Some(laterAt),
-        durationMs = Some(300000),
       ),
-      AccessorContract(
-        c,
-        OcrJobStatus.Cancelled,
-        finishedAt = Some(laterAt),
-      ),
+      AccessorContract(c, OcrJobStatus.Cancelled),
     )
 
     assertEquals(contracts.map(_.status), OcrJobStatus.values.toList)
@@ -129,11 +108,7 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
       val clue = s"status=${contract.status.wire}"
       assertEquals(contract.job.status, contract.status, clue)
       assertEquals(OcrJob.detectedScreenType(contract.job), contract.detectedScreenType, clue)
-      assertEquals(OcrJob.workerId(contract.job), contract.workerId, clue)
       assertEquals(OcrJob.failure(contract.job), contract.failure, clue)
-      assertEquals(OcrJob.startedAt(contract.job), contract.startedAt, clue)
-      assertEquals(OcrJob.finishedAt(contract.job), contract.finishedAt, clue)
-      assertEquals(OcrJob.durationMs(contract.job), contract.durationMs, clue)
     }
 
   test("InMemoryOcrJobsRepository.cancelQueued only succeeds on Queued"):

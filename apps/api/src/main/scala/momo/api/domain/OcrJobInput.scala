@@ -18,19 +18,21 @@ final case class OcrJobInput(
 object OcrJobInput:
 
   def initial(
-      job: OcrJob.Queued,
+      jobId: OcrJobId,
+      draftId: OcrDraftId,
+      screenType: ScreenType,
       image: StoredImage,
       hints: OcrJobHints,
       requestId: Option[String],
   ): OcrJobInput = OcrJobInput(
-    jobId = job.id,
-    draftId = job.draftId,
+    jobId = jobId,
+    draftId = draftId,
     imageId = image.imageId,
     imageLocation = image.location,
     imageSha256 = image.sha256,
     imageByteLength = image.sizeBytes,
     imageMediaType = image.mediaType,
-    requestedScreenType = job.requestedScreenType,
+    requestedScreenType = screenType,
     hints = hints,
     requestId = requestId,
   )

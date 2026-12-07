@@ -398,6 +398,22 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     None,
   ).copy(createdByAccountId = account, createdByMemberId = None)
 
+  test("confirming through either held-event ID enforces the same match number"):
+    val repo = new PostgresMatchConfirmationRepository[IO](transactor, identities)
+    val alias = HeldEventId.unsafeFromString(canonical(Entity.HeldEvents, held).toString)
+    for
+      _ <- seedMasters
+      first <- repo.confirm(headerRecord(1), None, now)
+      duplicate <- repo.confirm(headerRecord(1).copy(heldEventId = alias), None, now)
+    yield
+      assertEquals(first, Right(MatchConfirmationResult.Confirmed))
+      assertEquals(
+        duplicate,
+        Left(AppError.Conflict(
+          s"matchNoInEvent 1 already exists for held event ${alias.value}."
+        ))
+      )
+
   test(
     "one header read resolves exact legacy and native aliases, retaining absent and opaque OCR references"
   ):

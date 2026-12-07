@@ -7,7 +7,9 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import doobie.postgres.sqlstate
 import doobie.util.update.Update
+import org.postgresql.util.PSQLException
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given
@@ -17,6 +19,15 @@ import momo.api.errors.{AppError, AppException}
 
 /** Inserts the match, players and incidents within the caller's confirmation transaction. */
 object PostgresMatchInsertOps:
+
+  def matchNumberConflict(record: MatchRecord): PartialFunction[Throwable, Throwable] =
+    case error: PSQLException
+        if error.getSQLState == sqlstate.class23.UNIQUE_VIOLATION.value &&
+          Option(error.getServerErrorMessage).exists(_.getConstraint ==
+            "matches_event_match_no_unique") =>
+      new AppException(AppError.Conflict(
+        s"matchNoInEvent ${record.matchNoInEvent.value.toString} already exists for held event ${record.heldEventId.value}."
+      ))
 
   private final case class HeaderReferences[Required, Optional](
       heldEvent: Required,
@@ -133,7 +144,7 @@ object PostgresMatchInsertOps:
         ${record.note.body.map(_.value)}, ${record.note.version.value},
         ${refs.noteAuthor}, ${record.note.updatedAt}
       )
-    """.update.run.void
+    """.update.run.adaptError(matchNumberConflict(record)).void
 
   def replaceMatchChildren(record: MatchRecord)(using ids: PostgresIdentities): ConnectionIO[Unit] =
     sql"DELETE FROM match_incidents WHERE match_id = ${ids.lookup(Entity.Matches, record.id.value)}".update.run *>

@@ -1,6 +1,7 @@
 package momo.api.adapters.postgres
 
-import java.net.{InetAddress, InetSocketAddress, StandardProtocolFamily}
+import java.io.IOException
+import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket, StandardProtocolFamily}
 import java.nio.channels.ServerSocketChannel
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -44,6 +45,22 @@ private[api] object PostgresSeriesAnalysisReaderCapability:
   def resource[F[_]: Async](
       transactor: Transactor[F],
       listenForAttestation: Boolean,
+  ): Resource[F, ReaderAdmission[F]] = resource(
+    transactor,
+    Option.when(listenForAttestation)(
+      Resource.fromAutoCloseable(
+        Async[F].blocking(ServerSocketChannel.open(StandardProtocolFamily.INET).socket())
+      ).evalTap(server =>
+        Async[F].blocking {
+          server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AttestationPort))
+        }
+      )
+    ),
+  )
+
+  def resource[F[_]: Async](
+      transactor: Transactor[F],
+      listener: Option[Resource[F, ServerSocket]],
   ): Resource[F, ReaderAdmission[F]] =
     for
       _ <- Resource.eval(Async[F].delay(SeriesAnalysisPayloadValidator.ensureReady()))
@@ -53,41 +70,36 @@ private[api] object PostgresSeriesAnalysisReaderCapability:
       _ <- Resource.make(admission.attest(requireActive = false))(_ =>
         markDraining(readerId, transactor)
       )
-      _ <- if listenForAttestation then releaseProbe(admission.attest) else Resource.unit[F]
+      _ <- listener.traverse_(_.flatMap(server => releaseProbe(server, admission.attest)))
     yield admission
 
-  private def releaseProbe[F[_]: Async](attest: Boolean => F[String]): Resource[F, Unit] =
-    Resource.fromAutoCloseable(
-      Async[F].blocking(ServerSocketChannel.open(StandardProtocolFamily.INET))
-    )
-      .evalTap(channel =>
-        Async[F].blocking {
-          channel.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), AttestationPort))
-          ()
-        }
-      ).flatMap { server =>
-        val serve = Resource.fromAutoCloseable(Async[F].interruptibleMany(server.accept()))
-          .use { channel =>
-            val socket = channel.socket()
-            Async[F].blocking {
-              socket.setSoTimeout(1000)
-              socket.getInputStream.readNBytes(Challenge.length)
-            }.flatMap { request =>
-              val requireActive = java.util.Arrays.equals(request, ActiveChallenge)
-              if requireActive || java.util.Arrays.equals(request, Challenge) then
-                attest(requireActive).flatMap { readerId =>
-                  Async[F].blocking {
-                    socket.getOutputStream.write(
-                      (readerId + "\n").getBytes(StandardCharsets.US_ASCII)
-                    )
-                  }
-                }
-              else Async[F].unit
-            }.handleError(_ => ())
+  private def releaseProbe[F[_]: Async](
+      server: ServerSocket,
+      attest: Boolean => F[String],
+  ): Resource[F, Unit] =
+    // A failed challenge returns no evidence. A later connection can try again.
+    val serve = Resource.fromAutoCloseable(Async[F].blocking(server.accept())).use { socket =>
+      Async[F].cancelable(answer(socket, attest), Async[F].blocking(socket.close()))
+    }
+    // Closing the listener releases accept even while resource acquisition masks cancellation.
+    Resource.make(serve.foreverM[Unit].recover {
+      case _: IOException if server.isClosed => ()
+    }.start)(fiber => Async[F].blocking(server.close()).guarantee(fiber.cancel)).void
+
+  private def answer[F[_]: Async](socket: Socket, attest: Boolean => F[String]): F[Unit] =
+    Async[F].blocking {
+      socket.setSoTimeout(1000)
+      socket.getInputStream.readNBytes(Challenge.length)
+    }.flatMap { request =>
+      val requireActive = java.util.Arrays.equals(request, ActiveChallenge)
+      if requireActive || java.util.Arrays.equals(request, Challenge) then
+        attest(requireActive).flatMap { readerId =>
+          Async[F].blocking {
+            socket.getOutputStream.write((readerId + "\n").getBytes(StandardCharsets.US_ASCII))
           }
-        // A failed challenge returns no evidence. The next maintenance attempt can retry it.
-        serve.foreverM[Unit].background.void
-      }
+        }
+      else Async[F].unit
+    }.handleError(_ => ())
 
   private def register[F[_]: Async](readerId: String, transactor: Transactor[F]): F[Boolean] =
     val schema = SeriesAnalysisArtifactContract.ArtifactSchemaVersion

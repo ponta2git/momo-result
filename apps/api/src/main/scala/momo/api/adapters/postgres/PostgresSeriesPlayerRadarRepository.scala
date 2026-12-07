@@ -66,9 +66,12 @@ final class PostgresSeriesPlayerRadarRepository[F[_]: Async] private (
 
   private def freshId: F[String] = Async[F].delay(UUID.randomUUID().toString)
 
+  private def readDocument(query: ConnectionIO[Either[AppError, String]])
+      : F[Either[AppError, SeriesPlayerRadarDocument]] = readDocument(query, _ => Right(()))
+
   private def readDocument(
       query: ConnectionIO[Either[AppError, String]],
-      checkScope: Json => Either[AppError, Unit] = _ => Right(()),
+      checkScope: Json => Either[AppError, Unit],
   ): F[Either[AppError, SeriesPlayerRadarDocument]] =
     read(query)(text =>
       Async[F].blocking(PostgresSeriesPlayerRadarReadOps.renderDocument(text, checkScope))

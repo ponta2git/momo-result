@@ -134,9 +134,7 @@ enum SourceImageObjectFailure derives CanEqual:
 trait SourceImageObjectStorage[F[_]]:
   def put(
       key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      sha256: Sha256Hex,
+      image: ImageUpload.Validated,
   ): F[Either[SourceImageObjectFailure, SourceImageObjectMetadata]]
 
   def head(

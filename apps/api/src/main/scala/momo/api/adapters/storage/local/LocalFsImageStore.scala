@@ -26,18 +26,16 @@ final class LocalFsImageStore[F[_]: Async: Random](root: Path)
 
   override def save(
       ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
-  ): F[Either[AppError, StoredImage]] = Async[F].delay(validate(bytes, contentType)).flatMap {
+      image: ImageUpload,
+      idempotencyHash: Option[SourceImageIdempotencyHash],
+  ): F[Either[AppError, StoredImage]] = Async[F].delay(image.validate).flatMap {
     _.traverse { validated =>
       for
         id <- ImageId.fresh[F]
         path =
           accountDirectory(ownerAccountId).resolve(s"${id.value}.${validated.imageType.extension}")
         key <- keyFor(path).liftTo[F]
-        digest <- Async[F].delay(Sha256Hex.digest(bytes))
-        metadata <- objects.put(key, validated.imageType.mediaType, bytes, digest)
+        metadata <- objects.put(key, validated)
           .flatMap(_.leftMap(storageError).liftTo[F])
       yield storedImage(id, path, metadata)
     }

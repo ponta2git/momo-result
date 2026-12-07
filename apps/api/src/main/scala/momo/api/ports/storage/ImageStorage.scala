@@ -16,20 +16,9 @@ final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):
 trait ImageStorage[F[_]]:
   def save(
       ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
+      image: ImageUpload,
+      idempotencyHash: Option[SourceImageIdempotencyHash],
   ): F[Either[AppError, StoredImage]]
-
-  def saveIdempotent(
-      ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
-      idempotencyHash: SourceImageIdempotencyHash,
-  ): F[Either[AppError, StoredImage]] =
-    val _ = idempotencyHash
-    save(ownerAccountId, fileName, contentType, bytes)
 
   def find(imageId: ImageId): F[Option[StoredImage]]
 

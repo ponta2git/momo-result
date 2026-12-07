@@ -1,7 +1,7 @@
 package momo.api.adapters.storage.r2
 
 import java.io.InputStream
-import java.util.Base64
+import java.util.{Base64, HexFormat}
 
 import scala.jdk.CollectionConverters.*
 
@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.*
 
 import momo.api.ports.storage.{
+  ImageUpload,
   ImageValidation,
   Sha256Hex,
   SourceImageObject,
@@ -37,27 +38,27 @@ final class R2SourceImageObjectStorage[F[_]: Async] private[r2] (
 
   override def put(
       key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      sha256: Sha256Hex,
+      image: ImageUpload.Validated,
   ): F[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] = Async[F].defer {
-    validatePut(key, mediaType, bytes, sha256) match
+    image.metadataFor(key) match
       case Left(failure) => Async[F].pure(Left(failure))
-      case Right(checksumBase64) => Async[F].blocking {
+      case Right(expected) => Async[F].blocking {
+          val checksumBase64 =
+            Base64.getEncoder.encodeToString(HexFormat.of().parseHex(expected.sha256.value))
           val request = PutObjectRequest.builder().bucket(bucket).key(key.value)
-            .contentType(mediaType).contentLength(bytes.length.toLong).ifNoneMatch("*")
-            .checksumSHA256(checksumBase64).metadata(Map(Sha256MetadataKey -> sha256.value).asJava)
+            .contentType(expected.mediaType).contentLength(expected.sizeBytes).ifNoneMatch("*")
+            .checksumSHA256(checksumBase64).metadata(Map(Sha256MetadataKey ->
+              expected.sha256.value).asJava)
             .build()
-          val response = client.putObject(request, RequestBody.fromBytes(bytes))
+          val body = RequestBody.fromContentProvider(
+            () => image.openStream(),
+            expected.sizeBytes,
+            expected.mediaType
+          )
+          val response = client.putObject(request, body)
           Either.cond(
             Option(response.checksumSHA256()).forall(_ == checksumBase64),
-            SourceImageObjectMetadata(
-              key,
-              mediaType,
-              bytes.length.toLong,
-              sha256,
-              Option(response.eTag()),
-            ),
+            expected.copy(etag = Option(response.eTag())),
             SourceImageObjectFailure.IntegrityViolation,
           )
         }.recoverWith {
@@ -67,8 +68,7 @@ final class R2SourceImageObjectStorage[F[_]: Async] private[r2] (
             get(key).map(_.flatMap { existing =>
               val metadata = existing.metadata
               Either.cond(
-                metadata.mediaType == mediaType && metadata.sizeBytes == bytes.length.toLong &&
-                  metadata.sha256 == sha256,
+                metadata == expected.copy(etag = metadata.etag),
                 metadata,
                 SourceImageObjectFailure.IntegrityViolation,
               )
@@ -153,23 +153,6 @@ object R2SourceImageObjectStorage:
       .responseChecksumValidation(ResponseChecksumValidation.WHEN_SUPPORTED).forcePathStyle(true)
       .build()
 
-  private def validatePut(
-      key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      expectedSha256: Sha256Hex,
-  ): Either[SourceImageObjectFailure, String] =
-    ImageValidation.validate(bytes, Some(mediaType))
-      .leftMap(_ => SourceImageObjectFailure.IntegrityViolation).flatMap { validated =>
-        Either.cond(
-          AllowedMediaTypes.contains(mediaType) &&
-            key.value.endsWith(s".${validated.imageType.extension}") &&
-            Sha256Hex.digest(bytes) == expectedSha256,
-          Base64.getEncoder.encodeToString(hexToBytes(expectedSha256.value)),
-          SourceImageObjectFailure.IntegrityViolation,
-        )
-      }
-
   private def metadata(
       key: SourceImageObjectKey,
       rawMediaType: String,
@@ -214,6 +197,3 @@ object R2SourceImageObjectStorage:
         if serviceError.statusCode() == 401 || serviceError.statusCode() == 403 =>
       SourceImageObjectFailure.AccessDenied
     case _ => SourceImageObjectFailure.Unavailable
-
-  private def hexToBytes(value: String): Array[Byte] = value.grouped(2)
-    .map(Integer.parseInt(_, 16).toByte).toArray

@@ -15,6 +15,7 @@ import momo.api.domain.{
   MatchDraftStatus,
   OcrJobInput,
   OcrJobStatus,
+  OcrSubmission,
   OcrSubmissionMember,
   ScreenType
 }
@@ -54,65 +55,58 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
             .query[momo.api.domain.ids.AccountId].option
         _ <- PostgresOcrSubmissions.lock(plan.submission.submissionId)
         submission <- PostgresOcrSubmissions.read(plan.submission.submissionId)
-        member = submission.flatMap(_.members.find(_.screenType == input.requestedScreenType))
-        existing <- member.flatMap(_.jobId).traverse(PostgresOcrJobs.alg.findAcceptance)
-          .map(_.flatten.map(StoredOcrJob(_, false)))
-        result <-
-          if !submission.exists(s =>
-              s.ownerAccountId == plan.submission.ownerAccountId &&
-                s.matchDraftId == plan.matchDraftId
-            )
-          then
+        member =
+          for
+            saved <- submission if saved.ownerAccountId == plan.submission.ownerAccountId &&
+              saved.matchDraftId == plan.matchDraftId
+            image <- saved.member(input.requestedScreenType)
+          yield (saved, image)
+        result <- member match
+          case Some((_, OcrSubmissionMember(_, OcrSubmissionMember.Outcome.Registered(jobId)))) =>
+            PostgresOcrJobs.alg.findAcceptance(jobId).map(_.filter(_.imageId == input.imageId)
+              .map(StoredOcrJob(_, false)).toRight(OcrJobCreationRejection.SubmissionRejected))
+          case Some((saved, OcrSubmissionMember(image, OcrSubmissionMember.Outcome.Pending)))
+              if draftOwner.contains(plan.submission.ownerAccountId) && saved.status == "open" =>
+            registerPending(plan, saved, image)
+          case _ =>
             OcrJobCreationRejection.SubmissionRejected.asLeft[StoredOcrJob].pure[ConnectionIO]
-          else
-            existing match
-              case Some(saved) if saved.job.imageId == input.imageId =>
-                saved.asRight[OcrJobCreationRejection].pure[ConnectionIO]
-              case Some(_) =>
-                OcrJobCreationRejection.SubmissionRejected.asLeft[StoredOcrJob].pure[ConnectionIO]
-              case None =>
-                (for
-                  _ <- EitherT.cond[ConnectionIO](
-                    draftOwner.contains(plan.submission.ownerAccountId) &&
-                      submission.exists(_.status == "open") && member.exists(_.status == "pending"),
-                    (),
-                    OcrJobCreationRejection.SubmissionRejected,
-                  )
-                  _ <- EitherT(attachmentGuard(plan.matchDraftId, input.requestedScreenType))
-                  _ <- EitherT(sourceImageGuard(plan, member))
-                  // Unrelated creators must not hold this global gate while waiting for a draft,
-                  // submission, or image. Replays never consume an admission slot.
-                  _ <- EitherT.liftF(sql"""
-                    SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)
-                  """.query[Unit].unique)
-                  // The gate wait may cross the admission deadline. Both time and active count
-                  // must be read only after the wait, in fresh READ COMMITTED statements.
-                  currentTime <-
-                    EitherT.liftF(sql"SELECT clock_timestamp()".query[java.time.Instant].unique)
-                  _ <- EitherT.cond[ConnectionIO](
-                    draftOwner.contains(plan.submission.ownerAccountId) &&
-                      submission.exists(_.canAdmit(input.requestedScreenType, currentTime)),
-                    (),
-                    OcrJobCreationRejection.SubmissionRejected
-                  )
-                  _ <- EitherT(activeLimitGuard(plan.activeJobLimit))
-                  _ <- EitherT.liftF(PostgresOcrDrafts.alg.create(plan.initialDraft))
-                  job <- EitherT.liftF(PostgresOcrJobs.createQueued(plan))
-                  _ <- EitherT.liftF(attachMatchDraft(plan))
-                  _ <- EitherT.liftF(sql"""UPDATE ocr_submission_members
-                SET status = 'registered', job_id = ${ids.lookup(Entity.OcrJobs, input.jobId.value)}
-                WHERE submission_id = ${ids.lookup(
-                      Entity.OcrSubmissions,
-                      plan.submission.submissionId
-                    )}
-                  AND screen_type = ${input.requestedScreenType} AND status = 'pending'""".update.run)
-                yield StoredOcrJob(OcrJobAcceptance.fromJob(job), true)).value
       yield result
     program.transact(transactor)
 
+  private def registerPending(
+      plan: OcrJobCreationPlan,
+      submission: OcrSubmission,
+      member: OcrSubmissionMember.Input,
+  ): ConnectionIO[OcrJobCreationStore.OcrJobCreationResult] =
+    val input = plan.input
+    (for
+      _ <- EitherT(attachmentGuard(plan.matchDraftId, input.requestedScreenType))
+      _ <- EitherT(sourceImageGuard(plan, member))
+      // Replays never take this gate. Acquire it after all draft, submission and image locks.
+      _ <- EitherT.liftF(
+        sql"""SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"""
+          .query[Unit].unique
+      )
+      // Waiting on the gate can cross the deadline. Check the database clock and active count afterwards.
+      currentTime <- EitherT.liftF(sql"SELECT clock_timestamp()".query[java.time.Instant].unique)
+      _ <- EitherT.cond[ConnectionIO](
+        submission.canAdmit(input.requestedScreenType, currentTime),
+        (),
+        OcrJobCreationRejection.SubmissionRejected
+      )
+      _ <- EitherT(activeLimitGuard(plan.activeJobLimit))
+      _ <- EitherT.liftF(PostgresOcrDrafts.alg.create(plan.initialDraft))
+      job <- EitherT.liftF(PostgresOcrJobs.createQueued(plan))
+      _ <- EitherT.liftF(attachMatchDraft(plan))
+      _ <- EitherT.liftF(sql"""UPDATE ocr_submission_members
+        SET status = 'registered', job_id = ${ids.lookup(Entity.OcrJobs, input.jobId.value)}
+        WHERE submission_id = ${ids.lookup(Entity.OcrSubmissions, plan.submission.submissionId)}
+          AND screen_type = ${input.requestedScreenType} AND status = 'pending'""".update.run)
+    yield StoredOcrJob(OcrJobAcceptance.fromJob(job), true)).value
+
   private def sourceImageGuard(
       plan: OcrJobCreationPlan,
-      member: Option[OcrSubmissionMember],
+      member: OcrSubmissionMember.Input,
   ): ConnectionIO[Either[OcrJobCreationRejection, Unit]] =
     sql"""
       SELECT ${ids.wireReference(
@@ -124,12 +118,10 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
       FOR UPDATE
     """.query[SourceImageGuardRow].option.flatMap {
       case Some(row) =>
-        val matchesMember = member.exists(m =>
-          row.owner == plan.submission.ownerAccountId &&
-            row.idempotencyHash == m.uploadIdempotencyKeyHash &&
-            row.sha256.exists(_.value == m.imageSha256) &&
-            row.byteLength.contains(m.imageByteLength.toLong)
-        )
+        val matchesMember = row.owner == plan.submission.ownerAccountId &&
+          row.idempotencyHash == member.uploadIdempotencyKeyHash &&
+          row.sha256.exists(_.value == member.imageSha256) &&
+          row.byteLength.contains(member.imageByteLength.toLong)
         val result: Either[OcrJobCreationRejection, Unit] =
           if !matchesMember then Left(OcrJobCreationRejection.SubmissionRejected)
           else

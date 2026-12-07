@@ -8,7 +8,7 @@ import cats.effect.Async
 import cats.syntax.all.*
 
 import momo.api.domain.ids.{MatchDraftId, OcrDraftId}
-import momo.api.domain.{OcrDraft, OcrJob, OcrJobInput, ScreenType}
+import momo.api.domain.{OcrDraft, OcrJob, OcrJobInput, OcrSubmissionMember, ScreenType}
 import momo.api.errors.{AppError, AppException}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.{
@@ -40,13 +40,11 @@ final class InMemoryOcrJobCreationStore[F[_]: Async](
     submissions.find(plan.submission.submissionId, plan.submission.ownerAccountId).flatMap {
       case None => OcrJobCreationRejection.SubmissionRejected.asLeft[StoredOcrJob].pure[F]
       case Some(submission) if submission.matchDraftId == plan.matchDraftId =>
-        submission.members.find(_.screenType == plan.input.requestedScreenType) match
-          case Some(member) if member.jobId.nonEmpty =>
+        submission.member(plan.input.requestedScreenType) match
+          case Some(OcrSubmissionMember(_, OcrSubmissionMember.Outcome.Registered(jobId))) =>
             (for
               job <- EitherT(
-                jobs.findAcceptance(
-                  member.jobId.get
-                ).map(_.toRight(OcrJobCreationRejection.InvalidPlan))
+                jobs.findAcceptance(jobId).map(_.toRight(OcrJobCreationRejection.InvalidPlan))
               )
               _ <- EitherT.cond[F](
                 job.imageId == plan.input.imageId,
@@ -54,7 +52,7 @@ final class InMemoryOcrJobCreationStore[F[_]: Async](
                 OcrJobCreationRejection.SubmissionRejected
               )
             yield StoredOcrJob(job, false)).value
-          case Some(member)
+          case Some(OcrSubmissionMember(member, OcrSubmissionMember.Outcome.Pending))
               if member.imageSha256 == plan.input.imageSha256 &&
                 member.imageByteLength.toLong ==
                 plan.input.imageByteLength =>

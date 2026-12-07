@@ -1,5 +1,6 @@
 package momo.api.integration
 
+import java.sql.SQLException
 import java.time.Instant
 
 import scala.concurrent.duration.DurationInt
@@ -21,7 +22,7 @@ import momo.api.adapters.storage.objectstore.{
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
-import momo.api.ports.storage.SourceImageObjectFailure
+import momo.api.ports.storage.{ImageUpload, SourceImageObjectFailure}
 import momo.api.repositories.contract.MatchConfirmationRepositoryContract
 import momo.api.repositories.contract.MatchConfirmationRepositoryContract.{
   Fixture as ConfirmationFixture,
@@ -971,6 +972,26 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(returned.players.toList.map(_.totalAssetsManYen.value), List.fill(4)(100))
       assertEquals(after, (before._1 + 2, before._2 + 2, before._3 + 2))
 
+  test("equivalent player order and timestamp precision leave the stored result untouched"):
+    val rec = sampleMatch("match-unchanged", 1).copy(playedAt = now.plusNanos(999999800L))
+    val players = rec.players
+    val same = rec.copy(players = FourPlayers(players.p4, players.p3, players.p2, players.p1))
+    val state = sql"""SELECT m.updated_at, s.input_revision,
+        (SELECT COUNT(*)::int FROM series_analysis_job_requests)
+      FROM matches m JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
+      WHERE m.id = ${rec.id}""".query[(Instant, Long, Int)].unique.transact(transactor)
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(rec)
+      stored <- matches.find(rec.id)
+      before <- state
+      saved <- matches.update(rec.id, MatchFixtures.update(same), now.plusSeconds(10))
+      after <- state
+    yield
+      assertEquals(stored.map(_.playedAt), Some(now.plusSeconds(1)))
+      assertEquals(saved.toOption, stored)
+      assertEquals(after, before)
+
   test("update maps concurrently missing match to NotFound"):
     val rec = sampleMatch("match_missing_update", 1)
     for
@@ -1010,6 +1031,45 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         case _ => false)
       assertEquals(persisted, expected)
       assertEquals(after, before)
+
+  test("a concurrent confirmation reserves the number before an edit can use it"):
+    val edited = sampleMatch("match-edit-before-conflict", 2)
+    val confirmed = sampleMatch("match-winning-number", 1)
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(edited)
+      (first, second) <- commitWhileBlocked(
+        xa => PostgresMatchConfirmationRepository[IO](xa).confirm(confirmed, None, now),
+        matches.update(
+          edited.id,
+          MatchFixtures.update(edited.copy(matchNoInEvent = confirmed.matchNoInEvent)),
+          now.plusSeconds(1)
+        )
+      )
+      persisted <- matches.find(edited.id)
+    yield
+      assertEquals(first, Right(MatchConfirmationResult.Confirmed))
+      assertEquals(
+        second,
+        Left(AppError.Conflict(
+          "matchNoInEvent 1 already exists for held event held_2026_04_30."
+        ))
+      )
+      assertEquals(persisted.map(_.matchNoInEvent), Some(edited.matchNoInEvent))
+
+  test("reusing a match ID for another number propagates the original database failure"):
+    val original = sampleMatch("reused-match-id", 1)
+    val other = original.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(2))
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(original)
+      failed <- confirmations.confirm(other, None, now.plusSeconds(1)).attempt
+      persisted <- matches.find(original.id)
+    yield
+      failed match
+        case Left(error: SQLException) => assertEquals(error.getSQLState, "23505")
+        case _ => fail("The match ID conflict must propagate as a database failure.")
+      assertEquals(persisted.map(_.matchNoInEvent), Some(original.matchNoInEvent))
 
   test("a match number conflict preserves the draft and source image for a corrected confirmation"):
     val existing = sampleMatch("match_confirm_rollback_existing", 1)
@@ -1208,7 +1268,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
           IO.pure(now),
           SourceImageQuota(1, Long.MaxValue),
         )
-        uploaded <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        uploaded <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
         _ = assertEquals(uploaded.map(_.imageId), Right(imageId))
         stored <- repository.find(imageId)
         objectKey = stored.getOrElse(fail("uploaded source image was not persisted")).objectKey
@@ -1223,7 +1287,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         binaryAfter <- sources.stream(draftId, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
         retained <- objects.head(objectKey)
         _ <- uploadId.set(nextImageId)
-        blocked <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        blocked <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
         reconciler <- SourceImageObjectReconciler.create[IO](
           repository,
           objects,
@@ -1238,7 +1306,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         stats <- reconciler.runOnce
         deleted <- repository.find(imageId)
         remaining <- objects.head(objectKey)
-        accepted <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        accepted <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
       yield
         assertEquals(visibleBefore.map(_.map(_.imageId)), Right(List(imageId)))
         assertEquals(confirmed.map(_.id), Right(rec.id))

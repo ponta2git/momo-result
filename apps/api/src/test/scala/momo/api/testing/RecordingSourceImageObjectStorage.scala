@@ -13,23 +13,19 @@ final class RecordingSourceImageObjectStorage private (
 
   override def put(
       key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      sha256: Sha256Hex,
+      image: ImageUpload.Validated,
   ): IO[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] = ref.modify { state =>
     val next = state.copy(putCount = state.putCount + 1, nextPutFailure = None)
     state.nextPutFailure match
       case Some(failure) => next -> Left(failure)
       case None =>
-        val metadata = SourceImageObjectMetadata(
-          key,
-          mediaType,
-          bytes.length.toLong,
-          sha256,
-          Some("etag-recording"),
-        )
-        next.copy(objects = next.objects.updated(key, StoredObject(metadata, bytes.clone()))) ->
-          Right(metadata)
+        image.metadataFor(key) match
+          case Left(error) => next -> Left(error)
+          case Right(expected) =>
+            val metadata = expected.copy(etag = Some("etag-recording"))
+            val bytes = scala.util.Using.resource(image.openStream())(_.readAllBytes())
+            next.copy(objects = next.objects.updated(key, StoredObject(metadata, bytes))) ->
+              Right(metadata)
   }
 
   override def head(

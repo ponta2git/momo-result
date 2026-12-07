@@ -398,6 +398,22 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     None,
   ).copy(createdByAccountId = account, createdByMemberId = None)
 
+  test("confirming through either held-event ID enforces the same match number"):
+    val repo = new PostgresMatchConfirmationRepository[IO](transactor, identities)
+    val alias = HeldEventId.unsafeFromString(canonical(Entity.HeldEvents, held).toString)
+    for
+      _ <- seedMasters
+      first <- repo.confirm(headerRecord(1), None, now)
+      duplicate <- repo.confirm(headerRecord(1).copy(heldEventId = alias), None, now)
+    yield
+      assertEquals(first, Right(MatchConfirmationResult.Confirmed))
+      assertEquals(
+        duplicate,
+        Left(AppError.Conflict(
+          s"matchNoInEvent 1 already exists for held event ${alias.value}."
+        ))
+      )
+
   test(
     "one header read resolves exact legacy and native aliases, retaining absent and opaque OCR references"
   ):
@@ -706,8 +722,23 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             ).withMethod(Method.PUT)
           )
           refreshed <- get(app, s"/api/matches/$firstMatch")
+          equivalent <- json(
+            app,
+            writePost(
+              Uri.unsafeFromString(s"/api/matches/$firstMatch"),
+              update.mapObject(_.add("heldEventId", Json.fromString(firstEvent))
+                .add("expectedVersion", Json.fromString(jsonField[String](refreshed, "version")))),
+              Some(fresh)
+            ).withMethod(Method.PUT)
+          )
+          afterEquivalent <- get(app, s"/api/matches/$firstMatch")
         yield
           assertEquals(updated, replay)
+          assertEquals(equivalent, updated)
+          assertEquals(
+            jsonField[String](afterEquivalent, "version"),
+            jsonField[String](refreshed, "version")
+          )
           assertEquals(jsonField[String](updated, "matchId"), firstMatch)
           assertEquals(jsonField[String](updated, "heldEventId"), firstEvent)
           assertEquals(jsonField[String](refreshed, "totalAssetsDraftId"), opaqueDraft)
@@ -1209,6 +1240,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         )
         _ = assertEquals(replay, accepted)
         jobId = jsonField[String](accepted, "jobId")
+        registered <- get(app, s"/api/ocr-submissions/$submissionId")
+        _ =
+          val member = jsonField[List[Json]](registered, "members").head
+          assertEquals(jsonField[String](member, "status"), "registered")
+          assertEquals(jsonField[String](member, "jobId"), jobId)
+          assertEquals(jsonField[Option[String]](member, "failureCode"), None)
         stored <-
           sql"SELECT image_id, image_path, legacy_draft_id FROM ocr_jobs WHERE legacy_id = $jobId".query[(
               String,

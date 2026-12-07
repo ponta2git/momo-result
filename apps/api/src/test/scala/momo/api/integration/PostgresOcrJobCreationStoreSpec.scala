@@ -273,13 +273,17 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(beforeCommit, None)
       assertEquals(deletion, SourceImageDeleteResult.NotReady(SourceImageStatus.Available))
 
-  test("a lost response replays the same member job after settlement without consuming quota"):
+  test("after expiry and settlement only the originally registered image replays without quota"):
     for
       first <- store(plan(activeJobLimit = 12))
       originalInput <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
         .query[Json].unique.transact(transactor)
-      _ <- sql"""UPDATE ocr_submissions SET status = 'settled', finished_at = clock_timestamp()
-        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
+      _ <-
+        sql"""UPDATE ocr_submissions SET status = 'settled', finished_at = clock_timestamp(),
+        created_at = clock_timestamp() - interval '20 minutes', admission_deadline = clock_timestamp() - interval '10 minutes'
+        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(
+          transactor
+        )
       _ <- sql"""UPDATE ocr_drafts
         SET payload_json = jsonb_build_object('text', repeat('x', 1048577))
         WHERE id = ${draftId.value}""".update.run.transact(transactor)
@@ -290,6 +294,9 @@ final class PostgresOcrJobCreationStoreSpec
           input = enqueueRequest.copy(hints = OcrJobHints.empty, requestId = Some("later-request"))
         )).timeout(2.seconds)
       }
+      wrongImage <- repo.store(plan(activeJobLimit = 0).copy(
+        input = enqueueRequest.copy(imageId = ImageId.unsafeFromString("different-image"))
+      ))
       receipt <- PostgresOcrJobsRepository[IO](transactor).findAcceptance(jobId)
       input <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
         .query[Json].unique.transact(transactor)
@@ -300,6 +307,7 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(first.map(_.created), Right(true))
       assertEquals(replay.map(_.created), Right(false))
       assertEquals(replay.map(_.job.id), first.map(_.job.id))
+      assertEquals(wrongImage, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(receipt, first.toOption.map(_.job))
       assertEquals(counts, (1L, 1L))
       assertEquals(input, originalInput)

@@ -29,7 +29,7 @@ object OcrSubmissionCodec:
               "uploadIdempotencyKey must contain 16 to 128 safe characters."
             )
           )
-        yield OcrSubmissionMember(
+        yield OcrSubmissionMember.Input(
           screen,
           SourceImageIdempotencyHash.fromRawKey(member.uploadIdempotencyKey).value,
           member.imageSha256,

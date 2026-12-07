@@ -6,13 +6,11 @@ import cats.MonadThrow
 import cats.effect.MonadCancelThrow
 import cats.syntax.all.*
 import doobie.*
-import doobie.enumerated.SqlState
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import doobie.postgres.sqlstate
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
-import momo.api.adapters.postgres.PostgresMatchInsertOps.replaceMatchChildren
+import momo.api.adapters.postgres.PostgresMatchInsertOps.{matchNumberConflict, replaceMatchChildren}
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchMutation
 import momo.api.domain.ids.*
@@ -26,9 +24,6 @@ import momo.api.repositories.{MatchesAlg, MatchesRepository}
  * parent; reads batch the player and incident rows.
  */
 object PostgresMatches extends PostgresMatchesReadSupport:
-  private def isUniqueViolation(state: SqlState): Boolean = state.value ==
-    sqlstate.class23.UNIQUE_VIOLATION.value
-
   private def conflict[A](detail: String): ConnectionIO[A] = MonadThrow[ConnectionIO]
     .raiseError[A](new AppException(AppError.Conflict(detail)))
 
@@ -42,13 +37,6 @@ object PostgresMatches extends PostgresMatchesReadSupport:
           change: MatchUpdate,
           updatedAt: Instant
       ): ConnectionIO[MatchRecord] =
-        val current =
-          (selectMatch ++ fr"WHERE id = ${ids.lookup(Entity.Matches, id.value)} FOR UPDATE").query[
-            MatchRow
-          ].option.flatMap {
-            case Some(row) => toRecord(row, change.input.players).liftTo[ConnectionIO]
-            case None => notFound[MatchRecord]("match", id.value)
-          }
         def updateMatch(record: MatchRecord) =
           for
             heldEvent <- ids.requireReference(Entity.HeldEvents, record.heldEventId.value)
@@ -72,78 +60,100 @@ object PostgresMatches extends PostgresMatchesReadSupport:
                 revenue_draft_id = $revenue, incident_log_draft_id = $incidents,
                 analysis_revision = analysis_revision + 1, updated_at = $updatedAt
             WHERE id = ${ids.lookup(Entity.Matches, record.id.value)}
-          """.update.run
+          """.update.run.adaptError(matchNumberConflict(record))
           yield affected
 
-        (for
-          lockedSources <-
-            PostgresAchievementMatchLocks.lockMatches(List(id), List(change.input.heldEventId))
-          previous <- current
-          _ <- PostgresAchievementWriteOps.ensure(
-            change.expectedVersion.forall(_ == previous.analysisRevision),
-            "The match changed. Refresh before saving."
-          )
-          oldTitle = previous.gameTitleId
-          record = change.applyTo(previous)
-          events = (lockedSources.map(_.heldEventId) :+ record.heldEventId).distinct
-          beforeTitles <- PostgresAchievementMatchLocks.affectedTitles(events)
-          achievementItems <-
-            PostgresAchievementWriteOps.lockForMatch(record.id, change.achievements)
-          _ <- PostgresAchievementWriteOps.ensure(
-            achievementItems.isEmpty || change.updatedByAccountId.nonEmpty,
-            "An account is required to update achievement evidence."
-          )
-          achievementContext = AchievementMutationContext(
-            change.updatedByAccountId.getOrElse(previous.createdByAccountId),
-            updatedAt
-          )
-          previousRadarInput <- PostgresSeriesPlayerRadarMutationOps.inputIdentity(record.id)
-          affected <- updateMatch(record)
-          _ <- if affected == 1 then replaceMatchChildren(record)
-          else notFound[Unit]("match", record.id.value)
-          source = PostgresAchievementMatchLocks.MatchSource(
-            record.id,
-            record.heldEventId,
-            record.gameTitleId,
-            record.mapMasterId,
-            record.playedAt,
-            record.analysisRevision
-          )
-          _ <- PostgresAchievementWriteOps.followMatch(
-            record.id,
-            Some(source),
-            achievementItems,
-            achievementContext
-          )
-          declarationsChanged <- PostgresAchievementWriteOps.addDeclarations(
-            source,
-            change.achievements,
-            achievementItems,
-            achievementContext
-          )
-          afterTitles <- PostgresAchievementMatchLocks.affectedTitles(events)
-          _ <-
-            enqueueMatchMutation(beforeTitles ++ afterTitles ++ List(oldTitle, record.gameTitleId))
-          currentRadarInput <- PostgresSeriesPlayerRadarMutationOps.inputIdentity(record.id)
-          _ <- if previousRadarInput != currentRadarInput || declarationsChanged then
-            PostgresSeriesPlayerRadarMutationOps.changed(
-              beforeTitles ++ afterTitles ++ List(oldTitle, record.gameTitleId),
-              Option.when(previousRadarInput.map(_.statistics) !=
-                currentRadarInput.map(_.statistics))(
-                PostgresSeriesPlayerRadarMutationOps.ChangedSourceMatch(
-                  record.id,
-                  List(oldTitle, record.gameTitleId)
+        def saveResult(previous: MatchRecord, record: MatchRecord): ConnectionIO[MatchRecord] =
+          val oldTitle = previous.gameTitleId
+          val events = List(previous.heldEventId, record.heldEventId).distinct
+          for
+            beforeTitles <- PostgresAchievementMatchLocks.affectedTitles(events)
+            achievementItems <-
+              PostgresAchievementWriteOps.lockForMatch(record.id, change.achievements)
+            _ <- PostgresAchievementWriteOps.ensure(
+              achievementItems.isEmpty || change.updatedByAccountId.nonEmpty,
+              "An account is required to update achievement evidence."
+            )
+            achievementContext = AchievementMutationContext(
+              change.updatedByAccountId.getOrElse(previous.createdByAccountId),
+              updatedAt
+            )
+            previousRadarInput <- PostgresSeriesPlayerRadarMutationOps.inputIdentity(record.id)
+            affected <- updateMatch(record)
+            _ <- if affected == 1 then replaceMatchChildren(record)
+            else notFound[Unit]("match", record.id.value)
+            source = PostgresAchievementMatchLocks.MatchSource(
+              record.id,
+              record.heldEventId,
+              record.gameTitleId,
+              record.mapMasterId,
+              record.playedAt,
+              record.analysisRevision
+            )
+            _ <- PostgresAchievementWriteOps.followMatch(
+              record.id,
+              Some(source),
+              achievementItems,
+              achievementContext
+            )
+            declarationsChanged <- PostgresAchievementWriteOps.addDeclarations(
+              source,
+              change.achievements,
+              achievementItems,
+              achievementContext
+            )
+            afterTitles <- PostgresAchievementMatchLocks.affectedTitles(events)
+            _ <-
+              enqueueMatchMutation(beforeTitles ++ afterTitles ++
+                List(oldTitle, record.gameTitleId))
+            currentRadarInput <- PostgresSeriesPlayerRadarMutationOps.inputIdentity(record.id)
+            _ <- if previousRadarInput != currentRadarInput || declarationsChanged then
+              PostgresSeriesPlayerRadarMutationOps.changed(
+                beforeTitles ++ afterTitles ++ List(oldTitle, record.gameTitleId),
+                Option.when(previousRadarInput.map(_.statistics) !=
+                  currentRadarInput.map(_.statistics))(
+                  PostgresSeriesPlayerRadarMutationOps.ChangedSourceMatch(
+                    record.id,
+                    List(oldTitle, record.gameTitleId)
+                  )
                 )
               )
+            else ().pure[ConnectionIO]
+            saved <- find(
+              record.id
+            ).flatMap(
+              _.liftTo[ConnectionIO](new IllegalStateException("updated match disappeared"))
             )
-          else ().pure[ConnectionIO]
-          saved <- find(
-            record.id
-          ).flatMap(_.liftTo[ConnectionIO](new IllegalStateException("updated match disappeared")))
+          yield saved
+
+        (for
+          locked <-
+            PostgresAchievementMatchLocks.lockMatches(List(id), List(change.input.heldEventId))
+          source <- locked.headOption.liftTo[ConnectionIO](new AppException(AppError.NotFound(
+            "match",
+            id.value
+          )))
+          _ <- PostgresAchievementWriteOps.ensure(
+            change.expectedVersion.forall(_ == source.version),
+            "The match changed. Refresh before saving."
+          )
+          previous <- find(
+            source.id
+          ).flatMap(_.liftTo[ConnectionIO](new IllegalStateException("locked match disappeared")))
+          saved <- change.changedResult(previous) match
+            case Some(record) => saveResult(previous, record)
+            case None if change.achievements.isEmpty => previous.pure[ConnectionIO]
+            case None =>
+              change.updatedByAccountId.liftTo[ConnectionIO](new AppException(AppError.Conflict(
+                "An account is required to update achievement evidence."
+              ))).flatMap { actor =>
+                PostgresAchievementWriteOps.addToExistingMatch(
+                  source,
+                  change.achievements,
+                  AchievementMutationContext(actor, updatedAt)
+                )
+              }.as(previous)
         yield saved).exceptSomeSqlState {
-          case state if isUniqueViolation(state) =>
-            conflict[MatchRecord](s"matchNoInEvent ${change.input.matchNoInEvent.value
-                .toString} already exists for held event ${change.input.heldEventId.value}.")
           case state if isForeignKeyViolation(state) =>
             conflict[MatchRecord]("Match prerequisites changed before the update completed.")
         }

@@ -59,7 +59,7 @@ final class PostgresOcrSubmissionsRepository[F[_]: Async](
     program.transact(transactor)
 
   private def admit(submission: OcrSubmission): ConnectionIO[Either[AppError, OcrSubmission]] =
-    val imageKeys = submission.members.map(_.uploadIdempotencyKeyHash).toArray
+    val imageKeys = submission.members.map(_.input.uploadIdempotencyKeyHash).toArray
     for
       draft <-
         sql"""SELECT status, ${ids.wireReference(
@@ -184,6 +184,29 @@ private[api] object PostgresOcrSubmissions:
       finishedAt: Option[Instant],
   )
 
+  private final case class MemberRow(
+      input: OcrSubmissionMember.Input,
+      status: String,
+      jobId: Option[OcrJobId],
+      failureCode: Option[String],
+  ):
+    def decode(submissionId: String): Either[PostgresDataIntegrityException, OcrSubmissionMember] =
+      import OcrSubmissionMember.{Failure, Outcome}
+      val outcome = (status, jobId, failureCode) match
+        case ("pending", None, None) => Some(Outcome.Pending)
+        case ("registered", Some(job), None) => Some(Outcome.Registered(job))
+        case ("failed", None, Some(code)) =>
+          Failure.values.find(_.wire == code).map(Outcome.Failed.apply)
+        case _ => None
+      outcome.map(OcrSubmissionMember(
+        input,
+        _
+      )).toRight(PostgresDataIntegrityException.inconsistentRow(
+        "ocr_submission_members",
+        submissionId,
+        "invalid member outcome"
+      ))
+
   def read(id: String)(using ids: PostgresIdentities): ConnectionIO[Option[OcrSubmission]] =
     sql"""SELECT ${ids.wireId("ocr_submissions")}, ${ids.wireReference(
         Entity.Accounts,
@@ -211,7 +234,9 @@ private[api] object PostgresOcrSubmissions:
             WHERE submission_id = ${ids.lookup(
               Entity.OcrSubmissions,
               id
-            )} ORDER BY screen_type""".query[OcrSubmissionMember].to[List]
+            )} ORDER BY screen_type""".query[MemberRow].to[List].flatMap(_.traverse(
+            _.decode(header.id).liftTo[ConnectionIO]
+          ))
         yield OcrSubmission(
           header.id,
           header.owner,
@@ -252,13 +277,14 @@ private[api] object PostgresOcrSubmissions:
           $hints::jsonb, 'open', ${submission.admissionDeadline}, ${submission.createdAt})
         RETURNING admission_deadline, created_at""".query[(Instant, Instant)].unique
       _ <- submission.members.traverse_ { member =>
+        val input = member.input
         sql"""INSERT INTO ocr_submission_members
           (submission_id, screen_type, upload_idempotency_key_hash, image_sha256_hex, image_byte_length, status)
           VALUES (${ids.lookup(
             Entity.OcrSubmissions,
             submission.id
-          )}, ${member.screenType}, ${member.uploadIdempotencyKeyHash},
-            ${member.imageSha256}, ${member.imageByteLength}, 'pending')""".update.run.void
+          )}, ${input.screenType}, ${input.uploadIdempotencyKeyHash},
+            ${input.imageSha256}, ${input.imageByteLength}, 'pending')""".update.run.void
       }
     yield submission.copy(
       matchDraftId = legacyDraft,

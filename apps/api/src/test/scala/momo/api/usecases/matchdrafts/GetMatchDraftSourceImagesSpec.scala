@@ -20,7 +20,7 @@ import momo.api.adapters.storage.local.LocalFsImageStore
 import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.errors.AppError
-import momo.api.ports.storage.ImageStorage
+import momo.api.ports.storage.{ImageStorage, ImageUpload}
 import momo.api.testing.AppErrorAssertions.assertAppException
 import momo.api.testing.{NoReadImageStore, TestImages}
 
@@ -366,18 +366,10 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("stream-image"), 1L)
     val delegate = NoReadImageStore(image)
     val storage = new ImageStorage[IO]:
-      override def save(
-          ownerAccountId: AccountId,
-          fileName: Option[String],
-          contentType: Option[String],
-          bytes: Array[Byte],
-      ): IO[Either[AppError, StoredImage]] =
-        delegate.save(ownerAccountId, fileName, contentType, bytes)
-      override def find(imageId: ImageId): IO[Option[StoredImage]] = delegate.find(imageId)
+      export delegate.{save, find, delete}
       override def readStream(image: StoredImage): Stream[IO, Byte] =
         val _ = image
         source
-      override def delete(imageId: ImageId): IO[Boolean] = delegate.delete(imageId)
     for
       drafts <- InMemoryMatchDraftsRepository.create[IO]
       draft = draftWithImages(Some(image.imageId), None, None, None, None, None)
@@ -390,10 +382,11 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       imageStore: LocalFsImageStore[IO],
       bytes: Array[Byte],
       contentType: String,
-  ): IO[StoredImage] = imageStore.save(accountId, None, Some(contentType), bytes).flatMap {
-    case Right(image) => IO.pure(image)
-    case Left(error) => fail(s"expected image to be stored: $error")
-  }
+  ): IO[StoredImage] =
+    imageStore.save(accountId, ImageUpload.copyOf(bytes, Some(contentType)), None).flatMap {
+      case Right(image) => IO.pure(image)
+      case Left(error) => fail(s"expected image to be stored: $error")
+    }
 
   private def draftWithImages(
       totalAssets: Option[ImageId],

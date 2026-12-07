@@ -722,8 +722,23 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             ).withMethod(Method.PUT)
           )
           refreshed <- get(app, s"/api/matches/$firstMatch")
+          equivalent <- json(
+            app,
+            writePost(
+              Uri.unsafeFromString(s"/api/matches/$firstMatch"),
+              update.mapObject(_.add("heldEventId", Json.fromString(firstEvent))
+                .add("expectedVersion", Json.fromString(jsonField[String](refreshed, "version")))),
+              Some(fresh)
+            ).withMethod(Method.PUT)
+          )
+          afterEquivalent <- get(app, s"/api/matches/$firstMatch")
         yield
           assertEquals(updated, replay)
+          assertEquals(equivalent, updated)
+          assertEquals(
+            jsonField[String](afterEquivalent, "version"),
+            jsonField[String](refreshed, "version")
+          )
           assertEquals(jsonField[String](updated, "matchId"), firstMatch)
           assertEquals(jsonField[String](updated, "heldEventId"), firstEvent)
           assertEquals(jsonField[String](refreshed, "totalAssetsDraftId"), opaqueDraft)

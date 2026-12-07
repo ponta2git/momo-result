@@ -972,6 +972,26 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(returned.players.toList.map(_.totalAssetsManYen.value), List.fill(4)(100))
       assertEquals(after, (before._1 + 2, before._2 + 2, before._3 + 2))
 
+  test("equivalent player order and timestamp precision leave the stored result untouched"):
+    val rec = sampleMatch("match-unchanged", 1).copy(playedAt = now.plusNanos(999999800L))
+    val players = rec.players
+    val same = rec.copy(players = FourPlayers(players.p4, players.p3, players.p2, players.p1))
+    val state = sql"""SELECT m.updated_at, s.input_revision,
+        (SELECT COUNT(*)::int FROM series_analysis_job_requests)
+      FROM matches m JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
+      WHERE m.id = ${rec.id}""".query[(Instant, Long, Int)].unique.transact(transactor)
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(rec)
+      stored <- matches.find(rec.id)
+      before <- state
+      saved <- matches.update(rec.id, MatchFixtures.update(same), now.plusSeconds(10))
+      after <- state
+    yield
+      assertEquals(stored.map(_.playedAt), Some(now.plusSeconds(1)))
+      assertEquals(saved.toOption, stored)
+      assertEquals(after, before)
+
   test("update maps concurrently missing match to NotFound"):
     val rec = sampleMatch("match_missing_update", 1)
     for

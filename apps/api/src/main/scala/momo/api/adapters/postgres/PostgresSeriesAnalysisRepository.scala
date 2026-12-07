@@ -37,14 +37,14 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private (
   override def chunk(
       request: SeriesAnalysisChunkRequest
   ): F[Either[AppError, SeriesAnalysisChunk]] =
-    PostgresSeriesAnalysisRepository.boundedChunkRead(decodeSemaphore, readConfig)(
+    PostgresSeriesAnalysisRepository.boundedRead(decodeSemaphore, readConfig)(
       chunkPipeline(request)
     )
 
   /** Validate and retain only four durable player records before taking any retirement locks. */
   private[postgres] def retirementItem(title: GameTitleId, artifactId: String, itemId: UUID)
       : F[Either[AppError, PostgresAchievementRetirementOps.Artifact]] =
-    PostgresSeriesAnalysisRepository.boundedChunkRead(decodeSemaphore, readConfig)(
+    PostgresSeriesAnalysisRepository.boundedRead(decodeSemaphore, readConfig)(
       decodeChunk(SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Achievements,
         title,
@@ -194,7 +194,7 @@ object PostgresSeriesAnalysisRepository:
       Semaphore[F](readConfig.decodeConcurrency.toLong)
         .map(new PostgresSeriesAnalysisRepository(transactor, readConfig, _, identities))
 
-  private[postgres] def boundedChunkRead[F[_]: Async, A](
+  private[postgres] def boundedRead[F[_]: Async, A](
       semaphore: Semaphore[F],
       config: SeriesAnalysisReadConfig,
   )(

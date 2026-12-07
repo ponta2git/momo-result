@@ -39,7 +39,7 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
     )
     for
       semaphore <- Semaphore[IO](1)
-      timedOut <- PostgresSeriesAnalysisRepository.boundedChunkRead(semaphore, config)(
+      timedOut <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
         IO.never[Either[AppError, SeriesAnalysisChunk]]
       )
       permitAfterTimeout <- semaphore.tryAcquire
@@ -55,7 +55,7 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
     for
       semaphore <- Semaphore[IO](1)
       started <- Deferred[IO, Unit]
-      fiber <- PostgresSeriesAnalysisRepository.boundedChunkRead(
+      fiber <- PostgresSeriesAnalysisRepository.boundedRead(
         semaphore,
         SeriesAnalysisReadConfig.defaults
       )(started.complete(()).void *>
@@ -70,7 +70,7 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
     for
       semaphore <- Semaphore[IO](0)
       started <- cats.effect.Ref.of[IO, Boolean](false)
-      result <- PostgresSeriesAnalysisRepository.boundedChunkRead(semaphore, config)(
+      result <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
         started.set(true) *> IO.raiseError[Either[AppError, SeriesAnalysisChunk]](
           new IllegalStateException("saturated reads must not start")
         )

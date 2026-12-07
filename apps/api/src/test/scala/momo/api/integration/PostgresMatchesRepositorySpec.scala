@@ -22,7 +22,7 @@ import momo.api.adapters.storage.objectstore.{
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
-import momo.api.ports.storage.SourceImageObjectFailure
+import momo.api.ports.storage.{ImageUpload, SourceImageObjectFailure}
 import momo.api.repositories.contract.MatchConfirmationRepositoryContract
 import momo.api.repositories.contract.MatchConfirmationRepositoryContract.{
   Fixture as ConfirmationFixture,
@@ -1268,7 +1268,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
           IO.pure(now),
           SourceImageQuota(1, Long.MaxValue),
         )
-        uploaded <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        uploaded <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
         _ = assertEquals(uploaded.map(_.imageId), Right(imageId))
         stored <- repository.find(imageId)
         objectKey = stored.getOrElse(fail("uploaded source image was not persisted")).objectKey
@@ -1283,7 +1287,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         binaryAfter <- sources.stream(draftId, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
         retained <- objects.head(objectKey)
         _ <- uploadId.set(nextImageId)
-        blocked <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        blocked <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
         reconciler <- SourceImageObjectReconciler.create[IO](
           repository,
           objects,
@@ -1298,7 +1306,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         stats <- reconciler.runOnce
         deleted <- repository.find(imageId)
         remaining <- objects.head(objectKey)
-        accepted <- images.save(rec.createdByAccountId, None, Some("image/png"), TestImages.png1x1)
+        accepted <- images.save(
+          rec.createdByAccountId,
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          None
+        )
       yield
         assertEquals(visibleBefore.map(_.map(_.imageId)), Right(List(imageId)))
         assertEquals(confirmed.map(_.id), Right(rec.id))

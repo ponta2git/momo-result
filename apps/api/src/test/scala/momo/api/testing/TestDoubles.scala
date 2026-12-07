@@ -11,7 +11,7 @@ import momo.api.auth.{DiscordOAuthClient, DiscordUser}
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.domain.{StoredImage, StoredImageLocation}
 import momo.api.errors.AppError
-import momo.api.ports.storage.ImageStorage
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash}
 import momo.api.repositories.{AppSession, AppSessionsRepository}
 
 object FixedClock:
@@ -24,9 +24,8 @@ object FixedClock:
 final case class NoReadImageStore(image: StoredImage) extends ImageStorage[IO]:
   override def save(
       ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
+      image: ImageUpload,
+      idempotencyHash: Option[SourceImageIdempotencyHash],
   ): IO[Either[AppError, StoredImage]] = failIfCalled("save")
   override def find(imageId: ImageId): IO[Option[StoredImage]] = IO
     .pure(Option.when(imageId == image.imageId)(image))

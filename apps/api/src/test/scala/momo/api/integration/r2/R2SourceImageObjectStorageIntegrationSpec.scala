@@ -35,10 +35,11 @@ final class R2SourceImageObjectStorageIntegrationSpec extends MomoCatsEffectSuit
     R2Storage.resource[IO](config).use { storage =>
       val probe =
         for
-          put <- storage.put(key, "image/png", bytes, sha256).flatMap(expectRight("put"))
-          replay <- storage.put(key, "image/png", bytes, sha256).flatMap(expectRight("replay"))
+          put <- storage.put(key, TestImages.validatedUpload(bytes)).flatMap(expectRight("put"))
+          replay <-
+            storage.put(key, TestImages.validatedUpload(bytes)).flatMap(expectRight("replay"))
           replacement = TestImages.png(2, 1)
-          conflict <- storage.put(key, "image/png", replacement, Sha256Hex.digest(replacement))
+          conflict <- storage.put(key, TestImages.validatedUpload(replacement))
           head <- storage.head(key).flatMap(expectRight("head"))
           get <- storage.get(key).flatMap(expectRight("get"))
           _ <- IO {

@@ -20,8 +20,8 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
     tempDirectory("momo-local-source-objects").use { directory =>
       val storage = LocalSourceImageObjectStorage[IO](directory)
       for
-        put <- storage.put(key, "image/png", bytes, sha256)
-        putAgain <- storage.put(key, "image/png", bytes, sha256)
+        put <- storage.put(key, TestImages.validatedUpload(bytes))
+        putAgain <- storage.put(key, TestImages.validatedUpload(bytes))
         head <- storage.head(key)
         get <- storage.get(key)
         diskUsage <- storage.diskUsage
@@ -42,14 +42,14 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
         assertEquals(missing, Left(SourceImageObjectFailure.NotFound))
     }
 
-  test("put rejects a checksum mismatch before creating an object"):
+  test("put rejects a key incompatible with the image format before creating an object"):
     tempDirectory("momo-local-source-objects").use { directory =>
       val storage = LocalSourceImageObjectStorage[IO](directory)
-      val wrongSha256 = Sha256Hex.digest(Array[Byte](1, 2, 3))
+      val wrongKey = SourceImageObjectKey.fromString("images/upload.jpg").fold(fail(_), identity)
 
       for
-        result <- storage.put(key, "image/png", bytes, wrongSha256)
-        objectExists <- IO.blocking(Files.exists(directory.resolve(key.value)))
+        result <- storage.put(wrongKey, TestImages.validatedUpload(bytes))
+        objectExists <- IO.blocking(Files.exists(directory.resolve(wrongKey.value)))
       yield
         assertEquals(result, Left(SourceImageObjectFailure.IntegrityViolation))
         assert(!objectExists)
@@ -61,14 +61,9 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
       val differentBytes = TestImages.png(width = 2, height = 1)
 
       for
-        stored <- storage.put(key, "image/png", bytes, sha256)
+        stored <- storage.put(key, TestImages.validatedUpload(bytes))
         _ = assert(stored.isRight)
-        overwrite <- storage.put(
-          key,
-          "image/png",
-          differentBytes,
-          Sha256Hex.digest(differentBytes),
-        )
+        overwrite <- storage.put(key, TestImages.validatedUpload(differentBytes))
         current <- storage.get(key)
       yield
         assertEquals(overwrite, Left(SourceImageObjectFailure.IntegrityViolation))
@@ -81,7 +76,7 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
       val path = directory.resolve(key.value)
 
       for
-        stored <- storage.put(key, "image/png", bytes, sha256)
+        stored <- storage.put(key, TestImages.validatedUpload(bytes))
         _ = assert(stored.isRight)
         _ <- IO.blocking {
           val _ = Files.write(
@@ -107,7 +102,7 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
           Files.createDirectories(outside)
           val _ = Files.createSymbolicLink(objectRoot.resolve("source-images"), outside)
         }
-        result <- storage.put(key, "image/png", bytes, sha256)
+        result <- storage.put(key, TestImages.validatedUpload(bytes))
         outsideObjects <- IO.blocking {
           val entries = Files.list(outside)
           try entries.count()

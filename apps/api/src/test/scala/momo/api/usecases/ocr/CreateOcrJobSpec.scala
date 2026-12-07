@@ -40,7 +40,7 @@ import momo.api.domain.{
   StoredImageLocation
 }
 import momo.api.errors.AppError
-import momo.api.ports.storage.ImageStorage
+import momo.api.ports.storage.{ImageStorage, ImageUpload}
 import momo.api.testing.AppErrorAssertions.fromAppEither
 import momo.api.testing.TestImages
 
@@ -577,9 +577,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   ):
     def savePng: IO[StoredImage] = imageStore.save(
       AccountId.unsafeFromString("account-1"),
-      Some("sample.png"),
-      Some("image/png"),
-      pngBytes,
+      ImageUpload.copyOf(pngBytes, Some("image/png")),
+      None
     ).flatMap(fromAppEither)
 
     def usecase(using LoggerFactory[IO]): IO[PreparedOcrJob] = IO.ref(idSeed).map { ids =>

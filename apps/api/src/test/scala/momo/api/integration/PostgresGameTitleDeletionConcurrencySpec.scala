@@ -140,6 +140,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       assert(result._2.isRight)
 
   test("referenced-title deletion releases state for an ordinary match update"):
+    val edited = record.copy(playedAt = now.plusSeconds(60))
     for
       _ <- seed
       confirmed <- new PostgresMatchConfirmationRepository[IO](transactor)
@@ -147,7 +148,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       _ <- IO(assert(confirmed.isRight))
       result <- contendWithDeletion(
         new PostgresMatchesRepository[IO](transactor)
-          .update(record.id, MatchFixtures.update(record), now.plusSeconds(1))
+          .update(record.id, MatchFixtures.update(edited), now.plusSeconds(1))
       )
       revision <-
         sql"SELECT input_revision FROM series_analysis_title_states WHERE game_title_id = $titleId"
@@ -156,7 +157,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       assert(result._1 match
         case Left(AppError.Conflict(_)) => true
         case _ => false)
-      assert(result._2.isRight)
+      assertEquals(result._2.map(_.playedAt), Right(edited.playedAt))
       assertEquals(revision, 2L)
 
   test("referenced-title deletion releases state for a match deletion"):

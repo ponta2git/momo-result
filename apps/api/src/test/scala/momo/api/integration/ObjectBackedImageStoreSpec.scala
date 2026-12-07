@@ -23,19 +23,15 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
     for
       objects <- RecordingSourceImageObjectStorage.create
       store = imageStore(objects)
-      first <- store.saveIdempotent(
+      first <- store.save(
         accountId,
-        Some("source.png"),
-        Some("image/png"),
-        TestImages.png1x1,
-        idempotencyHash,
+        ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+        Some(idempotencyHash)
       )
-      second <- store.saveIdempotent(
+      second <- store.save(
         accountId,
-        Some("source.png"),
-        Some("image/png"),
-        TestImages.png1x1,
-        idempotencyHash,
+        ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+        Some(idempotencyHash)
       )
       stored <- first.fold(error => fail(s"expected stored image, got $error"), IO.pure)
       downloaded <- store.readStream(stored).compile.to(Array)
@@ -56,19 +52,15 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
     for
       objects <- RecordingSourceImageObjectStorage.create
       store = imageStore(objects)
-      first <- store.saveIdempotent(
+      first <- store.save(
         accountId,
-        None,
-        Some("image/png"),
-        firstBytes,
-        idempotencyHash,
+        ImageUpload.copyOf(firstBytes, Some("image/png")),
+        Some(idempotencyHash)
       )
-      second <- store.saveIdempotent(
+      second <- store.save(
         accountId,
-        None,
-        Some("image/png"),
-        differentBytes,
-        idempotencyHash,
+        ImageUpload.copyOf(differentBytes, Some("image/png")),
+        Some(idempotencyHash)
       )
       putCount <- objects.putCount
     yield
@@ -83,20 +75,16 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
       objects <- RecordingSourceImageObjectStorage.create
       _ <- objects.failNextPut(SourceImageObjectFailure.Unavailable)
       store = imageStore(objects)
-      first <- store.saveIdempotent(
+      first <- store.save(
         accountId,
-        None,
-        Some("image/png"),
-        TestImages.png1x1,
-        idempotencyHash,
+        ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+        Some(idempotencyHash)
       )
       failedRow <- PostgresSourceImagesRepository[IO](transactor).find(imageId)
-      second <- store.saveIdempotent(
+      second <- store.save(
         accountId,
-        None,
-        Some("image/png"),
-        TestImages.png1x1,
-        idempotencyHash,
+        ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+        Some(idempotencyHash)
       )
       availableRow <- PostgresSourceImagesRepository[IO](transactor).find(imageId)
       putCount <- objects.putCount
@@ -119,12 +107,16 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
     for
       objects <- RecordingSourceImageObjectStorage.create
       store = imageStore(objects)
-      saved <- store.saveIdempotent(accountId, None, Some("image/png"), original, idempotencyHash)
+      saved <- store.save(
+        accountId,
+        ImageUpload.copyOf(original, Some("image/png")),
+        Some(idempotencyHash)
+      )
       stored <- saved.fold(error => fail(s"expected stored image, got $error"), IO.pure)
       key = SourceImageObjectKey.fromString(stored.location.value).fold(fail(_), identity)
       _ <- objects.tamper(key.value, replacement)
       providerMismatch <- store.readStream(stored).compile.drain.attempt
-      _ <- objects.put(key, "image/png", replacement, replacementHash)
+      _ <- objects.put(key, TestImages.validatedUpload(replacement))
       verified <- objects.get(key)
       dbMismatch <- store.readStream(stored).compile.drain.attempt
     yield
@@ -153,12 +145,10 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
         quota,
       )
       results <- (1 to 8).toList.parTraverse(index =>
-        store.saveIdempotent(
+        store.save(
           accountId,
-          None,
-          Some("image/png"),
-          TestImages.png1x1,
-          SourceImageIdempotencyHash.fromRawKey(s"quota-key-$index"),
+          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
+          Some(SourceImageIdempotencyHash.fromRawKey(s"quota-key-$index"))
         )
       )
       putCount <- objects.putCount

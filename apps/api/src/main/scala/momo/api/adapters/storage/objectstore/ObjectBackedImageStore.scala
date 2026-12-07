@@ -26,28 +26,42 @@ final class ObjectBackedImageStore[F[_]: Async](
 
   override def save(
       ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
-  ): F[Either[AppError, StoredImage]] = saveValidated(
-    ownerAccountId,
-    contentType,
-    bytes,
-    idempotencyHash = None,
-  )
-
-  override def saveIdempotent(
-      ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
-      idempotencyHash: SourceImageIdempotencyHash,
-  ): F[Either[AppError, StoredImage]] = saveValidated(
-    ownerAccountId,
-    contentType,
-    bytes,
-    Some(idempotencyHash),
-  )
+      image: ImageUpload,
+      idempotencyHash: Option[SourceImageIdempotencyHash],
+  ): F[Either[AppError, StoredImage]] = Async[F].defer {
+    image.validate match
+      case Left(error) => Async[F].pure(Left(error))
+      case Right(validated) => nextImageId.flatMap { imageId =>
+          SourceImageObjectKey.forImage(imageId, validated.imageType.extension) match
+            case Left(_) => Async[F].pure(Left(InternalContractError))
+            case Right(objectKey) => now.flatMap { timestamp =>
+                val reservation = SourceImageReservation(
+                  id = imageId,
+                  ownerAccountId = ownerAccountId,
+                  objectKey = objectKey,
+                  idempotencyKeyHash = idempotencyHash
+                    .getOrElse(SourceImageIdempotencyHash.uniqueFor(imageId)),
+                  mediaType = validated.imageType.mediaType,
+                  sizeBytes = validated.length.toLong,
+                  sha256 = validated.sha256,
+                  width = validated.dimensions.width.toInt,
+                  height = validated.dimensions.height.toInt,
+                  now = timestamp,
+                )
+                sourceImages.reserveWithinQuota(reservation, quota).flatMap {
+                  case SourceImageReservationResult.Reserved(record) =>
+                    uploadReserved(record, validated)
+                  case SourceImageReservationResult.Existing(record) =>
+                    resolveExisting(record, reservation, validated)
+                  case SourceImageReservationResult.Rejected(rejection) => Async[F]
+                      .delay(logger.warn(
+                        s"image_upload_admission rejected accountId=${ownerAccountId.value} ${rejection
+                            .logFields}"
+                      )).as(Left(QuotaExceeded))
+                }
+              }
+        }
+  }
 
   override def find(imageId: ImageId): F[Option[StoredImage]] = sourceImages.find(imageId).flatMap {
     case Some(record) if record.status == SourceImageStatus.Available =>
@@ -69,50 +83,10 @@ final class ObjectBackedImageStore[F[_]: Async](
     }
   )
 
-  private def saveValidated(
-      ownerAccountId: AccountId,
-      contentType: Option[String],
-      bytes: Array[Byte],
-      idempotencyHash: Option[SourceImageIdempotencyHash],
-  ): F[Either[AppError, StoredImage]] = Async[F].defer {
-    ImageValidation.validate(bytes, contentType) match
-      case Left(error) => Async[F].pure(Left(error))
-      case Right(validated) => nextImageId.flatMap { imageId =>
-          SourceImageObjectKey.forImage(imageId, validated.imageType.extension) match
-            case Left(_) => Async[F].pure(Left(InternalContractError))
-            case Right(objectKey) => now.flatMap { timestamp =>
-                val reservation = SourceImageReservation(
-                  id = imageId,
-                  ownerAccountId = ownerAccountId,
-                  objectKey = objectKey,
-                  idempotencyKeyHash = idempotencyHash
-                    .getOrElse(SourceImageIdempotencyHash.uniqueFor(imageId)),
-                  mediaType = validated.imageType.mediaType,
-                  sizeBytes = bytes.length.toLong,
-                  sha256 = Sha256Hex.digest(bytes),
-                  width = validated.dimensions.width.toInt,
-                  height = validated.dimensions.height.toInt,
-                  now = timestamp,
-                )
-                sourceImages.reserveWithinQuota(reservation, quota).flatMap {
-                  case SourceImageReservationResult.Reserved(record) =>
-                    uploadReserved(record, bytes)
-                  case SourceImageReservationResult.Existing(record) =>
-                    resolveExisting(record, reservation, bytes)
-                  case SourceImageReservationResult.Rejected(rejection) => Async[F]
-                      .delay(logger.warn(
-                        s"image_upload_admission rejected accountId=${ownerAccountId.value} ${rejection
-                            .logFields}"
-                      )).as(Left(QuotaExceeded))
-                }
-              }
-        }
-  }
-
   private def resolveExisting(
       record: SourceImageRecord,
       reservation: SourceImageReservation,
-      bytes: Array[Byte],
+      image: ImageUpload.Validated,
   ): F[Either[AppError, StoredImage]] =
     if !samePayload(record, reservation) then
       Async[F].pure(Left(
@@ -126,17 +100,17 @@ final class ObjectBackedImageStore[F[_]: Async](
         case SourceImageStatus.Reserved => Async[F].pure(Left(
             AppError.IdempotencyInProgress("Image upload is already processing. Retry later.")
           ))
-        case SourceImageStatus.Failed => reclaimFailed(record, bytes)
+        case SourceImageStatus.Failed => reclaimFailed(record, image)
         case SourceImageStatus.DeletePending | SourceImageStatus.Deleted => Async[F].pure(Left(
             AppError.Conflict("This Idempotency-Key belongs to an image that is being deleted.")
           ))
 
   private def reclaimFailed(
       record: SourceImageRecord,
-      bytes: Array[Byte],
+      image: ImageUpload.Validated,
   ): F[Either[AppError, StoredImage]] = now.flatMap(timestamp =>
     sourceImages.retryFailed(record.id, timestamp).flatMap {
-      case true => uploadReserved(record.copy(status = SourceImageStatus.Reserved), bytes)
+      case true => uploadReserved(record.copy(status = SourceImageStatus.Reserved), image)
       case false => resolveAfterLostTransition(record.id)
     }
   )
@@ -155,11 +129,17 @@ final class ObjectBackedImageStore[F[_]: Async](
 
   private def uploadReserved(
       record: SourceImageRecord,
-      bytes: Array[Byte],
+      image: ImageUpload.Validated,
   ): F[Either[AppError, StoredImage]] = SourceImageIntegrity.expected(record) match
     case None => Async[F].pure(Left(InternalContractError))
+    case Some(expected)
+        if expected.mediaType != image.imageType.mediaType || expected.sha256 != image.sha256 ||
+          expected.sizeBytes != image.length.toLong ||
+          expected.width.toLong != image.dimensions.width ||
+          expected.height.toLong != image.dimensions.height =>
+      failUpload(record.id, SourceImageFailureCode.ObjectIntegrityViolation)
     case Some(expected) => objects
-        .put(record.objectKey, expected.mediaType, bytes, expected.sha256).flatMap {
+        .put(record.objectKey, image).flatMap {
           case Right(metadata) if SourceImageIntegrity.metadataMatches(expected, metadata) =>
             completeUpload(record, metadata.etag)
           case Right(_) => failUpload(record.id, SourceImageFailureCode.ObjectIntegrityViolation)

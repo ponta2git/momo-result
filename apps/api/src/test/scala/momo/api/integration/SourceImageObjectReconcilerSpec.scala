@@ -21,6 +21,7 @@ import momo.api.adapters.storage.objectstore.{
 }
 import momo.api.domain.ids.{AccountId, ImageId, MatchDraftId}
 import momo.api.ports.storage.{
+  ImageUpload,
   Sha256Hex,
   SourceImageIdempotencyHash,
   SourceImageObject,
@@ -52,7 +53,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
       objects <- RecordingSourceImageObjectStorage.create
       repository = PostgresSourceImagesRepository[IO](transactor)
       _ <- repository.reserveWithinQuota(candidate, quota)
-      put <- objects.put(candidate.objectKey, candidate.mediaType, bytes, candidate.sha256)
+      put <- objects.put(candidate.objectKey, TestImages.validatedUpload(bytes))
       _ = assert(put.isRight)
       stats <- reconciler(repository, objects).flatMap(_.runOnce)
       stored <- repository.find(candidate.id)
@@ -66,7 +67,6 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
   ).foreach { (mismatch, declaredBytes) =>
     test(s"RESERVED and FAILED rows cannot recover when the $mismatch checksum differs"):
       val replacement = TestImages.whitePixelPng
-      val declaredHash = Sha256Hex.digest(declaredBytes)
       val reserved = reservation("source-reserved-integrity", old)
       val failed = reservation("source-failed-integrity", old)
       val repository = PostgresSourceImagesRepository[IO](transactor)
@@ -74,7 +74,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
         objects <- RecordingSourceImageObjectStorage.create
         _ <- List(reserved, failed).traverse_ { candidate =>
           repository.reserveWithinQuota(candidate, quota) *>
-            objects.put(candidate.objectKey, candidate.mediaType, declaredBytes, declaredHash) *>
+            objects.put(candidate.objectKey, TestImages.validatedUpload(declaredBytes)) *>
             objects.tamper(candidate.objectKey.value, replacement)
         }
         _ <-
@@ -127,8 +127,8 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
       objects <- RecordingSourceImageObjectStorage.create
       _ <- repository.reserveWithinQuota(orphan, quota)
       _ <- repository.reserveWithinQuota(pending, quota)
-      _ <- objects.put(orphan.objectKey, orphan.mediaType, bytes, orphan.sha256)
-      _ <- objects.put(pending.objectKey, pending.mediaType, bytes, pending.sha256)
+      _ <- objects.put(orphan.objectKey, TestImages.validatedUpload(bytes))
+      _ <- objects.put(pending.objectKey, TestImages.validatedUpload(bytes))
       _ <- repository.markAvailable(orphan.id, None, old)
       _ <- repository.markAvailable(pending.id, None, old)
       _ <- repository.beginDeleteUnreferenced(pending.id, old)
@@ -157,7 +157,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
       objects <- RecordingSourceImageObjectStorage.create
       _ <- List(head, tail, newerState, orphanHead, orphanTail, newerOrphan).traverse_ { candidate =>
         repository.reserveWithinQuota(candidate, quota) *>
-          objects.put(candidate.objectKey, candidate.mediaType, bytes, candidate.sha256)
+          objects.put(candidate.objectKey, TestImages.validatedUpload(bytes))
       }
       _ <- List(tail, newerState, orphanHead, orphanTail, newerOrphan).traverse_ { candidate =>
         repository.markAvailable(candidate.id, None, candidate.now)
@@ -222,7 +222,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
     for
       objects <- RecordingSourceImageObjectStorage.create
       _ <- repository.reserveWithinQuota(candidate, singleImageQuota)
-      _ <- objects.put(candidate.objectKey, candidate.mediaType, bytes, candidate.sha256)
+      _ <- objects.put(candidate.objectKey, TestImages.validatedUpload(bytes))
       _ <- repository.markAvailable(candidate.id, None, old)
       _ <- sql"""
         INSERT INTO match_drafts (
@@ -279,7 +279,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
     for
       objects <- RecordingSourceImageObjectStorage.create
       _ <- repository.reserveWithinQuota(candidate, quota)
-      _ <- objects.put(candidate.objectKey, candidate.mediaType, bytes, candidate.sha256)
+      _ <- objects.put(candidate.objectKey, TestImages.validatedUpload(bytes))
       _ <- objects.tamper(candidate.objectKey.value, TestImages.png(width = 2, height = 1))
       _ <- repository.markUploadFailed(
         candidate.id,
@@ -299,12 +299,10 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
         IO.pure(now),
         quota,
       )
-      retried <- store.saveIdempotent(
+      retried <- store.save(
         accountId,
-        None,
-        Some(candidate.mediaType),
-        bytes,
-        candidate.idempotencyKeyHash,
+        ImageUpload.copyOf(bytes, Some(candidate.mediaType)),
+        Some(candidate.idempotencyKeyHash)
       )
       _ <- releaseInspection.complete(())
       stats <- reconciliation.joinWithNever
@@ -336,11 +334,9 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
   ): SourceImageObjectStorage[IO] = new SourceImageObjectStorage[IO]:
     override def put(
         key: SourceImageObjectKey,
-        mediaType: String,
-        bytes: Array[Byte],
-        sha256: Sha256Hex,
+        image: ImageUpload.Validated,
     ): IO[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] =
-      delegate.put(key, mediaType, bytes, sha256)
+      delegate.put(key, image)
 
     override def head(
         key: SourceImageObjectKey

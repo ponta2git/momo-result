@@ -124,6 +124,19 @@ private[postgres] object PostgresAchievementWriteOps:
         )
       yield items
 
+  def addToExistingMatch(
+      source: MatchSource,
+      additions: List[AddMatchAchievement],
+      context: AchievementMutationContext
+  )(using PostgresIdentities): ConnectionIO[Unit] =
+    for
+      items <- lockForMatch(source.id, additions)
+      changed <- addDeclarations(source, additions, items, context)
+      _ <- PostgresSeriesAnalysisMutationOps.enqueueAchievementMutation(
+        List(source.gameTitleId)
+      ).whenA(changed)
+    yield ()
+
   def addDeclarations(
       source: MatchSource,
       additions: List[AddMatchAchievement],

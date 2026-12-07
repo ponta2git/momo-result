@@ -63,7 +63,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   private val uploadStorageQuotaApp = ResourceFunFixture(configuredHttpAppResource(
     "momo-api-upload-storage-quota",
     _.copy(resourceLimits =
-      ResourceLimitsConfig.defaults.copy(imageUploadUnreferencedCountLimit = 0)
+      ResourceLimitsConfig.defaults.copy(imageUploadUnreferencedCountLimit = 1)
     ),
   ))
   private val uploadStorageDiskFullApp = ResourceFunFixture(configuredHttpAppResource(
@@ -556,17 +556,50 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       )
     }
 
-  uploadStorageQuotaApp.test("upload endpoint rejects account storage quota overflow") { httpApp =>
-    uploadPngRequest().flatMap(request =>
-      httpApp.run(request).flatMap(response =>
-        assertProblem(
-          response,
-          Status.TooManyRequests,
-          "TOO_MANY_REQUESTS",
-          "Too many unprocessed image uploads",
-        )
+  uploadStorageQuotaApp.test(
+    "a temporarily full upload quota keeps the OCR member pending for retry"
+  ) { httpApp =>
+    val id = java.util.UUID.randomUUID().toString
+    val submission = Uri.unsafeFromString(s"/api/ocr-submissions/$id")
+    val assetsKey = java.util.UUID.randomUUID().toString
+    val revenueKey = java.util.UUID.randomUUID().toString
+    val bytes = momo.api.testing.TestImages.png1x1
+    for
+      draft <- createMatchDraft(httpApp)
+      body = Json.obj(
+        "matchDraftId" -> Json.fromString(draft),
+        "members" -> Json.arr(
+          uploadMember("total_assets", assetsKey, bytes),
+          uploadMember("revenue", revenueKey, bytes),
+        ),
       )
-    )
+      accepted <- httpApp.run(writeRequest(Method.PUT, submission).withEntity(body))
+      _ = assertEquals(accepted.status, Status.Ok)
+      assets <- uploadPngRequestWithIdempotency(assetsKey).flatMap(httpApp.run).flatMap(_.as[Json])
+      refused <- uploadPngRequestWithIdempotency(revenueKey).flatMap(httpApp.run)
+      _ <- assertProblem(
+        refused,
+        Status.TooManyRequests,
+        "TOO_MANY_REQUESTS",
+        "Too many unprocessed image uploads"
+      )
+      state <- httpApp.run(readGet(submission)).flatMap(_.as[Json])
+      _ = assert(jsonField[List[Json]](state, "members").exists(member =>
+        jsonField[String](member, "screenType") == "revenue" &&
+          jsonField[String](member, "status") == "pending"
+      ))
+      // Attaching the first image to a job frees its unreferenced upload slot.
+      job <- httpApp.run(writePost(
+        uri"/api/ocr-jobs",
+        HttpRequestBodies.Matches.createOcrJob(
+          jsonField[String](assets, "imageId"),
+          "total_assets",
+          id
+        ),
+      ))
+      _ = assertEquals(job.status, Status.Ok)
+      retried <- uploadPngRequestWithIdempotency(revenueKey).flatMap(httpApp.run)
+    yield assertEquals(retried.status, Status.Ok)
   }
 
   uploadStorageDiskFullApp.test("upload endpoint rejects disk waterline overflow") { httpApp =>
@@ -786,18 +819,10 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       draftId <- createMatchDraft(httpApp)
       body = Json.obj(
         "matchDraftId" -> Json.fromString(draftId),
-        "members" -> Json.arr(List(
-          "total_assets" -> key,
-          "revenue" -> java.util.UUID.randomUUID().toString
-        ).map {
-          case (screen, imageKey) => Json.obj(
-              "screenType" -> Json.fromString(screen),
-              "uploadIdempotencyKey" -> Json.fromString(imageKey),
-              "imageSha256" ->
-                Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
-              "imageByteLength" -> Json.fromInt(bytes.length),
-            )
-        }*),
+        "members" -> Json.arr(
+          uploadMember("total_assets", key, bytes),
+          uploadMember("revenue", java.util.UUID.randomUUID().toString, bytes),
+        ),
       )
       accepted <- httpApp.run(writeRequest(
         Method.PUT,
@@ -871,6 +896,13 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       assertEquals(canceled.status, Status.Ok)
       assertEquals(jsonField[String](canceledBody, "status"), "cancelled")
   }
+
+  private def uploadMember(screenType: String, key: String, bytes: Array[Byte]): Json = Json.obj(
+    "screenType" -> Json.fromString(screenType),
+    "uploadIdempotencyKey" -> Json.fromString(key),
+    "imageSha256" -> Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
+    "imageByteLength" -> Json.fromInt(bytes.length),
+  )
 
   private def createMatchDraft(httpApp: TestHttpApp): IO[String] = httpApp
     .run(writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.emptyMatchDraft))

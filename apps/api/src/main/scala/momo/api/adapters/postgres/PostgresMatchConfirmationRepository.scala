@@ -8,10 +8,8 @@ import cats.syntax.applicative.*
 import cats.syntax.apply.*
 import cats.syntax.functor.*
 import doobie.*
-import doobie.enumerated.SqlState
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import doobie.postgres.sqlstate
 import doobie.util.fragments
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
@@ -46,9 +44,6 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
   ):
     def imageIds: List[ImageId] =
       List(totalAssetsImageId, revenueImageId, incidentLogImageId).flatten
-
-  private def isUniqueViolation(state: SqlState): Boolean = state.value ==
-    sqlstate.class23.UNIQUE_VIOLATION.value
 
   private def conflict[A](detail: String): ConnectionIO[A] = MonadThrow[ConnectionIO]
     .raiseError[A](new AppException(AppError.Conflict(detail)))
@@ -129,9 +124,6 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       _ <- PostgresSeriesPlayerRadarMutationOps.changed(before :+ record.gameTitleId, None)
     yield ())
       .exceptSomeSqlState {
-        case state if isUniqueViolation(state) =>
-          conflict[Unit](s"matchNoInEvent ${record.matchNoInEvent.value
-              .toString} already exists for held event ${record.heldEventId.value}.")
         case state if isForeignKeyViolation(state) =>
           conflict[Unit]("Match prerequisites changed before confirmation completed.")
       }

@@ -3,7 +3,9 @@ package momo.api.adapters.postgres
 import java.nio.file.Files
 import java.time.Instant
 
-import cats.effect.IO
+import scala.concurrent.duration.DurationInt
+
+import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
@@ -11,8 +13,10 @@ import io.circe.{parser, Json}
 
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.config.SeriesAnalysisReadConfig
+import momo.api.db.Database
 import momo.api.domain.*
 import momo.api.domain.ids.*
+import momo.api.errors.AppError
 import momo.api.integration.IntegrationSuite
 import momo.api.testing.{JsonSchemaAssertions, SeriesAnalysisPublicationFixtures}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
@@ -110,6 +114,60 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       preview: Option[String]
   ): SeriesPlayerRadarCommand =
     SeriesPlayerRadarCommand(title, kind, candidate, preview, None, None, None)
+
+  test(
+    "a preview releases the sole database connection while its materialization holds the radar permit"
+  ):
+    val config =
+      SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 30.seconds)
+    val request = SeriesPlayerRadarPreviewRequest(title, previewId, SeriesAnalysisScope.Overall)
+    Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
+      for
+        _ <- seedTitle *> seedMatchPrerequisites
+        _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
+        _ <- seedReady
+        repository <- PostgresSeriesPlayerRadarRepository.create[IO](single, config)
+        materializing <- Deferred[IO, Unit]
+        observed <- repository.read(PostgresSeriesPlayerRadarReadOps.preview(request)) {
+          (_: String) =>
+            materializing.complete(()) *> IO.never[Either[AppError, SeriesPlayerRadarDocument]]
+        }.background.use { _ =>
+          for
+            _ <- materializing.get.timeout(5.seconds)
+            busy <- repository.radarPreview(request)
+            ordinary <-
+              new PostgresMatchesRepository[IO](single).find(matchRecord.id).timeout(5.seconds)
+          yield (busy.left.toOption, ordinary.map(_.id))
+        }
+        // Exiting background.use cancelled the paused read and returned its permit.
+        recovered <- repository.radarPreview(request)
+      yield
+        assertEquals(
+          observed,
+          (Some(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)), Some(matchRecord.id))
+        )
+        assert(recovered.isRight, recovered.toString)
+    }
+
+  test("the radar deadline includes materialization after the snapshot and returns the permit"):
+    val config =
+      SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 2.seconds)
+    for
+      _ <- seedTitle
+      repository <- PostgresSeriesPlayerRadarRepository.create[IO](transactor, config)
+      materializing <- Deferred[IO, Unit]
+      expired <- repository.read(PostgresSeriesPlayerRadarReadOps.state(title)) { (_: String) =>
+        materializing.complete(()) *> IO.never[Either[AppError, SeriesPlayerRadarDocument]]
+      }.timeout(10.seconds)
+      started <- materializing.tryGet
+      recovered <- repository.radarState(title)
+    yield
+      assertEquals(started, Some(()))
+      assertEquals(
+        expired.left.toOption,
+        Some(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds))
+      )
+      assert(recovered.isRight, recovered.toString)
 
   test("concurrent retries retain one operation and candidate after the HTTP replay cache expires"):
     for

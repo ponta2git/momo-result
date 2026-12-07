@@ -49,7 +49,7 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
 
   /** All selected payloads are bounded summaries; source/evaluation snapshots stay in the Worker. */
   def state(title: GameTitleId)(using
-      identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+      identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
     val query = fr"""
       SELECT jsonb_build_object(
         'schemaVersion', 1, 'gameTitleId', ${identities.wireId("gt")},
@@ -170,18 +170,17 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
       ) counts ON true
       WHERE gt.id = ${identities.lookup(Entity.GameTitles, title.value)}
     """
-    document(query, AppError.NotFound("game title", title.value))
+    loadDocument(query, AppError.NotFound("game title", title.value))
 
   def preview(
       request: SeriesPlayerRadarPreviewRequest
-  )(using
-      identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+  )(using identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
     PostgresSeriesAnalysisScopeOps.normalize(request.scope).flatMap(scope =>
       previewNormalized(request.copy(scope = scope))
     )
 
   private def previewNormalized(request: SeriesPlayerRadarPreviewRequest)(using
-      identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+      identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
     val validScope = PostgresSeriesAnalysisScopeOps.valid(request.gameTitleId, request.scope)
     val scopeName = PostgresSeriesAnalysisScopeOps.displayName(request.gameTitleId, request.scope)
     val scope = request.scope
@@ -230,35 +229,35 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
           request.gameTitleId.value
         )} AND p.id = ${identities.lookup(Entity.RadarPreviews, request.previewId)}
     """
-    document(query, AppError.NotFound("radar preview", request.previewId)).map(_.flatMap { value =>
-      parse(new String(value.payload, java.nio.charset.StandardCharsets.UTF_8))
-        .leftMap(_ => AppError.Internal("Invalid saved radar preview."))
-        .flatMap(json =>
-          json.hcursor.downField("scope").get[String]("state").toOption match
-            case Some("unavailable") =>
-              Left(AppError.Internal("A saved radar preview scope is missing."))
-            case Some("invalid") => Left(AppError.AnalysisScopeNotFound())
-            case _ => Right(value)
-        )
-    })
+    loadDocument(query, AppError.NotFound("radar preview", request.previewId))
 
-  /** SQL truncates before JDBC allocation, and rendering independently admits the final bytes. */
-  def document(
+  /** Bound the database text before JDBC allocates it. Rendering has its own output limit. */
+  def loadDocument(
       query: Fragment,
       missing: AppError,
-  ): ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+  ): ConnectionIO[Either[AppError, String]] =
     (fr"SELECT CASE WHEN octet_length(document::text) <= $MaximumDocumentBytes" ++
       fr"THEN document::text ELSE NULL END FROM (" ++ query ++ fr") saved_radar")
       .query[Option[String]].option.map {
         case None => Left(missing)
-        case Some(None) =>
-          Left(AppError.PayloadTooLarge("Saved radar data exceeds its read bound."))
-        case Some(Some(value)) => parse(value)
-            .leftMap(_ => AppError.Internal("Invalid saved radar data."))
-            .flatMap(validateSummary)
-            .flatMap(PostgresSeriesAnalysisChunkCodec.renderJson(_, MaximumDocumentBytes))
-            .map(SeriesPlayerRadarDocument.apply)
+        case Some(value) =>
+          value.toRight(AppError.PayloadTooLarge("Saved radar data exceeds its read bound."))
       }
+
+  def renderDocument(text: String, checkScope: Json => Either[AppError, Unit])
+      : Either[AppError, SeriesPlayerRadarDocument] =
+    for
+      parsed <- parse(text).leftMap(_ => AppError.Internal("Invalid saved radar data."))
+      summary <- validateSummary(parsed)
+      payload <- PostgresSeriesAnalysisChunkCodec.renderJson(summary, MaximumDocumentBytes)
+      _ <- checkScope(summary)
+    yield SeriesPlayerRadarDocument(payload)
+
+  def checkPreviewScope(summary: Json): Either[AppError, Unit] =
+    summary.hcursor.downField("scope").get[String]("state").toOption match
+      case Some("unavailable") => Left(AppError.Internal("A saved radar preview scope is missing."))
+      case Some("invalid") => Left(AppError.AnalysisScopeNotFound())
+      case _ => Right(())
 
   private def validateSummary(value: Json): Either[AppError, Json] =
     val forbidden = Set("sourceSnapshot", "evaluationSnapshot", "matches")

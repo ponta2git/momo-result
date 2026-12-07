@@ -94,7 +94,7 @@ final class InMemoryOcrJobCreationStoreSpec
         admissionDeadline,
         now,
         None,
-        List(OcrSubmissionMember(ScreenType.TotalAssets, "a" * 64, "ab" * 32, 1))
+        List(OcrSubmissionMember.Input(ScreenType.TotalAssets, "a" * 64, "ab" * 32, 1).pending)
       ))
       store =
         InMemoryOcrJobCreationStore[IO](

@@ -786,12 +786,18 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       draftId <- createMatchDraft(httpApp)
       body = Json.obj(
         "matchDraftId" -> Json.fromString(draftId),
-        "members" -> Json.arr(Json.obj(
-          "screenType" -> Json.fromString("total_assets"),
-          "uploadIdempotencyKey" -> Json.fromString(key),
-          "imageSha256" -> Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
-          "imageByteLength" -> Json.fromInt(bytes.length),
-        )),
+        "members" -> Json.arr(List(
+          "total_assets" -> key,
+          "revenue" -> java.util.UUID.randomUUID().toString
+        ).map {
+          case (screen, imageKey) => Json.obj(
+              "screenType" -> Json.fromString(screen),
+              "uploadIdempotencyKey" -> Json.fromString(imageKey),
+              "imageSha256" ->
+                Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
+              "imageByteLength" -> Json.fromInt(bytes.length),
+            )
+        }*),
       )
       accepted <- httpApp.run(writeRequest(
         Method.PUT,
@@ -813,9 +819,24 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       ).withEntity(body))
       duplicateBody <- duplicate.as[Json]
     yield
-      val member = jsonField[List[Json]](state, "members").head
-      assertEquals(jsonField[String](member, "status"), "failed")
-      assertEquals(jsonField[String](member, "failureCode"), "admission_failed")
+      val members = jsonField[List[Json]](state, "members").map { member =>
+        jsonField[String](member, "screenType") -> (
+          jsonField[String](member, "status"),
+          jsonField[Option[String]](member, "jobId"),
+          jsonField[Option[String]](member, "failureCode"),
+        )
+      }.toMap
+      assertEquals(
+        members,
+        Map(
+          "total_assets" -> ("failed", None, Some("admission_failed")),
+          "revenue" -> ("pending", None, None),
+        )
+      )
+      assertEquals(
+        jsonField[List[Json]](duplicateBody, "members"),
+        jsonField[List[Json]](state, "members")
+      )
       assertEquals(jsonField[String](state, "status"), "open")
       assertEquals(foreign.status, Status.NotFound)
       assertEquals(duplicate.status, Status.Ok)

@@ -5,7 +5,7 @@ import sttp.tapir.*
 import sttp.tapir.generic.auto.*
 import sttp.tapir.json.circe.*
 
-import momo.api.domain.OcrSubmission
+import momo.api.domain.{OcrSubmission, OcrSubmissionMember}
 
 final case class OcrSubmissionMemberRequest(
     screenType: String,
@@ -45,14 +45,16 @@ object OcrSubmissionResponse:
     submission.finishedAt.map(_.toString),
     submission
       .members
-      .map(m =>
-        OcrSubmissionMemberResponse(
-          m.screenType.wire,
-          m.status,
-          m.jobId.map(_.value),
-          m.failureCode,
-        )
-      ),
+      .map { member =>
+        val screen = member.input.screenType.wire
+        member.outcome match
+          case OcrSubmissionMember.Outcome.Pending =>
+            OcrSubmissionMemberResponse(screen, "pending", None, None)
+          case OcrSubmissionMember.Outcome.Registered(jobId) =>
+            OcrSubmissionMemberResponse(screen, "registered", Some(jobId.value), None)
+          case OcrSubmissionMember.Outcome.Failed(reason) =>
+            OcrSubmissionMemberResponse(screen, "failed", None, Some(reason.wire))
+      },
   )
 
 object OcrSubmissionEndpoints:

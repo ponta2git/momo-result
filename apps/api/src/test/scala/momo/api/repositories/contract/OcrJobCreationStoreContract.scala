@@ -8,7 +8,14 @@ import io.circe.parser.parse
 import munit.CatsEffectSuite
 
 import momo.api.domain.ids.{AccountId, MatchDraftId}
-import momo.api.domain.{MatchDraft, OcrDraft, OcrJob, OcrJobStatus, OcrSubmission}
+import momo.api.domain.{
+  MatchDraft,
+  OcrDraft,
+  OcrJob,
+  OcrJobStatus,
+  OcrSubmission,
+  OcrSubmissionMember
+}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.{
   OcrJobAcceptance,
@@ -82,8 +89,8 @@ trait OcrJobCreationStoreContract:
       assertEquals(saved.matchDraft.flatMap(_.ocrDraftId(screen)), Some(input.draftId))
       assertEquals(saved.matchDraft.map(_.updatedAt), Some(createdAt))
       assertEquals(
-        saved.submission.toList.flatMap(_.members).map(m => (m.screenType, m.status, m.jobId)),
-        List((screen, "registered", Some(input.jobId)))
+        saved.submission.toList.flatMap(_.members).map(m => (m.input.screenType, m.outcome)),
+        List((screen, OcrSubmissionMember.Outcome.Registered(input.jobId)))
       )
 
   test("active admission limit rejects creation without changing the source or submission"):

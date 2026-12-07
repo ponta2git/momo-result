@@ -16,7 +16,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
     "00000000-0000-0000-0000-000000000001",
     MatchDraftId.unsafeFromString("draft-1"),
     OcrJobHints.empty,
-    List(OcrSubmissionMember(ScreenType.TotalAssets, "a" * 64, "b" * 64, 1)),
+    List(OcrSubmissionMember.Input(ScreenType.TotalAssets, "a" * 64, "b" * 64, 1)),
   )
   private val createdAt = Instant.parse("2024-01-01T00:00:00Z")
   private val saved = OcrSubmission(
@@ -28,7 +28,10 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
     createdAt.plusSeconds(OcrSubmissions.AdmissionSeconds),
     createdAt,
     Some(createdAt.plusSeconds(30)),
-    command.members.map(_.copy(status = "failed"))
+    command.members.map(OcrSubmissionMember(
+      _,
+      OcrSubmissionMember.Outcome.Failed(OcrSubmissionMember.Failure.AdmissionFailed)
+    ))
   )
 
   private def repositoryWith(retained: OcrSubmission): OcrSubmissionsRepository[IO] =
@@ -97,22 +100,27 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
       .map(result => assertEquals(result, Left(denied)))
   }
 
-  test("new submission input cannot inject persisted member outcomes") {
-    val invalid = command.copy(members = command.members.map(_.copy(status = "registered")))
+  test("duplicate screen types are rejected before consuming admission quota") {
+    val invalid = command.copy(
+      id = "00000000-0000-0000-0000-000000000002",
+      members = command.members ++ command.members
+    )
     service.put(invalid, owner, mustNotAdmit).map(result =>
       assertEquals(result.left.toOption.map(_.code), Some("VALIDATION_FAILED"))
     )
   }
 
   test("request identity ignores member order and outcomes but preserves hint order") {
-    val member = OcrSubmissionMember(ScreenType.Revenue, "c" * 64, "d" * 64, 2)
+    val member = OcrSubmissionMember.Input(ScreenType.Revenue, "c" * 64, "d" * 64, 2)
     val original = saved.copy(
-      members = command.members :+ member,
+      members = (command.members :+ member).map(_.pending),
       ocrHints = OcrJobHints.empty.copy(computerPlayerAliases = List("first", "second"))
     )
     val reordered = original.copy(
       members =
-        original.members.reverse.map(_.copy(status = "failed", failureCode = Some("failed"))),
+        original.members.reverse.map(_.copy(outcome =
+          OcrSubmissionMember.Outcome.Failed(OcrSubmissionMember.Failure.AdmissionTimeout)
+        )),
       status = "aborted",
       admissionDeadline = createdAt,
     )
@@ -123,7 +131,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   }
 
   test("fresh admission excludes the exact deadline and closed members") {
-    val open = saved.copy(status = "open", members = command.members)
+    val open = saved.copy(status = "open", members = command.members.map(_.pending))
     assert(open.canAdmit(ScreenType.TotalAssets, open.admissionDeadline.minusNanos(1)))
     assert(!open.canAdmit(ScreenType.TotalAssets, open.admissionDeadline))
     assert(!open.copy(members = saved.members).canAdmit(ScreenType.TotalAssets, createdAt))

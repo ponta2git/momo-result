@@ -6,13 +6,11 @@ import cats.MonadThrow
 import cats.effect.MonadCancelThrow
 import cats.syntax.all.*
 import doobie.*
-import doobie.enumerated.SqlState
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import doobie.postgres.sqlstate
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
-import momo.api.adapters.postgres.PostgresMatchInsertOps.replaceMatchChildren
+import momo.api.adapters.postgres.PostgresMatchInsertOps.{matchNumberConflict, replaceMatchChildren}
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchMutation
 import momo.api.domain.ids.*
@@ -26,9 +24,6 @@ import momo.api.repositories.{MatchesAlg, MatchesRepository}
  * parent; reads batch the player and incident rows.
  */
 object PostgresMatches extends PostgresMatchesReadSupport:
-  private def isUniqueViolation(state: SqlState): Boolean = state.value ==
-    sqlstate.class23.UNIQUE_VIOLATION.value
-
   private def conflict[A](detail: String): ConnectionIO[A] = MonadThrow[ConnectionIO]
     .raiseError[A](new AppException(AppError.Conflict(detail)))
 
@@ -72,7 +67,7 @@ object PostgresMatches extends PostgresMatchesReadSupport:
                 revenue_draft_id = $revenue, incident_log_draft_id = $incidents,
                 analysis_revision = analysis_revision + 1, updated_at = $updatedAt
             WHERE id = ${ids.lookup(Entity.Matches, record.id.value)}
-          """.update.run
+          """.update.run.adaptError(matchNumberConflict(record))
           yield affected
 
         (for
@@ -141,9 +136,6 @@ object PostgresMatches extends PostgresMatchesReadSupport:
             record.id
           ).flatMap(_.liftTo[ConnectionIO](new IllegalStateException("updated match disappeared")))
         yield saved).exceptSomeSqlState {
-          case state if isUniqueViolation(state) =>
-            conflict[MatchRecord](s"matchNoInEvent ${change.input.matchNoInEvent.value
-                .toString} already exists for held event ${change.input.heldEventId.value}.")
           case state if isForeignKeyViolation(state) =>
             conflict[MatchRecord]("Match prerequisites changed before the update completed.")
         }

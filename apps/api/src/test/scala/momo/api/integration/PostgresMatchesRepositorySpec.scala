@@ -1,5 +1,6 @@
 package momo.api.integration
 
+import java.sql.SQLException
 import java.time.Instant
 
 import scala.concurrent.duration.DurationInt
@@ -1010,6 +1011,45 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         case _ => false)
       assertEquals(persisted, expected)
       assertEquals(after, before)
+
+  test("a concurrent confirmation reserves the number before an edit can use it"):
+    val edited = sampleMatch("match-edit-before-conflict", 2)
+    val confirmed = sampleMatch("match-winning-number", 1)
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(edited)
+      (first, second) <- commitWhileBlocked(
+        xa => PostgresMatchConfirmationRepository[IO](xa).confirm(confirmed, None, now),
+        matches.update(
+          edited.id,
+          MatchFixtures.update(edited.copy(matchNoInEvent = confirmed.matchNoInEvent)),
+          now.plusSeconds(1)
+        )
+      )
+      persisted <- matches.find(edited.id)
+    yield
+      assertEquals(first, Right(MatchConfirmationResult.Confirmed))
+      assertEquals(
+        second,
+        Left(AppError.Conflict(
+          "matchNoInEvent 1 already exists for held event held_2026_04_30."
+        ))
+      )
+      assertEquals(persisted.map(_.matchNoInEvent), Some(edited.matchNoInEvent))
+
+  test("reusing a match ID for another number propagates the original database failure"):
+    val original = sampleMatch("reused-match-id", 1)
+    val other = original.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(2))
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(original)
+      failed <- confirmations.confirm(other, None, now.plusSeconds(1)).attempt
+      persisted <- matches.find(original.id)
+    yield
+      failed match
+        case Left(error: SQLException) => assertEquals(error.getSQLState, "23505")
+        case _ => fail("The match ID conflict must propagate as a database failure.")
+      assertEquals(persisted.map(_.matchNoInEvent), Some(original.matchNoInEvent))
 
   test("a match number conflict preserves the draft and source image for a corrected confirmation"):
     val existing = sampleMatch("match_confirm_rollback_existing", 1)

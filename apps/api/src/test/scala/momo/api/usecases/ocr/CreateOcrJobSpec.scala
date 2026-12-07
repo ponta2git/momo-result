@@ -637,7 +637,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
         id,
         request.matchDraftId,
         request.ocrHints,
-        List(momo.api.domain.OcrSubmissionMember(
+        List(momo.api.domain.OcrSubmissionMember.Input(
           request.requestedScreenType,
           "a" * 64,
           momo.api.ports.storage.Sha256Hex.digest(pngBytes).value,

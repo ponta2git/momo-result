@@ -57,12 +57,12 @@ final class CreateOcrJob[F[_]: MonadThrow](
       case None =>
         AppError.NotFound("OCR submission", command.submissionId).asLeft[OcrJobAcceptance].pure[F]
       case Some(submission) =>
-        submission.members.find(_.screenType == command.requestedScreenType) match
+        submission.member(command.requestedScreenType) match
           case None => AppError.Conflict(
               "This image is not a member of the submission."
             ).asLeft[OcrJobAcceptance].pure[F]
-          case Some(member) => member.jobId match
-              case Some(id) => (for
+          case Some(member) => member.outcome match
+              case OcrSubmissionMember.Outcome.Registered(id) => (for
                   job <- jobs.findAcceptance(id).orNotFound("OCR job", id.value)
                   sameImage <- EitherT.liftF(
                     if job.imageId == command.imageId then true.pure[F]
@@ -74,7 +74,10 @@ final class CreateOcrJob[F[_]: MonadThrow](
                     AppError.Conflict("This member already has another image.")
                   )
                 yield job).value
-              case None => create(command, requestId, owner, submission, member)
+              case OcrSubmissionMember.Outcome.Pending =>
+                create(command, requestId, owner, submission)
+              case OcrSubmissionMember.Outcome.Failed(_) =>
+                ClosedSubmission.asLeft[OcrJobAcceptance].pure[F]
     }
 
   private def create(
@@ -82,16 +85,15 @@ final class CreateOcrJob[F[_]: MonadThrow](
       requestId: Option[String],
       owner: AccountId,
       submission: OcrSubmission,
-      member: OcrSubmissionMember,
   ): F[Either[AppError, OcrJobAcceptance]] = (for
     _ <- EitherT.fromEither[F](
       validateNewRequestScreenType(command.requestedScreenType)
     )
     timestamp <- EitherT.liftF(now)
     _ <- EitherT.cond[F](
-      submission.canAdmit(member.screenType, timestamp),
+      submission.canAdmit(command.requestedScreenType, timestamp),
       (),
-      AppError.Conflict("This OCR submission is closed. Start a new reading operation.")
+      ClosedSubmission
     )
     _ <- EitherT.fromEither[F](validateOcrHints(submission.ocrHints))
     _ <- EitherT(admissionGuard.ensureAvailable)
@@ -160,6 +162,9 @@ final class CreateOcrJob[F[_]: MonadThrow](
         .Conflict("source image is no longer available.").asLeft[StoredOcrJob].pure[F]
 
 object CreateOcrJob:
+  private val ClosedSubmission =
+    AppError.Conflict("This OCR submission is closed. Start a new reading operation.")
+
   private def validateNewRequestScreenType(screenType: ScreenType): Either[AppError, Unit] =
     if screenType == ScreenType.Auto then
       Left(AppError.ValidationFailed(

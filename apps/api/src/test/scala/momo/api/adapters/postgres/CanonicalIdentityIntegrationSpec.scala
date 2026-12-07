@@ -1240,6 +1240,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         )
         _ = assertEquals(replay, accepted)
         jobId = jsonField[String](accepted, "jobId")
+        registered <- get(app, s"/api/ocr-submissions/$submissionId")
+        _ =
+          val member = jsonField[List[Json]](registered, "members").head
+          assertEquals(jsonField[String](member, "status"), "registered")
+          assertEquals(jsonField[String](member, "jobId"), jobId)
+          assertEquals(jsonField[Option[String]](member, "failureCode"), None)
         stored <-
           sql"SELECT image_id, image_path, legacy_draft_id FROM ocr_jobs WHERE legacy_id = $jobId".query[(
               String,

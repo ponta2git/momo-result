@@ -819,7 +819,10 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       draftId <- createMatchDraft(httpApp)
       body = Json.obj(
         "matchDraftId" -> Json.fromString(draftId),
-        "members" -> Json.arr(uploadMember("total_assets", key, bytes)),
+        "members" -> Json.arr(
+          uploadMember("total_assets", key, bytes),
+          uploadMember("revenue", java.util.UUID.randomUUID().toString, bytes),
+        ),
       )
       accepted <- httpApp.run(writeRequest(
         Method.PUT,
@@ -841,9 +844,24 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       ).withEntity(body))
       duplicateBody <- duplicate.as[Json]
     yield
-      val member = jsonField[List[Json]](state, "members").head
-      assertEquals(jsonField[String](member, "status"), "failed")
-      assertEquals(jsonField[String](member, "failureCode"), "admission_failed")
+      val members = jsonField[List[Json]](state, "members").map { member =>
+        jsonField[String](member, "screenType") -> (
+          jsonField[String](member, "status"),
+          jsonField[Option[String]](member, "jobId"),
+          jsonField[Option[String]](member, "failureCode"),
+        )
+      }.toMap
+      assertEquals(
+        members,
+        Map(
+          "total_assets" -> ("failed", None, Some("admission_failed")),
+          "revenue" -> ("pending", None, None),
+        )
+      )
+      assertEquals(
+        jsonField[List[Json]](duplicateBody, "members"),
+        jsonField[List[Json]](state, "members")
+      )
       assertEquals(jsonField[String](state, "status"), "open")
       assertEquals(foreign.status, Status.NotFound)
       assertEquals(duplicate.status, Status.Ok)

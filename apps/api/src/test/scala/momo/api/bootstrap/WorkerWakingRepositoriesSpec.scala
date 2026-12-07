@@ -313,7 +313,7 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     now.plusSeconds(600),
     now,
     None,
-    List(OcrSubmissionMember(ScreenType.TotalAssets, "b" * 64, "a" * 64, 1)),
+    List(OcrSubmissionMember.Input(ScreenType.TotalAssets, "b" * 64, "a" * 64, 1).pending),
   )
 
   private final class RecordingSink private (ref: Ref[IO, List[String]]) extends WorkerWakeSink[IO]:

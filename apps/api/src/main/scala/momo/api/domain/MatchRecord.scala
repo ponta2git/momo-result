@@ -139,7 +139,7 @@ final case class PlayerResult(
     totalAssetsManYen: ManYen,
     revenueManYen: ManYen,
     incidents: IncidentCounts,
-)
+) derives CanEqual
 
 object PlayerResult:
   final case class Input(
@@ -201,7 +201,7 @@ final case class MatchRecord(
     createdAt: Instant,
     note: MatchNote = MatchNote.Empty,
     analysisRevision: Long = 0L,
-)
+) derives CanEqual
 
 object MatchRecord:
   final case class ValidatedInput(

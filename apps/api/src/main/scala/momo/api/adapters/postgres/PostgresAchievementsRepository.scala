@@ -115,11 +115,6 @@ final class PostgresAchievementsRepository[F[_]: Async](
         matched.version == command.expectedMatchVersion,
         "The match changed. Refresh before recording achievements."
       )
-      items <- PostgresAchievementWriteOps.lockForMatch(matched.id, command.achievements)
-      changed <-
-        PostgresAchievementWriteOps.addDeclarations(matched, command.achievements, items, context)
-      _ <- if changed then
-        PostgresSeriesAnalysisMutationOps.enqueueAchievementMutation(List(matched.gameTitleId))
-      else ().pure[ConnectionIO]
+      _ <- PostgresAchievementWriteOps.addToExistingMatch(matched, command.achievements, context)
     yield ()
   )

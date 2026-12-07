@@ -328,6 +328,62 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       assertEquals(afterChange, before + 1)
       assertEquals(previewAfter, "stale")
 
+  test("general match edits advance the result and request work only for the changes saved"):
+    for
+      world <- seed
+      repo <- repository
+      item <- repo.create(definition(world), context).map(right)
+      original = record(world, 1)
+      _ <- confirmations.confirm(original, None, now).map(right)
+      stored <- matches.find(original.id).map(_.get)
+      before <- revision(world)
+      addition = AddMatchAchievement(item.id, member, item.version, None)
+      // A later master edit can supply a different layout while the result itself is untouched.
+      addOnly = change(stored).copy(layoutFamily = "world", achievements = List(addition))
+      added <- matches.update(stored.id, addOnly, now.plusSeconds(1)).map(right)
+      evidence <- claims(repo, world)
+      existing = addition.copy(expectedClaimVersion = Some(evidence.head.version))
+      repeated <- matches.update(
+        stored.id,
+        addOnly.copy(achievements = List(existing)),
+        now.plusSeconds(2)
+      ).map(right)
+      // A fresh request must still validate the claim version, even if it is already achieved.
+      staleClaim <- matches.update(stored.id, addOnly, now.plusSeconds(3))
+      players = stored.players
+      edited = players.copy(p1 = players.p1.copy(totalAssetsManYen = ManYen.fromInt(120)))
+      resultOnly <- matches.update(
+        stored.id,
+        change(stored.copy(players = edited)),
+        now.plusSeconds(4)
+      ).map(right)
+      staleResult <- matches.update(
+        stored.id,
+        change(resultOnly).copy(expectedVersion = Some(stored.analysisRevision)),
+        now.plusSeconds(5)
+      )
+      other = addition.copy(memberId = MemberId.unsafeFromString(memberValues(1)))
+      combined <- matches.update(
+        stored.id,
+        change(resultOnly.copy(players = players)).copy(achievements = List(other)),
+        now.plusSeconds(6)
+      ).map(right)
+      finalClaims <- claims(repo, world)
+      triggers <- sql"""SELECT trigger FROM series_analysis_job_requests
+        WHERE game_title_id = ${UUID.fromString(world.title.value)} AND input_revision > $before
+        ORDER BY input_revision""".query[String].to[List].transact(transactor)
+    yield
+      assertEquals(added, stored)
+      assertEquals(repeated, stored)
+      assert(staleClaim.left.exists(isConflict))
+      assert(staleResult.left.exists(isConflict))
+      assertEquals(resultOnly.analysisRevision, stored.analysisRevision + 1)
+      assertEquals(resultOnly.players.p1.totalAssetsManYen.value, 120)
+      assertEquals(combined.analysisRevision, stored.analysisRevision + 2)
+      assertEquals(combined.players, stored.players)
+      assertEquals(finalClaims.map(_.memberId).toSet, Set(member, other.memberId))
+      assertEquals(triggers, List("achievement_mutation", "match_mutation", "match_mutation"))
+
   test(
     "confirmation and result edits roll back their changes when an achievement snapshot is stale"
   ):

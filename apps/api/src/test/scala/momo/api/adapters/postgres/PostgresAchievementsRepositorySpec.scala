@@ -27,7 +27,7 @@ import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
-import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation}
+import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
 import momo.api.testing.TestTags
 import momo.api.usecases.testing.MatchFixtures
 
@@ -945,6 +945,53 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       )
       assertEquals(revisionAfterOrder, revisionBeforeOrder)
       assertEquals(durable, snapshot)
+
+  test("a failed recalculation after artifact preparation blocks retirement until success"):
+    for
+      world <- seed
+      titleId = UUID.fromString(world.title.value)
+      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+        transactor,
+        SeriesAnalysisReadConfig.defaults,
+        identitySchema
+      )
+      repo = new PostgresAchievementsRepository(transactor, analysis, identitySchema)
+      item <- repo.create(
+        definition(world).copy(
+          rule = AchievementRule.Destination,
+          threshold = Some(BigDecimal(6))
+        ),
+        context
+      ).map(right)
+      manual <- repo.create(definition(world).copy(name = "Manual"), context).map(right)
+      matched = record(world, 1)
+      _ <- confirmations.confirm(matched, None, now).map(right)
+      artifact <- publishAchievementFixture(world, item.id, manual.id, matched.id)
+      prepared <- analysis.retirementItem(world.title, artifact, item.id).map(right)
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = 'timeout',
+        last_failure_at = $now WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      savedState =
+        sql"""SELECT i.version, i.retired_at, s.input_revision, s.pending_work,
+        EXISTS(SELECT 1 FROM achievement_retired_snapshots WHERE item_id = i.id),
+        (SELECT count(*) FROM series_analysis_job_requests WHERE game_title_id = s.game_title_id)
+        FROM achievement_items i JOIN series_analysis_title_states s ON s.game_title_id = i.game_title_id
+        WHERE i.id = ${item.id}""".query[(Long, Option[Instant], Long, Boolean, Boolean, Long)]
+          .unique.transact(transactor)
+      before <- savedState
+      rejected <- RepositoryResult.capture(PostgresAchievementRetirementOps.retire(
+        item.id,
+        item.version,
+        Some(prepared),
+        context
+      )(using identitySchema).transact(transactor))
+      after <- savedState
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = NULL,
+        last_failure_at = NULL WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      retired <- repo.retire(item.id, item.version, context).map(right)
+    yield
+      assert(rejected.left.exists(isConflict))
+      assertEquals(after, before)
+      assertEquals(retired.retiredAt, Some(now))
 
   private def publishAchievementFixture(
       world: World,

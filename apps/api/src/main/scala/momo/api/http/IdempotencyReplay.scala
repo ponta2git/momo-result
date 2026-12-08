@@ -7,6 +7,7 @@ import java.util.concurrent.{CancellationException, TimeoutException}
 
 import scala.concurrent.duration.*
 
+import cats.effect.kernel.Poll
 import cats.effect.{Async, Outcome}
 import cats.syntax.all.*
 import io.circe.parser.decode as circeDecode
@@ -28,7 +29,7 @@ import momo.api.repositories.{
 /**
  * Wraps a mutation effect with persistent idempotency replay semantics.
  *
- *   - When `Idempotency-Key` is absent, the wrapped effect runs unchanged.
+ *   - A keyless request or the owner of a fresh reservation consumes a new-mutation rate slot.
  *   - When present and the `(key, accountId, endpoint)` row already exists with the same request
  *     hash, the stored response body is decoded and replayed without invoking the effect.
  *   - Same key with a different request hash returns HTTP 409 Conflict.
@@ -68,7 +69,7 @@ private[http] object IdempotencyReplay:
       Encoder[Resp],
       Decoder[Resp],
   ): F[Either[ProblemDetails.ProblemResponse, Resp]] = key match
-    case None => enforceMutationRateLimit[F, Resp](guard, endpoint, account, keyPresent = false)
+    case None => enforceMutationRateLimit(guard, endpoint, account, keyPresent = false)
         .flatMap {
           case Some(problem) => Async[F].pure(Left(problem))
           case None => run
@@ -85,18 +86,22 @@ private[http] object IdempotencyReplay:
           createdAt = ts,
           expiresAt = ts.plusMillis(RetentionMillis),
         )
-        guard.repository.lookup(rawKey, account.accountId, endpoint).flatMap {
-          case Some(existing) =>
-            handleReservation(guard, rawKey, account, endpoint, requestHash, run)(
-              reservationForExisting(existing, requestHash)
-            )
-          case None =>
-            enforceMutationRateLimit[F, Resp](guard, endpoint, account, keyPresent = true).flatMap {
-              case Some(problem) => Async[F].pure(Left(problem))
-              case None => guard.repository
-                  .reserveWithinAccountLimit(pending, ts, guard.activeKeyLimitPerAccount)
-                  .flatMap(handleReservation(guard, rawKey, account, endpoint, requestHash, run))
-            }
+        guard.repository.lookup(rawKey, account.accountId, endpoint).flatMap { existing =>
+          Async[F].uncancelable { poll =>
+            val respond =
+              handleReservation(guard, rawKey, account, endpoint, requestHash, run, poll)
+            existing match
+              case Some(saved) => poll(respond(reservationForExisting(saved, requestHash)))
+              case None =>
+                // Receive the bounded DB transaction's result before cancellation can hide who owns it.
+                guard.repository.reserveWithinAccountLimit(
+                  pending,
+                  ts,
+                  guard.activeKeyLimitPerAccount
+                )
+                  .flatMap(respond)
+                  .flatTap(_ => poll(Async[F].cede))
+          }
         }
       }
 
@@ -107,23 +112,36 @@ private[http] object IdempotencyReplay:
       endpoint: String,
       requestHash: Vector[Byte],
       run: F[Either[ProblemDetails.ProblemResponse, Resp]],
+      poll: Poll[F],
   )(reservation: IdempotencyReservation): F[Either[ProblemDetails.ProblemResponse, Resp]] =
     reservation match
-      case IdempotencyReservation.Reserved => Async[F].uncancelable { poll =>
-          // A known result gets a bounded recording attempt even if its client disconnects.
-          // Cancellation during the mutation leaves its outcome unknown and the key pending.
-          poll(run).attempt.flatMap {
-            case Right(result) =>
-              recordKnownResult(guard.repository, key, account, endpoint, requestHash, result)
-            case Left(error) =>
-              // A raised error does not prove that the mutation transaction rolled back: the
-              // connection can fail after PostgreSQL committed. Keep the reservation pending so a
-              // retry cannot duplicate an outcome whose commit status is unknown. Domain failures
-              // returned as Left below are known not to have committed and may be abandoned.
-              logIdempotencyFailure(endpoint, account, key, "run mutation", error) >>
-                Async[F].raiseError(error)
-          }
-        }.flatTap(_ => Async[F].cede)
+      case IdempotencyReservation.Reserved =>
+        val abandon = recordReservation(endpoint, account, key, "abandon")(
+          guard.repository.abandon(key, account.accountId, endpoint, requestHash)
+        )
+        // The reservation belongs to this request. Until admission finishes, the mutation cannot
+        // have run. Once run starts, an error or disconnection may follow a committed write.
+        val admission = Async[F].onCancel(
+          poll(enforceMutationRateLimit(guard, endpoint, account, keyPresent = true)),
+          abandon,
+        ).onError { case _ => abandon }
+        val result = admission.flatMap {
+          case Some(problem) => problem.asLeft[Resp].pure[F]
+          case None => poll(run).onError { case error =>
+              logIdempotencyFailure(endpoint, account, key, "run mutation", error)
+            }
+        }
+        result.flatTap {
+          case Left(_) => abandon
+          case Right(value) => recordReservation(endpoint, account, key, "complete") {
+              val response = IdempotencyResponse(
+                status = 200,
+                headers = Map.empty,
+                body = canonicalJsonBytes(value.asJson).toVector,
+              )
+              guard.repository.complete(key, account.accountId, endpoint, requestHash, response)
+            }
+        }
       case IdempotencyReservation.Replay(response) =>
         replayStoredBody[F, Resp](endpoint, account, key, response)
       case IdempotencyReservation.InProgress => Async[F].pure(Left(ProblemDetails.from(
@@ -155,7 +173,7 @@ private[http] object IdempotencyReplay:
     else if existing.response.status == 0 then IdempotencyReservation.InProgress
     else IdempotencyReservation.Replay(existing.response)
 
-  private def enforceMutationRateLimit[F[_]: Async, A](
+  private def enforceMutationRateLimit[F[_]: Async](
       guard: Guard[F],
       endpoint: String,
       account: AuthenticatedAccount,
@@ -169,74 +187,22 @@ private[http] object IdempotencyReplay:
         ))
     }
 
-  private def abandonReservation[F[_]: Async](
-      idempotency: IdempotencyRepository[F],
-      key: String,
-      account: AuthenticatedAccount,
+  private def recordReservation[F[_]: Async](
       endpoint: String,
-      requestHash: Vector[Byte],
-  ): F[Unit] = idempotency.abandon(key, account.accountId, endpoint, requestHash).attempt.flatMap {
-    case Right(_) => Async[F].unit
-    case Left(error) => logIdempotencyFailure(endpoint, account, key, "abandon", error)
-  }
-
-  private def handleFreshResult[F[_]: Async, Resp: Encoder](
-      idempotency: IdempotencyRepository[F],
-      key: String,
       account: AuthenticatedAccount,
-      endpoint: String,
-      requestHash: Vector[Byte],
-      result: Either[ProblemDetails.ProblemResponse, Resp],
-  ): F[Either[ProblemDetails.ProblemResponse, Resp]] = result match
-    case left @ Left(_) => abandonReservation(idempotency, key, account, endpoint, requestHash)
-        .as(left)
-    case right @ Right(value) =>
-      val response = IdempotencyResponse(
-        status = 200,
-        headers = Map.empty,
-        body = canonicalJsonBytes(value.asJson).toVector,
-      )
-      idempotency.complete(key, account.accountId, endpoint, requestHash, response).attempt
-        .flatMap {
-          case Right(_) => Async[F].pure(right)
-          case Left(error) => logIdempotencyFailure(endpoint, account, key, "complete", error)
-              .as(right)
-        }
-
-  private def recordKnownResult[F[_]: Async, Resp: Encoder](
-      idempotency: IdempotencyRepository[F],
       key: String,
-      account: AuthenticatedAccount,
-      endpoint: String,
-      requestHash: Vector[Byte],
-      result: Either[ProblemDetails.ProblemResponse, Resp],
-  ): F[Either[ProblemDetails.ProblemResponse, Resp]] =
-    val recording = Async[F].defer(
-      handleFreshResult(idempotency, key, account, endpoint, requestHash, result)
-    )
+      operation: String,
+  )(record: => F[Unit]): F[Unit] =
     // The racing child starts cancelable even while the handoff is masked. raceOutcome joins
-    // its loser, so no recording fiber escapes the request. A timeout keeps the pending key;
-    // it must never authorize a second execution of a mutation whose result was committed.
-    Async[F].raceOutcome(recording, Async[F].sleep(RecordingTimeout)).flatMap {
+    // its loser, so no recording fiber escapes the request.
+    Async[F].raceOutcome(Async[F].defer(record), Async[F].sleep(RecordingTimeout)).flatMap {
       case Left(Outcome.Succeeded(value)) => value
       case Left(Outcome.Errored(error)) =>
-        logIdempotencyFailure(endpoint, account, key, "record known result", error).as(result)
+        logIdempotencyFailure(endpoint, account, key, operation, error)
       case Left(Outcome.Canceled()) =>
-        logIdempotencyFailure(
-          endpoint,
-          account,
-          key,
-          "record known result",
-          new CancellationException
-        ).as(result)
+        logIdempotencyFailure(endpoint, account, key, operation, new CancellationException)
       case Right(_) =>
-        logIdempotencyFailure(
-          endpoint,
-          account,
-          key,
-          "record known result",
-          new TimeoutException
-        ).as(result)
+        logIdempotencyFailure(endpoint, account, key, operation, new TimeoutException)
     }
 
   private def canonicalJsonBytes(json: Json): Array[Byte] = PrinterCanonical.print(json)

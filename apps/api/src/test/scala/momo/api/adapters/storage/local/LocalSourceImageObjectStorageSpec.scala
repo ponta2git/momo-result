@@ -90,6 +90,32 @@ final class LocalSourceImageObjectStorageSpec extends MomoCatsEffectSuite:
       yield assertEquals(result, Left(SourceImageObjectFailure.IntegrityViolation))
     }
 
+  test("get and delete reject a stored file replaced by a symlink and preserve its target"):
+    tempDirectory("momo-local-source-objects").use { directory =>
+      val storage = LocalSourceImageObjectStorage[IO](directory)
+      val path = directory.resolve(key.value)
+      val target = path.resolveSibling("retained.png")
+      val retained = TestImages.whitePixelPng
+
+      for
+        stored <- storage.put(key, TestImages.validatedUpload(bytes))
+        _ = assert(stored.isRight)
+        _ <- IO.blocking {
+          Files.write(target, retained)
+          Files.delete(path)
+          val _ = Files.createSymbolicLink(path, target.getFileName)
+        }
+        read <- storage.get(key)
+        deleted <- storage.delete(key)
+        linkRemains <- IO.blocking(Files.isSymbolicLink(path))
+        contents <- IO.blocking(Files.readAllBytes(target))
+      yield
+        assertEquals(read.swap.toOption, Some(SourceImageObjectFailure.IntegrityViolation))
+        assertEquals(deleted, Left(SourceImageObjectFailure.IntegrityViolation))
+        assert(linkRemains)
+        assertEquals(contents.toList, retained.toList)
+    }
+
   test("put refuses to follow a symlink outside the configured object root"):
     tempDirectory("momo-local-source-objects").use { directory =>
       val objectRoot = directory.resolve("objects")

@@ -15,6 +15,7 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.auth.AuthHeaderNames
 import momo.api.bootstrap.{ApiApp, HttpTestRuntime}
 import momo.api.config.{AppConfig, AppEnv}
+import momo.api.errors.AppError
 import momo.api.testing.TestImages
 
 trait HttpAppTestFixtures:
@@ -24,7 +25,6 @@ trait HttpAppTestFixtures:
     HttpTestRuntime.wiredWithHandles[IO](config)
 
   protected type TestHttpApp = Http4sApp[IO]
-  protected final case class FileBackedTestHttpApp(app: TestHttpApp, imageRoot: Path)
 
   protected val DefaultAccountId = "account_ponta"
 
@@ -42,13 +42,13 @@ trait HttpAppTestFixtures:
   protected def wiredHttpAppResource(prefix: String): Resource[IO, TestHttpApp] =
     wiredHttpAppResourceWith(prefix, identity, _ => IO.unit)
 
-  protected def fileBackedHttpAppResource(prefix: String): Resource[IO, FileBackedTestHttpApp] =
-    tempDirectory(prefix).flatMap { dir =>
-      runtimeResource(defaultConfig(dir, AppEnv.Test)).map(_.runtime.app).map(FileBackedTestHttpApp(
-        _,
-        dir
-      ))
-    }
+  protected def httpAppWithImageSaveFailure(
+      prefix: String,
+      failure: IO[Option[AppError]]
+  ): Resource[IO, TestHttpApp] =
+    tempDirectory(prefix).flatMap(dir =>
+      HttpTestRuntime.wiredWithHandles(defaultConfig(dir, AppEnv.Test), failure).map(_.runtime.app)
+    )
 
   protected def seededWiredHttpAppResource(
       prefix: String,

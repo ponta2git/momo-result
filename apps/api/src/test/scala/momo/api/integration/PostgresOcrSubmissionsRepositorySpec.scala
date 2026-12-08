@@ -54,8 +54,12 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
   private def seedImage: IO[Unit] = seedImage(image, key)
 
   private def seedImage(id: ImageId, hash: SourceImageIdempotencyHash): IO[Unit] =
-    val now = Instant.now()
-    val reservation = SourceImageReservation(
+    val upload = reservation(id, hash)
+    images.reserveWithinQuota(upload, SourceImageQuota(100, 1024 * 1024)) *>
+      images.markAvailable(id, None, upload.now).void
+
+  private def reservation(id: ImageId, hash: SourceImageIdempotencyHash): SourceImageReservation =
+    SourceImageReservation(
       id,
       owner,
       SourceImageObjectKey.forImage(id, "png").fold(fail(_), identity),
@@ -65,10 +69,34 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       Sha256Hex.fromString(digest).fold(fail(_), identity),
       1,
       1,
-      now
+      Instant.now()
     )
-    images.reserveWithinQuota(reservation, SourceImageQuota(100, 1024 * 1024)) *>
-      images.markAvailable(id, None, now).void
+
+  test("an upload matching a pending OCR member frees the unreferenced quota before job creation") {
+    val next = reservation(
+      ImageId.unsafeFromString("submission-next-image"),
+      SourceImageIdempotencyHash.fromRawKey("submission-next-upload")
+    )
+    val quota = SourceImageQuota(unreferencedCountLimit = 1, unreferencedBytesLimit = 128)
+    for
+      _ <- seedDraft
+      _ <- seedImage
+      refused <- images.reserveWithinQuota(next, quota)
+      accepted <- repository.put(submission())
+      retry <- images.reserveWithinQuota(next, quota)
+    yield
+      assertEquals(
+        refused,
+        SourceImageReservationResult.Rejected(SourceImageQuotaRejection.CountExceeded(2, 1))
+      )
+      assertEquals(
+        accepted.toOption.map(_.members.head.outcome),
+        Some(OcrSubmissionMember.Outcome.Pending)
+      )
+      retry match
+        case SourceImageReservationResult.Reserved(record) => assertEquals(record.id, next.id)
+        case other => fail(s"expected a new reservation after admission, got $other")
+  }
 
   test("only accepted admission moves an empty draft into OCR running") {
     val refusedDraft = MatchDraftId.unsafeFromString("submission-refused-draft")

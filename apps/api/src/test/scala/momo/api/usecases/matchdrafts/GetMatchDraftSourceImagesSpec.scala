@@ -16,13 +16,12 @@ import org.http4s.{HttpApp, Response}
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
-import momo.api.adapters.storage.local.LocalFsImageStore
 import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageStorage, ImageUpload}
 import momo.api.testing.AppErrorAssertions.assertAppException
-import momo.api.testing.{NoReadImageStore, TestImages}
+import momo.api.testing.{NoReadImageStore, TestImageStorage, TestImages}
 
 final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   private val accountId = AccountId.unsafeFromString("account-1")
@@ -31,9 +30,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   private val playedAt = Instant.parse("2026-05-17T23:30:00Z")
 
   test("pinned downloads reject replaced images while legacy downloads use the current slot") {
-    tempDirectory("momo-api-source-image-versions").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         original <- saveImage(imageStore, TestImages.png1x1, "image/png")
         replacementBytes = TestImages.jpeg(1, 1)
         replacement <- saveImage(imageStore, replacementBytes, "image/jpeg")
@@ -95,9 +93,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("archives all available source images with stable public names") {
-    tempDirectory("momo-api-source-image-archive-all").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         revenueBytes = TestImages.jpeg(1, 1)
         revenue <- saveImage(imageStore, revenueBytes, "image/jpeg")
@@ -135,9 +132,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("archives only existing source images when some slots are missing") {
-    tempDirectory("momo-api-source-image-archive-partial").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         incidentLog <- saveImage(imageStore, TestImages.webp(1, 1), "image/webp")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
@@ -189,9 +185,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("aborts archives whose zipped response exceeds the configured byte limit") {
-    tempDirectory("momo-api-source-image-archive-zipped-too-large").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
         draft = draftWithImages(
@@ -215,9 +210,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("does not expose source image archives after retention is closed") {
-    tempDirectory("momo-api-source-image-archive-deleted").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
         draft = draftWithImages(
@@ -238,9 +232,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("allows archive downloads from accounts that did not create the draft") {
-    tempDirectory("momo-api-source-image-archive-non-owner").use { dir =>
+    TestImageStorage.create[IO].flatMap { imageStore =>
       for
-        imageStore <- IO.pure(LocalFsImageStore[IO](dir))
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
         draft = draftWithImages(
@@ -379,7 +372,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     yield archive
 
   private def saveImage(
-      imageStore: LocalFsImageStore[IO],
+      imageStore: ImageStorage[IO],
       bytes: Array[Byte],
       contentType: String,
   ): IO[StoredImage] =

@@ -1,14 +1,10 @@
 package momo.api.ports.storage
 
-import java.time.Instant
-
 import fs2.Stream
 
 import momo.api.domain.StoredImage
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.errors.AppError
-
-final case class ImageStorageUsage(fileCount: Int, sizeBytes: Long)
 
 final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):
   def usedBytes: Long = (totalBytes - usableBytes).max(0L)
@@ -34,19 +30,6 @@ trait ImageStorage[F[_]]:
 trait ImageStorageCapacityInspector[F[_]]:
   def diskUsage: F[Option[ImageDiskUsage]]
 
-/**
- * Standalone-filesystem inspection boundary.
- *
- * The caller supplies one reference snapshot; this interface is not used by DB-backed object
- * storage, whose SQL candidate/update transaction owns reference consistency.
- */
-trait ImageStorageInspector[F[_]] extends ImageStorageCapacityInspector[F]:
-  def unreferencedUsage(ownerAccountId: AccountId, referenced: Set[ImageId]): F[ImageStorageUsage]
-
 /** Runs one bounded cleanup batch while owning its reference-consistency policy internally. */
 trait ImageOrphanCleaner[F[_]]:
   def runOnce: F[Int]
-
-/** Standalone-filesystem cleanup primitive driven by an explicit reference snapshot and cutoff. */
-trait ReferenceAwareImageOrphanCleaner[F[_]]:
-  def deleteOrphans(referenced: Set[ImageId], olderThan: Instant): F[Int]

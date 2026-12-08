@@ -1,8 +1,12 @@
 package momo.api.ports.storage
 
+import java.io.ByteArrayInputStream
+import java.util.Arrays
+
 import munit.FunSuite
 
 import momo.api.domain.ids.ImageId
+import momo.api.testing.TestImages
 
 final class SourceImageObjectStorageSpec extends FunSuite:
   test("object keys are generated without account identifiers"):
@@ -22,6 +26,15 @@ final class SourceImageObjectStorageSpec extends FunSuite:
     )
 
     assert(invalid.forall(SourceImageObjectKey.fromString(_).isLeft))
+
+  test("rejects an oversized object without consuming the rest of the stream"):
+    val key = SourceImageObjectKey.fromString("images/test.jpg").fold(fail(_), identity)
+    val bytes = Arrays.copyOf(TestImages.jpeg(1, 1), SourceImageObjectStorage.MaxUploadBytes + 2)
+    val input = new ByteArrayInputStream(bytes)
+    val result = SourceImageObject.read(key, input, None)
+
+    assertEquals(result.swap.toOption, Some(SourceImageObjectFailure.IntegrityViolation))
+    assert(input.available() > 0, "the reader must stop after detecting an oversized object")
 
   test("SHA-256 values require canonical lowercase hexadecimal encoding"):
     val valid = "a" * 64

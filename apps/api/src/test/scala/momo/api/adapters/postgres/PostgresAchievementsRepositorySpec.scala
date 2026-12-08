@@ -6,7 +6,9 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 
-import cats.effect.{IO, Resource}
+import scala.concurrent.duration.DurationInt
+
+import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
@@ -19,12 +21,13 @@ import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.bootstrap.ApiApp
 import momo.api.config.{AppConfig, SeriesAnalysisReadConfig}
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
+import momo.api.db.Database
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
-import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation}
+import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
 import momo.api.testing.TestTags
 import momo.api.usecases.testing.MatchFixtures
 
@@ -862,7 +865,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         artifact,
         SeriesAnalysisScope.Overall
       )
-      hydrated <- analysis.chunk(request).map(right)
+      hydrated <- readWhileExtractingReferences(request)
       inputBefore <- revision(world)
       renamed <-
         repo.update(automaticId, UpdateAchievement("廃止時の名前", "廃止時の注記", 2, 1), context).map(right)
@@ -919,6 +922,17 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           ).downArray.downField("proofs").downArray.get[Boolean]("matchAvailable")
       assertEquals(proofAvailable(hydrated), Right(true))
       assertEquals(proofAvailable(missing), Right(false))
+      val displayedMaps = decoded(hydrated).hcursor.get[List[Json]]("maps").toOption.get
+      val summaryMapIds = decoded(hydrated).hcursor.get[List[Json]]("summaries").toOption.get
+        .flatMap(_.hcursor.get[String]("mapMasterId").toOption).distinct
+      assertEquals(
+        displayedMaps.map(_.hcursor.get[String]("mapMasterId").toOption.get),
+        summaryMapIds
+      )
+      assertEquals(
+        displayedMaps.map(_.hcursor.get[String]("displayName").toOption.get),
+        List("東日本", "削除済みマップ")
+      )
       assertEquals(
         decoded(reordered).hcursor.get[List[Json]](
           "items"
@@ -931,6 +945,53 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       )
       assertEquals(revisionAfterOrder, revisionBeforeOrder)
       assertEquals(durable, snapshot)
+
+  test("a failed recalculation after artifact preparation blocks retirement until success"):
+    for
+      world <- seed
+      titleId = UUID.fromString(world.title.value)
+      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+        transactor,
+        SeriesAnalysisReadConfig.defaults,
+        identitySchema
+      )
+      repo = new PostgresAchievementsRepository(transactor, analysis, identitySchema)
+      item <- repo.create(
+        definition(world).copy(
+          rule = AchievementRule.Destination,
+          threshold = Some(BigDecimal(6))
+        ),
+        context
+      ).map(right)
+      manual <- repo.create(definition(world).copy(name = "Manual"), context).map(right)
+      matched = record(world, 1)
+      _ <- confirmations.confirm(matched, None, now).map(right)
+      artifact <- publishAchievementFixture(world, item.id, manual.id, matched.id)
+      prepared <- analysis.retirementItem(world.title, artifact, item.id).map(right)
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = 'timeout',
+        last_failure_at = $now WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      savedState =
+        sql"""SELECT i.version, i.retired_at, s.input_revision, s.pending_work,
+        EXISTS(SELECT 1 FROM achievement_retired_snapshots WHERE item_id = i.id),
+        (SELECT count(*) FROM series_analysis_job_requests WHERE game_title_id = s.game_title_id)
+        FROM achievement_items i JOIN series_analysis_title_states s ON s.game_title_id = i.game_title_id
+        WHERE i.id = ${item.id}""".query[(Long, Option[Instant], Long, Boolean, Boolean, Long)]
+          .unique.transact(transactor)
+      before <- savedState
+      rejected <- RepositoryResult.capture(PostgresAchievementRetirementOps.retire(
+        item.id,
+        item.version,
+        Some(prepared),
+        context
+      )(using identitySchema).transact(transactor))
+      after <- savedState
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = NULL,
+        last_failure_at = NULL WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      retired <- repo.retire(item.id, item.version, context).map(right)
+    yield
+      assert(rejected.left.exists(isConflict))
+      assertEquals(after, before)
+      assertEquals(retired.retiredAt, Some(now))
 
   private def publishAchievementFixture(
       world: World,
@@ -1212,3 +1273,34 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     yield
       assertEquals(corrected.state, "cancelled")
       assertEquals(sources, List(parent.id -> parent.generationId))
+
+  private def readWhileExtractingReferences(request: SeriesAnalysisChunkRequest)
+      : IO[SeriesAnalysisChunk] =
+    val config =
+      SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 30.seconds)
+    Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
+      for
+        repo <- PostgresSeriesAnalysisRepository.create[IO](single, config, identitySchema)
+        extracting <- Deferred[IO, Unit]
+        resume <- Deferred[IO, Unit]
+        result <- repo.readChunk(request)(payload =>
+          extracting.complete(()) *> resume.get *>
+            IO.blocking(PostgresAchievementDisplayOps.references(payload))
+        ).background.use { finished =>
+          for
+            _ <- extracting.get.timeout(5.seconds)
+            busy <- repo.chunk(request)
+            title <- new PostgresGameTitlesRepository[IO](single, identitySchema)
+              .find(request.gameTitleId).timeout(5.seconds)
+            _ <- resume.complete(())
+            chunk <- finished.flatMap(_.embedNever)
+          yield
+            assertEquals(
+              busy.left.toOption,
+              Some(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds))
+            )
+            assertEquals(title.map(_.id), Some(request.gameTitleId))
+            right(chunk)
+        }
+      yield result
+    }

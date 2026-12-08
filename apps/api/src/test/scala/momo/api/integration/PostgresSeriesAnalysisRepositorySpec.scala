@@ -284,9 +284,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         )
       case Left(error) => fail(s"expected admin overview, got $error")
 
-  test("admin elapsed time uses the last recorded attempt and preserves unfinished times"):
+  test("admin overview counts running jobs across titles and reports attempt timing"):
+    val otherTitle = GameTitleId.unsafeFromString("title-analysis-other-running")
     for
       _ <- seedTitle
+      _ <- new PostgresGameTitlesRepository[IO](transactor)
+        .createWithNextDisplayOrder(GameTitle(otherTitle, "別の実行中の作品", "momotetsu_2", 2, now))
       _ <- sql"""
         INSERT INTO series_analysis_jobs (
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
@@ -306,6 +309,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           'running', 'manual', $now, ${now.plusSeconds(
           9
         )}, NULL, 456, 2, 1, 'timing-worker', 'timing-attempt', 1, ${now.plusSeconds(70)}
+        ), (
+          'timing-running-other', $otherTitle, 0, 'series-analysis-v15', 11,
+          'running', 'manual', $now, $now, NULL, NULL, 1, 0, 'other-worker', 'other-attempt', 1,
+          ${now.plusSeconds(70)}
         )
       """.update.run.transact(transactor)
       repo <- repository
@@ -315,6 +322,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         val times = overview.recentJobs.map(job =>
           job.jobId -> (job.elapsedMilliseconds, job.queueWaitMilliseconds)
         ).toMap
+        assertEquals(overview.globalExecution.runningCount, 2)
         assertEquals(times("timing-finished"), (Some(19000L), Some(7000L)))
         assertEquals(times("timing-unstarted"), (None, None))
         assertEquals(times("timing-running"), (None, Some(9000L)))

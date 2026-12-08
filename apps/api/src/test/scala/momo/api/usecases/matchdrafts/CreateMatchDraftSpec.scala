@@ -42,7 +42,7 @@ final class CreateMatchDraftSpec extends MomoCatsEffectSuite:
       assertAppError(result, "VALIDATION_FAILED", "layoutFamily must be")
       assertEquals(found, None)
 
-  private def blankCommand: CreateMatchDraftCommand = CreateMatchDraftCommand(
+  private def blankCommand: MatchDraftInput = MatchDraftInput(
     heldEventId = None,
     matchNoInEvent = None,
     gameTitleId = None,

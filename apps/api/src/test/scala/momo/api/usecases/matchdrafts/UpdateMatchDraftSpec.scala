@@ -187,7 +187,7 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
       assertEquals(found.flatMap(_.gameTitleId), Some(titleId))
       assertEquals(found.flatMap(_.mapMasterId), Some(mapId))
 
-  private def blankCommand: UpdateMatchDraftCommand = UpdateMatchDraftCommand(
+  private def blankCommand: MatchDraftInput = MatchDraftInput(
     heldEventId = None,
     matchNoInEvent = None,
     gameTitleId = None,

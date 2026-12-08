@@ -252,6 +252,38 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       yield ()
     }
 
+  test("member alias writes and replays return the public member ID used by the catalog"):
+    httpAppResource("canonical-member-alias").use { app =>
+      val path = "/api/member-aliases"
+      def body(member: String): Json = Json.obj(
+        "memberId" -> Json.fromString(canonical(Entity.Members, member).toString),
+        "alias" -> Json.fromString("別名")
+      )
+      def listed(id: String): IO[Json] = get(app, path).map(result =>
+        jsonField[List[Json]](result, "items").find(jsonField[String](_, "id") == id)
+          .getOrElse(fail("saved member alias is missing from the catalog"))
+      )
+      val createKey = fresh
+      val original = body("member_ponta")
+      for
+        created <- post(app, path, original, createKey)
+        id = jsonField[String](created, "id")
+        first <- listed(id)
+        patch = writeRequest(Method.PATCH, Uri.unsafeFromString(s"$path/$id"), Some(fresh))
+          .withEntity(body("member_otaka"))
+        updated <- json(app, patch)
+        second <- listed(id)
+        replayedCreate <- post(app, path, original, createKey)
+        replayedUpdate <- json(app, patch)
+      yield
+        assertEquals(jsonField[String](created, "memberId"), "member_ponta")
+        assertEquals(jsonField[String](updated, "memberId"), "member_otaka")
+        assertEquals(jsonField[String](first, "memberId"), jsonField[String](created, "memberId"))
+        assertEquals(jsonField[String](second, "memberId"), jsonField[String](updated, "memberId"))
+        assertEquals(replayedCreate, created)
+        assertEquals(replayedUpdate, updated)
+    }
+
   test("fresh master UUIDs and both reference forms work; unknown nullable parents are rejected"):
     seedMasters *> httpAppResource("canonical-masters").use { app =>
       val mapId = fresh
@@ -1103,6 +1135,39 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       }
       _ <- assertPages(after => repository.orphanCandidates(now, 1, after))
     yield ()
+
+  test("draft creation and partial edits resolve UUID and legacy references to the same fields"):
+    seedMasters *> httpAppResource("canonical-draft-input").use { app =>
+      val member = "member_eu"
+      val refs = List(
+        ("heldEventId", Entity.HeldEvents, held),
+        ("gameTitleId", Entity.GameTitles, title),
+        ("seasonMasterId", Entity.SeasonMasters, season),
+        ("ownerMemberId", Entity.Members, member),
+        ("mapMasterId", Entity.MapMasters, map)
+      )
+      val create = Json.obj(refs.map((field, kind, id) =>
+        field -> Json.fromString(canonical(kind, id).toString)
+      )*)
+      val edit = Json.obj(
+        "gameTitleId" -> Json.fromString(canonical(Entity.GameTitles, title).toString),
+        "mapMasterId" -> Json.fromString(map),
+        "matchNoInEvent" -> Json.fromInt(2)
+      )
+      for
+        created <- post(app, "/api/match-drafts", create)
+        path = s"/api/match-drafts/${jsonField[String](created, "matchDraftId")}"
+        before <- get(app, path)
+        _ <- json(app, writePatch(Uri.unsafeFromString(path), edit))
+        after <- get(app, path)
+      yield
+        refs.foreach { (field, _, id) =>
+          assertEquals(jsonField[String](before, field), id)
+          assertEquals(jsonField[String](after, field), id)
+        }
+        assertEquals(jsonField[String](after, "status"), "draft_ready")
+        assertEquals(jsonField[Int](after, "matchNoInEvent"), 2)
+    }
 
   test("a manual draft PATCH preserves retained OCR identities, source images and retention dates"):
     import doobie.postgres.circe.jsonb.implicits.*

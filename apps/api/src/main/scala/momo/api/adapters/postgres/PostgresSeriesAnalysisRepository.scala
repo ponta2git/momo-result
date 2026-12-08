@@ -2,12 +2,14 @@ package momo.api.adapters.postgres
 
 import java.util.UUID
 
+import cats.data.EitherT
 import cats.effect.Async
 import cats.effect.std.Semaphore
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
+import io.circe.Json
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresSeriesAnalysisChunkOps.DisplayMetadata
@@ -37,8 +39,8 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private (
   override def chunk(
       request: SeriesAnalysisChunkRequest
   ): F[Either[AppError, SeriesAnalysisChunk]] =
-    PostgresSeriesAnalysisRepository.boundedRead(decodeSemaphore, readConfig)(
-      chunkPipeline(request)
+    readChunk(request)(payload =>
+      Async[F].blocking(PostgresAchievementDisplayOps.references(payload))
     )
 
   /** Validate and retain only four durable player records before taking any retirement locks. */
@@ -64,47 +66,61 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private (
    * hydration stage boundary. Overall outlook projections carry their known member's name from the
    * artifact statement snapshot; other resources resolve names from a second, short live snapshot.
    */
-  private def chunkPipeline(
+  private[postgres] def readChunk(
       request: SeriesAnalysisChunkRequest
-  ): F[Either[AppError, SeriesAnalysisChunk]] = decodeChunk(request).flatMap {
-    case Left(error) => error.asLeft[SeriesAnalysisChunk].pure[F]
-    case Right((chunk, prefetchedMetadata)) =>
-      val metadata = prefetchedMetadata match
-        case Some(value) => value.asRight[AppError].pure[F]
-        case None => transactChunk(
-            sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".update.run *>
-              PostgresSeriesAnalysisChunkOps
-                .displayMetadata(
-                  chunk.artifact,
-                  chunk.scope,
-                  chunk.memberIds,
-                  readConfig,
-                  PostgresSeriesAnalysisChunkCodec.radarMapIds(chunk.payload),
-                ).flatMap(metadata =>
-                  if request.kind == SeriesAnalysisChunkKind.Achievements then
-                    PostgresAchievementDisplayOps.read(chunk.artifact.gameTitleId, chunk.payload)
-                      .map(value => metadata.copy(achievementMetadata = Some(value)).asRight)
-                  else
-                    PostgresSeriesAnalysisEvidenceNotes
-                      .read(PostgresSeriesAnalysisEvidenceNotes.matchIds(chunk.payload))
-                      .map(_.map(notes => metadata.copy(matchNotes = notes)))
-                )
-          )
-      metadata.flatMap {
-        case Left(error) => error.asLeft[SeriesAnalysisChunk].pure[F]
-        case Right(metadata) => Async[F].blocking(
-            PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
-              chunk,
-              metadata.memberNames,
-              metadata.scopeName,
-              readConfig,
-              metadata.mapNames,
-              metadata.achievementMetadata,
-              metadata.matchNotes,
+  )(
+      achievementReferences: Json => F[Either[AppError, PostgresAchievementDisplayOps.References]]
+  ): F[Either[AppError, SeriesAnalysisChunk]] =
+    PostgresSeriesAnalysisRepository.boundedRead(
+      decodeSemaphore,
+      readConfig
+    )(decodeChunk(request).flatMap {
+      case Left(error) => error.asLeft[SeriesAnalysisChunk].pure[F]
+      case Right((chunk, prefetchedMetadata)) =>
+        val metadata = prefetchedMetadata match
+          case Some(value) => value.asRight[AppError].pure[F]
+          case None if request.kind == SeriesAnalysisChunkKind.Achievements =>
+            EitherT(achievementReferences(chunk.payload)).flatMapF(refs =>
+              liveMetadata(chunk)(metadata =>
+                PostgresAchievementDisplayOps.read(chunk.artifact.gameTitleId, refs)
+                  .map(value => metadata.copy(achievementMetadata = Some(value)).asRight)
+              )
+            ).value
+          case None =>
+            liveMetadata(chunk)(metadata =>
+              PostgresSeriesAnalysisEvidenceNotes
+                .read(PostgresSeriesAnalysisEvidenceNotes.matchIds(chunk.payload))
+                .map(_.map(notes => metadata.copy(matchNotes = notes)))
             )
-          )
-      }
-  }
+        metadata.flatMap {
+          case Left(error) => error.asLeft[SeriesAnalysisChunk].pure[F]
+          case Right(metadata) => Async[F].blocking(
+              PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
+                chunk,
+                metadata.memberNames,
+                metadata.scopeName,
+                readConfig,
+                metadata.mapNames,
+                metadata.achievementMetadata,
+                metadata.matchNotes,
+              )
+            )
+        }
+    })
+
+  private def liveMetadata(chunk: DecodedSeriesAnalysisChunk)(
+      enrich: DisplayMetadata => ConnectionIO[Either[AppError, DisplayMetadata]]
+  ): F[Either[AppError, DisplayMetadata]] =
+    transactChunk(
+      sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".update.run *>
+        PostgresSeriesAnalysisChunkOps.displayMetadata(
+          chunk.artifact,
+          chunk.scope,
+          chunk.memberIds,
+          readConfig,
+          PostgresSeriesAnalysisChunkCodec.radarMapIds(chunk.payload),
+        ).flatMap(enrich)
+    )
 
   private def decodeChunk(
       request: SeriesAnalysisChunkRequest

@@ -36,7 +36,7 @@
 - DB テストがスキップされた場合、その経路を「未検証」として区別しているか。
 
 **参照先**
-- [DB 利用規約: Contract Evidence](../implementation/database.md#contract-evidence)
+- [DB 利用規約: DB 契約の検証基準](../implementation/database.md#db-契約の検証基準)
 - [テスト・品質規約: DB-backed API](../development/test-policy.md#db-backed-api)
 
 ### L2 不具合や変更対象の実行経路を直接通す
@@ -68,7 +68,7 @@
 - 更新成功後、選択中の値だけでなく一覧や選択肢のキャッシュも整合させているか。
 
 **参照先**
-- [Web 実装規約: Server State](../implementation/web.md#server-state)
+- [Web 実装規約: サーバー状態とキャッシュ](../implementation/web.md#サーバー状態とキャッシュ)
 - [テスト・品質規約: Query / API Error](../development/test-policy.md#query--api-error)
 
 ### L4 フォーム変換で作業識別子や分岐条件を落とさない
@@ -83,7 +83,7 @@
 - モード切り替えを担う任意フィールドについて、各モードのペイロードと副作用を確認したか。
 
 **参照先**
-- [Web 実装規約: Form / React 19 / API Client](../implementation/web.md#form--react-19--api-client)
+- [Web 実装規約: フォーム・API クライアント・入力保護](../implementation/web.md#フォームapi-クライアント入力保護)
 - [ドメイン規約: 下書きと試合確定](../domain-rule.md#下書きと試合確定)
 - [テスト・品質規約: Form / Interaction](../development/test-policy.md#form--interaction)
 
@@ -100,7 +100,7 @@
 
 **参照先**
 - [テスト・品質規約: Test Foundation / Doubles](../development/test-policy.md#test-foundation--doubles)、[Coverage / Decision Coverage](../development/test-policy.md#coverage--decision-coverage)
-- [Web 実装規約: Implementation Entry Points](../implementation/web.md#implementation-entry-points)
+- [Web 実装規約: 実装の入口](../implementation/web.md#実装の入口)
 
 ### L6 React 新 API で既存の通信・キャッシュ契約を壊さない
 
@@ -115,7 +115,7 @@
 - 採用・非採用が重要な設計判断にあたる場合、その理由を変更説明から追跡できるか。
 
 **参照先**
-- [Web 実装規約: Server State](../implementation/web.md#server-state)、[React Update Priority](../implementation/web.md#react-update-priority)
+- [Web 実装規約: サーバー状態とキャッシュ](../implementation/web.md#サーバー状態とキャッシュ)、[React の更新優先度](../implementation/web.md#react-の更新優先度)
 - [テスト・品質規約: Web Evidence Catalog](../development/test-policy.md#web-evidence-catalog)
 
 ### L7 型やスキーマだけで伝わらない契約の意味を正本に残す
@@ -132,7 +132,7 @@
 
 **参照先**
 - [文書索引: 正本の役割](../README.md#正本の役割)
-- [ドメイン規約](../domain-rule.md)、[API 規約](../implementation/api.md#wire-boundary)、[DB 利用規約](../implementation/database.md)、[OCR ジョブ契約](../implementation/ocr-job.md)
+- [ドメイン規約](../domain-rule.md)、[API 規約](../implementation/api.md#wire-境界と-http-契約)、[DB 利用規約](../implementation/database.md)、[OCR ジョブ契約](../implementation/ocr-job.md)
 
 ### L8 高負荷分析は非同期分離・資源上限・性能観測を守る
 
@@ -154,7 +154,7 @@
 - [分析バッチ: Correctness / Resource / OCR](../requirements/series-analysis-batch.md#7-correctness--resource--ocr)
 - [振り返り: Detail / Artifact Boundary](../requirements/series-review-playbook.md#6-detail--artifact-boundary)
 - [テスト・品質規約: Performance-sensitive Analytics](../development/test-policy.md#performance-sensitive-analytics)
-- [DB 利用規約: Locks and Transactions](../implementation/database.md#locks-and-transactions)、[Worker 規約: Process Boundary](../implementation/worker.md#process-boundary)
+- [DB 利用規約: ロック順序とトランザクション](../implementation/database.md#ロック順序とトランザクション)、[Worker 規約: 親子プロセス境界](../implementation/worker.md#親子プロセス境界)
 
 ### L9 リリース来歴の外部 wire 表現を推測しない
 
@@ -188,7 +188,7 @@
 - リリースゲートが失敗した際、場当たり的な回避ではなく検出された契約差分の解消と回帰テストで対応したか。
 
 **参照先**
-- [Worker 規約: OCR Capability](../implementation/worker.md#ocr-capability)
+- [Worker 規約: OCR 実行と送出調停](../implementation/worker.md#ocr-実行と送出調停)
 - [テスト・品質規約: Locator / E2E](../development/test-policy.md#locator--e2e)、[DB-backed API](../development/test-policy.md#db-backed-api)、[Analysis Capability / Worker Evidence Catalog](../development/test-policy.md#analysis-capability--worker-evidence-catalog)
 
 ### L11 共有認証情報の更新は新規接続の確立まで確認する
@@ -223,7 +223,7 @@
 **参照先**
 - [テスト・品質規約: UI Conformance](../development/test-policy.md#ui-conformance)
 - [開発作業規約: Change Gates](../development/workflow.md#change-gates)
-- [Web 実装規約: Build / Test Tooling](../implementation/web.md#build--test-tooling)
+- [Web 実装規約: ビルドとコード生成](../implementation/web.md#ビルドとコード生成)
 
 ### L13 共有 DB の変更は所有リポジトリの手順確認から始める
 
@@ -234,11 +234,11 @@
 **確認事項**
 - 作業着手前に、対象 `momo-db` checkout の `docs/development.md` を全文読んだか。
 - マイグレーションの適用状態を確認し、新規適用検証には既存データ保存用とは別の隔離 DB を使い、既存 DB のデータ保持も別途確認したか。
-- 移行期間中の契約に該当する場合、撤去条件と新旧混在の禁止を [移行中の契約](../implementation/database.md#transitional-contracts) で確認したか。
+- 移行期間中の契約に該当する場合、撤去条件と新旧混在の禁止を [移行中の契約](../implementation/database.md#移行中の契約) で確認したか。
 
 **参照先**
 - [AGENTS.md: momo-db の変更](../../AGENTS.md#作業境界)
-- [DB 利用規約: Ownership](../implementation/database.md#ownership)
+- [DB 利用規約: 所有権と checkout の特定](../implementation/database.md#所有権と-checkout-の特定)
 
 ### L14 分析世代の昇格は定数更新だけで完了しない
 
@@ -253,5 +253,5 @@
 
 **参照先**
 - [分析バッチ: Compatibility / Release / Rollback](../requirements/series-analysis-batch.md#8-compatibility--release--rollback)
-- [DB 利用規約: Contract Evidence](../implementation/database.md#contract-evidence)
+- [DB 利用規約: DB 契約の検証基準](../implementation/database.md#db-契約の検証基準)
 - [CI・リリース規約: Analysis Promotion and Backfill](../development/release.md#analysis-promotion-and-backfill)、[Recovery Verification](../development/release.md#recovery-verification)

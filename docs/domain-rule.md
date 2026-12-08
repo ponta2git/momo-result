@@ -79,12 +79,12 @@
 ## 戦績分析ジョブ
 
 - **ジョブと試行（attempt）**: ジョブは1作品の再計算単位を管理し、試行（attempt）は lease を持つ1回の実行を表す。試行の終了がジョブの終端とは限らない（状態と再実行条件は [分析バッチ要求](requirements/series-analysis-batch.md#3-job--delivery) を参照）。
-- **再計算トリガー**: 試合の確定、分析入力項目の更新、試合の削除は、対象作品の再計算 intent を同一トランザクションで作成する（[DB 利用規約](implementation/database.md#durable-state-rules)）。試合メモのみの更新は分析入力を変えないため再計算を行わない。
+- **再計算トリガー**: 試合の確定、分析入力項目の更新、試合の削除は、対象作品の再計算 intent を同一トランザクションで作成する（[DB 利用規約](implementation/database.md#永続状態の原則)）。試合メモのみの更新は分析入力を変えないため再計算を行わない。
 - **原子的公開と異常分類**: 1回の試行は一貫した入力スナップショットから1作品を計算し、完成した成果物のみを公開する。失敗やタイムアウト時も直前の成功成果物を維持する。対象試合なし・分母0・件数不足・定義済みのモデル非採用は品質状態付きの正常成果物として扱い、予期しないスコープ計算失敗はジョブ全体を失敗とする。
 - **バージョンと通知識別**: 入力 revision、algorithm version、artifact schema version、validation contract ID、レーダー基準・世代はそれぞれ独立した識別子として扱う（[分析バッチ要求](requirements/series-analysis-batch.md#2-version--recalculation-intent)）。分析完了通知に掲載する順位・銀次回数は公開された追加・変更試合の保存値とし、分析結果は成果物 ID、通知の発生単位は論理ジョブ ID で識別する（[分析完了通知](requirements/series-analysis-batch.md#分析完了通知)）。
 
 ## マスタと開催回
 
 - マスタテーブルは `momo-db` が所有する。マップとシーズンは所属作品と整合させ、プレーヤー名エイリアスは解決先メンバーを一意に定める。
-- `layoutFamily` は OCR プロファイルを識別する小文字スネークケースの固定キーとする（正規値と旧表記の解決は [OCR ジョブ契約](implementation/ocr-job.md#immutable-input)）。
+- `layoutFamily` は OCR プロファイルを識別する小文字スネークケースの固定キーとする（正規値と旧表記の解決は [OCR ジョブ契約](implementation/ocr-job.md#不変入力スナップショット)）。
 - 1開催回は複数の試合を持てる。開催回の削除は、紐づく確定試合および有効な未確定下書きがすべて存在しない場合にのみ許可する。

@@ -11,7 +11,7 @@ Web、API、Processing Worker、共有 DB、公開ランタイムの責務と依
 | API | HTTP 契約、認証・認可、ユースケース、DB アダプタ | Tapir エンドポイント、`apps/api/` |
 | API runtime | API プロセスの起動・終了、単発の事前検査と稼働プローブ | `Dockerfile`、`apps/runtime/` |
 | Processing Worker | OCR・戦績分析の非同期実行、lease 管理、外部 I/O | `apps/processing-worker/` |
-| 共有 DB | 業務状態、セッション、OAuth state 使用記録、永続ジョブ・入力・成果物 | 対象 `momo-db` checkout のマイグレーション（[DB 利用規約](implementation/database.md#ownership)） |
+| 共有 DB | 業務状態、セッション、OAuth state 使用記録、永続ジョブ・入力・成果物 | 対象 `momo-db` checkout のマイグレーション（[DB 利用規約](implementation/database.md#所有権と-checkout-の特定)） |
 
 - **高負荷処理の分離**: OCR と戦績分析は公開 HTTP ランタイムから分離した Processing Worker で実行する。高負荷計算を HTTP リクエスト処理の外へ出し、利用者向け通信の可用性を損なわないためである。
 - **DB を正本とするジョブ連携**: 業務状態と永続ジョブはすべて DB を正本とし、Worker が DB から直接ジョブを取得する。起床通知（wake）が欠落しても DB の状態から回復できる構成とする。
@@ -22,15 +22,15 @@ Web、API、Processing Worker、共有 DB、公開ランタイムの責務と依
 
 | サブシステム | 依存方向 | 詳細規約 |
 | --- | --- | --- |
-| API | `http → auth / usecases → domain + ports / repositories`、`adapters → domain + ports / repositories`。実装の選択は `bootstrap` のみが行う | [API 規約](implementation/api.md#bootstrap--http-execution) |
-| Web | `app → features → shared`（`shared` 内も業務別モジュールから基盤モジュールへの一方向） | [Web 実装規約](implementation/web.md#layering)（`apps/web/oxlint.config.ts` で検査） |
-| Processing Worker | `runtime → capability crate`、`worker → momo-notifications` の一方向 | [Worker 規約](implementation/worker.md#process-boundary) |
-| 共有 DB | 業務ルール・再試行方針・集計更新手順はアプリ側、外部キー・一意性・不変性・条件付き原子更新は DB 側が担う | [DB 利用規約](implementation/database.md#durable-state-rules) |
+| API | `http → auth / usecases → domain + ports / repositories`、`adapters → domain + ports / repositories`。実装の選択は `bootstrap` のみが行う | [API 規約](implementation/api.md#起動と-http-実行) |
+| Web | `app → features → shared`（`shared` 内も業務別モジュールから基盤モジュールへの一方向） | [Web 実装規約](implementation/web.md#層構成と状態所有)（`apps/web/oxlint.config.ts` で検査） |
+| Processing Worker | `runtime → capability crate`、`worker → momo-notifications` の一方向 | [Worker 規約](implementation/worker.md#親子プロセス境界) |
+| 共有 DB | 業務ルール・再試行方針・集計更新手順はアプリ側、外部キー・一意性・不変性・条件付き原子更新は DB 側が担う | [DB 利用規約](implementation/database.md#永続状態の原則) |
 
 ## 状態保持と資源境界
 
 - **レート制限と永続クォータの分離**: レート制限のカウンタは単一 API プロセスのメモリ内で保持し、スコープごとのキー数と有効期間を制限する。プロセス間で共有せず再起動で初期化されるため、永続的なクォータや同時ジョブ数の上限は DB の原子的操作で別途守る。
-- **DB 接続プール**: 接続プールはランタイムで再利用し、接続取得待ちの実行枠もプール上限に揃える。リクエストごとの接続開閉は行わず、同時にアイドル時の常時補充や keepalive クエリも避けて不要なトラフィックを抑える。transaction pooler 経由でも制限が効くよう、SQL 側のタイムアウト等は各トランザクション内で適用する（[API 規約](implementation/api.md#usecase--repository)）。
+- **DB 接続プール**: 接続プールはランタイムで再利用し、接続取得待ちの実行枠もプール上限に揃える。リクエストごとの接続開閉は行わず、同時にアイドル時の常時補充や keepalive クエリも避けて不要なトラフィックを抑える。transaction pooler 経由でも制限が効くよう、SQL 側のタイムアウト等は各トランザクション内で適用する（[API 規約](implementation/api.md#ユースケースとリポジトリ)）。
 - **受付時の外部状態判定**: ジョブやアップロードの受付判定は、受付時点で取得した外部状態に基づいて行い、クォータ保護と fail-closed を守る。事前の疎通確認結果やキャッシュされた外部状態を成功保証に使わない。
 - **タイマーと期限の設計**: 実行中の lease 更新（heartbeat）、世代昇格時の capability 照合、起床通知、次回実行可能時刻、履歴保持期間はそれぞれ目的が異なる。各閾値は相互の期限・シャットダウン予算・利用者の待ち時間と整合させて調整する。
 - **クエリ・インデックスの計測**: 性能計測には開発用データストアと分離した合成フィクスチャを使い、終了後に実験資源を破棄する。採否は整合性と資源上限を満たしたうえで、簡潔さと保守負担を含めて判断する。プロバイダの稼働時間や課金への効果を評価する場合は、接続数やクエリ数の増減だけで推測せず直接の根拠を確認する。

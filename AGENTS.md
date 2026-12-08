@@ -26,7 +26,7 @@
 
 スキーマ、マイグレーション、Drizzle の設定・スクリプト、または DB のマイグレーション適用状態を変更する場合は、着手前に次の手順を踏む。
 
-1. [DB 利用規約](docs/implementation/database.md#ownership) に従い、対象の `momo-db` checkout を特定する。
+1. [DB 利用規約](docs/implementation/database.md#所有権と-checkout-の特定) に従い、対象の `momo-db` checkout を特定する。
 2. 実装や DB 操作を始める前に、その checkout の `docs/development.md` を全文読んで従う。
 
 対象の checkout が特定できない・存在しない場合、または `docs/development.md` が不在もしくは本指針と矛盾する場合は、該当する DB 変更のみを止めて確認する。

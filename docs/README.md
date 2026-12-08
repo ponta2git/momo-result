@@ -26,7 +26,7 @@
 | OCR・非同期処理 | 受付から再試行までの契約は [OCR ジョブ契約](implementation/ocr-job.md)。プロセス境界・資源割当・分析公開は [Worker 規約](implementation/worker.md) から `apps/processing-worker/` へ進む |
 | テスト・CI | 検証対象の選定は [テスト・品質規約](development/test-policy.md)、実行単位は [必須ゲート](development/workflow.md#change-gates)。スイート境界・並列性・カバレッジ・CI 成果物の変更時は [テスト実行設計](development/test-architecture.md) を読む |
 | 起動・コマンド・Git | ローカル環境・E2E・Git 運用は [開発作業規約](development/workflow.md)。コマンドとオプションの現在値は `package.json`・ビルド設定・スクリプトを正とする |
-| リリース・復旧 | 変更分類・候補の来歴・配備・復旧検証は [CI・リリース規約](development/release.md)。共有 DB と利用側の切替順は [DB 移行・配備](implementation/database.md#migration--deployment)、本番操作の承認は [公開運用規約](ops/README.md) に従う |
+| リリース・復旧 | 変更分類・候補の来歴・配備・復旧検証は [CI・リリース規約](development/release.md)。共有 DB と利用側の切替順は [DB 移行・配備](implementation/database.md#マイグレーションと配備順序)、本番操作の承認は [公開運用規約](ops/README.md) に従う |
 | 教訓・インシデント | 通常の変更では該当する [教訓カード](post-mortem/lessons.md) を確認する。インシデント分析・対策の再評価は [ポストモーテム公開方針](post-mortem/README.md) と [postmortem skill](../.agents/skills/postmortem/SKILL.md) を使う |
 
 **補助ツールの文書**:
@@ -40,11 +40,11 @@
 
 | 横断契約 | 責務の分担 |
 | --- | --- |
-| 認証・認可 | ロール別権限は [基本要求](requirements/base.md#33-操作権限) を起点に、[試合メモ編集](requirements/match-note.md#4-authorization--provenance--concurrency)・[分析管理](requirements/series-analysis-batch.md#6-api--web--admin)・[レーダー管理](requirements/series-player-radar.md#運用担当管理者の操作) で個別条件を定める。リクエスト検証は [API](implementation/api.md#error--auth)、画面の権限状態は [Web](implementation/web.md#server-state) が担う |
-| Discord 通知 | 利用者向けの挙動は [通知設定](requirements/base.md#34-discord通知設定) と [分析完了通知](requirements/series-analysis-batch.md#分析完了通知) が定める。設定操作は [API](implementation/api.md#transaction--job-wake)、保存・取消順序は [DB](implementation/database.md#notifications)、送出は [Worker](implementation/worker.md#notifications) が担い、共有 wire と排他は `momo-db` の `docs/discord-notifications.md` に従う |
-| 旧 ID と現行 ID | 保存形式とスキーマ検査は [DB 利用規約](implementation/database.md#identifiers-and-decoding)、起動時判定は [API 規約](implementation/api.md#bootstrap--http-execution)、互換性の検証範囲は [テスト実行設計](development/test-architecture.md#api--worker-の実行境界) が扱う |
-| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-compatibility--release--rollback)、排他と不変性は [DB](implementation/database.md#locks-and-transactions)、検証と公開は [Worker](implementation/worker.md#analysis-publication-and-release-control)、読み取り境界は [API](implementation/api.md#wire-boundary)、配備後の昇格は [CI・リリース規約](development/release.md#analysis-promotion-and-backfill) が扱う |
-| 固定4人の順序と表示 | 色と並び順の意味は [色・面・境界](ui-rule.md#色面境界) と [4人の共通結果台帳](ui-rule.md#4人の共通結果台帳)、実装部品の対応は [Web 実装入口](implementation/web.md#implementation-entry-points) にある |
+| 認証・認可 | ロール別権限は [基本要求](requirements/base.md#33-操作権限) を起点に、[試合メモ編集](requirements/match-note.md#4-authorization--provenance--concurrency)・[分析管理](requirements/series-analysis-batch.md#6-api--web--admin)・[レーダー管理](requirements/series-player-radar.md#運用担当管理者の操作) で個別条件を定める。リクエスト検証は [API](implementation/api.md#認証認可とエラー)、画面の権限状態は [Web](implementation/web.md#サーバー状態とキャッシュ) が担う |
+| Discord 通知 | 利用者向けの挙動は [通知設定](requirements/base.md#34-discord通知設定) と [分析完了通知](requirements/series-analysis-batch.md#分析完了通知) が定める。設定操作は [API](implementation/api.md#トランザクションと起床通知)、保存・取消順序は [DB](implementation/database.md#discord-通知の保存と排他)、送出は [Worker](implementation/worker.md#discord-通知の生成と送信) が担い、共有 wire と排他は `momo-db` の `docs/discord-notifications.md` に従う |
+| 旧 ID と現行 ID | 保存形式とスキーマ検査は [DB 利用規約](implementation/database.md#識別子とデコード)、起動時判定は [API 規約](implementation/api.md#起動と-http-実行)、互換性の検証範囲は [テスト実行設計](development/test-architecture.md#api--worker-の実行境界) が扱う |
+| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-compatibility--release--rollback)、排他と不変性は [DB](implementation/database.md#ロック順序とトランザクション)、検証と公開は [Worker](implementation/worker.md#分析成果物の公開とリリース制御)、読み取り境界は [API](implementation/api.md#wire-境界と-http-契約)、配備後の昇格は [CI・リリース規約](development/release.md#analysis-promotion-and-backfill) が扱う |
+| 固定4人の順序と表示 | 色と並び順の意味は [色・面・境界](ui-rule.md#色面境界) と [4人の共通結果台帳](ui-rule.md#4人の共通結果台帳)、実装部品の対応は [Web 実装入口](implementation/web.md#実装の入口) にある |
 
 ## 正本と証拠
 
@@ -55,6 +55,6 @@
 ## 文書の増減と保守
 
 - **単一所有と分割**: 条件と例外はその判断を所有する1つの文書に集約し、他文書からは該当節へリンクする。読者や作業単位が独立しており参照負担を減らせる場合にのみファイルを分割する。ツール固有の手順は実装と同じディレクトリに置き、隣接 README を置けない場合は `docs/tools/` に配置する。
-- **移行中の契約**: 移行期間中のみ有効な契約には撤去条件を明記する。本番データと全利用側の切替完了を確認したうえで移行手順を撤去し、恒久的に必要な不変条件や検査だけを残す（[DB の移行契約](implementation/database.md#transitional-contracts)）。
+- **移行中の契約**: 移行期間中のみ有効な契約には撤去条件を明記する。本番データと全利用側の切替完了を確認したうえで移行手順を撤去し、恒久的に必要な不変条件や検査だけを残す（[DB の移行契約](implementation/database.md#移行中の契約)）。
 - **公開境界と教訓の整理**: 公開可否と `private/` の参照条件は [作業境界](../AGENTS.md#作業境界) に従い、継続的な計画・調査履歴・個別障害記録は `private/` に置く。教訓カードを追加する前に既存の実装や専門規約で防げないか確認し、恒久的な対策は担当規約へ、設計・検証時に思い出すべき確認点だけを [教訓カード](post-mortem/lessons.md) へ残す。
 - **エージェント向け指示の設計**: `AGENTS.md` は横断的な判断原則と権限境界、専門規約は各領域の契約、skill は特定作業の適用条件・成果物・参照先を担う。全文読了や固定手順の強制は、権限・データ保全・互換性など明確な根拠がある箇所に限定する。規約や skill の改訂時は、参照範囲・承認境界・完了判定への影響を確認する（参考: [AGENTS と skills の見直し指針](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra)、[モデル別プロンプト設計ガイド](https://developers.openai.com/api/docs/guides/latest-model#prompting-best-practices)）。

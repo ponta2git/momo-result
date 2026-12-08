@@ -2,7 +2,7 @@ package momo.api.usecases.ocr
 
 import java.time.Instant
 
-import cats.effect.{IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.noop.NoOpFactory
@@ -16,7 +16,6 @@ import momo.api.adapters.inmemory.{
   InMemoryOcrJobsRepository,
   InMemoryOcrSubmissionsRepository
 }
-import momo.api.adapters.storage.local.LocalFsImageStore
 import momo.api.codec.OcrHintsCodec
 import momo.api.domain.ids.{
   AccountId,
@@ -42,7 +41,7 @@ import momo.api.domain.{
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageStorage, ImageUpload}
 import momo.api.testing.AppErrorAssertions.fromAppEither
-import momo.api.testing.TestImages
+import momo.api.testing.{TestImageStorage, TestImages}
 
 final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]
@@ -55,11 +54,10 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   test("attaches OCR to a match draft without a held event and persists the image input") {
     inMemoryFixture(
-      prefix = "momo-api-create-job",
       idSeed = List("job-1", "draft-1"),
       requestId = Some("test-req-id"),
       activeJobLimit = 12,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       for
         image <- fixture.savePng
         usecase <- fixture.usecase
@@ -102,8 +100,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   List("missing", "cancelled", "confirmed").foreach { state =>
     test(s"rejects a $state match draft before creating or publishing OCR") {
-      inMemoryFixture("momo-ocr-draft-guard", List("job-guard", "draft-guard"), None, 12)
-        .use { fixture =>
+      inMemoryFixture(List("job-guard", "draft-guard"), None, 12)
+        .flatMap { fixture =>
           val id = MatchDraftId.unsafeFromString(s"match-draft-$state")
           val common = editableDraft(id).common
           val seed = state match
@@ -137,11 +135,10 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   test("merges member aliases from DB into OCR input hints") {
     inMemoryFixture(
-      prefix = "momo-api-create-job-aliases",
       idSeed = List("job-1", "draft-1"),
       requestId = None,
       activeJobLimit = 12,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       for
         image <- fixture.savePng
         _ <- fixture.memberAliases.create(MemberAlias(
@@ -178,8 +175,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   List("reiwa", "world", "momotetsu_2", " MOMOTETSU_REIWA ").foreach { layout =>
     test(s"preserves $layout hints without applying worker computer-player defaults") {
-      inMemoryFixture("momo-ocr-layout-hints", List("job-1", "draft-1"), None, 12)
-        .use { fixture =>
+      inMemoryFixture(List("job-1", "draft-1"), None, 12)
+        .flatMap { fixture =>
           for
             image <- fixture.savePng
             usecase <- fixture.usecase
@@ -202,8 +199,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   }
 
   test("normalizes persisted aliases after defaults and bounds the stored player hints") {
-    inMemoryFixture("momo-ocr-default-aliases", List("job-1", "draft-1"), None, 12)
-      .use { fixture =>
+    inMemoryFixture(List("job-1", "draft-1"), None, 12)
+      .flatMap { fixture =>
         val aliases = List(" ぽんた社長 ", "社長", " ", " ポン太社長 ", "ポン太") ++
           (1 to 10).map(index => s"別名$index")
         for
@@ -245,8 +242,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   }
 
   test("rejects invalid enriched aliases before storing OCR records or publishing") {
-    inMemoryFixture("momo-ocr-enriched-hints-limit", List("job-1", "draft-1"), None, 12)
-      .use { fixture =>
+    inMemoryFixture(List("job-1", "draft-1"), None, 12)
+      .flatMap { fixture =>
         for
           _ <- fixture.memberAliases.create(MemberAlias(
             MemberAliasId.unsafeFromString("alias-too-long"),
@@ -280,11 +277,10 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   test("rejects OCR hints that exceed input snapshot contract limits") {
     inMemoryFixture(
-      prefix = "momo-api-create-job-hints-limit",
       idSeed = List("job-1", "draft-1"),
       requestId = None,
       activeJobLimit = 12,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       for
         usecase <- fixture.usecase
         result <- usecase.run(
@@ -310,8 +306,8 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   }
 
   test("rejects hints that exceed the encoded byte limit only after persisted aliases are merged") {
-    inMemoryFixture("momo-ocr-enriched-hints-bytes", List("job-1", "draft-1"), None, 12)
-      .use { fixture =>
+    inMemoryFixture(List("job-1", "draft-1"), None, 12)
+      .flatMap { fixture =>
         val wide = "桃" * OcrJobHints.MaxAliasLength
         val requested = List.tabulate(4) { index =>
           PlayerAliasHint(MemberId.unsafeFromString(s"member-$index-" + "x" * 119), List(wide))
@@ -360,12 +356,11 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       override def healthStatus: IO[String] = IO.pure("degraded:test")
 
     inMemoryFixture(
-      prefix = "momo-api-create-job-admission-closed",
       idSeed = List("job-1", "draft-1"),
       requestId = None,
       activeJobLimit = 12,
       admissionGuard = rejectingAdmission,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       for
         image <- fixture.savePng
         usecase <- fixture.usecase
@@ -394,11 +389,10 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   test("rejects re-running a draft OCR slot while its previous job is active") {
     inMemoryFixture(
-      prefix = "momo-api-create-job-active-slot",
       idSeed = List("job-new-slot", "draft-new-slot"),
       requestId = None,
       activeJobLimit = 12,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       val matchDraftId = MatchDraftId.unsafeFromString("match-draft-active-slot")
       val oldDraftId = OcrDraftId.unsafeFromString("draft-active-slot")
       val oldJobId = OcrJobId.unsafeFromString("job-active-slot")
@@ -436,11 +430,10 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   test("allows re-running a draft OCR slot after its previous job is terminal") {
     inMemoryFixture(
-      prefix = "momo-api-create-job-terminal-slot",
       idSeed = List("job-new-slot", "draft-new-slot"),
       requestId = None,
       activeJobLimit = 12,
-    ).use { fixture =>
+    ).flatMap { fixture =>
       val matchDraftId = MatchDraftId.unsafeFromString("match-draft-terminal-slot")
       val oldDraftId = OcrDraftId.unsafeFromString("draft-terminal-slot")
       val oldJobId = OcrJobId.unsafeFromString("job-terminal-slot")
@@ -474,20 +467,18 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   }
 
   private def inMemoryFixture(
-      prefix: String,
       idSeed: List[String],
       requestId: Option[String],
       activeJobLimit: Int,
-  ): Resource[IO, Fixture] =
-    inMemoryFixture(prefix, idSeed, requestId, activeJobLimit, OcrAdmissionGuard.allowAll[IO])
+  ): IO[Fixture] =
+    inMemoryFixture(idSeed, requestId, activeJobLimit, OcrAdmissionGuard.allowAll[IO])
 
   private def inMemoryFixture(
-      prefix: String,
       idSeed: List[String],
       requestId: Option[String],
       activeJobLimit: Int,
       admissionGuard: OcrAdmissionGuard[IO],
-  ): Resource[IO, Fixture] = tempDirectory(prefix).evalMap { dir =>
+  ): IO[Fixture] =
     for
       jobs <- InMemoryOcrJobsRepository.create[IO]
       drafts <- InMemoryOcrDraftsRepository.create[IO]
@@ -495,7 +486,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       _ <- matchDrafts.create(editableDraft(defaultMatchDraftId))
       submissions <- InMemoryOcrSubmissionsRepository.create[IO](matchDrafts)
       memberAliases <- InMemoryMemberAliasesRepository.create[IO]
-      imageStore = LocalFsImageStore[IO](dir)
+      imageStore <- TestImageStorage.create[IO]
     yield Fixture(
       imageStore,
       jobs,
@@ -508,7 +499,6 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       activeJobLimit,
       admissionGuard,
     )
-  }
 
   private def editableDraft(id: MatchDraftId): MatchDraft = MatchDraft.fromInputs(
     id = id,

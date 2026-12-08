@@ -7,8 +7,8 @@ import org.typelevel.log4cats.LoggerFactory
 import momo.api.domain.ids.AccountId
 import momo.api.errors.AppError
 import momo.api.logging.SafeLog
-import momo.api.ports.storage.{ImageDiskUsage, ImageStorageCapacityInspector, ImageStorageInspector}
-import momo.api.repositories.{ImageReferenceRepository, SourceImageQuota, SourceImageQuotaRejection}
+import momo.api.ports.storage.{ImageDiskUsage, ImageStorageCapacityInspector}
+import momo.api.repositories.SourceImageQuota
 
 trait ImageStorageAdmission[F[_]]:
   def ensureCanAccept(ownerAccountId: AccountId, incomingBytes: Long): F[Either[AppError, Unit]]
@@ -32,50 +32,18 @@ object ImageStorageAdmission:
       storageMaxUsedPercent: Int,
   )
 
-  enum Rejection derives CanEqual:
-    case ReferenceStatusUnavailable(errorClasses: String)
-    case UsageStatusUnavailable(errorClasses: String)
+  private[images] enum Rejection:
     case DiskStatusUnavailable(errorClasses: String)
-    case UnreferencedCountExceeded(countAfter: Long, limit: Int)
-    case UnreferencedBytesExceeded(bytesAfter: Long, limit: Long)
     case DiskFreeBytesBelowReserve(usableAfter: Long, reserve: Long)
     case DiskUsedPercentExceeded(usedPercentAfter: Long, limit: Int)
 
-    def reason: String = this match
-      case ReferenceStatusUnavailable(_) => "reference_status_unavailable"
-      case UsageStatusUnavailable(_) => "usage_status_unavailable"
-      case DiskStatusUnavailable(_) => "disk_status_unavailable"
-      case UnreferencedCountExceeded(_, _) => "unreferenced_count_exceeded"
-      case UnreferencedBytesExceeded(_, _) => "unreferenced_bytes_exceeded"
-      case DiskFreeBytesBelowReserve(_, _) => "disk_free_bytes_below_reserve"
-      case DiskUsedPercentExceeded(_, _) => "disk_used_percent_exceeded"
-
     def logFields: String = this match
-      case ReferenceStatusUnavailable(errorClasses) => s"reason=$reason errorClasses=$errorClasses"
-      case UsageStatusUnavailable(errorClasses) => s"reason=$reason errorClasses=$errorClasses"
-      case DiskStatusUnavailable(errorClasses) => s"reason=$reason errorClasses=$errorClasses"
-      case UnreferencedCountExceeded(countAfter, limit) =>
-        s"reason=$reason countAfter=$countAfter limit=$limit"
-      case UnreferencedBytesExceeded(bytesAfter, limit) =>
-        s"reason=$reason bytesAfter=$bytesAfter limit=$limit"
+      case DiskStatusUnavailable(errorClasses) =>
+        s"reason=disk_status_unavailable errorClasses=$errorClasses"
       case DiskFreeBytesBelowReserve(usableAfter, reserve) =>
-        s"reason=$reason usableAfter=$usableAfter reserve=$reserve"
+        s"reason=disk_free_bytes_below_reserve usableAfter=$usableAfter reserve=$reserve"
       case DiskUsedPercentExceeded(usedPercentAfter, limit) =>
-        s"reason=$reason usedPercentAfter=$usedPercentAfter limit=$limit"
-
-    def error: AppError = this match
-      case UnreferencedCountExceeded(_, _) | UnreferencedBytesExceeded(_, _) => AppError
-          .TooManyRequests(
-            "Too many unprocessed image uploads. Start OCR or wait for old uploads to expire."
-          )
-      case _ => AppError
-          .ServiceUnavailable("Image upload storage is temporarily unavailable. Try again later.")
-
-  def referenceAware[F[_]: MonadThrow: LoggerFactory](
-      inspector: ImageStorageInspector[F],
-      references: ImageReferenceRepository[F],
-      config: Config,
-  ): ImageStorageAdmission[F] = ReferenceAwareImageStorageAdmission(inspector, references, config)
+        s"reason=disk_used_percent_exceeded usedPercentAfter=$usedPercentAfter limit=$limit"
 
   /**
    * Checks only physical storage capacity.
@@ -88,49 +56,11 @@ object ImageStorageAdmission:
       config: CapacityConfig,
   ): ImageStorageAdmission[F] = CapacityImageStorageAdmission(inspector, config)
 
-private final class ReferenceAwareImageStorageAdmission[F[_]: MonadThrow: LoggerFactory](
-    inspector: ImageStorageInspector[F],
-    references: ImageReferenceRepository[F],
-    config: ImageStorageAdmission.Config,
-) extends ImageStorageAdmission[F]:
-  import ImageStorageAdmission.*
-
-  private val logger = LoggerFactory[F]
-    .getLoggerFromClass(classOf[ReferenceAwareImageStorageAdmission[F]])
-
-  override def ensureCanAccept(
-      ownerAccountId: AccountId,
-      incomingBytes: Long,
-  ): F[Either[AppError, Unit]] = references.referencedImageIds.attempt.flatMap {
-    case Left(error) =>
-      reject(ownerAccountId, Rejection.ReferenceStatusUnavailable(SafeLog.throwableClasses(error)))
-    case Right(referenced) => inspector.unreferencedUsage(ownerAccountId, referenced).attempt
-        .flatMap {
-          case Left(error) => reject(
-              ownerAccountId,
-              Rejection.UsageStatusUnavailable(SafeLog.throwableClasses(error)),
-            )
-          case Right(usage) =>
-            config.quota.evaluate(usage.fileCount.toLong, usage.sizeBytes, incomingBytes) match
-              case Some(SourceImageQuotaRejection.CountExceeded(countAfter, limit)) =>
-                reject(ownerAccountId, Rejection.UnreferencedCountExceeded(countAfter, limit))
-              case Some(SourceImageQuotaRejection.BytesExceeded(bytesAfter, limit)) =>
-                reject(ownerAccountId, Rejection.UnreferencedBytesExceeded(bytesAfter, limit))
-              case None => capacity.ensureCanAccept(ownerAccountId, incomingBytes)
-        }
-  }
-
-  private val capacity = CapacityImageStorageAdmission[F](inspector, config.capacity)
-
-  private def reject(ownerAccountId: AccountId, rejection: Rejection): F[Either[AppError, Unit]] =
-    logger.warn(s"image_upload_admission rejected accountId=${ownerAccountId.value} ${rejection
-        .logFields}") >> rejection.error.asLeft[Unit].pure[F]
-
 private final class CapacityImageStorageAdmission[F[_]: MonadThrow: LoggerFactory](
     inspector: ImageStorageCapacityInspector[F],
     config: ImageStorageAdmission.CapacityConfig,
 ) extends ImageStorageAdmission[F]:
-  import ImageStorageAdmission.*
+  import ImageStorageAdmission.Rejection
 
   private val logger = LoggerFactory[F]
     .getLoggerFromClass(classOf[CapacityImageStorageAdmission[F]])
@@ -138,9 +68,7 @@ private final class CapacityImageStorageAdmission[F[_]: MonadThrow: LoggerFactor
   override def ensureCanAccept(
       ownerAccountId: AccountId,
       incomingBytes: Long,
-  ): F[Either[AppError, Unit]] = checkDisk(ownerAccountId, incomingBytes)
-
-  private def checkDisk(ownerAccountId: AccountId, incomingBytes: Long): F[Either[AppError, Unit]] =
+  ): F[Either[AppError, Unit]] =
     inspector.diskUsage.attempt.flatMap {
       case Left(error) =>
         reject(ownerAccountId, Rejection.DiskStatusUnavailable(SafeLog.throwableClasses(error)))
@@ -164,7 +92,9 @@ private final class CapacityImageStorageAdmission[F[_]: MonadThrow: LoggerFactor
 
   private def reject(ownerAccountId: AccountId, rejection: Rejection): F[Either[AppError, Unit]] =
     logger.warn(s"image_upload_admission rejected accountId=${ownerAccountId.value} ${rejection
-        .logFields}") >> rejection.error.asLeft[Unit].pure[F]
+        .logFields}") >> AppError.ServiceUnavailable(
+      "Image upload storage is temporarily unavailable. Try again later."
+    ).asLeft[Unit].pure[F]
 
   private def saturatedAdd(left: Long, right: Long): Long =
     if right > 0L && left > Long.MaxValue - right then Long.MaxValue else left + right

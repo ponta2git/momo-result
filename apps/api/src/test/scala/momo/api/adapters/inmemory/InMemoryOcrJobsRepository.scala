@@ -53,9 +53,6 @@ final class InMemoryOcrJobsRepository[F[_]: Sync] private (
     )
   }
 
-  def activeImageIds: F[Set[ImageId]] = ref.get
-    .map(_.jobs.values.collect { case job if isActive(job.status) => job.imageId }.toSet)
-
   def existsActiveByDraft(draftId: OcrDraftId): F[Boolean] = ref.get
     .map(_.jobs.values.exists(job => job.draftId == draftId && isActive(job.status)))
 

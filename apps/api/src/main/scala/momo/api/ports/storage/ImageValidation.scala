@@ -18,7 +18,6 @@ private[api] object ImageValidation:
   val Png: ImageType = ImageType("image/png", "png")
   val Jpeg: ImageType = ImageType("image/jpeg", "jpg")
   val Webp: ImageType = ImageType("image/webp", "webp")
-  val SupportedImageTypes: List[ImageType] = List(Png, Jpeg, Webp)
 
   def validate(
       bytes: Array[Byte],

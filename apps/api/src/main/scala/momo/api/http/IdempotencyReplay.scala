@@ -87,14 +87,20 @@ private[http] object IdempotencyReplay:
           expiresAt = ts.plusMillis(RetentionMillis),
         )
         guard.repository.lookup(rawKey, account.accountId, endpoint).flatMap { existing =>
-          val reservation = existing match
-            case Some(saved) => reservationForExisting(saved, requestHash).pure[F]
-            case None => guard.repository
-                .reserveWithinAccountLimit(pending, ts, guard.activeKeyLimitPerAccount)
           Async[F].uncancelable { poll =>
-            poll(reservation).flatMap(
+            val respond =
               handleReservation(guard, rawKey, account, endpoint, requestHash, run, poll)
-            )
+            existing match
+              case Some(saved) => poll(respond(reservationForExisting(saved, requestHash)))
+              case None =>
+                // Receive the bounded DB transaction's result before cancellation can hide who owns it.
+                guard.repository.reserveWithinAccountLimit(
+                  pending,
+                  ts,
+                  guard.activeKeyLimitPerAccount
+                )
+                  .flatMap(respond)
+                  .flatTap(_ => poll(Async[F].cede))
           }
         }
       }
@@ -135,7 +141,7 @@ private[http] object IdempotencyReplay:
               )
               guard.repository.complete(key, account.accountId, endpoint, requestHash, response)
             }
-        }.flatTap(_ => poll(Async[F].cede))
+        }
       case IdempotencyReservation.Replay(response) =>
         replayStoredBody[F, Resp](endpoint, account, key, response)
       case IdempotencyReservation.InProgress => Async[F].pure(Left(ProblemDetails.from(

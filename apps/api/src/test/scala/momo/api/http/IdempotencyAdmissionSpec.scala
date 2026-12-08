@@ -2,6 +2,8 @@ package momo.api.http
 
 import java.time.Instant
 
+import scala.concurrent.duration.*
+
 import cats.effect.IO
 import cats.effect.testkit.TestControl
 import cats.syntax.all.*
@@ -13,7 +15,7 @@ import momo.api.auth.{AuthenticatedAccount, LoginRateLimiter}
 import momo.api.domain.AccountRole
 import momo.api.domain.ids.AccountId
 import momo.api.endpoints.ProblemDetails
-import momo.api.repositories.{IdempotencyRecord, IdempotencyRepository}
+import momo.api.repositories.{IdempotencyRecord, IdempotencyRepository, IdempotencyReservation}
 
 final class IdempotencyAdmissionSpec extends MomoCatsEffectSuite:
   private val account = AuthenticatedAccount(
@@ -96,6 +98,47 @@ final class IdempotencyAdmissionSpec extends MomoCatsEffectSuite:
       assertEquals(denied.left.toOption.map(_.status), Some(sttp.model.StatusCode.TooManyRequests))
       assertEquals(retried, Right(Json.fromInt(2)))
   }
+
+  for anotherOwner <- List(false, true) do
+    test(
+      s"cancellation while the reservation result is in transit respects ownership, other owner=$anotherOwner"
+    ) {
+      TestControl.executeEmbed {
+        for
+          underlying <- InMemoryIdempotencyRepository.create[IO]
+          entrySeen <- IO.deferred[IdempotencyRecord]
+          reserve <- IO.deferred[Unit]
+          resultReady <- IO.deferred[Unit]
+          delayed = new IdempotencyRepository[IO]:
+            export underlying.{lookup, complete, abandon, cleanup}
+            def reserveWithinAccountLimit(entry: IdempotencyRecord, at: Instant, limit: Int)
+                : IO[IdempotencyReservation] =
+              entrySeen.complete(entry) *> reserve.get *>
+                underlying.reserveWithinAccountLimit(entry, at, limit)
+                  .flatTap(_ => resultReady.complete(()) *> IO.sleep(1.second))
+          limiter <- LoginRateLimiter.create[IO](1, IO.pure(now))
+          guard = IdempotencyReplay.Guard(underlying, limiter, 1)
+          attempts <- IO.ref(0)
+          mutate = attempts.updateAndGet(_ + 1).map(Json.fromInt)
+          request <- submit(guard.copy(repository = delayed), "in-transit")(mutate).start
+          entry <- entrySeen.get
+          _ <- underlying.reserveWithinAccountLimit(entry, now, 1).whenA(anotherOwner)
+          _ <- reserve.complete(())
+          _ <- resultReady.get
+          _ <- request.cancel
+          outcome <- request.join
+          retried <- submit(guard, "in-transit")(mutate)
+          count <- attempts.get
+        yield
+          assert(outcome.isCanceled)
+          if anotherOwner then
+            assertEquals(retried.left.toOption.map(_.body.code), Some("IDEMPOTENCY_IN_PROGRESS"))
+            assertEquals(count, 0)
+          else
+            assertEquals(retried, Right(Json.fromInt(1)))
+            assertEquals(count, 1)
+      }
+    }
 
   for cancelled <- List(false, true) do
     test(s"interrupted rate admission releases its reservation, cancellation=$cancelled") {

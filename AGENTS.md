@@ -13,7 +13,7 @@
 - 確認を求める際は具体的な選択肢を示す。規約や skill を根拠に作業を止める場合は、該当箇所の原文とリンクを示し、自身の解釈と区別する。
 - 機能・記録・テスト・手順を追加する前に、既存の仕組みの活用・統合・削除で足りるか検討する。保守負担が利用者価値に見合う簡潔な方法を選び、簡素化の際も責務の分離と依存方向は維持する。
 - 権限・データ保全・互換性・受入条件・資源上限などの明確な契約は直接検証して守る。一方、計測は判断に必要な範囲に絞り、根拠のない採点や閾値は設けず定性的な判断や不確実さも認める。
-- 独立した検索・読み取り・検証は並列実行する。時間短縮や別視点の検証に有効な作業は subagent へ委任し、主担当も並行して作業を進めて結果を統合する（[分担の詳細](docs/development/workflow.md#parallel-execution)）。
+- 独立した検索・読み取り・検証は並列実行する。時間短縮や別視点の検証に有効な作業は subagent へ委任し、主担当も並行して作業を進めて結果を統合する（[分担の詳細](docs/development/workflow.md#並列実行と作業分担)）。
 
 ## 作業境界
 
@@ -33,7 +33,7 @@
 
 ## 検証と完了
 
-[テスト・品質規約](docs/development/test-policy.md) に基づいて選んだ検証と、変更に対応する [必須ゲート](docs/development/workflow.md#change-gates) を通す。完了可否はその時点の検証結果で判断する。
+[テスト・品質規約](docs/development/test-policy.md) に基づいて選んだ検証と、変更に対応する [必須ゲート](docs/development/workflow.md#変更別の必須ゲート) を通す。完了可否はその時点の検証結果で判断する。
 
 - 検証の追加・再実行は、既存の結果を無効化する変更、失敗、または具体的な未解決事項の影響範囲に限る。
 - 手動の E2E 確認には Playwright MCP を、視覚確認には Playwright MCP または control-chrome を使う。
@@ -42,4 +42,4 @@
 
 ### コミットと PR
 
-レビューや手戻りがしやすい粒度でこまめにコミットする。通常の PR は `develop` 向けとし、`master` 向けはリリース PR に限る。PR 作成時は [Git 運用](docs/development/workflow.md#git) と [PR テンプレート](.github/pull_request_template.md) に従う。
+レビューや手戻りがしやすい粒度でこまめにコミットする。通常の PR は `develop` 向けとし、`master` 向けはリリース PR に限る。PR 作成時は [Git 運用](docs/development/workflow.md#git-運用) と [PR テンプレート](.github/pull_request_template.md) に従う。

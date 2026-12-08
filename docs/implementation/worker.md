@@ -2,7 +2,7 @@
 
 `apps/processing-worker` における親子プロセス境界、ランタイムとリスナー・停止制御、資源予約とスケジューリング、戦績分析の公開とリリース制御、OCR 実行と送出調停、Discord 通知送出の実装契約を定める。設定名・既定値・タイムアウトの現在値はランタイム設定を、ペイロードの構造と上限は JSON Schema を正とする。
 
-非同期ジョブ契約は [OCR ジョブ契約](ocr-job.md) と [分析バッチ要求](../requirements/series-analysis-batch.md)、DB のロック順・staging・ゲートは [DB 利用規約](database.md#利用側の実装契約)、機密とログの制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証)、テスト境界は [テスト・品質規約](../development/test-policy.md#processing-worker-evidence-catalog) を参照する。
+非同期ジョブ契約は [OCR ジョブ契約](ocr-job.md) と [分析バッチ要求](../requirements/series-analysis-batch.md)、DB のロック順・staging・ゲートは [DB 利用規約](database.md#利用側の実装契約)、機密とログの制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証)、テスト境界は [テスト・品質規約](../development/test-policy.md#processing-worker-検証カタログ) を参照する。
 
 ## 親子プロセス境界
 

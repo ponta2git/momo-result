@@ -37,7 +37,7 @@
 
 **参照先**
 - [DB 利用規約: DB 契約の検証基準](../implementation/database.md#db-契約の検証基準)
-- [テスト・品質規約: DB-backed API](../development/test-policy.md#db-backed-api)
+- [テスト・品質規約: DB を利用する API](../development/test-policy.md#db-を利用する-api)
 
 ### L2 不具合や変更対象の実行経路を直接通す
 
@@ -54,7 +54,7 @@
 
 **参照先**
 - [テスト・品質規約: 証拠モデルと正本](../development/test-policy.md#証拠モデルと正本)
-- [CI・リリース規約: CI Classification and Evidence](../development/release.md#ci-classification-and-evidence)
+- [CI・リリース規約: CI の変更分類と検証配置](../development/release.md#ci-の変更分類と検証配置)
 
 ### L3 TanStack Query のキャッシュ寿命とデータ形状を揃える
 
@@ -69,7 +69,7 @@
 
 **参照先**
 - [Web 実装規約: サーバー状態とキャッシュ](../implementation/web.md#サーバー状態とキャッシュ)
-- [テスト・品質規約: Query / API Error](../development/test-policy.md#query--api-error)
+- [テスト・品質規約: クエリと API エラー](../development/test-policy.md#クエリと-api-エラー)
 
 ### L4 フォーム変換で作業識別子や分岐条件を落とさない
 
@@ -85,7 +85,7 @@
 **参照先**
 - [Web 実装規約: フォーム・API クライアント・入力保護](../implementation/web.md#フォームapi-クライアント入力保護)
 - [ドメイン規約: 下書きと試合確定](../domain-rule.md#下書きと試合確定)
-- [テスト・品質規約: Form / Interaction](../development/test-policy.md#form--interaction)
+- [テスト・品質規約: フォームと操作変換](../development/test-policy.md#フォームと操作変換)
 
 ### L5 Test double と検証条件の形骸化を防ぐ
 
@@ -99,7 +99,7 @@
 - `as unknown as` や場当たり的なインラインデータを量産せず、型契約を満たす共通ファクトリでフィクスチャを生成しているか。
 
 **参照先**
-- [テスト・品質規約: Test Foundation / Doubles](../development/test-policy.md#test-foundation--doubles)、[Coverage / Decision Coverage](../development/test-policy.md#coverage--decision-coverage)
+- [テスト・品質規約: テスト基盤と Test Double](../development/test-policy.md#テスト基盤と-test-double)、[カバレッジと条件網羅](../development/test-policy.md#カバレッジと条件網羅)
 - [Web 実装規約: 実装の入口](../implementation/web.md#実装の入口)
 
 ### L6 React 新 API で既存の通信・キャッシュ契約を壊さない
@@ -116,7 +116,7 @@
 
 **参照先**
 - [Web 実装規約: サーバー状態とキャッシュ](../implementation/web.md#サーバー状態とキャッシュ)、[React の更新優先度](../implementation/web.md#react-の更新優先度)
-- [テスト・品質規約: Web Evidence Catalog](../development/test-policy.md#web-evidence-catalog)
+- [テスト・品質規約: Web 検証カタログ](../development/test-policy.md#web-検証カタログ)
 
 ### L7 型やスキーマだけで伝わらない契約の意味を正本に残す
 
@@ -153,7 +153,7 @@
 - [戦績比較: Read / Failure Behavior](../requirements/series-comparison.md#7-read--failure-behavior)
 - [分析バッチ: Correctness / Resource / OCR](../requirements/series-analysis-batch.md#7-correctness--resource--ocr)
 - [振り返り: Detail / Artifact Boundary](../requirements/series-review-playbook.md#6-detail--artifact-boundary)
-- [テスト・品質規約: Performance-sensitive Analytics](../development/test-policy.md#performance-sensitive-analytics)
+- [テスト・品質規約: 性能制約のある分析読み取り](../development/test-policy.md#性能制約のある分析読み取り)
 - [DB 利用規約: ロック順序とトランザクション](../implementation/database.md#ロック順序とトランザクション)、[Worker 規約: 親子プロセス境界](../implementation/worker.md#親子プロセス境界)
 
 ### L9 リリース来歴の外部 wire 表現を推測しない
@@ -171,8 +171,8 @@
 - リリース検証やヘルスチェックの変更時、通常配備・再実行・ロールバックの全経路で現行世代と旧対象世代の双方を確認したか。
 
 **参照先**
-- [CI・リリース規約: Release Candidate and Provenance](../development/release.md#release-candidate-and-provenance)
-- [テスト・品質規約: External Service Evidence Catalog](../development/test-policy.md#external-service-evidence-catalog)
+- [CI・リリース規約: リリース候補と来歴管理](../development/release.md#リリース候補と来歴管理)
+- [テスト・品質規約: 外部サービス・リリース検証カタログ](../development/test-policy.md#外部サービスリリース検証カタログ)
 
 ### L10 開発ホストでの成功を本番ランタイムの証拠にしない
 
@@ -189,7 +189,7 @@
 
 **参照先**
 - [Worker 規約: OCR 実行と送出調停](../implementation/worker.md#ocr-実行と送出調停)
-- [テスト・品質規約: Locator / E2E](../development/test-policy.md#locator--e2e)、[DB-backed API](../development/test-policy.md#db-backed-api)、[Analysis Capability / Worker Evidence Catalog](../development/test-policy.md#analysis-capability--worker-evidence-catalog)
+- [テスト・品質規約: ロケータと E2E](../development/test-policy.md#ロケータと-e2e)、[DB を利用する API](../development/test-policy.md#db-を利用する-api)、[戦績分析と Worker 検証カタログ](../development/test-policy.md#戦績分析と-worker-検証カタログ)
 
 ### L11 共有認証情報の更新は新規接続の確立まで確認する
 
@@ -205,8 +205,8 @@
 - 更新後の再起動や接続張り直しに失敗した場合、リリースゲートが確実に停止するか。
 
 **参照先**
-- [CI・リリース規約: Credential Rotation](../development/release.md#credential-rotation)
-- [テスト・品質規約: External Service Evidence Catalog](../development/test-policy.md#external-service-evidence-catalog)
+- [CI・リリース規約: 共有認証情報のローテーション](../development/release.md#共有認証情報のローテーション)
+- [テスト・品質規約: 外部サービス・リリース検証カタログ](../development/test-policy.md#外部サービスリリース検証カタログ)
 
 ### L12 動的生成する識別子は本番ビルド成果物への残存を確認する
 
@@ -221,8 +221,8 @@
 - ブラウザ検証を行う場合、厳密な色値や DOM 構造ではなく、定義された塗りの適用・系列の識別性・色以外の標識を検証条件にしているか。
 
 **参照先**
-- [テスト・品質規約: UI Conformance](../development/test-policy.md#ui-conformance)
-- [開発作業規約: Change Gates](../development/workflow.md#change-gates)
+- [テスト・品質規約: UI ビルドと描画整合](../development/test-policy.md#ui-ビルドと描画整合)
+- [開発作業規約: 変更別の必須ゲート](../development/workflow.md#変更別の必須ゲート)
 - [Web 実装規約: ビルドとコード生成](../implementation/web.md#ビルドとコード生成)
 
 ### L13 共有 DB の変更は所有リポジトリの手順確認から始める
@@ -254,4 +254,4 @@
 **参照先**
 - [分析バッチ: Compatibility / Release / Rollback](../requirements/series-analysis-batch.md#8-compatibility--release--rollback)
 - [DB 利用規約: DB 契約の検証基準](../implementation/database.md#db-契約の検証基準)
-- [CI・リリース規約: Analysis Promotion and Backfill](../development/release.md#analysis-promotion-and-backfill)、[Recovery Verification](../development/release.md#recovery-verification)
+- [CI・リリース規約: 分析世代の昇格と Backfill](../development/release.md#分析世代の昇格と-backfill)、[復旧時の検証](../development/release.md#復旧時の検証)

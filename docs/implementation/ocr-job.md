@@ -40,7 +40,7 @@ API が保存する OCR 入力、Worker による DB からの直接取得、お
 
 ## 互換性と検証境界
 
-入力形式・状態遷移・必須保存条件の非互換変更は、対応する API・Worker・DB を1つの移行計画で一括切替する。本契約を変更した際は、[テスト・品質規約](../development/test-policy.md#processing-worker-evidence-catalog) に従い変更箇所に該当する以下の本番境界を直接検証する（未実行の境界は未検証として報告する）。ログ・診断の制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証) に従う。
+入力形式・状態遷移・必須保存条件の非互換変更は、対応する API・Worker・DB を1つの移行計画で一括切替する。本契約を変更した際は、[テスト・品質規約](../development/test-policy.md#processing-worker-検証カタログ) に従い変更箇所に該当する以下の本番境界を直接検証する（未実行の境界は未検証として報告する）。ログ・診断の制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証) に従う。
 
 | 変更箇所 | 直接検証する境界 |
 | --- | --- |
@@ -50,4 +50,4 @@ API が保存する OCR 入力、Worker による DB からの直接取得、お
 | claim・fence・lease・再試行予算 | 実 PostgreSQL で claim 競合、旧 fence 拒否、失敗／lease 回復の独立予算、期限切れ単独残存時の回復を確認する |
 | long poll と起床通知 | 内部 HTTP の通知・世代交代と、実 PostgreSQL での通知欠落後の回収を確認する |
 | 優先順と子プロセス停止・回収 | Linux 実プロセスで待機 OCR 優先、実行中分析の継続、子プロセス回収を確認する |
-| 画面反映と再操作 | 主要 E2E スイート（[開発作業規約](../development/workflow.md#e2e-suites)） |
+| 画面反映と再操作 | 主要 E2E スイート（[開発作業規約](../development/workflow.md#e2e-スイート)） |

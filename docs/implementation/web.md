@@ -1,6 +1,6 @@
 # Web 実装規約
 
-`apps/web` の層構成と状態所有、CSS・Tailwind、主要な実装入口、サーバー状態管理、React の更新優先度、ライフサイクルとモーション、フォーム・API クライアント、コード生成の実装契約を定める。体験方針・情報設計・視覚階層・操作文法・文言は [UI 規約](../ui-rule.md)、HTTP wire 契約は [API 規約](api.md#wire-境界と-http-契約)、分析の画面状態は [分析バッチ要求](../requirements/series-analysis-batch.md#web-state)、テスト選定と実行境界は [テスト・品質規約](../development/test-policy.md#web-evidence-catalog) および [テスト実行設計](../development/test-architecture.md#web-の実行境界) を参照する。
+`apps/web` の層構成と状態所有、CSS・Tailwind、主要な実装入口、サーバー状態管理、React の更新優先度、ライフサイクルとモーション、フォーム・API クライアント、コード生成の実装契約を定める。体験方針・情報設計・視覚階層・操作文法・文言は [UI 規約](../ui-rule.md)、HTTP wire 契約は [API 規約](api.md#wire-境界と-http-契約)、分析の画面状態は [分析バッチ要求](../requirements/series-analysis-batch.md#web-state)、テスト選定と実行境界は [テスト・品質規約](../development/test-policy.md#web-検証カタログ) および [テスト実行設計](../development/test-architecture.md#web-の実行境界) を参照する。
 
 ## 層構成と状態所有
 
@@ -88,4 +88,4 @@ Web 本番とデザインプレビューは同一のビルド済み CSS（入口
 ## ビルドとコード生成
 
 - Tapir 由来の OpenAPI から型定義、リソース別の遅延読込レジストリ、CSP 環境下で動作する事前コンパイル済みバリデータを一括生成し、利用側のある生成物のみを Git 追跡する。
-- ビルド検査スクリプト（build checker）の成功は本番 CSS への動的識別子の残存証明であり、実際の描画確認とは区別する（[テスト・品質規約](../development/test-policy.md#ui-conformance)）。スクリプト配置は [アーキテクチャ規約](../architecture.md#スクリプトとツールの境界) に従う。
+- ビルド検査スクリプト（build checker）の成功は本番 CSS への動的識別子の残存証明であり、実際の描画確認とは区別する（[テスト・品質規約](../development/test-policy.md#ui-ビルドと描画整合)）。スクリプト配置は [アーキテクチャ規約](../architecture.md#スクリプトとツールの境界) に従う。

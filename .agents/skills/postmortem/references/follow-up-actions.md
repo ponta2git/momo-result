@@ -44,7 +44,7 @@ to satisfy this reference.
 
 Carry authorized changes through the affected boundary's verification. Choose evidence through
 [docs/development/test-policy.md](../../../../docs/development/test-policy.md) and required gates through
-[docs/development/workflow.md](../../../../docs/development/workflow.md#change-gates), including their stop and rerun
+[docs/development/workflow.md](../../../../docs/development/workflow.md#変更別の必須ゲート), including their stop and rerun
 conditions. Use `docs/development/test-architecture.md` only when changing test execution design.
 
 - Distinguish `Open` (work or verification remains), `Deferred` (a stated decision/condition

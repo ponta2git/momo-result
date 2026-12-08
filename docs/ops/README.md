@@ -15,6 +15,6 @@
 ## 正本の分担
 
 - 配備やランタイムに必要な非機密設定、正確なワークフロー入力・タイムアウト・成果物名は `fly.toml` と CI 設定を正とする。非公開の `runbook.md` は人間の判断順序、承認条件、成功確認、失敗時の状態確認を定める。
-- リリース候補の選定・ゲート・配備・公開履歴は [CI・リリース規約](../development/release.md)、ブランチとマージ方式は [Git 運用](../development/workflow.md#git) を正本とする。
+- リリース候補の選定・ゲート・配備・公開履歴は [CI・リリース規約](../development/release.md)、ブランチとマージ方式は [Git 運用](../development/workflow.md#git-運用) を正本とする。
 - DB スキーマ・マイグレーションの所有権と変更前手順は [AGENTS.md](../../AGENTS.md#作業境界) および [DB 利用規約](../implementation/database.md#所有権と-checkout-の特定) に従う。
-- ヘルスチェック、機能応答、資源・性能の観測点の分離は [CI・リリース規約](../development/release.md#ci-classification-and-evidence) に従う。
+- ヘルスチェック、機能応答、資源・性能の観測点の分離は [CI・リリース規約](../development/release.md#ci-の変更分類と検証配置) に従う。

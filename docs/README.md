@@ -24,7 +24,7 @@
 | 画面・文言・Web | 横断的な導線・操作・視覚階層・レビュー観点は [UI 規約](ui-rule.md)。層構成・取得状態・フォーム・モーションは [Web 実装規約](implementation/web.md) から `apps/web/src/` へ進む |
 | API・永続化 | HTTP 契約・認証・ユースケースは [API 規約](implementation/api.md)。永続化・排他・移行は [DB 利用規約](implementation/database.md)。共有 DB 側の変更時は [事前手順](../AGENTS.md#作業境界) に従う |
 | OCR・非同期処理 | 受付から再試行までの契約は [OCR ジョブ契約](implementation/ocr-job.md)。プロセス境界・資源割当・分析公開は [Worker 規約](implementation/worker.md) から `apps/processing-worker/` へ進む |
-| テスト・CI | 検証対象の選定は [テスト・品質規約](development/test-policy.md)、実行単位は [必須ゲート](development/workflow.md#change-gates)。スイート境界・並列性・カバレッジ・CI 成果物の変更時は [テスト実行設計](development/test-architecture.md) を読む |
+| テスト・CI | 検証対象の選定は [テスト・品質規約](development/test-policy.md)、実行単位は [必須ゲート](development/workflow.md#変更別の必須ゲート)。スイート境界・並列性・カバレッジ・CI 成果物の変更時は [テスト実行設計](development/test-architecture.md) を読む |
 | 起動・コマンド・Git | ローカル環境・E2E・Git 運用は [開発作業規約](development/workflow.md)。コマンドとオプションの現在値は `package.json`・ビルド設定・スクリプトを正とする |
 | リリース・復旧 | 変更分類・候補の来歴・配備・復旧検証は [CI・リリース規約](development/release.md)。共有 DB と利用側の切替順は [DB 移行・配備](implementation/database.md#マイグレーションと配備順序)、本番操作の承認は [公開運用規約](ops/README.md) に従う |
 | 教訓・インシデント | 通常の変更では該当する [教訓カード](post-mortem/lessons.md) を確認する。インシデント分析・対策の再評価は [ポストモーテム公開方針](post-mortem/README.md) と [postmortem skill](../.agents/skills/postmortem/SKILL.md) を使う |
@@ -42,8 +42,8 @@
 | --- | --- |
 | 認証・認可 | ロール別権限は [基本要求](requirements/base.md#33-操作権限) を起点に、[試合メモ編集](requirements/match-note.md#4-authorization--provenance--concurrency)・[分析管理](requirements/series-analysis-batch.md#6-api--web--admin)・[レーダー管理](requirements/series-player-radar.md#運用担当管理者の操作) で個別条件を定める。リクエスト検証は [API](implementation/api.md#認証認可とエラー)、画面の権限状態は [Web](implementation/web.md#サーバー状態とキャッシュ) が担う |
 | Discord 通知 | 利用者向けの挙動は [通知設定](requirements/base.md#34-discord通知設定) と [分析完了通知](requirements/series-analysis-batch.md#分析完了通知) が定める。設定操作は [API](implementation/api.md#トランザクションと起床通知)、保存・取消順序は [DB](implementation/database.md#discord-通知の保存と排他)、送出は [Worker](implementation/worker.md#discord-通知の生成と送信) が担い、共有 wire と排他は `momo-db` の `docs/discord-notifications.md` に従う |
-| 旧 ID と現行 ID | 保存形式とスキーマ検査は [DB 利用規約](implementation/database.md#識別子とデコード)、起動時判定は [API 規約](implementation/api.md#起動と-http-実行)、互換性の検証範囲は [テスト実行設計](development/test-architecture.md#api--worker-の実行境界) が扱う |
-| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-compatibility--release--rollback)、排他と不変性は [DB](implementation/database.md#ロック順序とトランザクション)、検証と公開は [Worker](implementation/worker.md#分析成果物の公開とリリース制御)、読み取り境界は [API](implementation/api.md#wire-境界と-http-契約)、配備後の昇格は [CI・リリース規約](development/release.md#analysis-promotion-and-backfill) が扱う |
+| 旧 ID と現行 ID | 保存形式とスキーマ検査は [DB 利用規約](implementation/database.md#識別子とデコード)、起動時判定は [API 規約](implementation/api.md#起動と-http-実行)、互換性の検証範囲は [テスト実行設計](development/test-architecture.md#apiworker-の実行境界) が扱う |
+| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-compatibility--release--rollback)、排他と不変性は [DB](implementation/database.md#ロック順序とトランザクション)、検証と公開は [Worker](implementation/worker.md#分析成果物の公開とリリース制御)、読み取り境界は [API](implementation/api.md#wire-境界と-http-契約)、配備後の昇格は [CI・リリース規約](development/release.md#分析世代の昇格と-backfill) が扱う |
 | 固定4人の順序と表示 | 色と並び順の意味は [色・面・境界](ui-rule.md#色面境界) と [4人の共通結果台帳](ui-rule.md#4人の共通結果台帳)、実装部品の対応は [Web 実装入口](implementation/web.md#実装の入口) にある |
 
 ## 正本と証拠

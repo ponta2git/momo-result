@@ -1,11 +1,11 @@
 # DB 利用規約
 
-共有 PostgreSQL の所有権、永続状態の原則、利用側の排他・デコード・通知契約、検証基準、マイグレーション順序と移行中の契約を定める。DDL の現在値は `momo-db`、クエリは各利用側（consumer）の実装、検証コマンドは [開発作業規約](../development/workflow.md#commands) を正とする。業務上の意味と状態遷移は [ドメイン規約](../domain-rule.md) および各要求仕様を参照する。
+共有 PostgreSQL の所有権、永続状態の原則、利用側の排他・デコード・通知契約、検証基準、マイグレーション順序と移行中の契約を定める。DDL の現在値は `momo-db`、クエリは各利用側（consumer）の実装、検証コマンドは [開発作業規約](../development/workflow.md#検証コマンド) を正とする。業務上の意味と状態遷移は [ドメイン規約](../domain-rule.md) および各要求仕様を参照する。
 
 ## 所有権と checkout の特定
 
 - **スキーマの単一所有**: スキーマ、マイグレーション SQL、初期シードは別リポジトリの `momo-db` が単独で所有する。本リポジトリ（`momo-result`）は API・Worker のクエリと DB 契約テストを所有する。
-- **対象 checkout の特定**: 変更や DB 操作に使う `momo-db` checkout は依頼の指定や配置（通常は `../momo-db`、worktree 利用時は元の作業ツリー側の配置等）から特定し、隔離テスト用の固定参照（`.momo-db-ref`、解決規則は [開発作業規約](../development/workflow.md#environment)）と区別する。`momo-db` 側を変更する際は必ず [AGENTS.md の事前手順](../../AGENTS.md#作業境界) に従う。
+- **対象 checkout の特定**: 変更や DB 操作に使う `momo-db` checkout は依頼の指定や配置（通常は `../momo-db`、worktree 利用時は元の作業ツリー側の配置等）から特定し、隔離テスト用の固定参照（`.momo-db-ref`、解決規則は [開発作業規約](../development/workflow.md#環境と前提)）と区別する。`momo-db` 側を変更する際は必ず [AGENTS.md の事前手順](../../AGENTS.md#作業境界) に従う。
 - **適用状態の個別確認**: マイグレーションファイルの存在と、接続先 DB への適用済み状態は別個に確認する。Testcontainers・CI・E2E はいずれも `momo-db` のマイグレーションを適用した実 PostgreSQL を使用する。
 
 ## 永続状態の原則

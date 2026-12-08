@@ -1,15 +1,15 @@
-# Public Postmortem Policy
+# ポストモーテム公開方針
 
-目的: public repository には再発防止に必要な抽象教訓だけを残し、具体的な障害位置や再現条件を公開しない。
+公開リポジトリには再発防止に必要な抽象化した教訓のみを置き、障害の具体的な発生箇所や再現条件は公開しない。
 
-## Public
+## 公開範囲
 
-[lessons.md](lessons.md) は、該当する変更で思い出す教訓カードと恒久ルールへの参照を持つ。具体的な affected endpoint、component、ファイル、再現手順、時系列、残リスクは含めない。
+[教訓カード（lessons.md）](lessons.md) には、対象の変更時に点検すべき観点と恒久規約への参照のみを記載する。影響を受けた具体的なエンドポイント、コンポーネント、ファイル名、再現手順、障害の時系列、残存リスクは含めない。
 
-## Private
+## 非公開範囲
 
-個別 postmortem、follow-up tracker、調査ログ、詳細原因、再現手順、残リスクは `private/post-mortem/` に置く。公開範囲と private の参照条件は [AGENTS.md](../../AGENTS.md#作業境界) に従う。
+個別のポストモーテム記録、対策の追跡台帳（follow-up tracker）、調査ログ、詳細原因、再現手順、残存リスクは `private/post-mortem/` で管理する。公開境界と `private/` の参照条件は [AGENTS.md](../../AGENTS.md#作業境界) に従う。
 
 ## 作業の入口
 
-インシデント分析・レビュー・対策の再評価は [postmortem skill](../../.agents/skills/postmortem/SKILL.md) を使う。通常の実装では関連する教訓カードを参照する。教訓を恒久ルールへ移す判断、カードの追加・統合・削除の基準は [文書索引の「文書の増減と保守」](../README.md#文書の増減と保守) に従う。
+インシデントの分析・レビュー・対策の再評価には [postmortem skill](../../.agents/skills/postmortem/SKILL.md) を使う。通常の設計・実装・検証では該当する [教訓カード](lessons.md) を参照する。教訓を恒久規約へ反映する判断や、カードの追加・統合・削除の基準は [文書索引](../README.md#文書の増減と保守) に従う。

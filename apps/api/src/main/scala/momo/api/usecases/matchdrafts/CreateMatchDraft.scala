@@ -19,18 +19,6 @@ import momo.api.repositories.{
 }
 import momo.api.usecases.common.{MatchReferenceValidation, ReferenceNormalization, UseCaseField}
 
-final case class CreateMatchDraftCommand(
-    heldEventId: Option[HeldEventId],
-    matchNoInEvent: Option[Int],
-    gameTitleId: Option[GameTitleId],
-    layoutFamily: Option[String],
-    seasonMasterId: Option[SeasonMasterId],
-    ownerMemberId: Option[MemberId],
-    mapMasterId: Option[MapMasterId],
-    playedAt: Option[Instant],
-    status: Option[MatchDraftStatus],
-)
-
 final class CreateMatchDraft[F[_]: Monad](
     heldEvents: HeldEventsRepository[F],
     gameTitles: GameTitlesRepository[F],
@@ -45,17 +33,17 @@ final class CreateMatchDraft[F[_]: Monad](
     MatchReferenceValidation(heldEvents, gameTitles, mapMasters, seasonMasters)
 
   def run(
-      command: CreateMatchDraftCommand,
+      command: MatchDraftInput,
       createdBy: AccountId,
       playerMemberId: Option[MemberId],
-  ): F[Either[AppError, MatchDraft]] = ReferenceNormalization.createDraft(
+  ): F[Either[AppError, MatchDraft]] = ReferenceNormalization.draft(
     command,
     references.getOrElse(EntityReferenceResolver.preserve[F])
   )
     .flatMap(normalized => runResolved(normalized, createdBy, playerMemberId))
 
   private def runResolved(
-      command: CreateMatchDraftCommand,
+      command: MatchDraftInput,
       createdBy: AccountId,
       playerMemberId: Option[MemberId]
   ): F[Either[AppError, MatchDraft]] = (for
@@ -107,7 +95,7 @@ final class CreateMatchDraft[F[_]: Monad](
       AppError.ValidationFailed(s"status ${resolved.wire} cannot be set when creating a draft."),
     )
 
-  private def validateForeignKeys(command: CreateMatchDraftCommand): EitherT[F, AppError, Unit] =
+  private def validateForeignKeys(command: MatchDraftInput): EitherT[F, AppError, Unit] =
     referenceValidation.validateOptional(
       MatchReferenceValidation.Input(
         heldEventId = command.heldEventId,

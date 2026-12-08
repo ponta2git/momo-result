@@ -7,7 +7,7 @@ import momo.api.domain.PlayerResult
 import momo.api.domain.ids.*
 import momo.api.repositories.EntityReferenceResolver
 import momo.api.repositories.EntityReferenceResolver.{Kind, Resolved}
-import momo.api.usecases.matchdrafts.{CreateMatchDraftCommand, UpdateMatchDraftCommand}
+import momo.api.usecases.matchdrafts.MatchDraftInput
 import momo.api.usecases.matches.{ConfirmMatchCommand, MatchDraftRefs, UpdateMatchCommand}
 import momo.api.usecases.ocr.PutOcrSubmissionCommand
 
@@ -84,38 +84,10 @@ private[usecases] object ReferenceNormalization:
       )
     )
 
-  def createDraft[F[_]: Functor](
-      command: CreateMatchDraftCommand,
+  def draft[F[_]: Functor](
+      command: MatchDraftInput,
       resolver: EntityReferenceResolver[F]
-  ): F[CreateMatchDraftCommand] =
-    resolver.resolve(optional(Kind.HeldEvent, command.heldEventId.map(_.value)) ++
-      optional(Kind.GameTitle, command.gameTitleId.map(_.value)) ++
-      optional(Kind.MapMaster, command.mapMasterId.map(_.value)) ++
-      optional(Kind.SeasonMaster, command.seasonMasterId.map(_.value)) ++
-      optional(Kind.Member, command.ownerMemberId.map(_.value)))
-      .map(ids =>
-        command.copy(
-          heldEventId = command.heldEventId.map(id =>
-            HeldEventId.unsafeFromString(ids(Kind.HeldEvent, id.value))
-          ),
-          gameTitleId = command.gameTitleId.map(id =>
-            GameTitleId.unsafeFromString(ids(Kind.GameTitle, id.value))
-          ),
-          mapMasterId = command.mapMasterId.map(id =>
-            MapMasterId.unsafeFromString(ids(Kind.MapMaster, id.value))
-          ),
-          seasonMasterId = command.seasonMasterId.map(id =>
-            SeasonMasterId.unsafeFromString(ids(Kind.SeasonMaster, id.value))
-          ),
-          ownerMemberId =
-            command.ownerMemberId.map(id => MemberId.unsafeFromString(ids(Kind.Member, id.value)))
-        )
-      )
-
-  def updateDraft[F[_]: Functor](
-      command: UpdateMatchDraftCommand,
-      resolver: EntityReferenceResolver[F]
-  ): F[UpdateMatchDraftCommand] =
+  ): F[MatchDraftInput] =
     resolver.resolve(optional(Kind.HeldEvent, command.heldEventId.map(_.value)) ++
       optional(Kind.GameTitle, command.gameTitleId.map(_.value)) ++
       optional(Kind.MapMaster, command.mapMasterId.map(_.value)) ++

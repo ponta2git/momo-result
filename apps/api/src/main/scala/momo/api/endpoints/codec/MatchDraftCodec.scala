@@ -8,11 +8,7 @@ import momo.api.domain.MatchDraftStatus
 import momo.api.domain.ids.*
 import momo.api.endpoints.{CreateMatchDraftRequest, UpdateMatchDraftRequest}
 import momo.api.errors.AppError
-import momo.api.usecases.matchdrafts.{
-  CreateMatchDraftCommand,
-  MatchDraftSourceImageKind,
-  UpdateMatchDraftCommand
-}
+import momo.api.usecases.matchdrafts.{MatchDraftInput, MatchDraftSourceImageKind}
 
 /** DTO ↔ usecase command conversions for `MatchDraftEndpoints`. */
 object MatchDraftCodec:
@@ -37,7 +33,7 @@ object MatchDraftCodec:
   def toCreateCommand(
       request: CreateMatchDraftRequest,
       playedAt: Option[Instant],
-  ): Either[AppError, CreateMatchDraftCommand] =
+  ): Either[AppError, MatchDraftInput] =
     for
       status <- parseStatusOption(request.status)
       heldEventId <- BoundaryId.optional("heldEventId", request.heldEventId)(HeldEventId.fromString)
@@ -47,7 +43,7 @@ object MatchDraftCodec:
       ownerMemberId <- BoundaryId
         .optional("ownerMemberId", request.ownerMemberId)(MemberId.fromString)
       mapMasterId <- BoundaryId.optional("mapMasterId", request.mapMasterId)(MapMasterId.fromString)
-    yield CreateMatchDraftCommand(
+    yield MatchDraftInput(
       heldEventId = heldEventId,
       matchNoInEvent = request.matchNoInEvent,
       gameTitleId = gameTitleId,
@@ -62,7 +58,7 @@ object MatchDraftCodec:
   def toUpdateCommand(
       request: UpdateMatchDraftRequest,
       playedAt: Option[Instant],
-  ): Either[AppError, UpdateMatchDraftCommand] =
+  ): Either[AppError, MatchDraftInput] =
     for
       heldEventId <- BoundaryId.optional("heldEventId", request.heldEventId)(HeldEventId.fromString)
       gameTitleId <- BoundaryId.optional("gameTitleId", request.gameTitleId)(GameTitleId.fromString)
@@ -72,7 +68,7 @@ object MatchDraftCodec:
         .optional("ownerMemberId", request.ownerMemberId)(MemberId.fromString)
       mapMasterId <- BoundaryId.optional("mapMasterId", request.mapMasterId)(MapMasterId.fromString)
       status <- parseStatusOption(request.status)
-    yield UpdateMatchDraftCommand(
+    yield MatchDraftInput(
       heldEventId = heldEventId,
       matchNoInEvent = request.matchNoInEvent,
       gameTitleId = gameTitleId,

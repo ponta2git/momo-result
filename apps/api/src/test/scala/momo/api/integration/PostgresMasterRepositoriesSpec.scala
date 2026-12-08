@@ -205,6 +205,17 @@ final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
       result <- delete.run(titleId)
     yield assertEquals(result, Left(AppError.Conflict("game title is still referenced.")))
 
+  test("an unused legacy master can be deleted even when its old label exceeds the read budget"):
+    for
+      _ <- seedScopedMasters
+      _ <- sql"UPDATE map_masters SET name = repeat('x', 4096) WHERE id = $mapId"
+        .update.run.transact(transactor)
+      deleted <- new DeleteMapMaster[IO](mapMasters).run(mapId)
+      remaining <- mapMasters.find(mapId)
+    yield
+      assertEquals(deleted, Right(()))
+      assertEquals(remaining, None)
+
   test("discarded match drafts no longer block scoped master deletion"):
     val draftId = MatchDraftId.unsafeFromString("draft_master_delete")
     val deleteTitle = new DeleteGameTitle[IO](gameTitles)

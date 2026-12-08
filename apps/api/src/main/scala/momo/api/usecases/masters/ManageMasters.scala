@@ -34,11 +34,8 @@ final class UpdateGameTitle[F[_]: Monad](titles: GameTitlesRepository[F]):
     _ <- EitherT(titles.update(updated))
   yield updated).value
 
-final class DeleteGameTitle[F[_]: Monad](titles: GameTitlesRepository[F]):
-  def run(id: GameTitleId): F[Either[AppError, Unit]] = (for
-    _ <- titles.find(id).orNotFound("game title", id.value)
-    _ <- EitherT(titles.delete(id))
-  yield ()).value
+final class DeleteGameTitle[F[_]](titles: GameTitlesRepository[F]):
+  def run(id: GameTitleId): F[Either[AppError, Unit]] = titles.delete(id)
 
 final class UpdateMapMaster[F[_]: Monad](maps: MapMastersRepository[F]):
   def run(command: UpdateMapMasterCommand): F[Either[AppError, MapMaster]] = (for
@@ -48,11 +45,8 @@ final class UpdateMapMaster[F[_]: Monad](maps: MapMastersRepository[F]):
     _ <- EitherT(maps.update(updated))
   yield updated).value
 
-final class DeleteMapMaster[F[_]: Monad](maps: MapMastersRepository[F]):
-  def run(id: MapMasterId): F[Either[AppError, Unit]] = (for
-    _ <- maps.find(id).orNotFound("map master", id.value)
-    _ <- EitherT(maps.delete(id))
-  yield ()).value
+final class DeleteMapMaster[F[_]](maps: MapMastersRepository[F]):
+  def run(id: MapMasterId): F[Either[AppError, Unit]] = maps.delete(id)
 
 final class UpdateSeasonMaster[F[_]: Monad](seasons: SeasonMastersRepository[F]):
   def run(command: UpdateSeasonMasterCommand): F[Either[AppError, SeasonMaster]] = (for
@@ -62,11 +56,8 @@ final class UpdateSeasonMaster[F[_]: Monad](seasons: SeasonMastersRepository[F])
     _ <- EitherT(seasons.update(updated))
   yield updated).value
 
-final class DeleteSeasonMaster[F[_]: Monad](seasons: SeasonMastersRepository[F]):
-  def run(id: SeasonMasterId): F[Either[AppError, Unit]] = (for
-    _ <- seasons.find(id).orNotFound("season master", id.value)
-    _ <- EitherT(seasons.delete(id))
-  yield ()).value
+final class DeleteSeasonMaster[F[_]](seasons: SeasonMastersRepository[F]):
+  def run(id: SeasonMasterId): F[Either[AppError, Unit]] = seasons.delete(id)
 
 final class ListGameTitles[F[_]](titles: GameTitlesRepository[F]):
   def run: F[List[GameTitle]] = titles.list
@@ -114,11 +105,8 @@ final class UpdateMemberAlias[F[_]: Monad](
     _ <- EitherT(aliases.update(updated))
   yield updated).value
 
-final class DeleteMemberAlias[F[_]: Monad](aliases: MemberAliasesRepository[F]):
-  def run(id: MemberAliasId): F[Either[AppError, Unit]] = (for
-    _ <- aliases.find(id).orNotFound("member alias", id.value)
-    _ <- EitherT(aliases.delete(id))
-  yield ()).value
+final class DeleteMemberAlias[F[_]](aliases: MemberAliasesRepository[F]):
+  def run(id: MemberAliasId): F[Either[AppError, Unit]] = aliases.delete(id)
 
 private def validateAlias(value: String): Either[AppError, String] =
   val trimmed = value.trim

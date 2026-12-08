@@ -21,18 +21,6 @@ import momo.api.repositories.{
 import momo.api.usecases.common.{MatchReferenceValidation, ReferenceNormalization, UseCaseField}
 import momo.api.usecases.syntax.UseCaseSyntax.*
 
-final case class UpdateMatchDraftCommand(
-    heldEventId: Option[HeldEventId],
-    matchNoInEvent: Option[Int],
-    gameTitleId: Option[GameTitleId],
-    layoutFamily: Option[String],
-    seasonMasterId: Option[SeasonMasterId],
-    ownerMemberId: Option[MemberId],
-    mapMasterId: Option[MapMasterId],
-    playedAt: Option[Instant],
-    status: Option[MatchDraftStatus],
-)
-
 final class UpdateMatchDraft[F[_]: Monad](
     heldEvents: HeldEventsRepository[F],
     gameTitles: GameTitlesRepository[F],
@@ -47,9 +35,9 @@ final class UpdateMatchDraft[F[_]: Monad](
 
   def run(
       draftId: MatchDraftId,
-      command: UpdateMatchDraftCommand,
+      command: MatchDraftInput,
       actorAccountId: AccountId,
-  ): F[Either[AppError, MatchDraft]] = ReferenceNormalization.updateDraft(
+  ): F[Either[AppError, MatchDraft]] = ReferenceNormalization.draft(
     command,
     references.getOrElse(EntityReferenceResolver.preserve[F])
   )
@@ -57,7 +45,7 @@ final class UpdateMatchDraft[F[_]: Monad](
 
   private def runResolved(
       draftId: MatchDraftId,
-      command: UpdateMatchDraftCommand,
+      command: MatchDraftInput,
       actorAccountId: AccountId
   ): F[Either[AppError, MatchDraft]] = (for
     existing <- matchDrafts.find(draftId).orNotFound("match draft", draftId.value)

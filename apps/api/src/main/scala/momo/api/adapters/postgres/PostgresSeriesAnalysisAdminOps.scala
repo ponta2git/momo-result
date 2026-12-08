@@ -129,7 +129,7 @@ private[postgres] object PostgresSeriesAnalysisAdminOps:
     FROM queued_titles
   """.query[GlobalRow].unique.map(row =>
     SeriesAnalysisGlobalExecution(
-      math.min(row.runningCount, 1),
+      row.runningCount,
       row.queuedTitleCount,
       row.oldestQueuedAt,
       row.activeCampaignCount,

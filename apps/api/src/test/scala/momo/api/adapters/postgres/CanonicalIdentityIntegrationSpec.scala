@@ -252,6 +252,38 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       yield ()
     }
 
+  test("member alias writes and replays return the public member ID used by the catalog"):
+    httpAppResource("canonical-member-alias").use { app =>
+      val path = "/api/member-aliases"
+      def body(member: String): Json = Json.obj(
+        "memberId" -> Json.fromString(canonical(Entity.Members, member).toString),
+        "alias" -> Json.fromString("別名")
+      )
+      def listed(id: String): IO[Json] = get(app, path).map(result =>
+        jsonField[List[Json]](result, "items").find(jsonField[String](_, "id") == id)
+          .getOrElse(fail("saved member alias is missing from the catalog"))
+      )
+      val createKey = fresh
+      val original = body("member_ponta")
+      for
+        created <- post(app, path, original, createKey)
+        id = jsonField[String](created, "id")
+        first <- listed(id)
+        patch = writeRequest(Method.PATCH, Uri.unsafeFromString(s"$path/$id"), Some(fresh))
+          .withEntity(body("member_otaka"))
+        updated <- json(app, patch)
+        second <- listed(id)
+        replayedCreate <- post(app, path, original, createKey)
+        replayedUpdate <- json(app, patch)
+      yield
+        assertEquals(jsonField[String](created, "memberId"), "member_ponta")
+        assertEquals(jsonField[String](updated, "memberId"), "member_otaka")
+        assertEquals(jsonField[String](first, "memberId"), jsonField[String](created, "memberId"))
+        assertEquals(jsonField[String](second, "memberId"), jsonField[String](updated, "memberId"))
+        assertEquals(replayedCreate, created)
+        assertEquals(replayedUpdate, updated)
+    }
+
   test("fresh master UUIDs and both reference forms work; unknown nullable parents are rejected"):
     seedMasters *> httpAppResource("canonical-masters").use { app =>
       val mapId = fresh

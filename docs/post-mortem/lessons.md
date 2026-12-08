@@ -84,7 +84,7 @@
 
 **参照先**
 - [Web 実装規約: Form / React 19 / API Client](../implementation/web.md#form--react-19--api-client)
-- [ドメイン規約: Draft / Match Confirmation Modes](../domain-rule.md#draft--match-confirmation-modes)
+- [ドメイン規約: 下書きと試合確定](../domain-rule.md#下書きと試合確定)
 - [テスト・品質規約: Form / Interaction](../development/test-policy.md#form--interaction)
 
 ### L5 Test double と検証条件の形骸化を防ぐ

@@ -150,9 +150,9 @@
 - パイプライン成功・ヘルスチェック・機能応答・CPU/レイテンシ計測を別々の証拠として扱い、本番同等環境で性能未計測なら未検証として報告しているか。
 
 **参照先**
-- [戦績比較: Read / Failure Behavior](../requirements/series-comparison.md#7-read--failure-behavior)
-- [分析バッチ: Correctness / Resource / OCR](../requirements/series-analysis-batch.md#7-correctness--resource--ocr)
-- [振り返り: Detail / Artifact Boundary](../requirements/series-review-playbook.md#6-detail--artifact-boundary)
+- [戦績比較: 読み取り・更新・異常時の挙動](../requirements/series-comparison.md#7-読み取り更新異常時の挙動)
+- [分析バッチ: 計算精度・資源上限・OCR 同居](../requirements/series-analysis-batch.md#7-計算精度資源上限ocr-同居)
+- [振り返り: 詳細画面・成果物との境界](../requirements/series-review-playbook.md#6-詳細画面成果物との境界)
 - [テスト・品質規約: 性能制約のある分析読み取り](../development/test-policy.md#性能制約のある分析読み取り)
 - [DB 利用規約: ロック順序とトランザクション](../implementation/database.md#ロック順序とトランザクション)、[Worker 規約: 親子プロセス境界](../implementation/worker.md#親子プロセス境界)
 
@@ -252,6 +252,6 @@
 - ロールバック時は表示上の世代名だけでなく、影響を受ける全実行経路を網羅した差分になっているか。
 
 **参照先**
-- [分析バッチ: Compatibility / Release / Rollback](../requirements/series-analysis-batch.md#8-compatibility--release--rollback)
+- [分析バッチ: 互換性・リリース切替・ロールバック](../requirements/series-analysis-batch.md#8-互換性リリース切替ロールバック)
 - [DB 利用規約: DB 契約の検証基準](../implementation/database.md#db-契約の検証基準)
 - [CI・リリース規約: 分析世代の昇格と Backfill](../development/release.md#分析世代の昇格と-backfill)、[復旧時の検証](../development/release.md#復旧時の検証)

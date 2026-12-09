@@ -15,7 +15,7 @@
 | 分析結果の計算・公開・更新 | [分析バッチ](requirements/series-analysis-batch.md)（ジョブ、成果物、再計算、互換性） |
 | 可用性・性能・縮退時の挙動 | [システム要求](requirements/system-design.md)（非機能要件）、[アーキテクチャ規約](architecture.md)（責務、依存方向、資源境界） |
 
-> **検討中の草案**: [勝ち筋マップ](requirements/series-win-path.md#10-未決事項) は採否と範囲が未確定である。現行の指標定義には [戦績比較](requirements/series-comparison.md) を使う。
+> **検討中の草案**: [勝ち筋マップ](requirements/series-win-path.md#7-未決事項) は採否と範囲が未確定である。現行の指標定義には [戦績比較](requirements/series-comparison.md) を使う。
 
 ### 実装・検証・運用
 
@@ -40,15 +40,15 @@
 
 | 横断契約 | 責務の分担 |
 | --- | --- |
-| 認証・認可 | ロール別権限は [基本要求](requirements/base.md#33-操作権限) を起点に、[試合メモ編集](requirements/match-note.md#3-権限来歴同時更新競合)・[分析管理](requirements/series-analysis-batch.md#6-api--web--admin)・[レーダー管理](requirements/series-player-radar.md#運用担当管理者の操作) で個別条件を定める。リクエスト検証は [API](implementation/api.md#認証認可とエラー)、画面の権限状態は [Web](implementation/web.md#サーバー状態とキャッシュ) が担う |
-| Discord 通知 | 利用者向けの挙動は [通知設定](requirements/base.md#34-discord通知設定) と [分析完了通知](requirements/series-analysis-batch.md#分析完了通知) が定める。設定操作は [API](implementation/api.md#トランザクションと起床通知)、保存・取消順序は [DB](implementation/database.md#discord-通知の保存と排他)、送出は [Worker](implementation/worker.md#discord-通知の生成と送信) が担い、共有 wire と排他は `momo-db` の `docs/discord-notifications.md` に従う |
+| 認証・認可 | ロール別権限は [基本要求](requirements/base.md#33-操作権限) を起点に、[試合メモ編集](requirements/match-note.md#3-権限来歴同時更新競合)・[分析管理](requirements/series-analysis-batch.md#6-読み取り-api画面状態管理画面)・[レーダー管理](requirements/series-player-radar.md#運用担当管理者の操作) で個別条件を定める。リクエスト検証は [API](implementation/api.md#認証認可とエラー)、画面の権限状態は [Web](implementation/web.md#サーバー状態とキャッシュ) が担う |
+| Discord 通知 | 利用者向けの挙動は [通知設定](requirements/base.md#34-discord-通知設定) と [分析完了通知](requirements/series-analysis-batch.md#分析完了通知) が定める。設定操作は [API](implementation/api.md#トランザクションと起床通知)、保存・取消順序は [DB](implementation/database.md#discord-通知の保存と排他)、送出は [Worker](implementation/worker.md#discord-通知の生成と送信) が担い、共有 wire と排他は `momo-db` の `docs/discord-notifications.md` に従う |
 | 旧 ID と現行 ID | 保存形式とスキーマ検査は [DB 利用規約](implementation/database.md#識別子とデコード)、起動時判定は [API 規約](implementation/api.md#起動と-http-実行)、互換性の検証範囲は [テスト実行設計](development/test-architecture.md#apiworker-の実行境界) が扱う |
-| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-compatibility--release--rollback)、排他と不変性は [DB](implementation/database.md#ロック順序とトランザクション)、検証と公開は [Worker](implementation/worker.md#分析成果物の公開とリリース制御)、読み取り境界は [API](implementation/api.md#wire-境界と-http-契約)、配備後の昇格は [CI・リリース規約](development/release.md#分析世代の昇格と-backfill) が扱う |
+| 分析成果物と世代切替 | 互換性と切戻し条件は [分析バッチ](requirements/series-analysis-batch.md#8-互換性リリース切替ロールバック)、排他と不変性は [DB](implementation/database.md#ロック順序とトランザクション)、検証と公開は [Worker](implementation/worker.md#分析成果物の公開とリリース制御)、読み取り境界は [API](implementation/api.md#wire-境界と-http-契約)、配備後の昇格は [CI・リリース規約](development/release.md#分析世代の昇格と-backfill) が扱う |
 | 固定4人の順序と表示 | 色と並び順の意味は [色・面・境界](ui-rule.md#色面境界) と [4人の共通結果台帳](ui-rule.md#4人の共通結果台帳)、実装部品の対応は [Web 実装入口](implementation/web.md#実装の入口) にある |
 
 ## 正本と証拠
 
-- **スキーマと互換性**: [版付き JSON Schema](schemas/) が OCR 入力と分析成果物の構造・上限を定め、[publication contract](schemas/series-analysis-publication-contract-v2.json) が分析の公開世代と検証契約を対応づける。保存済みの旧版と現行 reader の対応範囲は [分析の互換性要件](requirements/series-analysis-batch.md#8-compatibility--release--rollback) に従う。
+- **スキーマと互換性**: [版付き JSON Schema](schemas/) が OCR 入力と分析成果物の構造・上限を定め、[publication contract](schemas/series-analysis-publication-contract-v2.json) が分析の公開世代と検証契約を対応づける。保存済みの旧版と現行 reader の対応範囲は [分析の互換性要件](requirements/series-analysis-batch.md#8-互換性リリース切替ロールバック) に従う。
 - **共有フィクスチャとテスト**: [共有 fixture](schemas/fixtures/) は複数言語の実装を同一データで検証するために用いる。テスト・スナップショット・レポートの位置づけは [証拠モデルと正本](development/test-policy.md#証拠モデルと正本) に従う。
 - **コードとの役割分担**: 型・設定値・コマンド・lint 規則の現在値はコードと設定ファイルを正とする（HTTP 契約は Tapir が所有し、OpenAPI と Web 型はそこから生成する）。文書には設計意図、機械検査が及ばない業務上の意味、実装への入口を記載する。
 

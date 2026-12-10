@@ -359,7 +359,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("stream-image"), 1L)
     val delegate = NoReadImageStore(image)
     val storage = new ImageStorage[IO]:
-      export delegate.{save, find, delete}
+      export delegate.{save, find, findForOcr, delete}
       override def readStream(image: StoredImage): Stream[IO, Byte] =
         val _ = image
         source

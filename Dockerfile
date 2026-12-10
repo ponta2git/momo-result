@@ -106,6 +106,8 @@ ENV PATH="${JAVA_HOME}/bin:/opt/momo-result/bin:${PATH}"
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
 RUN apt-get -o Acquire::Retries=0 update \
   && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0 \
+    '?and(?installed,?source-package(^glibc$))' \
+    '?and(?installed,?source-package(^util-linux$))' \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
     libpam-modules \

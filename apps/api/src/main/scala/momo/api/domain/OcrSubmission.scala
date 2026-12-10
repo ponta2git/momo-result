@@ -18,6 +18,10 @@ object OcrSubmissionMember:
   ) derives CanEqual:
     def pending: OcrSubmissionMember = OcrSubmissionMember(this, Outcome.Pending)
 
+    def matchesUpload(keyHash: String, sha256: Option[String], bytes: Option[Long]): Boolean =
+      uploadIdempotencyKeyHash == keyHash && sha256.contains(imageSha256) &&
+        bytes.contains(imageByteLength.toLong)
+
   enum Outcome derives CanEqual:
     case Pending
     case Registered(jobId: OcrJobId)

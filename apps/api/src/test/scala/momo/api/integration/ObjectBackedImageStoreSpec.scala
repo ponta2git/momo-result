@@ -8,6 +8,7 @@ import cats.syntax.all.*
 import momo.api.adapters.postgres.PostgresSourceImagesRepository
 import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
 import momo.api.domain.ids.{AccountId, ImageId}
+import momo.api.domain.{OcrSubmissionMember, ScreenType}
 import momo.api.errors.{AppError, AppException}
 import momo.api.ports.storage.*
 import momo.api.repositories.{SourceImageQuota, SourceImageStatus}
@@ -69,6 +70,34 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
         case Left(_: AppError.IdempotencyPayloadMismatch) => ()
         case other => fail(s"expected payload mismatch, got $other")
       assertEquals(putCount, 1)
+
+  test("OCR checks the upload binding before storage access and rejects inconsistent metadata"):
+    val bytes = TestImages.blackPixelPng
+    val member = OcrSubmissionMember.Input(
+      ScreenType.TotalAssets,
+      idempotencyHash.value,
+      Sha256Hex.digest(bytes).value,
+      bytes.length
+    )
+    for
+      objects <- RecordingSourceImageObjectStorage.create
+      store = imageStore(objects)
+      image <-
+        store.save(accountId, ImageUpload.copyOf(bytes, Some("image/png")), Some(idempotencyHash))
+          .flatMap(_.fold(error => fail(s"unexpected upload failure: $error"), IO.pure))
+      _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
+      wrongOwner <- store.findForOcr(imageId, AccountId.unsafeFromString("account_eu"), member)
+      wrongMember <-
+        store.findForOcr(imageId, accountId, member.copy(imageByteLength = bytes.length + 1))
+      outage <- store.findForOcr(imageId, accountId, member)
+      key = SourceImageObjectKey.fromString(image.location.value).fold(fail(_), identity)
+      _ <- objects.put(key, TestImages.validatedUpload(TestImages.whitePixelPng))
+      mismatch <- store.findForOcr(imageId, accountId, member)
+    yield
+      assertEquals(wrongOwner.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(wrongMember.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(outage.left.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
+      assertEquals(mismatch.left.toOption.map(_.code), Some("DEPENDENCY_FAILED"))
 
   test("failed put is retried forward from FAILED without Python or local storage fallback"):
     for

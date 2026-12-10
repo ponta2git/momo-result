@@ -749,8 +749,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   ocrActiveLimitApp.test("OCR create endpoint returns 503 when the active queue is full") { httpApp =>
     for
-      imageId <- uploadPng(httpApp)
       matchDraftId <- createMatchDraft(httpApp)
+      imageId <- uploadOcrPng(httpApp, matchDraftId)
       submissionId <- admitOcrSubmission(httpApp, matchDraftId)
       response <- httpApp.run(writePost(
         uri"/api/ocr-jobs",
@@ -768,8 +768,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   ocrReplayRateLimitApp
     .test("OCR idempotency replay does not consume another create rate-limit token") { httpApp =>
       for
-        imageId <- uploadPng(httpApp)
         matchDraftId <- createMatchDraft(httpApp)
+        imageId <- uploadOcrPng(httpApp, matchDraftId)
         submissionId <- admitOcrSubmission(httpApp, matchDraftId)
         request = writePost(
           uri"/api/ocr-jobs",
@@ -852,7 +852,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
     for
       draftId <- createMatchDraft(httpApp)
       submissionId <- admitOcrSubmission(httpApp, draftId)
-      imageId <- uploadPng(httpApp)
+      imageId <- uploadOcrPng(httpApp, draftId)
       created <- httpApp.run(writePost(
         uri"/api/ocr-jobs",
         HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId),
@@ -885,12 +885,3 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       assertEquals(response.status, Status.Ok)
       response.as[Json].map(jsonField[String](_, "matchDraftId"))
     }
-
-  private def uploadPng(httpApp: TestHttpApp): IO[String] = uploadPngRequest().flatMap { request =>
-    for
-      response <- httpApp.run(request)
-      body <- response.as[Json]
-    yield
-      assertEquals(response.status, Status.Ok)
-      jsonField[String](body, "imageId")
-  }

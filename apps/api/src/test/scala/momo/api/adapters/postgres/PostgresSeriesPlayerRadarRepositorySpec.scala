@@ -32,8 +32,9 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
   private val basisId = "radar-basis-ready"
   private val previewId = "radar-preview-ready"
 
-  private def repo =
-    PostgresSeriesPlayerRadarRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+  private def readers =
+    PostgresSeriesAnalysisRepositories.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+  private def repo = readers.map(_.radar)
   private def seedTitle: IO[Unit] = new PostgresGameTitlesRepository[IO](transactor)
     .createWithNextDisplayOrder(GameTitle(title, "レーダー契約作品", "momotetsu_2", 1, now)).void
 
@@ -110,31 +111,37 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     """.update.run).transact(transactor).void
 
   test(
-    "a preview releases the sole database connection while its materialization holds the radar permit"
+    "radar materialization holds the shared analysis permit while freeing the sole database connection"
   ):
     val config =
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 30.seconds)
     val request = SeriesPlayerRadarPreviewRequest(title, previewId, SeriesAnalysisScope.Overall)
+    val chunk = SeriesAnalysisChunkRequest(
+      SeriesAnalysisChunkKind.Aggregate,
+      title,
+      "unused-artifact",
+      SeriesAnalysisScope.Overall
+    )
     Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
       for
         _ <- seedTitle *> seedMatchPrerequisites
         _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
         _ <- seedReady
-        repository <- PostgresSeriesPlayerRadarRepository.create[IO](single, config)
+        readers <- PostgresSeriesAnalysisRepositories.create[IO](single, config)
         materializing <- Deferred[IO, Unit]
-        observed <- repository.read(PostgresSeriesPlayerRadarReadOps.preview(request)) {
+        observed <- readers.radar.read(PostgresSeriesPlayerRadarReadOps.preview(request)) {
           (_: String) =>
             materializing.complete(()) *> IO.never[Either[AppError, SeriesPlayerRadarDocument]]
         }.background.use { _ =>
           for
             _ <- materializing.get.timeout(5.seconds)
-            busy <- repository.radarPreview(request)
+            busy <- readers.analysis.chunk(chunk)
             ordinary <-
               new PostgresMatchesRepository[IO](single).find(matchRecord.id).timeout(5.seconds)
           yield (busy.left.toOption, ordinary.map(_.id))
         }
         // Exiting background.use cancelled the paused read and returned its permit.
-        recovered <- repository.radarPreview(request)
+        recovered <- readers.radar.radarPreview(request)
       yield
         assertEquals(
           observed,
@@ -148,7 +155,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 2.seconds)
     for
       _ <- seedTitle
-      repository <- PostgresSeriesPlayerRadarRepository.create[IO](transactor, config)
+      repository <- PostgresSeriesAnalysisRepositories.create[IO](transactor, config).map(_.radar)
       materializing <- Deferred[IO, Unit]
       expired <- repository.read(PostgresSeriesPlayerRadarReadOps.state(title)) { (_: String) =>
         materializing.complete(()) *> IO.never[Either[AppError, SeriesPlayerRadarDocument]]
@@ -291,8 +298,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
   test("application and withdrawal explicitly rebind an already queued ordinary job"):
     for
       _ <- seedTitle *> seedReady
-      analysis <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      analysis <- readers.map(_.analysis)
       queued <- analysis.requestTitleRecalculation(title, account, "queued-before-apply")
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
@@ -459,8 +465,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         VALUES ('radar-prepare-job', $title, 0, 'series-analysis-v15', 11,
           'series-analysis-artifact-v11-full-validation-v2', 'queued', 'manual', 'radar_prepare', $operationId)
       """.update.run.transact(transactor)
-      analysis <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      analysis <- readers.map(_.analysis)
       manual <- analysis.requestTitleRecalculation(title, account, "normal-during-prepare")
       _ <- PostgresSeriesAnalysisMutationOps.enqueueMatchMutation(List(title)).transact(transactor)
       assigned <-
@@ -483,8 +488,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     )
     for
       _ <- seedTitle *> seedMatchPrerequisites
-      analysis <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      analysis <- readers.map(_.analysis)
       empty <- analysis.scopeStatus(SeriesAnalysisScopeStatusRequest(title, None, scope))
       _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
       waiting <- analysis.scopeStatus(SeriesAnalysisScopeStatusRequest(title, None, scope))

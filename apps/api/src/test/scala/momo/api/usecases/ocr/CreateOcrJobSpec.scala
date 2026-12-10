@@ -39,7 +39,7 @@ import momo.api.domain.{
   StoredImageLocation
 }
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload}
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash}
 import momo.api.testing.AppErrorAssertions.fromAppEither
 import momo.api.testing.{TestImageStorage, TestImages}
 
@@ -51,6 +51,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   private val defaultMatchDraftId = MatchDraftId.unsafeFromString("match-draft-create")
 
   private val pngBytes: Array[Byte] = TestImages.png1x1
+  private val uploadKey = SourceImageIdempotencyHash.fromRawKey("ocr-source-upload")
 
   test("attaches OCR to a match draft without a held event and persists the image input") {
     inMemoryFixture(
@@ -568,7 +569,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
     def savePng: IO[StoredImage] = imageStore.save(
       AccountId.unsafeFromString("account-1"),
       ImageUpload.copyOf(pngBytes, Some("image/png")),
-      None
+      Some(uploadKey)
     ).flatMap(fromAppEither)
 
     def usecase(using LoggerFactory[IO]): IO[PreparedOcrJob] = IO.ref(idSeed).map { ids =>
@@ -629,7 +630,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
         request.ocrHints,
         List(momo.api.domain.OcrSubmissionMember.Input(
           request.requestedScreenType,
-          "a" * 64,
+          uploadKey.value,
           momo.api.ports.storage.Sha256Hex.digest(pngBytes).value,
           pngBytes.length
         ))

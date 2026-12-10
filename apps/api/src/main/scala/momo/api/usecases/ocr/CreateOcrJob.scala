@@ -75,7 +75,7 @@ final class CreateOcrJob[F[_]: MonadThrow](
                   )
                 yield job).value
               case OcrSubmissionMember.Outcome.Pending =>
-                create(command, requestId, owner, submission)
+                create(command, requestId, owner, submission, member.input)
               case OcrSubmissionMember.Outcome.Failed(_) =>
                 ClosedSubmission.asLeft[OcrJobAcceptance].pure[F]
     }
@@ -85,6 +85,7 @@ final class CreateOcrJob[F[_]: MonadThrow](
       requestId: Option[String],
       owner: AccountId,
       submission: OcrSubmission,
+      member: OcrSubmissionMember.Input,
   ): F[Either[AppError, OcrJobAcceptance]] = (for
     _ <- EitherT.fromEither[F](
       validateNewRequestScreenType(command.requestedScreenType)
@@ -113,7 +114,7 @@ final class CreateOcrJob[F[_]: MonadThrow](
           ))
         else EitherT.rightT[F, AppError](draft)
       }
-    image <- imageStore.find(command.imageId).orNotFound("image", command.imageId.value)
+    image <- EitherT(imageStore.findForOcr(command.imageId, owner, member))
     createdAt <- EitherT.liftF(now)
     jobId <- EitherT.liftF(nextJobId)
     draftId <- EitherT.liftF(nextDraftId)

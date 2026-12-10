@@ -119,9 +119,7 @@ final class PostgresOcrJobCreationStore[F[_]: Async](
     """.query[SourceImageGuardRow].option.flatMap {
       case Some(row) =>
         val matchesMember = row.owner == plan.submission.ownerAccountId &&
-          row.idempotencyHash == member.uploadIdempotencyKeyHash &&
-          row.sha256.exists(_.value == member.imageSha256) &&
-          row.byteLength.contains(member.imageByteLength.toLong)
+          member.matchesUpload(row.idempotencyHash, row.sha256.map(_.value), row.byteLength)
         val result: Either[OcrJobCreationRejection, Unit] =
           if !matchesMember then Left(OcrJobCreationRejection.SubmissionRejected)
           else

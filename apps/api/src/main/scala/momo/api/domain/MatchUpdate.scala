@@ -13,7 +13,7 @@ final case class MatchUpdate(
     totalAssetsDraftId: Option[OcrDraftId],
     revenueDraftId: Option[OcrDraftId],
     incidentLogDraftId: Option[OcrDraftId],
-    expectedVersion: Option[Long] = None,
+    expectedVersion: Long,
     achievements: List[AddMatchAchievement] = Nil,
     updatedByAccountId: Option[AccountId] = None,
 ):

@@ -14,7 +14,7 @@ import io.circe.Json
 import io.circe.parser.parse
 
 import momo.api.adapters.postgres.PostgresMeta.given
-import momo.api.adapters.postgres.{PostgresGameTitlesRepository, PostgresSeriesAnalysisRepository}
+import momo.api.adapters.postgres.{PostgresGameTitlesRepository, PostgresSeriesAnalysisRepositories}
 import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 import momo.api.domain.*
@@ -32,7 +32,10 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
     for
       _ <- seed(Some(summary), None)
       repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+        PostgresSeriesAnalysisRepositories.create[IO](
+          transactor,
+          SeriesAnalysisReadConfig.defaults
+        ).map(_.analysis)
       result <- repository.chunk(request(SeriesAnalysisChunkKind.OutlookSummary))
     yield
       val response = json(result)
@@ -54,7 +57,10 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
     for
       _ <- seed(None, Some(reference))
       repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+        PostgresSeriesAnalysisRepositories.create[IO](
+          transactor,
+          SeriesAnalysisReadConfig.defaults
+        ).map(_.analysis)
       name <-
         sql"SELECT display_name FROM members WHERE id = $member".query[String].unique.transact(
           transactor
@@ -108,10 +114,10 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
     (memberName <* renameMember("読取時の名前")).transact(transactor).bracket { _ =>
       for
         _ <- seed(None, Some(reference))
-        repository <- PostgresSeriesAnalysisRepository.create[IO](
+        repository <- PostgresSeriesAnalysisRepositories.create[IO](
           Transactor.after.set(transactor, after),
           SeriesAnalysisReadConfig.defaults,
-        )
+        ).map(_.analysis)
         examples <-
           repository.chunk(read.copy(projection = SeriesAnalysisChunkProjection.OutlookExamples))
         currentName <- memberName.transact(transactor)

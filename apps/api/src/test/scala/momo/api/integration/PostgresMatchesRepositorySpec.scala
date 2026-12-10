@@ -888,7 +888,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(ponta.totalAssetsManYen.value, 1000)
       assertEquals(ponta.incidents.destination.value, 0)
 
-  test("update merges omitted references and returns the note committed while it waits"):
+  test("a waiting stale edit conflicts, preserves the committed edit and note, and can refresh"):
     val rec = sampleMatch("match_concurrent_update", 1)
     val precedingRef = OcrDraftId.unsafeFromString("preceding-total-assets")
     val requestedRef = OcrDraftId.unsafeFromString("requested-revenue")
@@ -925,6 +925,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         rec.playedAt,
         MatchDraftRefs(None, Some(requestedRef), None),
         MatchFixtures.defaultPlayerInputs(MatchFixtures.DbMemberValues),
+        rec.analysisRevision,
       )
       result <- usecase.run(rec.id, command).background.use { completed =>
         val awaitReady = IO.race(ready.get, completed.flatMap(_.embedNever)).flatMap {
@@ -960,17 +961,45 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       }
       persisted <- matches.find(rec.id)
       after <- revisions
+      refreshed <- usecase.run(rec.id, command.copy(expectedVersion = after._1))
     yield
-      val returned = result.fold(error => fail(s"update rejected: $error"), identity)
-      assertEquals(persisted, Some(returned))
-      assertEquals(returned.totalAssetsDraftId, Some(precedingRef))
-      assertEquals(returned.revenueDraftId, Some(requestedRef))
-      assertEquals(returned.incidentLogDraftId, rec.incidentLogDraftId)
-      assertEquals(returned.note.body, Some(note))
-      assertEquals(returned.note.version, MatchNoteVersion.Initial.next)
-      assertEquals(returned.createdAt, rec.createdAt)
-      assertEquals(returned.players.toList.map(_.totalAssetsManYen.value), List.fill(4)(100))
-      assertEquals(after, (before._1 + 2, before._2 + 2, before._3 + 2))
+      assertEquals(result, Left(AppError.Conflict("The match changed. Refresh before saving.")))
+      val committed = persisted.getOrElse(fail("committed match disappeared"))
+      assertEquals(committed.totalAssetsDraftId, Some(precedingRef))
+      assertEquals(committed.revenueDraftId, rec.revenueDraftId)
+      assertEquals(committed.players, rec.players)
+      assertEquals(committed.note.body, Some(note))
+      assertEquals(committed.note.version, MatchNoteVersion.Initial.next)
+      assertEquals(after, (before._1 + 1, before._2 + 1, before._3 + 1))
+      val saved = refreshed.fold(error => fail(s"refreshed update rejected: $error"), identity)
+      assertEquals(saved.totalAssetsDraftId, Some(precedingRef))
+      assertEquals(saved.revenueDraftId, Some(requestedRef))
+      assertEquals(saved.note, committed.note)
+      assertEquals(saved.analysisRevision, committed.analysisRevision + 1)
+
+  test("a note-only edit preserves the version used to save a match result"):
+    val rec = sampleMatch("match_separate_note", 1)
+    val body = MatchNoteBody.fromRequiredString("Separate note").toOption.get
+    for
+      _ <- seedPrereqs
+      _ <- createMatch(rec)
+      _ <- PostgresMatchNotes.replace(
+        rec.id,
+        MatchNoteVersion.Initial,
+        Some(body),
+        rec.createdByAccountId,
+        now.plusSeconds(1)
+      ).transact(transactor)
+      result <- matches.update(
+        rec.id,
+        MatchFixtures.update(rec.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(2))),
+        now.plusSeconds(2)
+      )
+    yield
+      val saved = result.fold(error => fail(error.toString), identity)
+      assertEquals(saved.analysisRevision, rec.analysisRevision + 1)
+      assertEquals(saved.note.version, MatchNoteVersion.Initial.next)
+      assertEquals(saved.note.body, Some(body))
 
   test("equivalent player order and timestamp precision leave the stored result untouched"):
     val rec = sampleMatch("match-unchanged", 1).copy(playedAt = now.plusNanos(999999800L))

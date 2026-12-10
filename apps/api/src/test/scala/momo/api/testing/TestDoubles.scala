@@ -8,7 +8,7 @@ import cats.effect.{Clock, IO, Ref}
 
 import momo.api.auth.{DiscordOAuthClient, DiscordUser}
 import momo.api.domain.ids.{AccountId, ImageId}
-import momo.api.domain.{StoredImage, StoredImageLocation}
+import momo.api.domain.{OcrSubmissionMember, StoredImage, StoredImageLocation}
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash, VerifiedImage}
 import momo.api.repositories.{AppSession, AppSessionsRepository}
@@ -28,6 +28,8 @@ final case class NoReadImageStore(image: StoredImage) extends ImageStorage[IO]:
   ): IO[Either[AppError, StoredImage]] = failIfCalled("save")
   override def find(imageId: ImageId): IO[Option[StoredImage]] = IO
     .pure(Option.when(imageId == image.imageId)(image))
+  override def findForOcr(imageId: ImageId, owner: AccountId, member: OcrSubmissionMember.Input)
+      : IO[Either[AppError, StoredImage]] = failIfCalled("findForOcr")
   override def readVerified(imageId: ImageId): IO[Either[AppError, VerifiedImage]] =
     failIfCalled("readVerified")
   override def delete(imageId: ImageId): IO[Boolean] = failIfCalled("delete")

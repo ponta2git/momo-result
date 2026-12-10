@@ -9,6 +9,7 @@ import doobie.implicits.*
 import doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.PostgresMeta.given
+import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.domain.ids.*
 import momo.api.domain.{
   GameTitle,
@@ -36,14 +37,69 @@ final class PostgresReadBudgetSpec extends IntegrationSuite:
         FROM generate_series(1, $maximum) n
       """.update.run.transact(transactor)
       accepted <- titles.list
+      adminOptions =
+        PostgresSeriesAnalysisReadOps.adminTitleOptions(using PostgresIdentities.Legacy)
+          .transact(transactor)
+      exactAdmin <- adminOptions
       _ <- titles.createWithNextDisplayOrder(GameTitle(titleId, "Extra", "world", 1, now))
       rejected <- titles.list.attempt
+      rejectedAdmin <- adminOptions.attempt
       cached <- CachedReferenceRepositories.gameTitles[IO](titles)
       detail <- cached.find(titleId)
     yield
       assertEquals(detail.map(_.name), Some("Extra"))
       assertEquals(accepted.size, maximum)
+      assertEquals(exactAdmin._2.size, maximum)
       assertAppException(rejected, "PAYLOAD_TOO_LARGE", "too many records")
+      assertAppException(rejectedAdmin, "PAYLOAD_TOO_LARGE", "too many records")
+  }
+
+  test("analysis bounds observed scope rows and names while the admin overview reads only titles") {
+    val maximum = PostgresReadBudget.ScopeRows
+    val extra = maximum + 1
+    val name = "🚀" * PostgresReadBudget.NameCodePoints
+    for
+      _ <- seedCatalog
+      _ <- PostgresHeldEventsRepository[IO](transactor).create(HeldEvent(eventId, now))
+      _ <-
+      (sql"""
+        INSERT INTO map_masters (id, game_title_id, name, display_order)
+        SELECT 'scope-map-' || n, $titleId, CASE WHEN n = 1 THEN $name ELSE 'Map ' || n END, n + 1
+        FROM generate_series(1, $extra) n
+      """.update.run *> sql"""
+        INSERT INTO matches (id, held_event_id, match_no_in_event, game_title_id, layout_family,
+          season_master_id, owner_member_id, map_master_id, played_at, created_by_account_id)
+        SELECT 'scope-match-' || n, $eventId, n, $titleId, 'world', 'budget_season', 'member_ponta',
+               'scope-map-' || least(n, $maximum), $now, 'account_ponta'
+        FROM generate_series(1, $extra) n
+      """.update.run *>
+        sql"""
+        INSERT INTO match_players (match_id, member_id, play_order, rank, total_assets_man_yen,
+          revenue_man_yen)
+        SELECT m.id, p.id, p.n, p.n, 0, 0 FROM matches m CROSS JOIN (
+          VALUES ('member_eu', 1), ('member_ponta', 2), ('member_akane_mami', 3), ('member_otaka', 4)
+        ) AS p(id, n) WHERE m.held_event_id = $eventId
+      """.update.run).transact(transactor)
+      readers <-
+        PostgresSeriesAnalysisRepositories.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      exact <- readers.analysis.options
+      _ <- sql"UPDATE map_masters SET name = name || 'x' WHERE id = 'scope-map-1'".update.run
+        .transact(transactor)
+      oversizedLabel <- readers.analysis.options.attempt
+      _ <-
+        sql"UPDATE matches SET map_master_id = ${s"scope-map-$extra"} WHERE id = ${s"scope-match-$extra"}"
+          .update.run.transact(transactor)
+      oversizedScopes <- readers.analysis.options.attempt
+      admin <- readers.analysis.adminOverview(None)
+    yield
+      assertEquals(exact.map(_.titles.flatMap(_.seasonMapPairs).size), Right(maximum))
+      assertEquals(
+        exact.map(_.titles.flatMap(_.maps).headOption.map(_.displayName)),
+        Right(Some(name))
+      )
+      assertAppException(oversizedLabel, "PAYLOAD_TOO_LARGE", "oversized stored text")
+      assertAppException(oversizedScopes, "PAYLOAD_TOO_LARGE", "too many records")
+      assertEquals(admin.map(_.titleOptions.map(_.confirmedMatchCount)), Right(List(extra.toLong)))
   }
 
   test("catalog text guard counts Unicode code points and preserves an exact-limit name") {

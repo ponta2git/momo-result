@@ -2,6 +2,7 @@ package momo.api.adapters.postgres
 
 import java.time.Instant
 
+import cats.data.EitherT
 import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
@@ -67,42 +68,32 @@ private[postgres] object PostgresSeriesAnalysisAdminOps:
     for
       normalizedSelected <- identities.normalize(Entity.GameTitles, selectedId.map(_.value))
         .map(_.map(GameTitleId.unsafeFromString))
-      optionsResult <- PostgresSeriesAnalysisReadOps.options
+      titleOptions <- PostgresSeriesAnalysisReadOps.adminTitleOptions
+      (defaultTitle, titles) = titleOptions
       global <- globalCio
       latestCampaign <- latestCampaignCio
       jobs <- recentJobsCio
       audit <- jobAuditsCio(jobs.map(_.jobId))
-      summaryResults = jobs.traverse(job => jobSummary(job, audit.getOrElse(job.jobId, EmptyAudit)))
-      result <- (optionsResult, summaryResults) match
-        case (Left(error), _) => error.asLeft[SeriesAnalysisAdminOverview].pure[ConnectionIO]
-        case (_, Left(error)) => error.asLeft[SeriesAnalysisAdminOverview].pure[ConnectionIO]
-        case (Right(options), Right(summaries)) =>
-          val selected = normalizedSelected.orElse(options.defaultGameTitleId)
-          selected match
-            case Some(id) if !options.titles.exists(_.gameTitleId == id) =>
-              AppError.NotFound("game title", id.value).asLeft[SeriesAnalysisAdminOverview]
-                .pure[ConnectionIO]
-            case None => SeriesAnalysisAdminOverview(
-                options.titles,
-                None,
-                global.copy(latestActiveCampaign = latestCampaign),
-                summaries,
-              ).asRight[AppError].pure[ConnectionIO]
-            case Some(id) =>
-              val option = options.titles.find(_.gameTitleId == id)
-              for
-                statusResult <- PostgresSeriesAnalysisReadOps.status(id)
-                pending <- pendingManualCio(id)
-              yield statusResult.map(status =>
-                SeriesAnalysisAdminOverview(
-                  options.titles,
-                  option.map(value =>
-                    SeriesAnalysisSelectedTitle(id, value.displayName, status, pending)
-                  ),
-                  global.copy(latestActiveCampaign = latestCampaign),
-                  summaries,
-                )
-              )
+      result <- (for
+        summaries <- EitherT.fromEither[ConnectionIO](
+          jobs.traverse(job => jobSummary(job, audit.getOrElse(job.jobId, EmptyAudit)))
+        )
+        selected <- normalizedSelected.orElse(defaultTitle).traverse { id =>
+          for
+            title <- EitherT.fromOption[ConnectionIO](
+              titles.find(_.gameTitleId == id),
+              AppError.NotFound("game title", id.value): AppError
+            )
+            status <- EitherT(PostgresSeriesAnalysisReadOps.status(id))
+            pending <- EitherT.liftF(pendingManualCio(id))
+          yield SeriesAnalysisSelectedTitle(id, title.displayName, status, pending)
+        }
+      yield SeriesAnalysisAdminOverview(
+        titles,
+        selected,
+        global.copy(latestActiveCampaign = latestCampaign),
+        summaries
+      )).value
     yield result
 
   private def globalCio: ConnectionIO[SeriesAnalysisGlobalExecution] = sql"""

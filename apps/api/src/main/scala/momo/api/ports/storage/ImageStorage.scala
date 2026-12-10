@@ -3,8 +3,8 @@ package momo.api.ports.storage
 import cats.MonadThrow
 import fs2.{Chunk, Stream}
 
-import momo.api.domain.StoredImage
 import momo.api.domain.ids.{AccountId, ImageId}
+import momo.api.domain.{OcrSubmissionMember, StoredImage}
 import momo.api.errors.{AppError, AppException}
 
 final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):
@@ -21,6 +21,13 @@ trait ImageStorage[F[_]]:
   ): F[Either[AppError, StoredImage]]
 
   def find(imageId: ImageId): F[Option[StoredImage]]
+
+  /** Verify the registered upload and its backing object before accepting a new OCR job. */
+  def findForOcr(
+      imageId: ImageId,
+      owner: AccountId,
+      member: OcrSubmissionMember.Input,
+  ): F[Either[AppError, StoredImage]]
 
   /** Verify the bounded image before its success response is selected. */
   def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]]

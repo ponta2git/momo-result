@@ -8,10 +8,10 @@ import java.util.UUID
 
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
-import doobie.Transactor
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import doobie.util.log.{LogEvent, LogHandler}
+import doobie.{ConnectionIO, Transactor}
 import io.circe.{parser, Json, Printer}
 import org.http4s.circe.*
 import org.http4s.{Header, Method, Request, Status, Uri}
@@ -470,8 +470,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       ),
     )
 
-    // Count the real JDBC statements before the header INSERT, without recording their parameters.
-    def insert(record: MatchRecord): IO[List[String]] =
+    def statementsThrough(verb: String, action: ConnectionIO[Unit]): IO[List[String]] =
       Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
         for
           statements <- Ref.of[IO, List[String]](Nil)
@@ -479,10 +478,14 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             def run(event: LogEvent): IO[Unit] =
               statements.update(event.sql.stripLeading.takeWhile(_.isLetter) :: _)
           xa = Transactor.fromConnection[IO](connection, Some(logger))
-          _ <- PostgresMatchInsertOps.insertMatchCascade(record, now).transact(xa)
+          _ <- action.transact(xa)
           verbs <- statements.get.map(_.reverse)
-        yield verbs.take(verbs.indexOf("INSERT") + 1)
+        yield verbs.take(verbs.indexOf(verb) + 1)
       }
+    def insert(record: MatchRecord) =
+      statementsThrough("INSERT", PostgresMatchWriteOps.insertMatchCascade(record, now))
+    def update(record: MatchRecord) =
+      statementsThrough("UPDATE", PostgresMatchWriteOps.updateHeader(record, now).void)
     for
       _ <- seedMasters
       _ <- sql"""INSERT INTO held_events(id, legacy_id, held_date_iso, start_at)
@@ -493,6 +496,8 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       )
       minimumReads <- insert(minimum)
       fullReads <- insert(full)
+      minimumUpdate <- update(minimum)
+      fullUpdate <- update(full.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(3)))
       stored <-
         sql"""SELECT held_event_id, legacy_held_event_id, owner_member_id, total_assets_draft_id,
         revenue_draft_id, incident_log_draft_id, created_by_member_id, note_updated_by_account_id
@@ -518,6 +523,8 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     yield
       assertEquals(minimumReads, List("SELECT", "INSERT"))
       assertEquals(fullReads, List("SELECT", "INSERT"))
+      assertEquals(minimumUpdate, List("SELECT", "UPDATE"))
+      assertEquals(fullUpdate, List("SELECT", "UPDATE"))
       assertEquals(
         stored,
         (
@@ -558,7 +565,20 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         creatorMember -> Entity.Members,
         author -> Entity.Accounts
       ).traverse_ { case (invalid, entity) =>
-        RepositoryResult.capture(PostgresMatchInsertOps.insertMatchCascade(
+        RepositoryResult.capture(PostgresMatchWriteOps.insertMatchCascade(
+          invalid,
+          now
+        ).transact(transactor))
+          .map(result => assertEquals(result, Left(AppError.NotFound(entity.table, raw))))
+      }
+      _ <- List(
+        event -> Entity.HeldEvents,
+        game -> Entity.GameTitles,
+        gameSeason -> Entity.SeasonMasters,
+        owner -> Entity.Members,
+        gameMap -> Entity.MapMasters
+      ).traverse_ { case (invalid, entity) =>
+        RepositoryResult.capture(PostgresMatchWriteOps.updateHeader(
           invalid,
           now
         ).transact(transactor))
@@ -841,11 +861,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   ):
     for
       _ <- seedMasters
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
+      analysis = readers.analysis
       empty <-
         analysis.status(GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString))
       options <- analysis.options
@@ -871,20 +892,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         None,
         SeriesAnalysisScope.Overall
       ))
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
-      command = SeriesPlayerRadarCommand(
-        GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString),
-        SeriesPlayerRadarOperationKind.Candidate,
-        None,
-        None,
-        None,
-        None,
-        None
-      )
+      radar = readers.radar
+      command = SeriesPlayerRadarCommand.Candidate(GameTitleId.unsafeFromString(canonical(
+        Entity.GameTitles,
+        title
+      ).toString))
       candidate <-
         RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "canonical-candidate")
       candidateReplay <-
@@ -1004,16 +1016,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"SELECT payload::text, source_snapshot::text FROM series_radar_bases WHERE id = $basisId".query[
           (String, String)
         ].unique.transact(transactor)
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
+      radar = readers.radar
+      analysis = readers.analysis
       requested <- analysis.requestTitleRecalculation(
         GameTitleId.unsafeFromString(titleId.toString),
         account,
@@ -1024,20 +1033,17 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         previewUuid.toString,
         SeriesAnalysisScope.Overall
       ))
-      command = SeriesPlayerRadarCommand(
+      command = SeriesPlayerRadarCommand.Apply(
         GameTitleId.unsafeFromString(titleId.toString),
-        SeriesPlayerRadarOperationKind.Apply,
-        Some(candidateUuid.toString),
-        Some(previewUuid.toString),
-        None,
-        None,
+        candidateUuid.toString,
+        previewUuid.toString,
         None
       )
       applied <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       replay <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       state <- radar.radarState(GameTitleId.unsafeFromString(radarTitle))
       withdrawn <- RequestSeriesPlayerRadarOperation[IO](radar).run(
-        command.copy(kind = SeriesPlayerRadarOperationKind.Withdraw, previewId = None),
+        SeriesPlayerRadarCommand.Withdraw(command.gameTitleId, candidateUuid.toString),
         account,
         "radar-withdraw"
       )
@@ -1445,11 +1451,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"""UPDATE series_analysis_title_states SET current_artifact_id = $artifactUuid, pending_work = false
           WHERE game_title_id = $titleId""".update.run).transact(transactor)
       _ <- assertPublishedChunkInsertsRejected(artifactId)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
-      )
+      ).map(_.analysis)
       status <- analysis.status(GameTitleId.unsafeFromString(titleId.toString))
       chunk <- analysis.chunk(SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Aggregate,

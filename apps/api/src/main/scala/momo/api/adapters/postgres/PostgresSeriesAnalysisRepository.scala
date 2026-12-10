@@ -19,7 +19,7 @@ import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.errors.AppError
 import momo.api.repositories.SeriesAnalysisRepository
 
-final class PostgresSeriesAnalysisRepository[F[_]: Async] private (
+final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
     transactor: Transactor[F],
     readConfig: SeriesAnalysisReadConfig,
     decodeSemaphore: Semaphore[F],
@@ -194,21 +194,6 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private (
 
 object PostgresSeriesAnalysisRepository:
   private val QueryCanceledSqlState = "57014"
-
-  def create[F[_]: Async](
-      transactor: Transactor[F],
-      readConfig: SeriesAnalysisReadConfig,
-  ): F[PostgresSeriesAnalysisRepository[F]] =
-    create(transactor, readConfig, PostgresIdentities.Legacy)
-
-  def create[F[_]: Async](
-      transactor: Transactor[F],
-      readConfig: SeriesAnalysisReadConfig,
-      identities: PostgresIdentities,
-  ): F[PostgresSeriesAnalysisRepository[F]] =
-    Async[F].delay(SeriesAnalysisPayloadValidator.ensureReady()) *>
-      Semaphore[F](readConfig.decodeConcurrency.toLong)
-        .map(new PostgresSeriesAnalysisRepository(transactor, readConfig, _, identities))
 
   private[postgres] def boundedRead[F[_]: Async, A](
       semaphore: Semaphore[F],

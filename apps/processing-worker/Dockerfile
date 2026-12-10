@@ -28,10 +28,11 @@ ARG TESSERACT_SHA256=9218e62793116d42a9f6d14cd9348518b27f382096eea3d0f2d1a24616b
 ENV LD_LIBRARY_PATH="/opt/tesseract/lib"
 ENV PATH="/opt/tesseract/bin:${PATH}"
 ENV PKG_CONFIG_PATH="/opt/tesseract/lib/pkgconfig"
-WORKDIR /tmp/runtime-libssl
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
-  && apt-get install -y --no-install-recommends \
+WORKDIR /tmp/runtime-debs
+RUN set -eu; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends ca-certificates libc6; \
+  apt-get install -y --no-install-recommends \
     clang \
     cmake \
     curl \
@@ -46,14 +47,19 @@ RUN apt-get update \
     ninja-build \
     openssl \
     pax-utils \
-    pkg-config \
-  && mkdir -p /opt/runtime-libssl/var/lib/dpkg/status.d \
-  && apt-get download "libssl3=$(dpkg-query --show --showformat='${Version}' libssl3)" \
-  && dpkg-deb --extract ./*.deb /opt/runtime-libssl \
-  && dpkg-deb --field ./*.deb > /opt/runtime-libssl/var/lib/dpkg/status.d/libssl3 \
-  && dpkg-deb --control ./*.deb control \
-  && cp control/md5sums /opt/runtime-libssl/var/lib/dpkg/status.d/libssl3.md5sums \
-  && rm -rf /tmp/runtime-libssl /var/lib/apt/lists/*
+    pkg-config; \
+  inventory=/opt/runtime-debs/var/lib/dpkg/status.d; \
+  mkdir -p "$inventory"; \
+  for package in libc6 libssl3; do \
+    version="$(dpkg-query --show --showformat='${Version}' "$package")"; \
+    apt-get download "$package=$version"; \
+    set -- "$package"_*.deb; \
+    dpkg-deb --extract "$1" /opt/runtime-debs; \
+    dpkg-deb --field "$1" > "$inventory/$package"; \
+    dpkg-deb --control "$1" "$package-control"; \
+    cp "$package-control/md5sums" "$inventory/$package.md5sums"; \
+  done; \
+  rm -rf /tmp/runtime-debs /var/lib/apt/lists/*
 WORKDIR /tmp/tesseract-build
 RUN curl -fsSL -o /tmp/tesseract.tar.gz \
     "https://github.com/tesseract-ocr/tesseract/archive/refs/tags/${TESSERACT_VERSION}.tar.gz" \
@@ -153,6 +159,7 @@ RUN --mount=type=cache,id=analysis-cargo-registry,target=/usr/local/cargo/regist
 FROM ${RUNTIME_IMAGE} AS e2e-test
 ENV LD_LIBRARY_PATH="/opt/tesseract/lib"
 COPY --from=e2e-test-builder /tmp/e2e-root/ /
+COPY --from=native-builder /opt/runtime-debs/ /
 ENTRYPOINT ["/usr/local/bin/mom24-worker-test"]
 
 FROM ${RUNTIME_IMAGE} AS runtime
@@ -169,8 +176,8 @@ COPY --from=diagnostics /etc/group /etc/group
 # supported toolbox surface enforceable while still allowing `fly ssh console` access.
 COPY --from=builder --chmod=0755 /bin/dash /momo-toolbox/sh
 COPY --from=builder /tmp/runtime-root/ /
-# Keep OpenSSL providers, engines, and Distroless package metadata consistent with the copied libraries.
-COPY --from=native-builder /opt/runtime-libssl/ /
+# Keep the glibc and OpenSSL files together with their Distroless package metadata.
+COPY --from=native-builder /opt/runtime-debs/ /
 # Copy the parent last so the prepared child directory remains an archive entry whose 0700 mode and
 # service ownership cannot be replaced by the root-owned dynamic-library closure above. Copying the
 # empty directory's contents directly produced builder-dependent destination permissions because the

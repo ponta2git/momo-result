@@ -335,7 +335,7 @@ class AppConfigSpec extends CatsEffectSuite:
     ))
   }
 
-  test("default analysis read limits fit the 192 MiB heap envelope") {
+  test("default analysis reads bound chunk bytes, decode concurrency and JSON nodes") {
     val config = SeriesAnalysisReadConfig.defaults
     assertEquals(config.maxEncodedBytes, 8L * 1024L * 1024L)
     assertEquals(config.maxDecodedBytes, 8L * 1024L * 1024L)
@@ -344,7 +344,6 @@ class AppConfigSpec extends CatsEffectSuite:
     // Dense small chunks can contain more values while an 8 MiB chunk keeps the shared budget.
     assertEquals(config.admittedJsonNodeLimit(3L * 1024 * 1024), 100000)
     assertEquals(config.admittedJsonNodeLimit(8L * 1024 * 1024), 32768)
-
   }
 
   test("loadFromEnv reads image upload storage limits") {

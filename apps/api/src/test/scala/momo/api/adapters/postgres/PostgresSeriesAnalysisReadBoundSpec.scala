@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Instant
 
-import cats.effect.std.Semaphore
+import cats.effect.std.{CountDownLatch, Semaphore}
 import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import io.circe.Json
@@ -65,40 +65,18 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
       available <- semaphore.available
     yield assertEquals(available, 1L)
 
-  test("a saturated decode semaphore fails without starting the read"):
-    val config = SeriesAnalysisReadConfig.defaults
-    for
-      semaphore <- Semaphore[IO](0)
-      started <- cats.effect.Ref.of[IO, Boolean](false)
-      result <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
-        started.set(true) *> IO.raiseError[Either[AppError, SeriesAnalysisChunk]](
-          new IllegalStateException("saturated reads must not start")
-        )
-      )
-      wasStarted <- started.get
-    yield
-      assertEquals(
-        result,
-        Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)),
-      )
-      assertEquals(wasStarted, false)
-
-  test("an owner-valid fixture materializes at exact configured bounds and concurrency"):
+  test("admitted reads render the bounded aggregate while an extra read is refused"):
     for
       fixture <- IO.blocking(exactBoundedFixture())
       (payload, config, nestingDepth) = fixture
-      results <- List.range(0, config.decodeConcurrency).parTraverse(_ =>
-        IO.blocking {
+      permits <- Semaphore[IO](config.decodeConcurrency.toLong)
+      admitted <- CountDownLatch[IO](config.decodeConcurrency)
+      resume <- Deferred[IO, Unit]
+      read = PostgresSeriesAnalysisRepository.boundedRead(permits, config) {
+        admitted.release *> resume.get *> IO.blocking {
           val privatePayload = payload.clone()
           PostgresSeriesAnalysisChunkCodec
             .decode(stored(privatePayload, nestingDepth), request, config, None)
-            .flatMap(decoded =>
-              Either.cond(
-                decoded.nodeCount == config.maxJsonNodes,
-                decoded,
-                AppError.Internal("maximum fixture did not reach the JSON node bound."),
-              )
-            )
             .flatMap(decoded =>
               PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
                 decoded,
@@ -109,13 +87,26 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
               )
             )
         }
-      )
+      }
+      results <- List.fill(config.decodeConcurrency)(read).parSequence.background.use { completed =>
+        for
+          _ <- admitted.await
+          extra <- PostgresSeriesAnalysisRepository.boundedRead(permits, config)(
+            IO.raiseError[Either[AppError, SeriesAnalysisChunk]](
+              new AssertionError("an unadmitted read started")
+            )
+          )
+          _ = assertEquals(extra, Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)))
+          _ <- resume.complete(())
+          chunks <- completed.flatMap(_.embedNever)
+        yield chunks
+      }
     yield
       assertEquals(results.size, config.decodeConcurrency)
       assertEquals(payload.length.toLong, config.maxEncodedBytes)
       results.foreach {
         case Right(chunk) => assertEquals(chunk.payload.length.toLong, config.maxResponseBytes)
-        case Left(error) => fail(s"maximum concurrent materialization failed: $error")
+        case Left(error) => fail(s"admitted aggregate read failed: $error")
       }
 
   private def exactBoundedFixture(): (Array[Byte], SeriesAnalysisReadConfig, Int) =

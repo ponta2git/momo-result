@@ -130,7 +130,7 @@ object MatchCodec:
         incidentLog = incidentLogDraftId,
       ),
       players = players,
-      expectedVersion = Some(expectedVersion),
+      expectedVersion = expectedVersion,
       achievements = achievements,
     )
 end MatchCodec

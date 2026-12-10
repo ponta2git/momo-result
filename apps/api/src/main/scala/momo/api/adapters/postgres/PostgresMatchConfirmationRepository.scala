@@ -13,7 +13,7 @@ import doobie.postgres.implicits.*
 import doobie.util.fragments
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
-import momo.api.adapters.postgres.PostgresMatchInsertOps.insertMatchCascade
+import momo.api.adapters.postgres.PostgresMatchWriteOps.insertMatchCascade
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchMutation
 import momo.api.domain.ids.*

@@ -41,6 +41,7 @@ object MatchFixtures:
     record.totalAssetsDraftId,
     record.revenueDraftId,
     record.incidentLogDraftId,
+    record.analysisRevision,
   )
 
   val DevMemberValues: List[String] = List("ponta", "akane-mami", "otaka", "eu")

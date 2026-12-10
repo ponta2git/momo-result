@@ -143,7 +143,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         AND a.id = ${identitySchema.lookup(Entity.Accounts, account.value)}
     """.update.run.void.transact(transactor)
   private def change(record: MatchRecord): MatchUpdate = MatchFixtures.update(record)
-    .copy(expectedVersion = Some(record.analysisRevision), updatedByAccountId = Some(account))
+    .copy(updatedByAccountId = Some(account))
 
   test("saved order includes retired items, appends additions and rejects concurrent stale orders"):
     for
@@ -362,7 +362,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       ).map(right)
       staleResult <- matches.update(
         stored.id,
-        change(resultOnly).copy(expectedVersion = Some(stored.analysisRevision)),
+        change(resultOnly).copy(expectedVersion = stored.analysisRevision),
         now.plusSeconds(5)
       )
       other = addition.copy(memberId = MemberId.unsafeFromString(memberValues(1)))

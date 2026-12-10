@@ -17,10 +17,10 @@ import momo.api.domain.ids.*
 import momo.api.domain.{IncidentKind, MatchRecord}
 import momo.api.errors.{AppError, AppException}
 
-/** Inserts the match, players and incidents within the caller's confirmation transaction. */
-object PostgresMatchInsertOps:
+/** Writes match headers, players and incidents within the caller's transaction. */
+object PostgresMatchWriteOps:
 
-  def matchNumberConflict(record: MatchRecord): PartialFunction[Throwable, Throwable] =
+  private def matchNumberConflict(record: MatchRecord): PartialFunction[Throwable, Throwable] =
     case error: PSQLException
         if error.getSQLState == sqlstate.class23.UNIQUE_VIOLATION.value &&
           Option(error.getServerErrorMessage).exists(_.getConstraint ==
@@ -29,101 +29,104 @@ object PostgresMatchInsertOps:
         s"matchNoInEvent ${record.matchNoInEvent.value.toString} already exists for held event ${record.heldEventId.value}."
       ))
 
-  private final case class HeaderReferences[Required, Optional](
-      heldEvent: Required,
+  private final case class HeaderReferences[A](
+      heldEvent: A,
       heldEventLegacy: Option[String],
-      gameTitle: Required,
-      season: Required,
-      owner: Required,
-      mapId: Required,
+      gameTitle: A,
+      season: A,
+      owner: A,
+      mapId: A,
       assetsDraft: Option[String],
       revenueDraft: Option[String],
       incidentsDraft: Option[String],
-      creator: Required,
-      creatorMember: Optional,
-      noteAuthor: Optional,
   )
+
+  private def legacyHeader(record: MatchRecord): HeaderReferences[String] = HeaderReferences(
+    record.heldEventId.value,
+    Some(record.heldEventId.value),
+    record.gameTitleId.value,
+    record.seasonMasterId.value,
+    record.ownerMemberId.value,
+    record.mapMasterId.value,
+    record.totalAssetsDraftId.map(_.value),
+    record.revenueDraftId.map(_.value),
+    record.incidentLogDraftId.map(_.value),
+  )
+
+  private def selectHeader(record: MatchRecord, extraColumns: Fragment): Fragment =
+    val ids = PostgresIdentities.Canonical
+    def ocrDraft(raw: Option[OcrDraftId]): Fragment = raw match
+      case None => fr"NULL::text"
+      case Some(value) => ids.normalizedValue(Entity.OcrDrafts, value.value)
+
+    fr"""
+      SELECT held.id, held.legacy_id,
+             ${ids.lookup(Entity.GameTitles, record.gameTitleId.value)},
+             ${ids.lookup(Entity.SeasonMasters, record.seasonMasterId.value)},
+             ${ids.lookup(Entity.Members, record.ownerMemberId.value)},
+             ${ids.lookup(Entity.MapMasters, record.mapMasterId.value)},
+             ${ocrDraft(record.totalAssetsDraftId)}, ${ocrDraft(record.revenueDraftId)},
+             ${ocrDraft(record.incidentLogDraftId)} $extraColumns
+      FROM (SELECT ${ids.lookup(Entity.HeldEvents, record.heldEventId.value)} AS id) requested
+      LEFT JOIN held_events held ON held.id = requested.id
+    """
+
+  private def required(entity: Entity, raw: String, id: Option[UUID]): Either[AppException, UUID] =
+    id.toRight(new AppException(AppError.NotFound(entity.table, raw)))
+
+  private def checkedHeader(record: MatchRecord, row: HeaderReferences[Option[UUID]]) =
+    for
+      held <- required(Entity.HeldEvents, record.heldEventId.value, row.heldEvent)
+      title <- required(Entity.GameTitles, record.gameTitleId.value, row.gameTitle)
+      season <- required(Entity.SeasonMasters, record.seasonMasterId.value, row.season)
+      owner <- required(Entity.Members, record.ownerMemberId.value, row.owner)
+      mapId <- required(Entity.MapMasters, record.mapMasterId.value, row.mapId)
+    yield row.copy(
+      heldEvent = held,
+      gameTitle = title,
+      season = season,
+      owner = owner,
+      mapId = mapId
+    )
 
   def insertMatchCascade(record: MatchRecord, updatedAt: Instant)(using
       ids: PostgresIdentities): ConnectionIO[Unit] =
-    val input = HeaderReferences(
-      record.heldEventId.value,
-      Some(record.heldEventId.value),
-      record.gameTitleId.value,
-      record.seasonMasterId.value,
-      record.ownerMemberId.value,
-      record.mapMasterId.value,
-      record.totalAssetsDraftId.map(_.value),
-      record.revenueDraftId.map(_.value),
-      record.incidentLogDraftId.map(_.value),
-      record.createdByAccountId.value,
-      record.createdByMemberId.map(_.value),
-      record.note.updatedByAccountId.map(_.value),
-    )
+    val creator = record.createdByAccountId.value
+    val member = record.createdByMemberId.map(_.value)
+    val author = record.note.updatedByAccountId.map(_.value)
     for
       newId <- ids.newId(record.id.value)
       _ <- ids match
-        case PostgresIdentities.Legacy => insertHeader(record, updatedAt, newId, input)
+        case PostgresIdentities.Legacy =>
+          insertHeader(record, updatedAt, newId, legacyHeader(record), creator, member, author)
         case PostgresIdentities.Canonical =>
-          resolveHeader(input).flatMap(insertHeader(record, updatedAt, newId, _))
+          val columns =
+            fr""", ${ids.lookup(Entity.Accounts, creator)}, ${ids.lookup(Entity.Members, member)},
+            ${ids.lookup(Entity.Accounts, author)}"""
+          selectHeader(record, columns)
+            .query[(HeaderReferences[Option[UUID]], Option[UUID], Option[UUID], Option[UUID])]
+            .unique.flatMap { case (row, accountId, memberId, authorId) =>
+              (for
+                header <- checkedHeader(record, row)
+                account <- required(Entity.Accounts, creator, accountId)
+                creatorMember <- member.traverse(required(Entity.Members, _, memberId))
+                noteAuthor <- author.traverse(required(Entity.Accounts, _, authorId))
+              yield (header, account, creatorMember, noteAuthor)).liftTo[ConnectionIO]
+                .flatMap((header, account, creatorMember, noteAuthor) =>
+                  insertHeader(record, updatedAt, newId, header, account, creatorMember, noteAuthor)
+                )
+            }
       _ <- insertMatchChildren(record)
     yield ()
-
-  private def resolveHeader(
-      input: HeaderReferences[String, Option[String]]
-  ): ConnectionIO[HeaderReferences[UUID, Option[UUID]]] =
-    val ids = PostgresIdentities.Canonical
-    def ocrDraft(raw: Option[String]): Fragment = raw match
-      case None => fr"NULL::text"
-      case Some(value) => ids.normalizedValue(Entity.OcrDrafts, value)
-
-    def required(entity: Entity, raw: String, id: Option[UUID]): Either[AppException, UUID] =
-      id.toRight(new AppException(AppError.NotFound(entity.table, raw)))
-    def optional(entity: Entity, raw: Option[String], id: Option[UUID]) =
-      raw.traverse(required(entity, _, id))
-
-    sql"""
-      SELECT held.id, held.legacy_id,
-             ${ids.lookup(Entity.GameTitles, input.gameTitle)},
-             ${ids.lookup(Entity.SeasonMasters, input.season)},
-             ${ids.lookup(Entity.Members, input.owner)},
-             ${ids.lookup(Entity.MapMasters, input.mapId)},
-             ${ocrDraft(input.assetsDraft)}, ${ocrDraft(input.revenueDraft)}, ${ocrDraft(
-        input.incidentsDraft
-      )},
-             ${ids.lookup(Entity.Accounts, input.creator)},
-             ${ids.lookup(Entity.Members, input.creatorMember)},
-             ${ids.lookup(Entity.Accounts, input.noteAuthor)}
-      FROM (SELECT ${ids.lookup(Entity.HeldEvents, input.heldEvent)} AS id) requested
-      LEFT JOIN held_events held ON held.id = requested.id
-    """.query[HeaderReferences[Option[UUID], Option[UUID]]].unique.flatMap { row =>
-      // Report the first missing supplied reference in the same order as individual lookups.
-      (for
-        heldEvent <- required(Entity.HeldEvents, input.heldEvent, row.heldEvent)
-        title <- required(Entity.GameTitles, input.gameTitle, row.gameTitle)
-        season <- required(Entity.SeasonMasters, input.season, row.season)
-        owner <- required(Entity.Members, input.owner, row.owner)
-        mapId <- required(Entity.MapMasters, input.mapId, row.mapId)
-        creator <- required(Entity.Accounts, input.creator, row.creator)
-        member <- optional(Entity.Members, input.creatorMember, row.creatorMember)
-        author <- optional(Entity.Accounts, input.noteAuthor, row.noteAuthor)
-      yield row.copy(
-        heldEvent = heldEvent,
-        gameTitle = title,
-        season = season,
-        owner = owner,
-        mapId = mapId,
-        creator = creator,
-        creatorMember = member,
-        noteAuthor = author,
-      )).liftTo[ConnectionIO]
-    }
 
   private def insertHeader[Id: Put](
       record: MatchRecord,
       updatedAt: Instant,
       newId: Fragment,
-      refs: HeaderReferences[Id, Option[Id]]
+      refs: HeaderReferences[Id],
+      creator: Id,
+      creatorMember: Option[Id],
+      noteAuthor: Option[Id],
   )(using ids: PostgresIdentities): ConnectionIO[Unit] =
     sql"""
       INSERT INTO matches (
@@ -140,11 +143,34 @@ object PostgresMatchInsertOps:
         ${refs.gameTitle}, ${record.layoutFamily}, ${refs.season},
         ${refs.owner}, ${refs.mapId}, ${record.playedAt},
         ${refs.assetsDraft}, ${refs.revenueDraft}, ${refs.incidentsDraft},
-        ${refs.creator}, ${refs.creatorMember}, ${record.createdAt}, $updatedAt,
+        $creator, $creatorMember, ${record.createdAt}, $updatedAt,
         ${record.note.body.map(_.value)}, ${record.note.version.value},
-        ${refs.noteAuthor}, ${record.note.updatedAt}
+        $noteAuthor, ${record.note.updatedAt}
       )
     """.update.run.adaptError(matchNumberConflict(record)).void
+
+  def updateHeader(record: MatchRecord, updatedAt: Instant)(using
+      ids: PostgresIdentities): ConnectionIO[Int] =
+    def write[Id: Put](refs: HeaderReferences[Id]): ConnectionIO[Int] =
+      sql"""
+        UPDATE matches
+        SET held_event_id = ${refs.heldEvent} ${ids.legacySet(
+          "held_event_id",
+          fr"${refs.heldEventLegacy}"
+        )},
+            match_no_in_event = ${record.matchNoInEvent},
+            game_title_id = ${refs.gameTitle}, layout_family = ${record.layoutFamily},
+            season_master_id = ${refs.season}, owner_member_id = ${refs.owner}, map_master_id = ${refs.mapId},
+            played_at = ${record.playedAt}, total_assets_draft_id = ${refs.assetsDraft},
+            revenue_draft_id = ${refs.revenueDraft}, incident_log_draft_id = ${refs.incidentsDraft},
+            analysis_revision = analysis_revision + 1, updated_at = $updatedAt
+        WHERE id = ${ids.lookup(Entity.Matches, record.id.value)}
+      """.update.run.adaptError(matchNumberConflict(record))
+    ids match
+      case PostgresIdentities.Legacy => write(legacyHeader(record))
+      case PostgresIdentities.Canonical =>
+        selectHeader(record, Fragment.empty).query[HeaderReferences[Option[UUID]]].unique
+          .flatMap(row => checkedHeader(record, row).liftTo[ConnectionIO]).flatMap(write(_))
 
   def replaceMatchChildren(record: MatchRecord)(using ids: PostgresIdentities): ConnectionIO[Unit] =
     sql"DELETE FROM match_incidents WHERE match_id = ${ids.lookup(Entity.Matches, record.id.value)}".update.run *>
@@ -231,4 +257,4 @@ object PostgresMatchInsertOps:
          VALUES (?, ?, ?, ?, ?)""").updateMany(incidentRows)
 
     insertPlayers *> insertIncidents.void
-end PostgresMatchInsertOps
+end PostgresMatchWriteOps

@@ -147,6 +147,7 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
     playedAt = playedAt,
     draftRefs = draftRefs,
     players = defaultPlayers,
+    expectedVersion = 0L,
   )
 
   private def command(matchNoInEvent: Int, gameTitleId: GameTitleId): UpdateMatchCommand =

@@ -10,7 +10,7 @@ import doobie.implicits.*
 import doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
-import momo.api.adapters.postgres.PostgresMatchInsertOps.{matchNumberConflict, replaceMatchChildren}
+import momo.api.adapters.postgres.PostgresMatchWriteOps.{replaceMatchChildren, updateHeader}
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchMutation
 import momo.api.domain.ids.*
@@ -37,32 +37,6 @@ object PostgresMatches extends PostgresMatchesReadSupport:
           change: MatchUpdate,
           updatedAt: Instant
       ): ConnectionIO[MatchRecord] =
-        def updateMatch(record: MatchRecord) =
-          for
-            heldEvent <- ids.requireReference(Entity.HeldEvents, record.heldEventId.value)
-            heldEventLegacy <-
-              sql"SELECT ${ids.wireReference(Entity.HeldEvents, heldEvent)}".query[String].unique
-            title <- ids.requireReference(Entity.GameTitles, record.gameTitleId.value)
-            season <- ids.requireReference(Entity.SeasonMasters, record.seasonMasterId.value)
-            owner <- ids.requireReference(Entity.Members, record.ownerMemberId.value)
-            map <- ids.requireReference(Entity.MapMasters, record.mapMasterId.value)
-            assets <- ids.normalize(Entity.OcrDrafts, record.totalAssetsDraftId.map(_.value))
-            revenue <- ids.normalize(Entity.OcrDrafts, record.revenueDraftId.map(_.value))
-            incidents <-
-              ids.normalize(Entity.OcrDrafts, record.incidentLogDraftId.map(_.value))
-            affected <- sql"""
-            UPDATE matches
-            SET held_event_id = $heldEvent ${ids.legacySet("held_event_id", fr"$heldEventLegacy")},
-                match_no_in_event = ${record.matchNoInEvent},
-                game_title_id = $title, layout_family = ${record.layoutFamily},
-                season_master_id = $season, owner_member_id = $owner, map_master_id = $map,
-                played_at = ${record.playedAt}, total_assets_draft_id = $assets,
-                revenue_draft_id = $revenue, incident_log_draft_id = $incidents,
-                analysis_revision = analysis_revision + 1, updated_at = $updatedAt
-            WHERE id = ${ids.lookup(Entity.Matches, record.id.value)}
-          """.update.run.adaptError(matchNumberConflict(record))
-          yield affected
-
         def saveResult(previous: MatchRecord, record: MatchRecord): ConnectionIO[MatchRecord] =
           val oldTitle = previous.gameTitleId
           val events = List(previous.heldEventId, record.heldEventId).distinct
@@ -79,7 +53,7 @@ object PostgresMatches extends PostgresMatchesReadSupport:
               updatedAt
             )
             previousRadarInput <- PostgresSeriesPlayerRadarMutationOps.inputIdentity(record.id)
-            affected <- updateMatch(record)
+            affected <- updateHeader(record, updatedAt)
             _ <- if affected == 1 then replaceMatchChildren(record)
             else notFound[Unit]("match", record.id.value)
             source = PostgresAchievementMatchLocks.MatchSource(
@@ -134,7 +108,7 @@ object PostgresMatches extends PostgresMatchesReadSupport:
             id.value
           )))
           _ <- PostgresAchievementWriteOps.ensure(
-            change.expectedVersion.forall(_ == source.version),
+            change.expectedVersion == source.version,
             "The match changed. Refresh before saving."
           )
           previous <- find(

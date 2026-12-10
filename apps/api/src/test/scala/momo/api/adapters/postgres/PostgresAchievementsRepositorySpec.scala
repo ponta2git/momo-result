@@ -14,7 +14,7 @@ import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.{parser, Json}
-import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.{Method, Status, Uri}
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
@@ -24,6 +24,7 @@ import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 import momo.api.db.Database
 import momo.api.domain.*
 import momo.api.domain.ids.*
+import momo.api.endpoints.{AchievementCatalogResponse, AchievementClaimResponse}
 import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
@@ -56,13 +57,13 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     new PostgresMatchesRepository(transactor, identitySchema)
   private def confirmations: PostgresMatchConfirmationRepository[IO] =
     new PostgresMatchConfirmationRepository(transactor, identitySchema)
-  private def repository: IO[PostgresAchievementsRepository[IO]] =
+  private def repository: IO[PostgresAchievementsRepository[IO]] = repositoryOn(transactor)
+  private def repositoryOn(xa: Transactor[IO]): IO[PostgresAchievementsRepository[IO]] =
     PostgresSeriesAnalysisRepositories.create[IO](
-      transactor,
+      xa,
       SeriesAnalysisReadConfig.defaults,
       identitySchema
-    ).map(_.analysis)
-      .map(new PostgresAchievementsRepository(transactor, _, identitySchema))
+    ).map(readers => new PostgresAchievementsRepository(xa, readers.analysis, identitySchema))
   private def isConflict(error: AppError): Boolean = error match
     case AppError.Conflict(_) => true
     case _ => false
@@ -256,16 +257,25 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         SELECT gen_random_uuid(), $title, '既存の実績', '', 'manual', 1, 'common', position
         FROM generate_series(0, 4094) AS position
       """.update.run.transact(transactor)
-      results <- (
-        repo.create(definition(world).copy(name = "Last A"), context),
+      (created, rejected) <- commitWhileBlocked(
+        xa =>
+          repositoryOn(xa).flatMap(_.create(
+            definition(world).copy(name = "Last A"),
+            context
+          )).map(right),
         repo.create(definition(world).copy(name = "Last B"), context),
-      ).parTupled
-      count <- sql"SELECT count(*) FROM achievement_items WHERE game_title_id = $title"
-        .query[Long].unique.transact(transactor)
+      )
+      stored <- sql"""SELECT count(*), count(*) FILTER (WHERE id = ${created.id})
+        FROM achievement_items WHERE game_title_id = $title""".query[(
+          Long,
+          Long
+      )].unique.transact(transactor)
     yield
-      assertEquals(List(results._1, results._2).count(_.isRight), 1)
-      assertEquals(List(results._1, results._2).count(_.left.exists(isConflict)), 1)
-      assertEquals(count, 4096L)
+      assertEquals(
+        rejected,
+        Left(AppError.Conflict("The achievement catalog has reached its supported size."))
+      )
+      assertEquals(stored, (4096L, 1L))
 
   test("unchanged claim corrections preserve history and comparison but still reject stale inputs"):
     for
@@ -1071,7 +1081,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     yield artifact.toString
 
   test(
-    "HTTP keeps master edits operator-only, permits another player's declaration and replays before stale checks"
+    "HTTP protects master edits and lets users declare and correct another player's manual achievement"
   ):
     httpAppResource("achievement-contract").use { app =>
       for
@@ -1114,13 +1124,16 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           .flatMap(response => response.as[Json].map(body => (response.status, body)))
         stale <- app.run(writeRequest(Method.PUT, updatePath, Some(fresh)).withEntity(updateBody))
         _ <- stale.body.compile.drain
+        otherMember = "member_otaka"
         declaration = Json.obj(
           "expectedMatchVersion" -> Json.fromString("0"),
-          "achievements" -> Json.arr(Json.obj(
-            "achievementId" -> Json.fromString(itemId),
-            "memberId" -> Json.fromString(member.value),
-            "expectedItemVersion" -> Json.fromString("2"),
-            "expectedClaimVersion" -> Json.Null
+          "achievements" -> Json.fromValues(List(member.value, otherMember).map(player =>
+            Json.obj(
+              "achievementId" -> Json.fromString(itemId),
+              "memberId" -> Json.fromString(player),
+              "expectedItemVersion" -> Json.fromString("2"),
+              "expectedClaimVersion" -> Json.Null
+            )
           ))
         )
         added <- app.run(writePost(
@@ -1130,6 +1143,31 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           Some(fresh)
         ))
         _ <- added.body.compile.drain
+        catalogPath =
+          Uri.unsafeFromString(s"/api/achievements/catalog?gameTitleId=${world.title.value}")
+        readClaims = app.run(readGet(catalogPath, "account_eu")).flatMap { response =>
+          assertEquals(response.status, Status.Ok)
+          response.as[AchievementCatalogResponse].map(_.claims.map(claim =>
+            claim.memberId -> claim
+          ).toMap)
+        }
+        before <- readClaims
+        original = before(member.value)
+        correction = Json.obj(
+          "expectedVersion" -> Json.fromString(original.version),
+          "expectedItemVersion" -> Json.fromString("2"),
+          "state" -> Json.fromString("cancelled"),
+        )
+        corrected <- app.run(writeRequest(
+          Method.PUT,
+          Uri.unsafeFromString(s"/api/achievements/claims/${original.claimId}"),
+          "account_eu",
+          Some(fresh)
+        ).withEntity(correction)).flatMap { response =>
+          assertEquals(response.status, Status.Ok)
+          response.as[AchievementClaimResponse]
+        }
+        after <- readClaims
         retired <- app.run(writePost(
           Uri.unsafeFromString(s"/api/achievements/items/$itemId/retire"),
           Json.obj("expectedVersion" -> Json.fromString("2")),
@@ -1138,20 +1176,33 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         _ <- retired.body.compile.drain
         replay <- app.run(writeRequest(Method.PUT, updatePath, Some(key)).withEntity(updateBody))
           .flatMap(response => response.as[Json].map(body => (response.status, body)))
-        actor <- sql"""SELECT a.legacy_id FROM achievement_claims c
-          JOIN momo_login_accounts a ON a.id = c.updated_by_account_id WHERE c.item_id = ${UUID.fromString(
-            itemId
-          )}"""
-          .query[String].unique.transact(transactor)
+        actors <- sql"""SELECT m.legacy_id, a.legacy_id FROM achievement_claims c
+          JOIN members m ON m.id = c.member_id
+          JOIN momo_login_accounts a ON a.id = c.updated_by_account_id
+          WHERE c.item_id = ${UUID.fromString(itemId)}""".query[(
+            String,
+            String
+        )].to[List].transact(transactor)
       yield
         assertEquals(forbidden.status, Status.Forbidden)
         assertEquals(created._1, Status.Ok)
         assertEquals(updated._1, Status.Ok)
         assertEquals(stale.status, Status.Conflict)
         assertEquals(added.status, Status.Ok)
+        assertEquals(original.state, "achieved")
+        assertEquals(original.matchId, Some(matched.id.value))
+        assertEquals(corrected.claimId, original.claimId)
+        assertEquals(corrected.achievementId, itemId)
+        assertEquals(corrected.memberId, member.value)
+        assertEquals(corrected.state, "cancelled")
+        assertEquals(corrected.matchId, None)
+        assertEquals(after, before.updated(member.value, corrected))
+        assertEquals(
+          actors.toMap,
+          Map(member.value -> "account_eu", otherMember -> "account_akane_mami")
+        )
         assertEquals(retired.status, Status.Ok)
         assertEquals(replay, updated)
-        assertEquals(actor, "account_akane_mami")
     }
 
   test(

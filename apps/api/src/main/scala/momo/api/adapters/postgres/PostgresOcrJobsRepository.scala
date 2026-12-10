@@ -202,13 +202,6 @@ object PostgresOcrJobs:
           case Some(row) => toJob(row).map(Some(_))
         }
 
-      override def countActive: ConnectionIO[Long] = sql"""
-        SELECT COUNT(*)
-        FROM ocr_jobs
-        WHERE status = ${OcrJobStatus.Queued}
-           OR status = ${OcrJobStatus.Running}
-      """.query[Long].unique
-
       override def backlogSnapshot(now: Instant): ConnectionIO[OcrJobBacklogSnapshot] = sql"""
         SELECT
           COUNT(*) FILTER (WHERE status = 'queued'),
@@ -312,7 +305,6 @@ final class PostgresOcrJobsRepository[F[_]: Async](
   override def find(jobId: OcrJobId): F[Option[OcrJob]] = delegate.find(jobId)
   override def findAcceptance(jobId: OcrJobId): F[Option[OcrJobAcceptance]] =
     delegate.findAcceptance(jobId)
-  override def countActive: F[Long] = delegate.countActive
   override def backlogSnapshot(now: Instant): F[OcrJobBacklogSnapshot] =
     delegate.backlogSnapshot(now)
   override def cancelQueued(jobId: OcrJobId, now: Instant): F[Boolean] =

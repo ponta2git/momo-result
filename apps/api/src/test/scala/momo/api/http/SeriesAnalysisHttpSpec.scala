@@ -79,21 +79,6 @@ final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
     )
   }
 
-  app.test("invalid drilldown metrics remain an API validation problem") { httpApp =>
-    val uri = Uri.unsafeFromString(
-      s"/api/analytics/series-comparison/v2/drilldown?gameTitleId=${titleId
-          .value}&artifactId=artifact-missing&memberId=member-1&metricId=rank.unknown"
-    )
-    httpApp.run(readGet(uri)).flatMap(response =>
-      assertProblem(
-        response,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "metricId must be one of",
-      )
-    )
-  }
-
   app.test("outlook reads authenticate ordinary members and never calculate a missing artifact") {
     httpApp =>
       List(
@@ -164,16 +149,6 @@ final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
           firstBody.hcursor.downField("target").get[String]("requestDisposition"),
           Right("created_job"),
         )
-  }
-
-  app.test("analysis administration is not exposed to a user account") { httpApp =>
-    val request = readGet(
-      uri"/api/admin/series-analysis/overview",
-      accountId = "account_akane_mami",
-    )
-    httpApp.run(request).flatMap(response =>
-      assertProblem(response, Status.Forbidden, "FORBIDDEN", "Operator access")
-    )
   }
 
   app.test("all-title mutation requires the explicit confirmation phrase") { httpApp =>

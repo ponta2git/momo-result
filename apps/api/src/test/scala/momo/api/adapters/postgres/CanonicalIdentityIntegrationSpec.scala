@@ -48,6 +48,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   private def canonical(entity: Entity, legacy: String): UUID =
     CanonicalIdentity.structured(entity, legacy).fold(error => fail(error.toString), identity)
 
+  private def radarDocument(value: Either[AppError, SeriesPlayerRadarDocument]): Json =
+    val document = value.fold(error => fail(error.toString), identity)
+    parser.parse(new String(document.payload, StandardCharsets.UTF_8))
+      .fold(error => fail(error.toString), identity)
+
   override protected def runtimeResource(config: AppConfig): Resource[IO, ApiApp.WiredRuntime[IO]] =
     ApiApp.wiredWithHandles[IO](config.copy(database = Some(dbFixture().databaseConfig)))
 
@@ -907,29 +912,49 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         20,
         None
       ))
-      pair <- sql"""SELECT r.legacy_game_title_id, gt.legacy_id
-        FROM series_analysis_job_requests r JOIN game_titles gt ON gt.id = r.game_title_id
-        ORDER BY r.accepted_at, r.legacy_id LIMIT 1""".query[(
-          String,
-          String
-      )].unique.transact(transactor)
+      storedTargets <- sql"""
+        SELECT r.legacy_game_title_id, t.legacy_game_title_id, gt.legacy_id, c.legacy_id
+        FROM series_analysis_job_requests r
+        JOIN game_titles gt ON gt.id = r.game_title_id
+        JOIN series_analysis_campaign_targets t ON t.game_title_id = gt.id
+        JOIN series_analysis_campaigns c ON c.id = t.campaign_id
+      """.query[(String, String, String, String)].to[List].transact(transactor)
     yield
-      assert(empty.isRight, empty.toString)
+      assertEquals(
+        empty.map(s => (s.gameTitleId.value, s.artifactFreshness)),
+        Right((title, "unavailable"))
+      )
       assertEquals(options.map(_.defaultGameTitleId.map(_.value)), Right(Some(title)))
-      assert(requested.isRight, requested.toString)
-      assertEquals(replay.map(_.requestId), requested.map(_.requestId))
-      assertEquals(replay.map(_.target.flatMap(_.jobId)), requested.map(_.target.flatMap(_.jobId)))
-      assert(all.isRight, all.toString)
+      val accepted = requested.fold(error => fail(error.toString), identity)
+      val target = accepted.target.getOrElse(fail("single-title request has no target"))
+      val job = target.jobId.getOrElse(fail("single-title request has no job"))
+      assertEquals((target.gameTitleId.value, target.requestDisposition), (title, "created_job"))
+      assertEquals(replay.map(_.requestId), Right(accepted.requestId))
+      assertEquals(replay.map(_.target.flatMap(_.jobId)), Right(Some(job)))
+      val campaign = all.fold(error => fail(error.toString), identity)
+      val campaignId =
+        campaign.campaign.getOrElse(fail("all-title request has no campaign")).campaignId
+      assertEquals(campaign.targetCount, 1)
+      assertEquals(storedTargets, List((title, title, title, campaignId)))
       assertEquals(allReplay, all)
-      assert(overview.isRight, overview.toString)
-      assert(status.isRight, status.toString)
-      assert(scope.isRight, scope.toString)
-      assert(candidate.isRight, candidate.toString)
+      assertEquals(overview.map(_.selectedTitle.map(_.gameTitleId.value)), Right(Some(title)))
+      assertEquals(
+        status.map(s => (s.gameTitleId.value, s.calculation.map(_.status))),
+        Right((title, Some("queued")))
+      )
+      assertEquals(scope.map(s => (s.gameTitleId.value, s.state)), Right((title, "empty")))
+      val operation = candidate.fold(error => fail(error.toString), identity)
+      val candidateId =
+        operation.candidateId.getOrElse(fail("candidate operation has no candidate"))
+      assertEquals((operation.gameTitleId.value, operation.status), (title, "pending"))
       assertEquals(candidateReplay, candidate)
-      assertEquals(candidate.map(_.gameTitleId.value), Right(title))
-      assert(state.isRight, state.toString)
-      assert(history.isRight, history.toString)
-      assertEquals(pair, title -> title)
+      val savedState = radarDocument(state)
+      assertEquals(jsonField[String](savedState, "gameTitleId"), title)
+      assertEquals(
+        savedState.hcursor.downField("candidate").get[String]("candidateId"),
+        Right(candidateId)
+      )
+      assertEquals(jsonField[List[Json]](radarDocument(history), "items"), Nil)
 
   test(
     "existing immutable radar basis, preview and history retain bytes across canonical apply and withdrawal"
@@ -1067,31 +1092,35 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       ))
       detail <- radar.radarRevision(canonical(Entity.RadarOperations, "history-c").toString)
     yield
-      assert(requested.isRight, requested.toString)
-      assert(preview.isRight, preview.toString)
-      assert(applied.isRight, applied.toString)
+      assertEquals(requested.map(_.target.map(_.gameTitleId.value)), Right(Some(radarTitle)))
+      val savedPreview = radarDocument(preview)
+      assertEquals(jsonField[String](savedPreview, "gameTitleId"), radarTitle)
+      assertEquals(jsonField[String](savedPreview, "previewId"), previewId)
+      assertEquals(jsonField[String](savedPreview, "candidateId"), candidateId)
+      assertEquals(
+        applied.map(op => (op.gameTitleId.value, op.candidateId, op.previewId, op.basisId)),
+        Right((radarTitle, Some(candidateId), Some(previewId), Some(basisId)))
+      )
       assertEquals(replay, applied)
-      assertEquals(applied.map(_.candidateId), Right(Some(candidateId)))
-      assert(state.isRight, state.toString)
+      assertEquals(
+        radarDocument(state).hcursor.downField("candidate").get[String]("candidateId"),
+        Right(candidateId)
+      )
       assertEquals(withdrawn.map(_.status), Right("succeeded"))
       assertEquals(desired, None -> None)
       assertEquals(after, before)
-      def document(value: Either[momo.api.errors.AppError, SeriesPlayerRadarDocument]): Json =
-        value.toOption.map(doc =>
-          parser.parse(new String(doc.payload, StandardCharsets.UTF_8)).fold(
-            error => fail(error.toString),
-            identity
-          )
-        ).getOrElse(fail(value.toString))
-      assertEquals(document(history).hcursor.get[String]("nextCursor"), Right("history-b"))
-      assertEquals(document(next).hcursor.get[List[Json]]("items").map(_.size), Right(1))
+      val firstPage = radarDocument(history)
+      assertEquals(jsonField[String](firstPage, "nextCursor"), "history-b")
+      def revisionIds(page: Json): List[String] =
+        jsonField[List[Json]](page, "items").map(jsonField[String](_, "revisionId"))
+      assertEquals(revisionIds(firstPage), List("history-c", "history-b"))
+      assertEquals(revisionIds(radarDocument(next)), List("history-a"))
+      val revision = radarDocument(detail).hcursor
       assertEquals(
-        document(
-          detail
-        ).hcursor.downField("revision").downField("appliedBy").get[String]("displayName"),
+        revision.downField("revision").downField("appliedBy").get[String]("displayName"),
         Right("Historical actor")
       )
-      assertEquals(document(detail).hcursor.downField("afterBasis").focus, Some(fixture("basis")))
+      assertEquals(revision.downField("afterBasis").focus, Some(fixture("basis")))
 
   test("canonical source-image scans page by wire aliases within a fixed cutoff"):
     val updatedAt = now.minusSeconds(60)
@@ -1473,8 +1502,14 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           Array[Byte]
         ].unique.transact(transactor)
     yield
-      assert(status.isRight, status.toString)
-      assert(scope.isRight, scope.toString)
+      assertEquals(
+        status.map(_.currentArtifact.map(a => (a.gameTitleId.value, a.artifactId))),
+        Right(Some((title, artifactId)))
+      )
+      assertEquals(
+        scope.map(s => (s.gameTitleId.value, s.artifactId, s.scope)),
+        Right((title, Some(artifactId), SeriesAnalysisScope.Overall))
+      )
       val hydrated = chunk.toOption.map(value =>
         parser.parse(new String(value.payload, StandardCharsets.UTF_8)).fold(
           error => fail(error.toString),

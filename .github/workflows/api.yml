@@ -176,10 +176,16 @@ jobs:
         timeout-minutes: 10
         run: sbt --server --batch testFull
 
-      - name: Test with coverage report
+      - name: Test with coverage instrumentation
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 10
-        run: sbt --server --batch apiCoverage
+        run: sbt --server --batch apiCoverageTest
+
+      - name: Generate coverage report
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: sbt --server --batch coverageReport
 
       - name: Build structured CI tool
         if: always() && github.event_name == 'pull_request'

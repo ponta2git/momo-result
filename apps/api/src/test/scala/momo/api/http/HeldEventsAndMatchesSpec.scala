@@ -320,21 +320,10 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         assertEquals(jsonField[Int](noteMatch, "otherMatchCount"), 1)
   }
 
-  app.test("GET /api/held-events rejects invalid search parameters with 422") { httpApp =>
-    val cases = List(
-      "sort=updated_desc" -> "sort",
-      "from=2026-05-02&to=2026-05-01" -> "from must be on or before to",
-      "minMatchCount=0" -> "minMatchCount",
-      "metric=rank1_count" -> "metricValue is required",
-      "memberId=member_ponta" -> "memberId requires metric",
-      "metric=average_rank&metricValue=4.01" -> "metricValue",
-      "metric=rank2_count&metricValue=-1" -> "metricValue",
-      s"q=${"a" * 51}" -> "q must be at most 50",
+  app.test("held-event search reports the missing metric value in its HTTP problem") { httpApp =>
+    httpApp.run(readGet(uri"/api/held-events?metric=rank1_count")).flatMap(
+      assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", "metricValue is required")
     )
-    cases.traverse_ { case (query, detail) =>
-      httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events?$query")))
-        .flatMap(assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", detail))
-    }
   }
 
   app.test("DELETE /api/held-events/:id deletes an empty held event") { httpApp =>

@@ -1,18 +1,14 @@
 package momo.api.integration
 
-import java.sql.Connection
 import java.time.Instant
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
-import doobie.ConnectionIO
-import doobie.free.KleisliInterpreter
 import doobie.implicits.*
 import doobie.postgres.implicits.*
-import doobie.util.log.LogHandler
 
 import momo.api.adapters.postgres.PostgresMeta.given
-import momo.api.adapters.postgres.{PostgresMatchDraftStatusSync, PostgresOcrJobsRepository}
+import momo.api.adapters.postgres.PostgresOcrJobsRepository
 import momo.api.domain.ids.{AccountId, OcrDraftId, OcrJobId}
 import momo.api.repositories.OcrJobCancellationResult
 
@@ -22,28 +18,12 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
 
   private def repo = PostgresOcrJobsRepository[IO](transactor)
 
-  test("countActive counts queued and running jobs only"):
-    for
-      _ <- insertOcrDraft("draft-count-queued", "job-count-queued")
-      _ <- insertOcrDraft("draft-count-running", "job-count-running")
-      _ <- insertOcrDraft("draft-count-succeeded", "job-count-succeeded")
-      _ <- insertOcrJob("job-count-queued", "draft-count-queued", "image-count-queued", "queued")
-      _ <-
-        insertOcrJob("job-count-running", "draft-count-running", "image-count-running", "running")
-      _ <- insertOcrJob(
-        "job-count-succeeded",
-        "draft-count-succeeded",
-        "image-count-succeeded",
-        "succeeded",
-      )
-      active <- repo.countActive
-    yield assertEquals(active, 2L)
-
   test("backlog counts delayed jobs but ages only ready queued work"):
     for
       _ <- insertOcrJob("job-ready", "draft-ready", "image-ready", "queued")
       _ <- insertOcrJob("job-delayed", "draft-delayed", "image-delayed", "queued")
       _ <- insertOcrJob("job-running", "draft-running", "image-running", "running")
+      _ <- insertOcrJob("job-finished", "draft-finished", "image-finished", "succeeded")
       _ <- sql"""
         UPDATE ocr_jobs SET available_at = CASE
           WHEN id = 'job-ready' THEN $now - interval '5 minutes'
@@ -183,9 +163,12 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
         ),
       )
 
-  test("concurrent terminal slots serialize before recomputing the persisted draft status"):
+  test(
+    "concurrent cancellations of two owned slots leave both jobs cancelled and the draft failed"
+  ):
     val jobA = OcrJobId.unsafeFromString("job-concurrent-terminal-a")
     val jobB = OcrJobId.unsafeFromString("job-concurrent-terminal-b")
+    val owner = AccountId.unsafeFromString("account_ponta")
     for
       _ <- insertOcrDraft("draft-concurrent-terminal-a", jobA.value)
       _ <- insertOcrDraft("draft-concurrent-terminal-b", jobB.value)
@@ -207,39 +190,10 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
         imageId = "image-concurrent-terminal-b",
         status = "queued",
       )
-      lockedA <- Deferred[IO, Unit]
-      attemptingB <- Deferred[IO, Unit]
-      lockedB <- Deferred[IO, Unit]
-      releaseA <- Deferred[IO, Unit]
-      _ <- (rawConnection, rawConnection).tupled.use { case (connectionA, connectionB) =>
-        val terminalA = terminalTransaction(
-          connectionA,
-          jobA,
-          beforeLock = IO.unit,
-          locked = lockedA,
-          proceed = releaseA.get,
-        )
-        val terminalB = terminalTransaction(
-          connectionB,
-          jobB,
-          beforeLock = attemptingB.complete(()).void,
-          locked = lockedB,
-          proceed = IO.unit,
-        )
-        for
-          blockerBackend <- runOn(connectionA, sql"SELECT pg_backend_pid()".query[Int].unique)
-          fiberA <- terminalA.start
-          _ <- lockedA.get
-          fiberB <- terminalB.start
-          _ <- attemptingB.get
-          _ <- awaitBackendBlockedBy(blockerBackend)
-          blocked <- lockedB.tryGet
-          _ = assertEquals(blocked, None)
-          _ <- releaseA.complete(())
-          _ <- fiberA.joinWithNever
-          _ <- fiberB.joinWithNever
-        yield ()
-      }
+      cancelled <- commitWhileBlocked(
+        xa => PostgresOcrJobsRepository[IO](xa).cancelQueuedOwned(jobA, owner, now),
+        repo.cancelQueuedOwned(jobB, owner, now),
+      )
       result <- sql"""
         SELECT
           (SELECT status FROM match_drafts WHERE id = 'match-draft-concurrent-terminal'),
@@ -250,6 +204,10 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
           )
       """.query[(String, Array[String])].unique.transact(transactor)
     yield
+      assertEquals(
+        cancelled,
+        (OcrJobCancellationResult.Cancelled, OcrJobCancellationResult.Cancelled),
+      )
       assertEquals(result._1, "ocr_failed")
       assertEquals(result._2.toList, List("cancelled", "cancelled"))
 
@@ -310,44 +268,4 @@ final class PostgresOcrJobsRepositorySpec extends IntegrationSuite:
     )
   """.update.run.transact(transactor)
 
-  private def rawConnection: Resource[IO, Connection] = Resource.fromAutoCloseable(
-    IO.blocking(dbFixture().transactor.kernel.getConnection)
-  )
-
-  private def runOn[A](connection: Connection, program: ConnectionIO[A]): IO[A] = program
-    .foldMap(KleisliInterpreter[IO](LogHandler.noop).ConnectionInterpreter).run(connection)
-
-  private def terminalTransaction(
-      connection: Connection,
-      jobId: OcrJobId,
-      beforeLock: IO[Unit],
-      locked: Deferred[IO, Unit],
-      proceed: IO[Unit],
-  ): IO[Unit] = manualTransaction(connection) {
-    for
-      _ <- beforeLock
-      _ <- runOn(connection, PostgresMatchDraftStatusSync.lockForJob(jobId))
-      _ <- locked.complete(())
-      _ <- proceed
-      updated <- runOn(
-        connection,
-        sql"""
-        UPDATE ocr_jobs SET
-          status = 'cancelled',
-          finished_at = $now,
-          updated_at = $now
-        WHERE id = $jobId
-          AND status = 'queued'
-      """.update.run
-      )
-      _ <- IO(assertEquals(updated, 1))
-      _ <- runOn(connection, PostgresMatchDraftStatusSync.recomputeForJob(jobId, now))
-    yield ()
-  }
-
-  private def manualTransaction[A](connection: Connection)(action: IO[A]): IO[A] =
-    (IO.blocking(connection.setAutoCommit(false)) >> action.attempt.flatMap {
-      case Right(value) => IO.blocking(connection.commit()).as(value)
-      case Left(error) => IO.blocking(connection.rollback()).attempt >> IO.raiseError(error)
-    }).guarantee(IO.blocking(connection.setAutoCommit(true)))
 end PostgresOcrJobsRepositorySpec

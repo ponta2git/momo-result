@@ -109,7 +109,7 @@ private[bootstrap] object WorkerWakingRepositories:
   ): OcrJobsRepository[F] =
     val wake = WakeAfterCommit(sink, onSinkFailure)
     new OcrJobsRepository[F]:
-      export delegate.{find, findAcceptance, countActive, backlogSnapshot}
+      export delegate.{find, findAcceptance, backlogSnapshot}
 
       override def cancelQueued(jobId: OcrJobId, now: Instant): F[Boolean] =
         wake(delegate.cancelQueued(jobId, now))(identity)

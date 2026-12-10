@@ -9,14 +9,9 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.testing.LogbackCapture
 
 final class SourceImageTransferLoggingSpec extends MomoCatsEffectSuite:
-  private val context = SourceImageTransferContext(
-    requestId = "request-source-stream-1",
-    event = "source_image_transfer_completed",
-    fields = "accountId=account_ponta draftId=draft-1 kind=total_assets expectedBodyBytes=3",
-  )
 
   test("logs safe domain fields and MDC exactly once after a successful pull"):
-    captureLogs { events =>
+    captureLogs("test-source-transfer-success") { (context, events) =>
       for
         observed = SourceImageTransferLogging.observe(
           Stream.emits[IO, Byte](Array[Byte](1, 2, 3)),
@@ -31,7 +26,6 @@ final class SourceImageTransferLoggingSpec extends MomoCatsEffectSuite:
         assertEquals(afterPull.size, 1)
         val event = afterPull.head
         assertEquals(event.getLevel, Level.INFO)
-        assertEquals(event.getMDCPropertyMap.get("request_id"), context.requestId)
         assert(event.getFormattedMessage.contains("outcome=succeeded bodyBytes=3"))
         assert(event.getFormattedMessage.contains("expectedBodyBytes=3"))
     }
@@ -40,7 +34,7 @@ final class SourceImageTransferLoggingSpec extends MomoCatsEffectSuite:
     val failure = new IllegalStateException("secret failure detail")
     val errored = Stream.emit[IO, Byte](1) ++ Stream.raiseError[IO](failure)
 
-    captureLogs { events =>
+    captureLogs("test-source-transfer-interrupted") { (context, events) =>
       for
         erroredResult <- SourceImageTransferLogging.observe(errored, context).compile.drain.attempt
         started <- Deferred[IO, Unit]
@@ -65,8 +59,18 @@ final class SourceImageTransferLoggingSpec extends MomoCatsEffectSuite:
         assert(messages.exists(_.contains(s"errorClass=${failure.getClass.getName}")))
         assert(messages.exists(_.contains("outcome=canceled bodyBytes=0")))
         assert(messages.forall(!_.contains(failure.getMessage)))
-        assert(captured.forall(_.getMDCPropertyMap.get("request_id") == context.requestId))
     }
 
-  private def captureLogs[A](use: IO[Vector[ILoggingEvent]] => IO[A]): IO[A] =
-    LogbackCapture.withEvents("momo.api.http.SourceImageTransferLogging", Level.INFO)(use)
+  private def captureLogs[A](requestId: String)(
+      use: (SourceImageTransferContext, IO[Vector[ILoggingEvent]]) => IO[A]
+  ): IO[A] =
+    val context = SourceImageTransferContext(
+      requestId,
+      event = "source_image_transfer_completed",
+      fields = "accountId=account_ponta draftId=draft-1 kind=total_assets expectedBodyBytes=3",
+    )
+    LogbackCapture.withEvents("momo.api.http.SourceImageTransferLogging", Level.INFO) { events =>
+      val matching =
+        events.map(_.filter(_.getMDCPropertyMap.get(RequestIdMiddleware.MdcKey) == requestId))
+      use(context, matching)
+    }

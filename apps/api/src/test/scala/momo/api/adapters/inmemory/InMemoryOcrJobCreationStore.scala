@@ -71,7 +71,7 @@ final class InMemoryOcrJobCreationStore[F[_]: Async](
     val draft = plan.initialDraft
     val job = plan.queuedJob
     (for
-      _ <- EitherT(activeLimitGuard(plan.activeJobLimit))
+      _ <- EitherT(activeLimitGuard(plan))
       _ <- EitherT.liftF(rejectDuplicateOcrRecords(draft, job))
       _ <- EitherT(rejectActiveSlot(plan.matchDraftId, job.requestedScreenType))
       _ <- EitherT(attachMatchDraft(plan))
@@ -85,10 +85,10 @@ final class InMemoryOcrJobCreationStore[F[_]: Async](
     yield StoredOcrJob(OcrJobAcceptance.fromJob(job), true)).value
 
   private def activeLimitGuard(
-      activeJobLimit: Int
-  ): F[Either[OcrJobCreationRejection, Unit]] = jobs.countActive.map { active =>
-    if active >= activeJobLimit.toLong then
-      OcrJobCreationRejection.ActiveJobLimitExceeded(activeJobLimit).asLeft
+      plan: OcrJobCreationPlan
+  ): F[Either[OcrJobCreationRejection, Unit]] = jobs.backlogSnapshot(plan.createdAt).map { backlog =>
+    if backlog.activeCount >= plan.activeJobLimit.toLong then
+      OcrJobCreationRejection.ActiveJobLimitExceeded(plan.activeJobLimit).asLeft
     else ().asRight
   }
 

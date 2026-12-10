@@ -2,9 +2,11 @@ package momo.api.integration
 
 import java.time.Instant
 
-import cats.effect.IO
+import cats.effect.{IO, Ref, Resource}
+import doobie.Transactor
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import doobie.util.log.{LogEvent, LogHandler}
 
 import momo.api.adapters.postgres.PostgresOcrDraftsRepository
 import momo.api.domain.ids.OcrDraftId
@@ -12,28 +14,32 @@ import momo.api.domain.ids.OcrDraftId
 final class PostgresOcrDraftsRepositorySpec extends IntegrationSuite:
 
   private val now = Instant.parse("2026-08-14T10:00:00Z")
-  private def repo = PostgresOcrDraftsRepository[IO](transactor)
 
-  test("findMany loads all requested drafts in one bounded query and omits missing ids"):
-    for
-      _ <- insertDraft("draft-bulk-a", "job-bulk-a")
-      _ <- insertDraft("draft-bulk-b", "job-bulk-b")
-      result <- repo.findMany(List(
-        OcrDraftId.unsafeFromString("draft-bulk-b"),
-        OcrDraftId.unsafeFromString("missing"),
-        OcrDraftId.unsafeFromString("draft-bulk-a"),
-        OcrDraftId.unsafeFromString("draft-bulk-b"),
-      ))
-    yield assertEquals(
-      result.view.mapValues(_.jobId.value).toMap,
-      Map(
-        OcrDraftId.unsafeFromString("draft-bulk-a") -> "job-bulk-a",
-        OcrDraftId.unsafeFromString("draft-bulk-b") -> "job-bulk-b",
-      ),
-    )
-
-  test("findMany does not query PostgreSQL for an empty request"):
-    repo.findMany(Nil).map(result => assertEquals(result, Map.empty))
+  test("findMany skips SQL for empty input and loads distinct existing drafts in one query"):
+    val a = OcrDraftId.unsafeFromString("draft-bulk-a")
+    val b = OcrDraftId.unsafeFromString("draft-bulk-b")
+    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
+      for
+        _ <- insertDraft(a.value, "job-bulk-a")
+        _ <- insertDraft(b.value, "job-bulk-b")
+        statements <- Ref.of[IO, Int](0)
+        logger = new LogHandler[IO]:
+          def run(_event: LogEvent): IO[Unit] = statements.update(_ + 1)
+        xa = Transactor.fromConnection[IO](connection, Some(logger))
+        repo = PostgresOcrDraftsRepository[IO](xa)
+        empty <- repo.findMany(Nil)
+        afterEmpty <- statements.get
+        result <- repo.findMany(List(b, OcrDraftId.unsafeFromString("missing"), a, b))
+        afterBulk <- statements.get
+      yield
+        assertEquals(empty, Map.empty)
+        assertEquals(afterEmpty, 0)
+        assertEquals(
+          result.view.mapValues(_.jobId.value).toMap,
+          Map(a -> "job-bulk-a", b -> "job-bulk-b"),
+        )
+        assertEquals(afterBulk, 1)
+    }
 
   private def insertDraft(id: String, jobId: String): IO[Int] = sql"""
     INSERT INTO ocr_drafts (

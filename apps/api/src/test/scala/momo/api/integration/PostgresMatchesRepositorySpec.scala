@@ -439,14 +439,17 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
   test("match display metadata and note attribution belong to the result snapshot"):
     val record = sampleMatch("display-snapshot", 1).copy(playedAt = now.plusSeconds(3600))
     val details = new PostgresMatchDetailReadModel[IO](transactor)
+    val noteEditor = AccountId.unsafeFromString("account_akane_mami")
     for
       _ <- seedPrereqs
       _ <- createMatch(record)
+      editorName <- sql"SELECT display_name FROM momo_login_accounts WHERE id = $noteEditor"
+        .query[String].unique.transact(transactor)
       _ <- matchNotes.replace(
         record.id,
         MatchNoteVersion.Initial,
         MatchNoteBody.fromRequiredString("note").toOption,
-        AccountId.unsafeFromString("account_ponta"),
+        noteEditor,
         now.plusSeconds(1)
       )
       identity <- details.identity(record.id)
@@ -457,7 +460,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(detail.heldAt, Some(now))
       assertEquals(detail.record.playedAt, now.plusSeconds(3600))
       assertEquals(detail.labels, MatchLabels(Some("桃太郎電鉄ワールド"), Some("2024-spring"), Some("東日本編")))
-      assert(detail.noteUpdatedByDisplayName.nonEmpty)
+      assertEquals(detail.record.note.updatedByAccountId, Some(noteEditor))
+      assertEquals(detail.noteUpdatedByDisplayName, Some(editorName))
       assertEquals(
         identity,
         Some(MatchIdentity(

@@ -8,7 +8,7 @@ import fs2.{Chunk, Stream}
 import org.slf4j.LoggerFactory
 
 import momo.api.domain.ids.{AccountId, ImageId}
-import momo.api.domain.{StoredImage, StoredImageLocation}
+import momo.api.domain.{OcrSubmissionMember, StoredImage, StoredImageLocation}
 import momo.api.errors.{AppError, AppException}
 import momo.api.ports.storage.*
 import momo.api.repositories.*
@@ -67,6 +67,35 @@ final class ObjectBackedImageStore[F[_]: Async](
     case Some(record) if record.status == SourceImageStatus.Available =>
       storedImage(record).leftMap(AppException(_)).liftTo[F].map(Some(_))
     case _ => Async[F].pure(None)
+  }
+
+  override def findForOcr(
+      imageId: ImageId,
+      owner: AccountId,
+      member: OcrSubmissionMember.Input,
+  ): F[Either[AppError, StoredImage]] = sourceImages.find(imageId).flatMap {
+    case Some(record) if record.status == SourceImageStatus.Available =>
+      if record.ownerAccountId != owner ||
+        !member.matchesUpload(
+          record.idempotencyKeyHash.value,
+          record.sha256.map(_.value),
+          record.sizeBytes
+        )
+      then
+        Async[F].pure(Left(AppError.Conflict("This submission member does not match the image.")))
+      else
+        objects.head(record.objectKey).map {
+          case Right(metadata)
+              if SourceImageIntegrity.expected(record)
+                .exists(SourceImageIntegrity.metadataMatches(_, metadata)) => storedImage(record)
+          case Right(_) | Left(
+                SourceImageObjectFailure.IntegrityViolation | SourceImageObjectFailure.NotFound
+              ) =>
+            Left(StorageIntegrityError)
+          case Left(SourceImageObjectFailure.AccessDenied | SourceImageObjectFailure.Unavailable) =>
+            Left(StorageUnavailable)
+        }
+    case _ => Async[F].pure(Left(AppError.NotFound("image", imageId.value)))
   }
 
   override def readStream(image: StoredImage): Stream[F, Byte] = Stream.eval(read(image)).flatMap {

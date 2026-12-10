@@ -57,11 +57,11 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
   private def confirmations: PostgresMatchConfirmationRepository[IO] =
     new PostgresMatchConfirmationRepository(transactor, identitySchema)
   private def repository: IO[PostgresAchievementsRepository[IO]] =
-    PostgresSeriesAnalysisRepository.create[IO](
+    PostgresSeriesAnalysisRepositories.create[IO](
       transactor,
       SeriesAnalysisReadConfig.defaults,
       identitySchema
-    )
+    ).map(_.analysis)
       .map(new PostgresAchievementsRepository(transactor, _, identitySchema))
   private def isConflict(error: AppError): Boolean = error match
     case AppError.Conflict(_) => true
@@ -854,11 +854,11 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       _ <- legacyAutomaticClaim(automaticId)
       unavailable <- repo.retire(automaticId, 1, context)
       artifact <- publishAchievementFixture(world, automaticId, manualId, matched.id)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identitySchema
-      )
+      ).map(_.analysis)
       request = SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Achievements,
         world.title,
@@ -950,11 +950,11 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     for
       world <- seed
       titleId = UUID.fromString(world.title.value)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identitySchema
-      )
+      ).map(_.analysis)
       repo = new PostgresAchievementsRepository(transactor, analysis, identitySchema)
       item <- repo.create(
         definition(world).copy(
@@ -1280,7 +1280,11 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 30.seconds)
     Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
       for
-        repo <- PostgresSeriesAnalysisRepository.create[IO](single, config, identitySchema)
+        repo <- PostgresSeriesAnalysisRepositories.create[IO](
+          single,
+          config,
+          identitySchema
+        ).map(_.analysis)
         extracting <- Deferred[IO, Unit]
         resume <- Deferred[IO, Unit]
         result <- repo.readChunk(request)(payload =>

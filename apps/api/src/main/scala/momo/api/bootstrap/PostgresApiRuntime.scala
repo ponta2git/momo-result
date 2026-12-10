@@ -158,24 +158,18 @@ private[bootstrap] object PostgresApiRuntime:
           now = Clock[F].realTimeInstant,
         ).evalMap { _ =>
           for
-            seriesAnalysis <- PostgresSeriesAnalysisRepository.create[F](
+            analysisRepositories <- PostgresSeriesAnalysisRepositories.create[F](
               transactor,
               config.seriesAnalysisRead,
               identities,
             )
             wakingSeriesAnalysis = WorkerWakingRepositories.seriesAnalysis(
-              seriesAnalysis,
+              analysisRepositories.analysis,
               workerWakeup,
               signalBackgroundFailure,
             )
-            seriesPlayerRadar <-
-              PostgresSeriesPlayerRadarRepository.create[F](
-                transactor,
-                config.seriesAnalysisRead,
-                identities
-              )
             wakingSeriesPlayerRadar = WorkerWakingRepositories.seriesPlayerRadar(
-              seriesPlayerRadar,
+              analysisRepositories.radar,
               workerWakeup,
               signalBackgroundFailure,
             )
@@ -219,7 +213,11 @@ private[bootstrap] object PostgresApiRuntime:
                 matchList = matchList,
                 seriesAnalysis = wakingSeriesAnalysis,
                 achievements = WorkerWakingRepositories.achievements(
-                  PostgresAchievementsRepository[F](transactor, seriesAnalysis, identities),
+                  PostgresAchievementsRepository[F](
+                    transactor,
+                    analysisRepositories.analysis,
+                    identities
+                  ),
                   workerWakeup,
                   signalBackgroundFailure
                 ),

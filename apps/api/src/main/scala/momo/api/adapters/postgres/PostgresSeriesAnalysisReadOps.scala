@@ -15,6 +15,10 @@ import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
 import momo.api.errors.AppError
 
 private[postgres] object PostgresSeriesAnalysisReadOps:
+  // Opaque title and scope identifiers in the analysis artifact contract allow 128 characters.
+  private val OptionIdCodePoints = 128
+  private val OptionNameCodePoints = PostgresReadBudget.NameCodePoints
+
   private final case class TitleOptionRow(
       gameTitleId: GameTitleId,
       displayName: String,
@@ -32,9 +36,52 @@ private[postgres] object PostgresSeriesAnalysisReadOps:
       mapOrder: Int,
   )
 
+  private def labelFits(alias: String)(using ids: PostgresIdentities): Fragment =
+    fr"""char_length(${ids.wireId(alias)}) <= $OptionIdCodePoints
+         AND char_length(${Fragment.const(s"$alias.name")}) <= $OptionNameCodePoints"""
+
+  private def labelColumns(alias: String)(using ids: PostgresIdentities): Fragment =
+    fr"""left(${ids.wireId(alias)}, $OptionIdCodePoints),
+         left(${Fragment.const(s"$alias.name")}, $OptionNameCodePoints),
+         ${Fragment.const(s"$alias.display_order")}"""
+
+  private def defaultTitle(titles: List[TitleOptionRow]): Option[GameTitleId] =
+    titles.iterator.filter(_.latestPlayedAt.isDefined)
+      .maxByOption(row => (row.latestPlayedAt, -row.displayOrder, row.gameTitleId.value))
+      .orElse(titles.headOption).map(_.gameTitleId)
+
+  def adminTitleOptions(using ids: PostgresIdentities)
+      : ConnectionIO[(Option[GameTitleId], List[SeriesAnalysisAdminTitleOption])] =
+    PostgresReadBudget.guardedRows[TitleOptionRow](
+      sql"""
+        SELECT ${labelFits("gt")}, ${labelColumns("gt")},
+               COALESCE(tm.match_count, 0)::bigint, tm.latest_played_at
+        FROM game_titles gt
+        LEFT JOIN (
+          SELECT game_title_id, COUNT(*) AS match_count, MAX(played_at) AS latest_played_at
+          FROM matches GROUP BY game_title_id
+        ) tm ON tm.game_title_id = gt.id
+        ORDER BY gt.display_order, ${ids.wireId("gt")}
+      """,
+      PostgresReadBudget.CatalogRows,
+      "analysis admin title options",
+    ).map(titles =>
+      (
+        defaultTitle(titles),
+        titles.map(row =>
+          SeriesAnalysisAdminTitleOption(
+            row.gameTitleId,
+            row.displayName,
+            row.confirmedMatchCount
+          )
+        )
+      )
+    )
+
   def options(using
       identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesAnalysisOptions]] =
-    sql"""
+    PostgresReadBudget.guardedRows[(TitleOptionRow, Option[ScopeOptionRow])](
+      sql"""
         WITH match_scopes AS MATERIALIZED (
           SELECT game_title_id, season_master_id, map_master_id,
                  COUNT(*)::bigint AS match_count, MAX(played_at) AS latest_played_at
@@ -47,17 +94,12 @@ private[postgres] object PostgresSeriesAnalysisReadOps:
           GROUP BY game_title_id
         )
         SELECT
-          ${identities.wireId("gt")},
-          gt.name,
-          gt.display_order,
+          ${labelFits("gt")} AND coalesce(${labelFits("sm")}, true)
+            AND coalesce(${labelFits("mm")}, true),
+          ${labelColumns("gt")},
           COALESCE(tm.match_count, 0)::bigint,
           tm.latest_played_at,
-          ${identities.wireId("sm")},
-          sm.name,
-          sm.display_order,
-          ${identities.wireId("mm")},
-          mm.name,
-          mm.display_order
+          ${labelColumns("sm")}, ${labelColumns("mm")}
         FROM game_titles gt
         LEFT JOIN title_matches tm ON tm.game_title_id = gt.id
         LEFT JOIN match_scopes ms ON ms.game_title_id = gt.id
@@ -70,7 +112,10 @@ private[postgres] object PostgresSeriesAnalysisReadOps:
           ${identities.wireId("sm")},
           mm.display_order,
           ${identities.wireId("mm")}
-      """.query[(TitleOptionRow, Option[ScopeOptionRow])].to[List].map { selections =>
+      """,
+      PostgresReadBudget.ScopeRows,
+      "analysis scope options",
+    ).map { selections =>
       // Counts and scope candidates come from the same scan and statement snapshot.
       val titles = selections.map(_._1).distinct
       val byTitle = selections.groupMap(_._1.gameTitleId)(_._2).view.mapValues(_.flatten).toMap
@@ -95,10 +140,7 @@ private[postgres] object PostgresSeriesAnalysisReadOps:
           pairs,
         )
       }
-      val default = titles.filter(_.latestPlayedAt.nonEmpty)
-        .sortBy(row => (row.latestPlayedAt.get, -row.displayOrder, row.gameTitleId.value))
-        .lastOption.map(_.gameTitleId).orElse(titles.headOption.map(_.gameTitleId))
-      SeriesAnalysisOptions(default, options).asRight[AppError]
+      SeriesAnalysisOptions(defaultTitle(titles), options).asRight[AppError]
     }
 
   private final case class StateRow(

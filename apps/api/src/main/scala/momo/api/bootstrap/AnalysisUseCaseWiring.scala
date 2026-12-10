@@ -1,7 +1,5 @@
 package momo.api.bootstrap
 
-import cats.Monad
-
 import momo.api.http.modules.{SeriesAnalysisModule, SeriesPlayerRadarModule}
 import momo.api.repositories.{SeriesAnalysisRepository, SeriesPlayerRadarRepository}
 import momo.api.usecases.seriesanalysis.*
@@ -14,7 +12,7 @@ private[bootstrap] object AnalysisUseCaseWiring:
     requestRecalculation = RequestSeriesAnalysisRecalculation[F](repository),
   )
 
-  def radar[F[_]: Monad](
+  def radar[F[_]](
       repository: SeriesPlayerRadarRepository[F]
   ): SeriesPlayerRadarModule.UseCases[F] = SeriesPlayerRadarModule.UseCases(
     reads = SeriesPlayerRadarReads[F](repository),

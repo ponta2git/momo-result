@@ -3,6 +3,8 @@ package momo.api.endpoints.codec
 import io.circe.parser.decode
 import munit.FunSuite
 
+import momo.api.domain.SeriesPlayerRadarCommand as Command
+import momo.api.domain.ids.GameTitleId
 import momo.api.endpoints.{
   SeriesPlayerRadarAchievementCurveRequest,
   SeriesPlayerRadarManualAxisRequest,
@@ -37,6 +39,32 @@ final class SeriesPlayerRadarCodecSpec extends FunSuite:
     sourceBasisId = Some("source"),
     manualInput = Some(input)
   )
+
+  test("wire fields select the matching command and unrelated fields are rejected"):
+    val title = GameTitleId.unsafeFromString("title")
+    val empty = request.copy(kind = "candidate", sourceBasisId = None, manualInput = None)
+    val cases = List(
+      empty -> Command.Candidate(title),
+      empty.copy(kind = "preview", candidateId = Some("c")) -> Command.Preview(title, "c"),
+      empty.copy(
+        kind = "apply",
+        candidateId = Some("c"),
+        previewId = Some("p"),
+        expectedCurrentBasisId = Some("b")
+      ) -> Command.Apply(title, "c", "p", Some("b")),
+      empty.copy(kind = "withdraw", candidateId = Some("c"), originOperationId = Some("o")) ->
+        Command.Withdraw(title, "c", Some("o")),
+      empty.copy(kind = "restore", expectedCurrentBasisId = Some("b")) ->
+        Command.Restore(title, Some("b")),
+      empty.copy(kind = "acknowledge", evidenceKey = Some("e")) -> Command.Acknowledge(title, "e"),
+      empty.copy(kind = "retry", originOperationId = Some("o")) -> Command.Retry(title, "o"),
+    )
+    cases.foreach { (raw, expected) =>
+      assertEquals(SeriesPlayerRadarCodec.command(raw), Right(expected))
+      assert(SeriesPlayerRadarCodec.command(raw.copy(manualInput = Some(input))).isLeft)
+    }
+    assert(SeriesPlayerRadarCodec.command(request.copy(sourceBasisId = None)).isLeft)
+    assert(SeriesPlayerRadarCodec.command(request.copy(evidenceKey = Some("e"))).isLeft)
 
   test(
     "manual boundaries accept finite decimals, negative money and zero while requiring every ordered axis"
@@ -77,7 +105,9 @@ final class SeriesPlayerRadarCodecSpec extends FunSuite:
     )
     assertEquals(
       SeriesPlayerRadarCodec.command(withCurve(custom))
-        .toOption.flatMap(_.manualInput).flatMap(_.achievementCurve).map(_.pointThresholds),
+        .toOption.collect { case c: Command.Manual => c.manualInput }.flatMap(
+          _.achievementCurve
+        ).map(_.pointThresholds),
       Some(custom)
     )
     List(
@@ -115,8 +145,10 @@ final class SeriesPlayerRadarCodecSpec extends FunSuite:
       manualInput = None
     )
     assertEquals(
-      SeriesPlayerRadarCodec.command(guarded).map(_.originOperationId),
-      Right(Some("manual-creation"))
+      SeriesPlayerRadarCodec.command(guarded).toOption.collect { case c: Command.Withdraw =>
+        c.originOperationId
+      },
+      Some(Some("manual-creation"))
     )
     assert(SeriesPlayerRadarCodec.command(guarded.copy(candidateId = None)).isLeft)
     assert(SeriesPlayerRadarCodec.command(guarded.copy(originOperationId = None)).isRight)

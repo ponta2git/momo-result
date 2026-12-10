@@ -861,11 +861,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   ):
     for
       _ <- seedMasters
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
+      analysis = readers.analysis
       empty <-
         analysis.status(GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString))
       options <- analysis.options
@@ -891,20 +892,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         None,
         SeriesAnalysisScope.Overall
       ))
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
-      command = SeriesPlayerRadarCommand(
-        GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString),
-        SeriesPlayerRadarOperationKind.Candidate,
-        None,
-        None,
-        None,
-        None,
-        None
-      )
+      radar = readers.radar
+      command = SeriesPlayerRadarCommand.Candidate(GameTitleId.unsafeFromString(canonical(
+        Entity.GameTitles,
+        title
+      ).toString))
       candidate <-
         RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "canonical-candidate")
       candidateReplay <-
@@ -1024,16 +1016,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"SELECT payload::text, source_snapshot::text FROM series_radar_bases WHERE id = $basisId".query[
           (String, String)
         ].unique.transact(transactor)
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
+      radar = readers.radar
+      analysis = readers.analysis
       requested <- analysis.requestTitleRecalculation(
         GameTitleId.unsafeFromString(titleId.toString),
         account,
@@ -1044,20 +1033,17 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         previewUuid.toString,
         SeriesAnalysisScope.Overall
       ))
-      command = SeriesPlayerRadarCommand(
+      command = SeriesPlayerRadarCommand.Apply(
         GameTitleId.unsafeFromString(titleId.toString),
-        SeriesPlayerRadarOperationKind.Apply,
-        Some(candidateUuid.toString),
-        Some(previewUuid.toString),
-        None,
-        None,
+        candidateUuid.toString,
+        previewUuid.toString,
         None
       )
       applied <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       replay <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       state <- radar.radarState(GameTitleId.unsafeFromString(radarTitle))
       withdrawn <- RequestSeriesPlayerRadarOperation[IO](radar).run(
-        command.copy(kind = SeriesPlayerRadarOperationKind.Withdraw, previewId = None),
+        SeriesPlayerRadarCommand.Withdraw(command.gameTitleId, candidateUuid.toString),
         account,
         "radar-withdraw"
       )
@@ -1465,11 +1451,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"""UPDATE series_analysis_title_states SET current_artifact_id = $artifactUuid, pending_work = false
           WHERE game_title_id = $titleId""".update.run).transact(transactor)
       _ <- assertPublishedChunkInsertsRejected(artifactId)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
-      )
+      ).map(_.analysis)
       status <- analysis.status(GameTitleId.unsafeFromString(titleId.toString))
       chunk <- analysis.chunk(SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Aggregate,

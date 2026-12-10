@@ -13,6 +13,7 @@ import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.domain.*
 import momo.api.domain.ids.{AccountId, GameTitleId}
+import momo.api.domain.{SeriesPlayerRadarCommand as Command, SeriesPlayerRadarOperationKind as Kind}
 import momo.api.errors.AppError
 
 /** Title-serialized acceptance only. Calculation and publication belong to the Worker. */
@@ -38,44 +39,61 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
   final case class FreshIds(operation: String, candidate: String, preview: String)
 
   def request(
-      command: SeriesPlayerRadarCommand,
+      command: Command,
       requestedBy: AccountId,
       keyHash: String,
       fingerprint: String,
       ids: FreshIds,
   )(using
       identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesPlayerRadarOperation]] =
-    (
-      identities.normalize(Entity.GameTitles, command.gameTitleId.value),
-      identities.normalize(Entity.RadarCandidates, command.candidateId),
-      identities.normalize(Entity.RadarPreviews, command.previewId),
-      identities.normalize(Entity.RadarBases, command.expectedCurrentBasisId),
-      identities.normalize(Entity.RadarOperations, command.originOperationId),
-      identities.normalize(Entity.RadarCandidates, command.expectedCandidateId),
-      identities.normalize(Entity.RadarBases, command.sourceBasisId),
-      identities.normalize(Entity.RadarCandidates, command.sourceCandidateId)
-    ).tupled.flatMap(
-      (title, candidate, preview, current, origin, expected, source, sourceCandidate) =>
-        requestNormalized(
-          command.copy(
-            gameTitleId = GameTitleId.unsafeFromString(title),
-            candidateId = candidate,
-            previewId = preview,
-            expectedCurrentBasisId = current,
-            originOperationId = origin,
-            expectedCandidateId = expected,
-            sourceBasisId = source,
-            sourceCandidateId = sourceCandidate
-          ),
-          requestedBy,
-          keyHash,
-          fingerprint,
-          ids
-        )
-    )
+    normalize(command).flatMap(requestNormalized(_, requestedBy, keyHash, fingerprint, ids))
+
+  private def normalize(command: Command)(using
+      identities: PostgresIdentities): ConnectionIO[Command] =
+    identities.normalize(Entity.GameTitles, command.gameTitleId.value).flatMap { raw =>
+      val title = GameTitleId.unsafeFromString(raw)
+      command match
+        case _: Command.Candidate => Command.Candidate(title).pure[ConnectionIO]
+        case c: Command.Manual =>
+          (
+            identities.normalize(Entity.RadarBases, c.sourceBasisId),
+            identities.normalize(Entity.RadarCandidates, c.sourceCandidateId),
+            identities.normalize(Entity.RadarCandidates, c.expectedCandidateId),
+            identities.normalize(Entity.RadarBases, c.expectedCurrentBasisId),
+          ).mapN((source, sourceCandidate, expectedCandidate, current) =>
+            Command.Manual(
+              title,
+              source,
+              c.manualInput,
+              sourceCandidate,
+              expectedCandidate,
+              current
+            )
+          )
+        case c: Command.Preview =>
+          identities.normalize(Entity.RadarCandidates, c.candidateId).map(Command.Preview(title, _))
+        case c: Command.Apply => (
+            identities.normalize(Entity.RadarCandidates, c.candidateId),
+            identities.normalize(Entity.RadarPreviews, c.previewId),
+            identities.normalize(Entity.RadarBases, c.expectedCurrentBasisId),
+          ).mapN(Command.Apply(title, _, _, _))
+        case c: Command.Withdraw => (
+            identities.normalize(Entity.RadarCandidates, c.candidateId),
+            identities.normalize(Entity.RadarOperations, c.originOperationId),
+          ).mapN(Command.Withdraw(title, _, _))
+        case c: Command.Restore => identities.normalize(
+            Entity.RadarBases,
+            c.expectedCurrentBasisId
+          ).map(Command.Restore(title, _))
+        case c: Command.Acknowledge => Command.Acknowledge(title, c.evidenceKey).pure[ConnectionIO]
+        case c: Command.Retry => identities.normalize(
+            Entity.RadarOperations,
+            c.originOperationId
+          ).map(Command.Retry(title, _))
+    }
 
   private def requestNormalized(
-      command: SeriesPlayerRadarCommand,
+      command: Command,
       requestedBy: AccountId,
       keyHash: String,
       fingerprint: String,
@@ -131,32 +149,36 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield TitleState(revision, state._1, state._2, state._3, state._4)
 
   private def accept(
-      command: SeriesPlayerRadarCommand,
+      command: Command,
       state: TitleState,
       account: AccountId,
       keyHash: String,
       fingerprint: String,
       ids: FreshIds,
       at: Instant,
-      origin: Option[String],
+      original: Option[SeriesPlayerRadarOperation],
   )(using identities: PostgresIdentities): Result[SeriesPlayerRadarOperation] =
-    command.kind match
-      case SeriesPlayerRadarOperationKind.Candidate =>
-        createCandidate(command, state, account, keyHash, fingerprint, ids, at, origin)
-      case SeriesPlayerRadarOperationKind.Manual =>
-        createManualCandidate(command, state, account, keyHash, fingerprint, ids, at)
-      case SeriesPlayerRadarOperationKind.Preview =>
-        createPreview(command, state, account, keyHash, fingerprint, ids, at, origin)
-      case SeriesPlayerRadarOperationKind.Apply =>
-        applyCandidate(command, state, account, keyHash, fingerprint, ids, at, origin)
-      case SeriesPlayerRadarOperationKind.Withdraw =>
-        withdraw(command, state, account, keyHash, fingerprint, ids, at)
-      case SeriesPlayerRadarOperationKind.Restore =>
-        restore(command, state, account, keyHash, fingerprint, ids, at, origin)
-      case SeriesPlayerRadarOperationKind.Acknowledge =>
-        acknowledge(command, account, keyHash, fingerprint, ids, at)
-      case SeriesPlayerRadarOperationKind.Retry =>
-        retry(command, state, account, keyHash, fingerprint, ids, at)
+    command match
+      case c: Command.Candidate =>
+        createCandidate(c, state, account, keyHash, fingerprint, ids, at, original)
+      case c: Command.Manual =>
+        createManualCandidate(c, state, account, keyHash, fingerprint, ids, at)
+      case c: Command.Preview =>
+        createPreview(c, state, account, keyHash, fingerprint, ids, at, original.map(_.operationId))
+      case c: Command.Apply => applyCandidate(
+          c,
+          state,
+          account,
+          keyHash,
+          fingerprint,
+          ids,
+          at,
+          original.map(_.operationId)
+        )
+      case c: Command.Withdraw => withdraw(c, state, account, keyHash, fingerprint, ids, at)
+      case c: Command.Restore => restore(c, state, account, keyHash, fingerprint, ids, at, original)
+      case c: Command.Acknowledge => acknowledge(c, account, keyHash, fingerprint, ids, at)
+      case c: Command.Retry => retry(c, state, account, keyHash, fingerprint, ids, at)
 
   private def noActivePreparation(title: GameTitleId)(using
       identities: PostgresIdentities): Result[Unit] =
@@ -172,14 +194,14 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield ()
 
   private def createCandidate(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Candidate,
       state: TitleState,
       account: AccountId,
       keyHash: String,
       fingerprint: String,
       ids: FreshIds,
       at: Instant,
-      origin: Option[String],
+      original: Option[SeriesPlayerRadarOperation],
   )(using identities: PostgresIdentities): Result[SeriesPlayerRadarOperation] =
     for
       _ <- noActivePreparation(command.gameTitleId)
@@ -189,13 +211,13 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
           AND status IN ('pending', 'ready', 'unavailable', 'failed')
           AND id IS DISTINCT FROM ${identities.lookup(
           Entity.RadarCandidates,
-          Option.when(origin.nonEmpty)(command.candidateId).flatten
+          original.flatMap(_.candidateId)
         )})
     """.query[Boolean].unique)
       _ <- require(!unresolved, "A radar candidate already exists. Review or withdraw it first.")
       _ <- require(state.activeOperationId.isEmpty, "A radar application is already in progress.")
-      candidateId = command.candidateId.filter(_ => origin.nonEmpty).getOrElse(ids.candidate)
-      _ <- prepareCandidate(candidateId, command.gameTitleId, None, account, at, origin.nonEmpty)
+      candidateId = original.flatMap(_.candidateId).getOrElse(ids.candidate)
+      _ <- prepareCandidate(candidateId, command.gameTitleId, None, account, at, original.nonEmpty)
       operation <- insertOperation(
         command,
         account,
@@ -206,13 +228,13 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
         Some(candidateId),
         None,
         None,
-        origin,
+        original.map(_.operationId),
         "pending"
       )
     yield operation
 
   private def createManualCandidate(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Manual,
       state: TitleState,
       account: AccountId,
       keyHash: String,
@@ -236,14 +258,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
         existing == command.expectedCandidateId,
         "The shared radar candidate changed. Refresh before saving."
       )
-      input <- EitherT.fromOption[ConnectionIO](
-        command.manualInput,
-        AppError.ValidationFailed("Manual radar boundaries are required.")
-      )
-      source <- EitherT.fromOption[ConnectionIO](
-        command.sourceBasisId,
-        AppError.ValidationFailed("A radar editing source is required.")
-      )
+      source = command.sourceBasisId
       sourceValid <- EitherT.liftF(sql"""
         SELECT EXISTS(SELECT 1 FROM series_radar_bases b
           WHERE b.id = $source AND b.game_title_id = ${command.gameTitleId.value}
@@ -268,7 +283,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
       """.query[Boolean].unique)
       _ <-
         require(sourceValid, "The radar editing source is no longer available. Refresh its state.")
-      payload = manualJson(input).noSpaces
+      payload = manualJson(command.manualInput).noSpaces
       defaultAchievementCurve =
         PostgresSeriesPlayerRadarReadOps.LegacyDefaultAchievementCurve.noSpaces
       unchanged <- EitherT.liftF(sql"""
@@ -344,7 +359,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
   ))
 
   private def createPreview(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Preview,
       state: TitleState,
       account: AccountId,
       keyHash: String,
@@ -373,7 +388,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield operation
 
   private def applyCandidate(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Apply,
       state: TitleState,
       account: AccountId,
       keyHash: String,
@@ -452,7 +467,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield operation
 
   private def withdraw(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Withdraw,
       state: TitleState,
       account: AccountId,
       keyHash: String,
@@ -551,14 +566,14 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield operation
 
   private def restore(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Restore,
       state: TitleState,
       account: AccountId,
       keyHash: String,
       fingerprint: String,
       ids: FreshIds,
       at: Instant,
-      origin: Option[String],
+      original: Option[SeriesPlayerRadarOperation],
   )(using identities: PostgresIdentities): Result[SeriesPlayerRadarOperation] =
     for
       _ <- noActivePreparation(command.gameTitleId)
@@ -576,18 +591,18 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
           AND status IN ('pending', 'ready', 'unavailable', 'failed')
           AND id IS DISTINCT FROM ${identities.lookup(
           Entity.RadarCandidates,
-          Option.when(origin.nonEmpty)(command.candidateId).flatten
+          original.flatMap(_.candidateId)
         )})
     """.query[Boolean].unique)
       _ <- require(!unresolved, "Review or withdraw the existing radar candidate first.")
-      candidateId = command.candidateId.filter(_ => origin.nonEmpty).getOrElse(ids.candidate)
+      candidateId = original.flatMap(_.candidateId).getOrElse(ids.candidate)
       _ <- prepareCandidate(
         candidateId,
         command.gameTitleId,
         Some(basis),
         account,
         at,
-        origin.nonEmpty
+        original.nonEmpty
       )
       operation <- insertOperation(
         command,
@@ -599,24 +614,21 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
         Some(candidateId),
         None,
         Some(basis),
-        origin,
+        original.map(_.operationId),
         "pending"
       )
     yield operation
 
   private def acknowledge(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Acknowledge,
       account: AccountId,
       keyHash: String,
       fingerprint: String,
       ids: FreshIds,
       at: Instant,
   )(using identities: PostgresIdentities): Result[SeriesPlayerRadarOperation] =
+    val evidence = command.evidenceKey
     for
-      evidence <- EitherT.fromOption[ConnectionIO](
-        command.evidenceKey,
-        AppError.ValidationFailed("evidenceKey is required.")
-      )
       visible <- EitherT.liftF(sql"""
       SELECT EXISTS(SELECT 1 FROM series_radar_title_states r,
         LATERAL jsonb_array_elements(COALESCE(r.monitor->'reasons', '[]'::jsonb)) e
@@ -654,7 +666,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     yield operation
 
   private def retry(
-      command: SeriesPlayerRadarCommand,
+      command: Command.Retry,
       state: TitleState,
       account: AccountId,
       keyHash: String,
@@ -675,36 +687,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
         AppError.Conflict("The original radar operation is no longer available.")
       )
       _ <- require(original.status == "failed", "Only a confirmed failed operation can be retried.")
-      kind <- EitherT.fromOption[ConnectionIO](
-        SeriesPlayerRadarOperationKind.fromWire(original.kind),
-        AppError.Conflict("This radar operation cannot be retried.")
-      )
-      _ <- require(
-        Set("candidate", "manual", "preview", "apply", "restore").contains(original.kind),
-        "This radar operation cannot be retried."
-      )
-      _ <- require(
-        original.kind != "restore" || original.basisId == state.previousBasisId,
-        "The previous radar basis changed. Refresh its comparison before retrying."
-      )
-      before <- original.previewId.traverse(id =>
-        EitherT.liftF(sql"""
-      SELECT ${identities.wireReference(
-            Entity.RadarBases,
-            fr"p.before_basis_id"
-          )} FROM series_radar_previews p WHERE id = ${identities.lookup(Entity.RadarPreviews, id)}
-    """.query[Option[String]].option)
-      ).map(_.flatten.flatten)
-      retryCommand = command.copy(
-        kind = if kind == SeriesPlayerRadarOperationKind.Manual then
-          SeriesPlayerRadarOperationKind.Preview
-        else kind,
-        candidateId = original.candidateId,
-        previewId = original.previewId,
-        expectedCurrentBasisId =
-          if kind == SeriesPlayerRadarOperationKind.Apply then before else state.currentBasisId,
-        originOperationId = None
-      )
+      retryCommand <- resume(original, state)
       result <- accept(
         retryCommand,
         state,
@@ -713,11 +696,45 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
         fingerprint,
         ids,
         at,
-        Some(original.operationId)
+        Some(original)
       )
     yield result
 
-  private def candidateById(title: GameTitleId, id: Option[String])(using
+  /** Failed manual saves resume the saved candidate's preview, without recreating manual input. */
+  private def resume(original: SeriesPlayerRadarOperation, state: TitleState)(using
+      identities: PostgresIdentities): Result[Command] =
+    val title = original.gameTitleId
+    def candidate: Result[String] = EitherT.fromOption[ConnectionIO](
+      original.candidateId,
+      AppError.Conflict("The radar candidate is no longer available.")
+    )
+    Kind.fromWire(original.kind) match
+      case Some(Kind.Candidate) => EitherT.rightT(Command.Candidate(title))
+      case Some(Kind.Manual | Kind.Preview) => candidate.map(Command.Preview(title, _))
+      case Some(Kind.Apply) =>
+        for
+          id <- candidate
+          preview <- EitherT.fromOption[ConnectionIO](
+            original.previewId,
+            AppError.Conflict("The radar comparison is no longer available.")
+          )
+          before <- EitherT.liftF(sql"""
+            SELECT ${identities.wireReference(Entity.RadarBases, fr"p.before_basis_id")}
+            FROM series_radar_previews p WHERE id = ${identities.lookup(
+              Entity.RadarPreviews,
+              preview
+            )}
+          """.query[Option[String]].option)
+        yield Command.Apply(title, id, preview, before.flatten)
+      case Some(Kind.Restore) =>
+        require(
+          original.basisId == state.previousBasisId,
+          "The previous radar basis changed. Refresh its comparison before retrying."
+        ).as(Command.Restore(title, state.currentBasisId))
+      case Some(Kind.Withdraw | Kind.Acknowledge | Kind.Retry) | None =>
+        EitherT.leftT(AppError.Conflict("This radar operation cannot be retried."))
+
+  private def candidateById(title: GameTitleId, id: String)(using
       identities: PostgresIdentities): Result[Candidate] =
     EitherT.fromOptionF(
       sql"""
@@ -733,7 +750,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
       AppError.Conflict("The radar candidate is no longer available.")
     )
 
-  private def readyCandidate(title: GameTitleId, id: Option[String])(using
+  private def readyCandidate(title: GameTitleId, id: String)(using
       identities: PostgresIdentities): Result[Candidate] =
     for
       candidate <- candidateById(title, id)
@@ -750,7 +767,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
       _ <- require(compatible, "The radar definition changed. Create a new candidate.")
     yield candidate
 
-  private def previewCandidate(title: GameTitleId, id: Option[String])(using
+  private def previewCandidate(title: GameTitleId, id: String)(using
       identities: PostgresIdentities): Result[Candidate] =
     for
       manual <- EitherT.liftF(sql"""
@@ -805,7 +822,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
     if !retrying then insertCandidate(id, title, basis, account, at)
     else
       for
-        candidate <- candidateById(title, Some(id))
+        candidate <- candidateById(title, id)
         _ <- require(candidate.status == "failed", "Only a failed candidate can be retried.")
         _ <- EitherT.liftF(sql"""
         UPDATE series_radar_candidates
@@ -841,7 +858,7 @@ private[postgres] object PostgresSeriesPlayerRadarCommandOps:
   yield ())
 
   private def insertOperation(
-      command: SeriesPlayerRadarCommand,
+      command: Command,
       account: AccountId,
       keyHash: String,
       fingerprint: String,

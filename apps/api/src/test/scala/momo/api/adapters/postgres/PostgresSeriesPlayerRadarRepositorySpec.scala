@@ -15,6 +15,7 @@ import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.db.Database
 import momo.api.domain.*
+import momo.api.domain.SeriesPlayerRadarCommand as Command
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.integration.IntegrationSuite
@@ -109,13 +110,6 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       VALUES ($previewId, 'overall', $payload::jsonb)
     """.update.run).transact(transactor).void
 
-  private def command(
-      kind: SeriesPlayerRadarOperationKind,
-      candidate: Option[String],
-      preview: Option[String]
-  ): SeriesPlayerRadarCommand =
-    SeriesPlayerRadarCommand(title, kind, candidate, preview, None, None, None)
-
   test(
     "radar materialization holds the shared analysis permit while freeing the sole database connection"
   ):
@@ -181,7 +175,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- seedTitle
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
-      request = command(SeriesPlayerRadarOperationKind.Candidate, None, None)
+      request = Command.Candidate(title)
       results <- (
         useCase.run(request, account, "same-candidate"),
         useCase.run(request, account, "same-candidate")
@@ -230,7 +224,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         repository <- repo
         useCase = RequestSeriesPlayerRadarOperation[IO](repository)
         accepted <- useCase.run(
-          command(SeriesPlayerRadarOperationKind.Candidate, None, None),
+          Command.Candidate(title),
           account,
           "generated-with-current-basis"
         )
@@ -261,12 +255,12 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       accepted <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "apply"
       )
       replay <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "apply"
       )
@@ -275,7 +269,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         sql"SELECT count(*)::int FROM series_analysis_jobs WHERE game_title_id = $title"
           .query[Int].unique.transact(transactor)
       withdrawn <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Withdraw, Some(candidateId), None),
+        Command.Withdraw(title, candidateId),
         account,
         "withdraw"
       )
@@ -309,13 +303,13 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       accepted <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "apply-queued"
       )
       applied <- queuedRadar
       _ <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Withdraw, Some(candidateId), None),
+        Command.Withdraw(title, candidateId),
         account,
         "withdraw-queued"
       )
@@ -340,7 +334,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- sql"UPDATE series_radar_previews SET status = 'stale' WHERE id = $previewId"
         .update.run.transact(transactor)
       refused <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "stale-apply"
       )
@@ -379,7 +373,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         JOIN series_radar_previews p ON p.candidate_id = c.id WHERE c.id = $candidateId
       """.query[(String, String)].unique.transact(transactor)
       accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "owner-safe-apply"
       )
@@ -417,7 +411,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- seedReady
       repository <- repo
       accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "incident-change-apply"
       )
@@ -431,9 +425,14 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       restored <- titleState
       rebound <- queuedRadar
       refused <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Apply, Some(candidateId), Some(previewId)),
+        Command.Apply(title, candidateId, previewId, None),
         account,
         "incident-change-stale-apply"
+      )
+      retried <- RequestSeriesPlayerRadarOperation[IO](repository).run(
+        Command.Retry(title, accepted.toOption.get.operationId),
+        account,
+        "incident-change-retry"
       )
     yield
       assert(accepted.isRight, accepted.toString)
@@ -446,13 +445,14 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(restored, (None, None, 2L, None))
       assertEquals(rebound, (None, 2L))
       assertEquals(refused.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(retried.left.toOption.map(_.code), Some("CONFLICT"))
 
   test("a queued preparation never absorbs a normal manual or match-mutation request"):
     for
       _ <- seedTitle
       radar <- repo
       accepted <- RequestSeriesPlayerRadarOperation[IO](radar).run(
-        command(SeriesPlayerRadarOperationKind.Candidate, None, None),
+        Command.Candidate(title),
         account,
         "prepare"
       )
@@ -536,6 +536,40 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(indexed.map(_.state), Right("available"))
       assertEquals(missing.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
 
+  private def failPreparation(original: SeriesPlayerRadarOperation): IO[Unit] =
+    (sql"""
+      UPDATE series_radar_operations SET status = 'failed', finished_at = now(), safe_failure_code = 'calculation_failed'
+      WHERE id = ${original.operationId}
+    """.update.run *> sql"""
+      UPDATE series_radar_candidates SET status = 'failed', safe_failure_code = 'calculation_failed'
+      WHERE id = ${original.candidateId}
+    """.update.run).transact(transactor).void
+
+  test("retry of a failed manual save previews its saved candidate") {
+    for
+      _ <- seedTitle *> seedReady
+      repository <- repo
+      useCase = RequestSeriesPlayerRadarOperation[IO](repository)
+      saved <- useCase.run(manualCommand, account, "manual-original")
+        .map(_.toOption.getOrElse(fail("manual candidate was not accepted")))
+      _ <- failPreparation(saved)
+      preview <- useCase.run(Command.Retry(title, saved.operationId), account, "manual-retry")
+        .map(_.toOption.getOrElse(fail("manual retry was not accepted")))
+      _ <- failPreparation(preview)
+      compared <- useCase.run(Command.Retry(title, preview.operationId), account, "preview-retry")
+    yield
+      assertEquals(
+        (preview.kind, preview.candidateId, preview.originOperationId),
+        ("preview", saved.candidateId, Some(saved.operationId))
+      )
+      assert(preview.previewId.nonEmpty)
+      assertEquals(
+        compared.map(value => (value.kind, value.candidateId, value.originOperationId)),
+        Right(("preview", saved.candidateId, Some(preview.operationId)))
+      )
+      assert(compared.exists(_.previewId.exists(id => !preview.previewId.contains(id))))
+  }
+
   test(
     "retry resumes a confirmed failed candidate with a new inspectable operation and the same candidate"
   ):
@@ -544,22 +578,14 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       first <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Candidate, None, None),
+        Command.Candidate(title),
         account,
         "initial"
       )
       original = first.toOption.getOrElse(fail("candidate was not accepted"))
-      retryCommand = command(SeriesPlayerRadarOperationKind.Retry, None, None)
-        .copy(originOperationId = Some(original.operationId))
+      retryCommand = Command.Retry(title, original.operationId)
       refused <- useCase.run(retryCommand, account, "retry-pending")
-      _ <-
-      (sql"""
-        UPDATE series_radar_operations SET status = 'failed', finished_at = now(), safe_failure_code = 'calculation_failed'
-        WHERE id = ${original.operationId}
-      """.update.run *> sql"""
-        UPDATE series_radar_candidates SET status = 'failed', safe_failure_code = 'calculation_failed'
-        WHERE id = ${original.candidateId}
-      """.update.run).transact(transactor)
+      _ <- failPreparation(original)
       accepted <- useCase.run(retryCommand, account, "retry-failed")
       replay <- useCase.run(retryCommand, account, "retry-failed")
       status <- sql"SELECT status FROM series_radar_candidates WHERE id = ${original.candidateId}"
@@ -599,13 +625,12 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       refused <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Restore, None, None),
+        Command.Restore(title, None),
         account,
         "restore-stale"
       )
       accepted <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Restore, None, None)
-          .copy(expectedCurrentBasisId = Some(current)),
+        Command.Restore(title, Some(current)),
         account,
         "restore"
       )
@@ -613,6 +638,17 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       candidate <- accepted.traverse(value => sql"""
         SELECT status, basis_id FROM series_radar_candidates WHERE id = ${value.candidateId}
       """.query[(String, Option[String])].unique.transact(transactor))
+      original = accepted.toOption.getOrElse(fail("restore was not accepted"))
+      retry = Command.Retry(title, original.operationId)
+      _ <- failPreparation(original)
+      _ <-
+        sql"""UPDATE series_radar_title_states SET previous_basis_id = NULL, previous_applied_at = NULL
+        WHERE game_title_id = $title""".update.run.transact(transactor)
+      stale <- useCase.run(retry, account, "changed-restore-retry")
+      _ <-
+        sql"""UPDATE series_radar_title_states SET previous_basis_id = $basisId, previous_applied_at = now()
+        WHERE game_title_id = $title""".update.run.transact(transactor)
+      retried <- useCase.run(retry, account, "same-restore-retry")
     yield
       assertEquals(refused.left.toOption.map(_.code), Some("CONFLICT"))
       assertEquals(
@@ -621,6 +657,13 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       )
       assertEquals(candidate, Right(("pending", Some(basisId))))
       assertEquals(unchanged, (Some(current), Some(current), 0L, None))
+      assertEquals(stale.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(
+        retried.map(value =>
+          (value.kind, value.candidateId, value.basisId, value.originOperationId)
+        ),
+        Right(("restore", original.candidateId, Some(basisId), Some(original.operationId)))
+      )
 
   test("review acknowledgment applies only to the displayed evidence and survives a reload"):
     val monitoring = fixture("monitoring")
@@ -634,14 +677,12 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       refused <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Acknowledge, None, None)
-          .copy(evidenceKey = Some("outdated-evidence")),
+        Command.Acknowledge(title, "outdated-evidence"),
         account,
         "ack-stale"
       )
       accepted <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Acknowledge, None, None)
-          .copy(evidenceKey = Some(evidence)),
+        Command.Acknowledge(title, evidence),
         account,
         "ack-current"
       )
@@ -689,11 +730,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
           FROM series_radar_previews WHERE id=$previewId""".update.run).transact(transactor)
       repository <- repo
       accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(
-          SeriesPlayerRadarOperationKind.Apply,
-          Some("manual-restore"),
-          Some("manual-preview")
-        ),
+        Command.Apply(title, "manual-restore", "manual-preview", None),
         account,
         "manual-restore-apply"
       )
@@ -711,7 +748,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- sql"""UPDATE series_radar_candidates SET safe_failure_code='evaluation_changed'
         WHERE id='manual-restore'""".update.run.transact(transactor)
       compared <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Preview, Some("manual-restore"), None),
+        Command.Preview(title, "manual-restore"),
         account,
         "manual-restore-recompare"
       )
@@ -742,13 +779,13 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       )
       repository <- repo
       result <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        command(SeriesPlayerRadarOperationKind.Candidate, None, None),
+        Command.Candidate(title),
         account,
         "legacy-radar-key"
       )
     yield assertEquals(result.map(_.operationId), Right("legacy-operation"))
 
-  private def manualCommand: SeriesPlayerRadarCommand =
+  private def manualCommand: Command.Manual =
     val axes = fixture("basis").hcursor.get[List[Json]]("axes").toOption.getOrElse(fail("axes"))
       .map { axis =>
         SeriesPlayerRadarManualAxis(
@@ -756,11 +793,12 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
           axis.hcursor.get[List[Double]]("thresholds").toOption.get
         )
       }
-    command(SeriesPlayerRadarOperationKind.Manual, None, None).copy(
+    Command.Manual(
+      title,
       expectedCandidateId = Some(candidateId),
-      sourceBasisId = Some(basisId),
+      sourceBasisId = basisId,
       sourceCandidateId = Some(candidateId),
-      manualInput = Some(SeriesPlayerRadarManualInput(axes))
+      manualInput = SeriesPlayerRadarManualInput.from(axes, None).toOption.get
     )
 
   test(
@@ -825,7 +863,8 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       sourceCandidateId = None
     )
     def withCurve(curve: SeriesPlayerRadarAchievementCurve) = current.copy(
-      manualInput = current.manualInput.map(_.copy(achievementCurve = Some(curve)))
+      manualInput =
+        SeriesPlayerRadarManualInput.from(current.manualInput.axes, Some(curve)).toOption.get
     )
     for
       _ <- seedTitle *> seedReadyWithBasis(legacyBasis)
@@ -892,18 +931,18 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       saved <- useCase.run(manualCommand, account, "discard-manual").map(_.toOption.get)
-      discard = command(SeriesPlayerRadarOperationKind.Withdraw, saved.candidateId, None)
-        .copy(originOperationId = Some(saved.operationId))
+      discard =
+        Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)): Command.Withdraw
       wrongActor <-
         useCase.run(discard, AccountId.unsafeFromString("account_akane_mami"), "wrong-actor")
       wrongCandidate <-
-        useCase.run(discard.copy(candidateId = Some(candidateId)), account, "wrong-candidate")
+        useCase.run(discard.copy(candidateId = candidateId), account, "wrong-candidate")
       wrongOrigin <-
         useCase.run(discard.copy(originOperationId = Some("missing")), account, "wrong-origin")
       untouched <- repository.radarOperation(title, saved.operationId)
       withdrawn <- useCase.run(discard, account, "editing-discard")
       next <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Candidate, None, None),
+        Command.Candidate(title),
         account,
         "next-candidate"
       )
@@ -961,13 +1000,13 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       applied <- useCase.run(
-        command(SeriesPlayerRadarOperationKind.Apply, saved.candidateId, Some("discard-preview")),
+        Command.Apply(title, saved.candidateId.get, "discard-preview", None),
         AccountId.unsafeFromString("account_akane_mami"),
         "another-actor-apply"
       )
       before <- titleState
-      discard = command(SeriesPlayerRadarOperationKind.Withdraw, saved.candidateId, None)
-        .copy(originOperationId = Some(saved.operationId))
+      discard =
+        Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)): Command.Withdraw
       rejected <- useCase.run(discard, account, "discard-after-apply")
       retained <- titleState
       operation <- applied.traverse(value => repository.radarOperation(title, value.operationId))
@@ -989,13 +1028,12 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       results <- (
         useCase.run(
-          command(SeriesPlayerRadarOperationKind.Apply, saved.candidateId, Some("discard-preview")),
+          Command.Apply(title, saved.candidateId.get, "discard-preview", None),
           AccountId.unsafeFromString("account_akane_mami"),
           "racing-apply"
         ),
         useCase.run(
-          command(SeriesPlayerRadarOperationKind.Withdraw, saved.candidateId, None)
-            .copy(originOperationId = Some(saved.operationId)),
+          Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)),
           account,
           "racing-discard"
         )

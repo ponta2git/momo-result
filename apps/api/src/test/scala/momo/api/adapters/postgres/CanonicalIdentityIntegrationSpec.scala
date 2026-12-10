@@ -873,15 +873,10 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         SeriesAnalysisScope.Overall
       ))
       radar = readers.radar
-      command = SeriesPlayerRadarCommand(
-        GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString),
-        SeriesPlayerRadarOperationKind.Candidate,
-        None,
-        None,
-        None,
-        None,
-        None
-      )
+      command = SeriesPlayerRadarCommand.Candidate(GameTitleId.unsafeFromString(canonical(
+        Entity.GameTitles,
+        title
+      ).toString))
       candidate <-
         RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "canonical-candidate")
       candidateReplay <-
@@ -1018,20 +1013,17 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         previewUuid.toString,
         SeriesAnalysisScope.Overall
       ))
-      command = SeriesPlayerRadarCommand(
+      command = SeriesPlayerRadarCommand.Apply(
         GameTitleId.unsafeFromString(titleId.toString),
-        SeriesPlayerRadarOperationKind.Apply,
-        Some(candidateUuid.toString),
-        Some(previewUuid.toString),
-        None,
-        None,
+        candidateUuid.toString,
+        previewUuid.toString,
         None
       )
       applied <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       replay <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       state <- radar.radarState(GameTitleId.unsafeFromString(radarTitle))
       withdrawn <- RequestSeriesPlayerRadarOperation[IO](radar).run(
-        command.copy(kind = SeriesPlayerRadarOperationKind.Withdraw, previewId = None),
+        SeriesPlayerRadarCommand.Withdraw(command.gameTitleId, candidateUuid.toString),
         account,
         "radar-withdraw"
       )

@@ -154,6 +154,27 @@ trait HttpAppTestFixtures:
     )
       .putHeaders(multipart.headers).withEntity(multipart)
 
+  private def ocrUploadKey(draftId: String, screen: String): String =
+    java.util.UUID.nameUUIDFromBytes(
+      s"$draftId/$screen".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    ).toString
+
+  protected def uploadOcrPng(httpApp: TestHttpApp, draftId: String): IO[String] =
+    uploadOcrPng(httpApp, draftId, "total_assets")
+
+  protected def uploadOcrPng(
+      httpApp: TestHttpApp,
+      draftId: String,
+      screen: String
+  ): IO[String] =
+    for
+      request <- uploadPngRequestWithIdempotency(ocrUploadKey(draftId, screen))
+      response <- httpApp.run(request)
+      body <- response.as[Json]
+    yield
+      assertEquals(response.status, org.http4s.Status.Ok)
+      HttpAssertions.jsonField[String](body, "imageId")
+
   protected def admitOcrSubmission(httpApp: TestHttpApp, matchDraftId: String): IO[String] =
     admitOcrSubmission(httpApp, matchDraftId, List("total_assets"))
 
@@ -169,7 +190,7 @@ trait HttpAppTestFixtures:
       "members" -> Json.fromValues(screens.map(screen =>
         Json.obj(
           "screenType" -> Json.fromString(screen),
-          "uploadIdempotencyKey" -> Json.fromString(java.util.UUID.randomUUID().toString),
+          "uploadIdempotencyKey" -> Json.fromString(ocrUploadKey(matchDraftId, screen)),
           "imageSha256" -> Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
           "imageByteLength" -> Json.fromInt(bytes.length),
         )

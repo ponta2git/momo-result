@@ -16,7 +16,7 @@ import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.errors.AppError
 import momo.api.repositories.SeriesPlayerRadarRepository
 
-final class PostgresSeriesPlayerRadarRepository[F[_]: Async] private (
+final class PostgresSeriesPlayerRadarRepository[F[_]: Async] private[postgres] (
     transactor: Transactor[F],
     config: SeriesAnalysisReadConfig,
     readPermits: Semaphore[F],
@@ -92,20 +92,3 @@ final class PostgresSeriesPlayerRadarRepository[F[_]: Async] private (
     PostgresSeriesAnalysisRepository.boundedRead(readPermits, config)(
       EitherT(snapshot).flatMapF(afterSnapshot).value
     )
-
-object PostgresSeriesPlayerRadarRepository:
-  def create[F[_]: Async](
-      transactor: Transactor[F],
-      config: SeriesAnalysisReadConfig,
-  ): F[PostgresSeriesPlayerRadarRepository[F]] =
-    create(transactor, config, PostgresIdentities.Legacy)
-
-  def create[F[_]: Async](
-      transactor: Transactor[F],
-      config: SeriesAnalysisReadConfig,
-      identities: PostgresIdentities
-  )
-      : F[PostgresSeriesPlayerRadarRepository[F]] =
-    Async[F].delay(SeriesPlayerRadarPayloadValidator.ensureReady()) *>
-      Semaphore[F](config.decodeConcurrency.toLong)
-        .map(new PostgresSeriesPlayerRadarRepository(transactor, config, _, identities))

@@ -2,8 +2,9 @@ package momo.api.integration
 
 import java.time.Instant
 
-import cats.effect.{IO, Ref}
-import cats.syntax.all.*
+import cats.effect.IO
+import doobie.Transactor
+import doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresSourceImagesRepository
 import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
@@ -156,41 +157,37 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
       }
 
   test("concurrent uploads cannot overrun the account reservation quota"):
-    val ids = (1 to 8).toVector.map(index => ImageId.unsafeFromString(s"source-quota-$index"))
-    val quota = SourceImageQuota(unreferencedCountLimit = 2, unreferencedBytesLimit = Long.MaxValue)
+    val firstId = ImageId.unsafeFromString("source-quota-first")
+    val secondId = ImageId.unsafeFromString("source-quota-second")
+    val bytes = TestImages.png1x1
+    val quota = SourceImageQuota(unreferencedCountLimit = 1, unreferencedBytesLimit = Long.MaxValue)
+
+    def save(xa: Transactor[IO], objects: SourceImageObjectStorage[IO], id: ImageId) =
+      ObjectBackedImageStore[IO](
+        PostgresSourceImagesRepository[IO](xa),
+        objects,
+        IO.pure(id),
+        IO.pure(now),
+        quota,
+      ).save(accountId, ImageUpload.copyOf(bytes, Some("image/png")), None)
 
     for
       objects <- RecordingSourceImageObjectStorage.create
-      remaining <- Ref.of[IO, Vector[ImageId]](ids)
-      nextId = remaining.modify {
-        case head +: tail => tail -> Some(head)
-        case _ => Vector.empty -> None
-      }.flatMap(_.liftTo[IO](new IllegalStateException("test image ids exhausted")))
-      store = ObjectBackedImageStore[IO](
-        PostgresSourceImagesRepository[IO](transactor),
-        objects,
-        nextId,
-        IO.pure(now),
-        quota,
+      (accepted, rejected) <- commitWhileBlocked(
+        xa => save(xa, objects, firstId),
+        save(transactor, objects, secondId),
       )
-      results <- (1 to 8).toList.parTraverse(index =>
-        store.save(
-          accountId,
-          ImageUpload.copyOf(TestImages.png1x1, Some("image/png")),
-          Some(SourceImageIdempotencyHash.fromRawKey(s"quota-key-$index"))
-        )
-      )
+      rows <- sql"""SELECT id, status, byte_length FROM source_images
+        WHERE owner_account_id = ${accountId.value}"""
+        .query[(String, String, Long)].to[List].transact(transactor)
       putCount <- objects.putCount
     yield
-      assertEquals(results.count(_.isRight), 2)
-      assertEquals(
-        results.count {
-          case Left(_: AppError.TooManyRequests) => true
-          case _ => false
-        },
-        6
-      )
-      assertEquals(putCount, 2)
+      assertEquals(accepted.map(_.imageId), Right(firstId))
+      rejected match
+        case Left(_: AppError.TooManyRequests) => ()
+        case other => fail(s"expected an upload quota rejection, got $other")
+      assertEquals(rows, List((firstId.value, "AVAILABLE", bytes.length.toLong)))
+      assertEquals(putCount, 1)
 
   private def imageStore(objects: SourceImageObjectStorage[IO]): ObjectBackedImageStore[IO] =
     ObjectBackedImageStore[IO](

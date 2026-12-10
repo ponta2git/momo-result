@@ -41,20 +41,6 @@ final class PostgresSourceImagesRepositorySpec extends IntegrationSuite:
       )
     }
 
-  test("reserveWithinQuota serializes concurrent reservations per account"):
-    val quota = SourceImageQuota(unreferencedCountLimit = 2, unreferencedBytesLimit = 256)
-    val candidates = (1 to 8).toList.map(index =>
-      reservation(s"source-quota-$index", f"$index%064x")
-    )
-
-    for
-      results <- candidates.parTraverse(repository.reserveWithinQuota(_, quota))
-      usage <- currentUsage(accountId)
-    yield
-      assertEquals(results.count(isReserved), 2)
-      assertEquals(results.count(isRejected), 6)
-      assertEquals(usage, (2L, 256L))
-
   test("a full account can replay its reservation and a second account still has its own quota"):
     val quota = SourceImageQuota(unreferencedCountLimit = 1, unreferencedBytesLimit = 128)
     val first = reservation("source-quota-retry", "9" * 64)

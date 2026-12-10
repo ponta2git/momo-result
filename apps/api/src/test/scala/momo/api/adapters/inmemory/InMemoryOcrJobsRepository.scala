@@ -41,9 +41,6 @@ final class InMemoryOcrJobsRepository[F[_]: Sync] private (
 
   override def find(jobId: OcrJobId): F[Option[OcrJob]] = ref.get.map(_.jobs.get(jobId.value))
 
-  override def countActive: F[Long] = ref.get
-    .map(_.jobs.values.count(job => isActive(job.status)).toLong)
-
   override def backlogSnapshot(now: Instant): F[OcrJobBacklogSnapshot] = ref.get.map { state =>
     val queued = state.jobs.values.filter(_.status == OcrJobStatus.Queued).toList
     OcrJobBacklogSnapshot(

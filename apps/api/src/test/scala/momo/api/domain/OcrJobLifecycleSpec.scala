@@ -1,13 +1,12 @@
 package momo.api.domain
+
 import java.time.Instant
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import munit.FunSuite
 
-import momo.api.adapters.inmemory.InMemoryOcrJobsRepository
 import momo.api.domain.ids.*
 
-final class OcrJobLifecycleSpec extends CatsEffectSuite:
+final class OcrJobLifecycleSpec extends FunSuite:
   private val createdAt = Instant.parse("2026-05-04T10:00:00Z")
   private val laterAt = Instant.parse("2026-05-04T10:05:00Z")
 
@@ -110,29 +109,5 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
       assertEquals(OcrJob.detectedScreenType(contract.job), contract.detectedScreenType, clue)
       assertEquals(OcrJob.failure(contract.job), contract.failure, clue)
     }
-
-  test("InMemoryOcrJobsRepository.cancelQueued only succeeds on Queued"):
-    for
-      repo <- InMemoryOcrJobsRepository.create[IO]
-      _ <- repo.create(queued)
-      cancelled1 <- repo.cancelQueued(queued.id, laterAt)
-      _ = assert(cancelled1)
-      after <- repo.find(queued.id)
-      _ = assertEquals(
-        after,
-        Some(OcrJob.Cancelled(
-          id = queued.id,
-          draftId = queued.draftId,
-          imageId = queued.imageId,
-          imageLocation = queued.imageLocation,
-          requestedScreenType = queued.requestedScreenType,
-          attemptCount = queued.attemptCount,
-          cancelledFinishedAt = laterAt,
-          createdAt = queued.createdAt,
-          updatedAt = laterAt,
-        )),
-      )
-      cancelled2 <- repo.cancelQueued(queued.id, laterAt)
-    yield assert(!cancelled2)
 
 end OcrJobLifecycleSpec

@@ -29,7 +29,6 @@ final case class OcrJobBacklogSnapshot(
 trait OcrJobsAlg[F0[_]]:
   def find(jobId: OcrJobId): F0[Option[OcrJob]]
   def findAcceptance(jobId: OcrJobId): F0[Option[OcrJobAcceptance]]
-  def countActive: F0[Long]
   def backlogSnapshot(now: Instant): F0[OcrJobBacklogSnapshot]
   def cancelQueued(jobId: OcrJobId, now: Instant): F0[Boolean]
   def cancelQueuedOwned(
@@ -50,7 +49,6 @@ object OcrJobsRepository:
       def find(jobId: OcrJobId): F[Option[OcrJob]] = liftK(alg.find(jobId))
       def findAcceptance(jobId: OcrJobId): F[Option[OcrJobAcceptance]] =
         liftK(alg.findAcceptance(jobId))
-      def countActive: F[Long] = liftK(alg.countActive)
       def backlogSnapshot(now: Instant): F[OcrJobBacklogSnapshot] = liftK(alg.backlogSnapshot(now))
       def cancelQueued(jobId: OcrJobId, now: Instant): F[Boolean] =
         liftK(alg.cancelQueued(jobId, now))

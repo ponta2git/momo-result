@@ -110,6 +110,8 @@ final class PostgresOcrJobCreationStoreSpec
     val command =
       CreateOcrJobCommand(imageId, ScreenType.TotalAssets, "00000000-0000-4000-8000-000000000001")
     val jobs = PostgresOcrJobsRepository[IO](transactor)
+    val persistedJobCount = sql"SELECT COUNT(*) FROM ocr_jobs".query[Long].unique
+      .transact(transactor)
     for
       _ <- prepareMatchDraft(Sha256Hex.digest(png).value, png.length)
       objects <- RecordingSourceImageObjectStorage.create
@@ -137,11 +139,11 @@ final class PostgresOcrJobCreationStoreSpec
       )
       _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
       offline <- create.run(command, None, owner)
-      countBefore <- jobs.countActive
+      countBefore <- persistedJobCount
       recovered <- create.run(command, None, owner)
       _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
       replayed <- create.run(command, None, owner)
-      countAfter <- jobs.countActive
+      countAfter <- persistedJobCount
     yield
       assertEquals(offline.left.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
       assertEquals(countBefore, 0L)

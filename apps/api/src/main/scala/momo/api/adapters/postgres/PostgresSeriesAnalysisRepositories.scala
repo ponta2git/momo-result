@@ -9,11 +9,14 @@ import momo.api.config.SeriesAnalysisReadConfig
 
 private[api] object PostgresSeriesAnalysisRepositories:
   type Readers[F[_]] = (
-    analysis: PostgresSeriesAnalysisRepository[F],
-    radar: PostgresSeriesPlayerRadarRepository[F],
+      analysis: PostgresSeriesAnalysisRepository[F],
+      radar: PostgresSeriesPlayerRadarRepository[F],
   )
 
-  def create[F[_]: Async](transactor: Transactor[F], config: SeriesAnalysisReadConfig): F[Readers[F]] =
+  def create[F[_]: Async](
+      transactor: Transactor[F],
+      config: SeriesAnalysisReadConfig
+  ): F[Readers[F]] =
     create(transactor, config, PostgresIdentities.Legacy)
 
   /** Both readers materialize documents against the same process-wide memory budget. */

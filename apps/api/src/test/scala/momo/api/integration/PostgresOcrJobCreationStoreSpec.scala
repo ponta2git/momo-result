@@ -26,7 +26,6 @@ import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
 import momo.api.codec.OcrHintsCodec
 import momo.api.domain.ids.*
 import momo.api.domain.{OcrJobInput, *}
-import momo.api.errors.AppError
 import momo.api.ports.storage.{
   ImageUpload,
   Sha256Hex,
@@ -144,7 +143,7 @@ final class PostgresOcrJobCreationStoreSpec
       replayed <- create.run(command, None, owner)
       countAfter <- jobs.countActive
     yield
-      assert(offline.left.exists(_.isInstanceOf[AppError.ServiceUnavailable]))
+      assertEquals(offline.left.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
       assertEquals(countBefore, 0L)
       assertEquals(recovered.map(_.id), Right(jobId))
       assertEquals(replayed, recovered)

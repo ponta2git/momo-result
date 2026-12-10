@@ -159,10 +159,13 @@ trait HttpAppTestFixtures:
       s"$draftId/$screen".getBytes(java.nio.charset.StandardCharsets.UTF_8)
     ).toString
 
+  protected def uploadOcrPng(httpApp: TestHttpApp, draftId: String): IO[String] =
+    uploadOcrPng(httpApp, draftId, "total_assets")
+
   protected def uploadOcrPng(
       httpApp: TestHttpApp,
       draftId: String,
-      screen: String = "total_assets"
+      screen: String
   ): IO[String] =
     for
       request <- uploadPngRequestWithIdempotency(ocrUploadKey(draftId, screen))

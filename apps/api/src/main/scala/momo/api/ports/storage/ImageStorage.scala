@@ -2,8 +2,8 @@ package momo.api.ports.storage
 
 import fs2.Stream
 
-import momo.api.domain.{OcrSubmissionMember, StoredImage}
 import momo.api.domain.ids.{AccountId, ImageId}
+import momo.api.domain.{OcrSubmissionMember, StoredImage}
 import momo.api.errors.AppError
 
 final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):

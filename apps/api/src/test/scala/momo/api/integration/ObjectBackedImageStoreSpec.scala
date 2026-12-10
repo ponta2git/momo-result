@@ -7,8 +7,8 @@ import cats.syntax.all.*
 
 import momo.api.adapters.postgres.PostgresSourceImagesRepository
 import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
-import momo.api.domain.{OcrSubmissionMember, ScreenType}
 import momo.api.domain.ids.{AccountId, ImageId}
+import momo.api.domain.{OcrSubmissionMember, ScreenType}
 import momo.api.errors.{AppError, AppException}
 import momo.api.ports.storage.*
 import momo.api.repositories.{SourceImageQuota, SourceImageStatus}
@@ -94,10 +94,10 @@ final class ObjectBackedImageStoreSpec extends IntegrationSuite:
       _ <- objects.put(key, TestImages.validatedUpload(TestImages.whitePixelPng))
       mismatch <- store.findForOcr(imageId, accountId, member)
     yield
-      assert(wrongOwner.left.exists(_.isInstanceOf[AppError.Conflict]))
-      assert(wrongMember.left.exists(_.isInstanceOf[AppError.Conflict]))
-      assert(outage.left.exists(_.isInstanceOf[AppError.ServiceUnavailable]))
-      assert(mismatch.left.exists(_.isInstanceOf[AppError.DependencyFailed]))
+      assertEquals(wrongOwner.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(wrongMember.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(outage.left.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
+      assertEquals(mismatch.left.toOption.map(_.code), Some("DEPENDENCY_FAILED"))
 
   test("failed put is retried forward from FAILED without Python or local storage fallback"):
     for

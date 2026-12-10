@@ -437,6 +437,56 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       }
   }
 
+  app.test("an unknown drilldown metric returns a validation problem before reading an artifact") {
+    http =>
+      val uri =
+        uri"/api/analytics/series-comparison/v2/drilldown?gameTitleId=title&artifactId=missing&memberId=member_ponta&metricId=rank.unknown"
+      http.run(readGet(uri)).flatMap(
+        assertProblem(
+          _,
+          Status.UnprocessableContent,
+          "VALIDATION_FAILED",
+          "metricId must be one of"
+        )
+      )
+  }
+
+  app.test("radar commands check operator access before requiring an idempotency key") { http =>
+    val path = uri"/api/admin/series-analysis/radar/operations"
+    val candidate =
+      Json.obj("gameTitleId" -> Json.fromString("title"), "kind" -> Json.fromString("candidate"))
+    for
+      denied <- http.run(writePost(path, candidate, "account_akane_mami"))
+      _ <- assertProblem(denied, Status.Forbidden, "FORBIDDEN", "Operator access")
+      missingKey <- http.run(writePost(path, candidate))
+      _ <- assertProblem(
+        missingKey,
+        Status.UnprocessableContent,
+        "VALIDATION_FAILED",
+        "Idempotency-Key is required"
+      )
+    yield ()
+  }
+
+  app.test("radar commands reject an apply without a preview and a preview on candidate creation") {
+    http =>
+      val path = uri"/api/admin/series-analysis/radar/operations"
+      val commands = List(
+        ("apply", "candidateId", "candidate-without-preview"),
+        ("candidate", "previewId", "unrelated-preview"),
+      )
+      commands.traverse_ { (kind, field, value) =>
+        val body = Json.obj(
+          "gameTitleId" -> Json.fromString("title"),
+          "kind" -> Json.fromString(kind),
+          field -> Json.fromString(value),
+        )
+        http.run(writePost(path, body, Some(s"invalid-$kind"))).flatMap(
+          assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", "Invalid fields")
+        )
+      }
+  }
+
   app.test("removed analysis endpoints have no runtime routes") { httpApp =>
     val requests = List(
       uri"/api/analytics/series-comparison/v2/aggregate?gameTitleId=title_momotetsu_2&artifactId=old",

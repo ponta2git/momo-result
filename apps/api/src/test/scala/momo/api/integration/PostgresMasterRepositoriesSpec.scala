@@ -108,51 +108,40 @@ final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
     }
   }
 
-  test("game titles update and delete unused rows"):
-    val update = new UpdateGameTitle[IO](gameTitles)
-    val delete = new DeleteGameTitle[IO](gameTitles)
-    for
-      _ <- seedTitle
-      updated <- update.run(UpdateGameTitleCommand(titleId, "更新済み", "momotetsu_2"))
-      foundAfterUpdate <- gameTitles.find(titleId)
-      deleted <- delete.run(titleId)
-      foundAfterDelete <- gameTitles.find(titleId)
-    yield
-      assertEquals(updated.map(_.name), Right("更新済み"))
-      assertEquals(foundAfterUpdate.map(_.layoutFamily), Some("momotetsu_2"))
-      assertEquals(deleted, Right(()))
-      assertEquals(foundAfterDelete, None)
-
-  test("map and season masters update and delete unused rows"):
-    val updateMap = new UpdateMapMaster[IO](mapMasters)
-    val deleteMap = new DeleteMapMaster[IO](mapMasters)
-    val updateSeason = new UpdateSeasonMaster[IO](seasonMasters)
-    val deleteSeason = new DeleteSeasonMaster[IO](seasonMasters)
+  test("a title layout change persists and unused scoped masters and their title can be deleted"):
     for
       _ <- seedScopedMasters
-      updatedMap <- updateMap.run(UpdateMapMasterCommand(mapId, "更新マップ"))
-      updatedSeason <- updateSeason.run(UpdateSeasonMasterCommand(seasonId, "更新期間"))
-      deletedMap <- deleteMap.run(mapId)
-      deletedSeason <- deleteSeason.run(seasonId)
+      updated <- new UpdateGameTitle[IO](gameTitles)
+        .run(UpdateGameTitleCommand(titleId, "テストタイトル", "momotetsu_2"))
+      found <- gameTitles.find(titleId)
+      deletedMap <- new DeleteMapMaster[IO](mapMasters).run(mapId)
+      deletedSeason <- new DeleteSeasonMaster[IO](seasonMasters).run(seasonId)
       maps <- mapMasters.list(Some(titleId))
       seasons <- seasonMasters.list(Some(titleId))
+      deletedTitle <- new DeleteGameTitle[IO](gameTitles).run(titleId)
+      remainingTitle <- gameTitles.find(titleId)
     yield
-      assertEquals(updatedMap.map(_.name), Right("更新マップ"))
-      assertEquals(updatedSeason.map(_.name), Right("更新期間"))
+      assertEquals(updated.map(_.layoutFamily), Right("momotetsu_2"))
+      assertEquals(found.map(_.layoutFamily), Some("momotetsu_2"))
       assertEquals(deletedMap, Right(()))
       assertEquals(deletedSeason, Right(()))
       assertEquals(maps, Nil)
       assertEquals(seasons, Nil)
+      assertEquals(deletedTitle, Right(()))
+      assertEquals(remainingTitle, None)
 
-  test("display-only master mutations do not invalidate analysis input"):
-    val updateTitle = new UpdateGameTitle[IO](gameTitles)
-    val updateMap = new UpdateMapMaster[IO](mapMasters)
-    val updateSeason = new UpdateSeasonMaster[IO](seasonMasters)
+  test("renamed titles, maps and seasons retain their new names without invalidating analysis"):
+    val title = UpdateGameTitleCommand(titleId, "表示名更新", "world")
+    val map = UpdateMapMasterCommand(mapId, "表示マップ更新")
+    val season = UpdateSeasonMasterCommand(seasonId, "表示期間更新")
     for
       _ <- seedScopedMasters
-      _ <- updateTitle.run(UpdateGameTitleCommand(titleId, "表示名更新", "momotetsu_2"))
-      _ <- updateMap.run(UpdateMapMasterCommand(mapId, "表示マップ更新"))
-      _ <- updateSeason.run(UpdateSeasonMasterCommand(seasonId, "表示期間更新"))
+      updatedTitle <- new UpdateGameTitle[IO](gameTitles).run(title)
+      updatedMap <- new UpdateMapMaster[IO](mapMasters).run(map)
+      updatedSeason <- new UpdateSeasonMaster[IO](seasonMasters).run(season)
+      savedTitle <- gameTitles.find(title.id)
+      savedMap <- mapMasters.find(map.id)
+      savedSeason <- seasonMasters.find(season.id)
       state <- sql"""
         SELECT input_revision, pending_work
         FROM series_analysis_title_states
@@ -163,6 +152,12 @@ final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
         WHERE game_title_id = $titleId
       """.query[Int].unique.transact(transactor)
     yield
+      assertEquals(updatedTitle.map(_.name), Right(title.name))
+      assertEquals(updatedMap.map(_.name), Right(map.name))
+      assertEquals(updatedSeason.map(_.name), Right(season.name))
+      assertEquals(savedTitle.map(_.name), Some(title.name))
+      assertEquals(savedMap.map(_.name), Some(map.name))
+      assertEquals(savedSeason.map(_.name), Some(season.name))
       assertEquals(state, (0L, false))
       assertEquals(intentCount, 0)
 

@@ -29,7 +29,9 @@ object LogbackCapture:
         appender.stop()
       }
     }
-    .use { case (_, appender, _) => use(IO.delay(appender.list.asScala.toVector)) }
+    .use { case (_, appender, _) =>
+      use(IO.delay(appender.synchronized(appender.list.asScala.toVector)))
+    }
 
   // SLF4J initializes its provider under this monitor. Taking the same monitor keeps parallel test
   // suites from observing the temporary substitute provider without adding a wall-clock wait.

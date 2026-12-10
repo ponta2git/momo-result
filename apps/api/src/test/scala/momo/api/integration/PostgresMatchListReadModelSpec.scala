@@ -407,8 +407,7 @@ final class PostgresMatchListReadModelSpec extends IntegrationSuite:
 
   test("reapplies filters when an unsigned cursor position is tampered"):
     val firstTime = Instant.parse("2026-04-30T07:00:00Z")
-    val secondTime = firstTime.minusSeconds(1)
-    val outsideTime = firstTime.plusSeconds(3600)
+    val boundaryTime = firstTime.minusSeconds(1)
     for
       _ <- seedPrereqs
       _ <- drafts.create(sampleDraft(
@@ -419,12 +418,17 @@ final class PostgresMatchListReadModelSpec extends IntegrationSuite:
       _ <- drafts.create(sampleDraft(
         "inside-filter-second",
         MatchDraftStatus.NeedsReview,
-        secondTime,
+        firstTime.minusSeconds(3),
       ))
       _ <- drafts.create(sampleDraft(
-        "outside-filter",
+        "outside-filter-boundary",
         MatchDraftStatus.DraftReady,
-        outsideTime,
+        boundaryTime,
+      ))
+      _ <- drafts.create(sampleDraft(
+        "outside-filter-after-boundary",
+        MatchDraftStatus.DraftReady,
+        firstTime.minusSeconds(2),
       ))
       first <- matchList.list(MatchListReadModel.Filter(
         status = MatchListStatusFilter.NeedsReview,
@@ -436,10 +440,10 @@ final class PostgresMatchListReadModelSpec extends IntegrationSuite:
       tampered = issued.copy(position =
         issued.position.map(_.copy(
           statusPriority = MatchListProjection.displayPriority(MatchDraftStatus.DraftReady),
-          updatedAt = outsideTime,
-          heldAt = outsideTime,
+          updatedAt = boundaryTime,
+          heldAt = boundaryTime,
           kind = "match_draft",
-          id = "outside-filter",
+          id = "outside-filter-boundary",
         ))
       )
       page <- matchList.list(MatchListReadModel.Filter(
@@ -448,7 +452,9 @@ final class PostgresMatchListReadModelSpec extends IntegrationSuite:
         sort = MatchListSort.UpdatedDesc,
         page = MatchListReadModel.CursorPageRequest(pageSize = 1, cursor = Some(tampered)),
       ))
-    yield assert(page.items.forall(_.status == MatchDraftStatus.NeedsReview.wire))
+    yield
+      assertEquals(first.items.map(_.id), List("inside-filter-first"))
+      assertEquals(page.items.map(_.id), List("inside-filter-second"))
 
   test("summarizes active draft work independently of pagination"):
     for

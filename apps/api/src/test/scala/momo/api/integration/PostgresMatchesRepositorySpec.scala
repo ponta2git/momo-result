@@ -1284,7 +1284,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         draft <- drafts.find(draftId)
         pending <- repository.find(imageId)
         visibleAfter <- sources.list(draftId)
-        binaryAfter <- sources.stream(draftId, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
+        binaryAfter <-
+          sources.preview(draftId, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
         retained <- objects.head(objectKey)
         _ <- uploadId.set(nextImageId)
         blocked <- images.save(

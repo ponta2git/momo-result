@@ -21,4 +21,4 @@ final case class StoredImage(
     mediaType: String,
     sizeBytes: Long,
     sha256: String,
-)
+) derives CanEqual

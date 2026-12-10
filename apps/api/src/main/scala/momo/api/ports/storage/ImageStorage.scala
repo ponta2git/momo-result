@@ -1,13 +1,17 @@
 package momo.api.ports.storage
 
-import fs2.Stream
+import cats.MonadThrow
+import fs2.{Chunk, Stream}
 
 import momo.api.domain.StoredImage
 import momo.api.domain.ids.{AccountId, ImageId}
-import momo.api.errors.AppError
+import momo.api.errors.{AppError, AppException}
 
 final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):
   def usedBytes: Long = (totalBytes - usableBytes).max(0L)
+
+/** An immutable descriptor and the bounded bytes verified against it in the same read. */
+final case class VerifiedImage(metadata: StoredImage, bytes: Chunk[Byte])
 
 trait ImageStorage[F[_]]:
   def save(
@@ -18,7 +22,18 @@ trait ImageStorage[F[_]]:
 
   def find(imageId: ImageId): F[Option[StoredImage]]
 
-  def readStream(image: StoredImage): Stream[F, Byte]
+  /** Verify the bounded image before its success response is selected. */
+  def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]]
+
+  def readStream(image: StoredImage)(using MonadThrow[F]): Stream[F, Byte] =
+    Stream.eval(readVerified(image.imageId)).flatMap {
+      case Right(verified) if verified.metadata == image => Stream.chunk(verified.bytes)
+      case Right(_) => Stream.raiseError[F](
+          AppException(AppError.DependencyFailed("Stored image metadata changed."))
+        )
+      case Left(error) => Stream.raiseError[F](AppException(error))
+    }
+
   def delete(imageId: ImageId): F[Boolean]
 
 /**

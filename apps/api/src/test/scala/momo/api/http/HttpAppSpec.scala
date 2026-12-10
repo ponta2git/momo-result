@@ -60,7 +60,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       Option[AppError]
     ](Some(AppError.TooManyRequests("Upload quota reached."))))
       .flatMap(next =>
-        httpAppWithImageSaveFailure("momo-api-upload-storage-quota", next.getAndSet(None))
+        httpAppWithImageFailure("momo-api-upload-storage-quota", next.getAndSet(None))
       )
   )
   private val uploadStorageDiskFullApp = ResourceFunFixture(configuredHttpAppResource(

@@ -4,7 +4,6 @@ import java.time.Instant
 
 import cats.effect.Async
 import cats.syntax.all.*
-import fs2.{Chunk, Stream}
 import org.slf4j.LoggerFactory
 
 import momo.api.domain.ids.{AccountId, ImageId}
@@ -67,11 +66,6 @@ final class ObjectBackedImageStore[F[_]: Async](
     case Some(record) if record.status == SourceImageStatus.Available =>
       storedImage(record).leftMap(AppException(_)).liftTo[F].map(Some(_))
     case _ => Async[F].pure(None)
-  }
-
-  override def readStream(image: StoredImage): Stream[F, Byte] = Stream.eval(read(image)).flatMap {
-    case Right(bytes) => Stream.chunk(bytes)
-    case Left(error) => Stream.raiseError[F](AppException(error))
   }
 
   override def delete(imageId: ImageId): F[Boolean] = now.flatMap(timestamp =>
@@ -170,22 +164,21 @@ final class ObjectBackedImageStore[F[_]: Async](
     sourceImages.markUploadFailed(imageId, failureCode, timestamp).as(Left(StorageUnavailable))
   )
 
-  private def read(image: StoredImage): F[Either[AppError, Chunk[Byte]]] = sourceImages
-    .find(image.imageId).flatMap {
-      case None => Async[F].pure(Left(AppError.NotFound("source image", image.imageId.value)))
-      case Some(record) if record.status != SourceImageStatus.Available =>
-        Async[F].pure(Left(AppError.NotFound("source image", image.imageId.value)))
-      case Some(record) if image.location.value != record.objectKey.value =>
-        Async[F].pure(Left(InternalContractError))
-      case Some(record) => objects.get(record.objectKey).map {
-          case Right(sourceObject) if SourceImageIntegrity.matches(record, sourceObject) =>
-            Right(sourceObject.bytes)
-          case Right(_) | Left(SourceImageObjectFailure.IntegrityViolation) =>
-            Left(StorageIntegrityError)
-          case Left(SourceImageObjectFailure.NotFound) =>
-            Left(AppError.NotFound("source image", image.imageId.value))
-          case Left(_) => Left(StorageUnavailable)
-        }
+  override def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]] =
+    sourceImages.find(imageId).flatMap {
+      case Some(record) if record.status == SourceImageStatus.Available =>
+        storedImage(record) match
+          case Left(error) => Async[F].pure(Left(error))
+          case Right(image) => objects.get(record.objectKey).map {
+              case Right(obj) if SourceImageIntegrity.matches(record, obj) =>
+                Right(VerifiedImage(image, obj.bytes))
+              case Right(_) | Left(SourceImageObjectFailure.IntegrityViolation) =>
+                Left(StorageIntegrityError)
+              case Left(SourceImageObjectFailure.NotFound) =>
+                Left(AppError.NotFound("source image", imageId.value))
+              case Left(_) => Left(StorageUnavailable)
+            }
+      case _ => Async[F].pure(Left(AppError.NotFound("source image", imageId.value)))
     }
 
   private def deletePending(record: SourceImageRecord): F[Boolean] = objects

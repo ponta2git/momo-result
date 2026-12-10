@@ -3,18 +3,18 @@ package momo.api.testing
 import cats.effect.std.Random
 import cats.effect.{Ref, Sync}
 import cats.syntax.all.*
-import fs2.Stream
+import fs2.Chunk
 
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.domain.{StoredImage, StoredImageLocation}
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash}
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash, VerifiedImage}
 
 /** Supplies image descriptors and bytes to HTTP, OCR and download tests. */
 object TestImageStorage:
   def create[F[_]: Sync: Random]: F[ImageStorage[F]] = create(Sync[F].pure(Option.empty[AppError]))
 
-  def create[F[_]: Sync: Random](saveFailure: F[Option[AppError]]): F[ImageStorage[F]] = Ref
+  def create[F[_]: Sync: Random](nextFailure: F[Option[AppError]]): F[ImageStorage[F]] = Ref
     .of[F, Map[ImageId, (StoredImage, ImageUpload.Validated)]](Map.empty).map { images =>
       new ImageStorage[F]:
         def save(
@@ -23,7 +23,7 @@ object TestImageStorage:
             idempotencyHash: Option[SourceImageIdempotencyHash]
         )
             : F[Either[AppError, StoredImage]] =
-          saveFailure.flatMap {
+          nextFailure.flatMap {
             case Some(error) => error.asLeft[StoredImage].pure[F]
             case None => image.validate.traverse { validated =>
                 ImageId.fresh[F].flatMap { id =>
@@ -42,8 +42,17 @@ object TestImageStorage:
         def find(imageId: ImageId): F[Option[StoredImage]] =
           images.get.map(_.get(imageId).map(_._1))
 
-        def readStream(image: StoredImage): Stream[F, Byte] =
-          fs2.io.readInputStream(images.get.map(_(image.imageId)._2.openStream()), 8192)
+        def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]] =
+          nextFailure.flatMap {
+            case Some(error) => error.asLeft[VerifiedImage].pure[F]
+            case None => images.get.map(_.get(imageId).toRight(AppError.NotFound(
+                "source image",
+                imageId.value
+              )).map {
+                case (image, upload) =>
+                  VerifiedImage(image, Chunk.array(upload.openStream().readNBytes(upload.length)))
+              })
+          }
 
         def delete(imageId: ImageId): F[Boolean] =
           images.modify(values => values.removed(imageId) -> values.contains(imageId))

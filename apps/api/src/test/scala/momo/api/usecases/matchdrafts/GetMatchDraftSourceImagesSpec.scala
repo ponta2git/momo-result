@@ -19,7 +19,7 @@ import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
 import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload}
+import momo.api.ports.storage.{ImageStorage, ImageUpload, VerifiedImage}
 import momo.api.testing.AppErrorAssertions.assertAppException
 import momo.api.testing.{NoReadImageStore, TestImageStorage, TestImages}
 
@@ -41,7 +41,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
         kind = MatchDraftSourceImageKind.TotalAssets
         before <- service.list(draft.id)
-        pinned <- service.stream(draft.id, kind, Some(original.imageId))
+        pinned <- service.preview(draft.id, kind, Some(original.imageId))
         _ <- matchDrafts.attachOcrArtifacts(
           draft.id,
           ScreenType.TotalAssets,
@@ -49,12 +49,12 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
           OcrDraftId.unsafeFromString("replacement-ocr-draft"),
           createdAt.plusSeconds(1),
         )
-        stale <- service.stream(draft.id, kind, Some(original.imageId))
-        current <- service.stream(draft.id, kind, Some(replacement.imageId))
-        legacy <- service.stream(draft.id, kind, None)
-        originalBody <- expectImage(pinned).flatMap(_.body.compile.toVector)
-        currentBody <- expectImage(current).flatMap(_.body.compile.toVector)
-        legacyBody <- expectImage(legacy).flatMap(_.body.compile.toVector)
+        stale <- service.preview(draft.id, kind, Some(original.imageId))
+        current <- service.preview(draft.id, kind, Some(replacement.imageId))
+        legacy <- service.preview(draft.id, kind, None)
+        originalBody <- expectImage(pinned).map(_.bytes.toVector)
+        currentBody <- expectImage(current).map(_.bytes.toVector)
+        legacyBody <- expectImage(legacy).map(_.bytes.toVector)
         staleArchive <- service.archive(draft.id, accountId, Some(createdAt))
         currentArchive <- service.archive(draft.id, accountId, Some(createdAt.plusSeconds(1)))
         archiveBody <- expectArchive(currentArchive).flatMap(_.body.compile.to(Array))
@@ -83,9 +83,9 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       _ <- matchDrafts.create(draft)
       _ <- matchDrafts.create(retained)
       service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-      closed <- service.stream(draft.id, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
+      closed <- service.preview(draft.id, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
       archive <- service.archive(draft.id, accountId, Some(createdAt))
-      missing <- service.stream(retained.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
+      missing <- service.preview(retained.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
     yield
       assertEquals(closed.swap.toOption.map(_.code), Some("NOT_FOUND"))
       assertEquals(archive.swap.toOption.map(_.code), Some("NOT_FOUND"))
@@ -157,6 +157,15 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
           zipEntries(bytes).keySet,
           Set("01-total-assets.png", "03-incident-log.webp"),
         )
+    }
+  }
+
+  test("an archive entry rejects a descriptor changed after the entries were listed") {
+    TestImageStorage.create[IO].flatMap { storage =>
+      for
+        image <- saveImage(storage, TestImages.png1x1, "image/png")
+        bytes <- storage.readStream(image.copy(mediaType = "image/jpeg")).compile.toVector.attempt
+      yield assertAppException(bytes, "DEPENDENCY_FAILED", "metadata changed")
     }
   }
 
@@ -359,8 +368,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("stream-image"), 1L)
     val delegate = NoReadImageStore(image)
     val storage = new ImageStorage[IO]:
-      export delegate.{save, find, delete}
-      override def readStream(image: StoredImage): Stream[IO, Byte] =
+      export delegate.{save, find, readVerified, delete}
+      override def readStream(image: StoredImage)(using cats.MonadThrow[IO]): Stream[IO, Byte] =
         val _ = image
         source
     for
@@ -437,7 +446,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     case Left(error) => fail(s"expected archive: $error")
 
   private def expectImage(
-      result: Either[AppError, MatchDraftSourceImageBinary[IO]]
-  ): IO[MatchDraftSourceImageBinary[IO]] = result match
+      result: Either[AppError, VerifiedImage]
+  ): IO[VerifiedImage] = result match
     case Right(image) => IO.pure(image)
     case Left(error) => fail(s"expected image: $error")

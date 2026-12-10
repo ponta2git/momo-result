@@ -11,6 +11,8 @@ import doobie.postgres.circe.jsonb.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.Json
 import org.postgresql.util.PSQLException
+import org.typelevel.log4cats.LoggerFactory
+import org.typelevel.log4cats.noop.NoOpFactory
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftsRepository,
@@ -20,10 +22,18 @@ import momo.api.adapters.postgres.{
   PostgresOcrSubmissionsRepository,
   PostgresSourceImagesRepository
 }
+import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
 import momo.api.codec.OcrHintsCodec
 import momo.api.domain.ids.*
 import momo.api.domain.{OcrJobInput, *}
-import momo.api.ports.storage.{Sha256Hex, SourceImageIdempotencyHash, SourceImageObjectKey}
+import momo.api.errors.AppError
+import momo.api.ports.storage.{
+  ImageUpload,
+  Sha256Hex,
+  SourceImageIdempotencyHash,
+  SourceImageObjectFailure,
+  SourceImageObjectKey
+}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.contract.OcrJobCreationStoreContract
 import momo.api.repositories.contract.OcrJobCreationStoreContract.{CreationFixture, CreationState}
@@ -36,7 +46,8 @@ import momo.api.repositories.{
   SourceImageReservation,
   SourceImageStatus
 }
-import momo.api.testing.JsonSchemaAssertions
+import momo.api.testing.{JsonSchemaAssertions, RecordingSourceImageObjectStorage, TestImages}
+import momo.api.usecases.ocr.{CreateOcrJob, CreateOcrJobCommand, OcrAdmissionGuard}
 
 final class PostgresOcrJobCreationStoreSpec
     extends IntegrationSuite with JsonSchemaAssertions with OcrJobCreationStoreContract:
@@ -73,12 +84,14 @@ final class PostgresOcrJobCreationStoreSpec
     )
 
   private def matchDraftId = MatchDraftId.unsafeFromString("match-draft-ocr-create")
-  private def prepareMatchDraft: IO[Unit] = sql"""
+  private def prepareMatchDraft: IO[Unit] = prepareMatchDraft(imageSha256, 128)
+
+  private def prepareMatchDraft(sha256: String, byteLength: Int): IO[Unit] = sql"""
     INSERT INTO match_drafts (id, created_by_account_id, status, created_at, updated_at)
     VALUES (${matchDraftId.value}, 'account_ponta', 'draft_ready', $now, $now)
-  """.update.run.transact(transactor).void *> prepareSubmission
+  """.update.run.transact(transactor).void *> prepareSubmission(sha256, byteLength)
 
-  private def prepareSubmission: IO[Unit] = (
+  private def prepareSubmission(sha256: String, byteLength: Int): IO[Unit] = (
     sql"""INSERT INTO ocr_submissions
       (id, owner_account_id, match_draft_id, ocr_hints_json, status, admission_deadline, created_at)
       VALUES ('00000000-0000-4000-8000-000000000001', 'account_ponta', ${matchDraftId.value},
@@ -88,8 +101,54 @@ final class PostgresOcrJobCreationStoreSpec
       VALUES ('00000000-0000-4000-8000-000000000001', 'total_assets',
         ${SourceImageIdempotencyHash.uniqueFor(
           imageId
-        ).value}, $imageSha256, 128, 'pending')""".update.run
+        ).value}, $sha256, $byteLength, 'pending')""".update.run
   ).transact(transactor).void
+
+  test("new OCR jobs wait for image storage; recovery and replay create one job"):
+    given LoggerFactory[IO] = NoOpFactory[IO]
+    val png = TestImages.png1x1
+    val owner = AccountId.unsafeFromString("account_ponta")
+    val command =
+      CreateOcrJobCommand(imageId, ScreenType.TotalAssets, "00000000-0000-4000-8000-000000000001")
+    val jobs = PostgresOcrJobsRepository[IO](transactor)
+    for
+      _ <- prepareMatchDraft(Sha256Hex.digest(png).value, png.length)
+      objects <- RecordingSourceImageObjectStorage.create
+      images = ObjectBackedImageStore[IO](
+        sourceImages,
+        objects,
+        IO.pure(imageId),
+        IO.pure(now),
+        SourceImageQuota(10, Long.MaxValue)
+      )
+      _ <- images.save(owner, ImageUpload.copyOf(png, Some("image/png")), None)
+        .flatMap(_.fold(error => fail(s"unexpected upload failure: $error"), IO.pure))
+      create = CreateOcrJob[IO](
+        images,
+        repo,
+        PostgresMatchDraftsRepository[IO](transactor),
+        PostgresOcrSubmissionsRepository[IO](transactor),
+        jobs,
+        OcrAdmissionGuard.allowAll[IO],
+        IO.pure(now),
+        IO.pure(jobId),
+        IO.pure(draftId),
+        IO.pure(Map.empty),
+        12
+      )
+      _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
+      offline <- create.run(command, None, owner)
+      countBefore <- jobs.countActive
+      recovered <- create.run(command, None, owner)
+      _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
+      replayed <- create.run(command, None, owner)
+      countAfter <- jobs.countActive
+    yield
+      assert(offline.left.exists(_.isInstanceOf[AppError.ServiceUnavailable]))
+      assertEquals(countBefore, 0L)
+      assertEquals(recovered.map(_.id), Right(jobId))
+      assertEquals(replayed, recovered)
+      assertEquals(countAfter, 1L)
 
   private def enqueueRequest: OcrJobInput = OcrJobInput(
     jobId = jobId,

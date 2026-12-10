@@ -2,7 +2,7 @@ package momo.api.ports.storage
 
 import fs2.Stream
 
-import momo.api.domain.StoredImage
+import momo.api.domain.{OcrSubmissionMember, StoredImage}
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.errors.AppError
 
@@ -17,6 +17,13 @@ trait ImageStorage[F[_]]:
   ): F[Either[AppError, StoredImage]]
 
   def find(imageId: ImageId): F[Option[StoredImage]]
+
+  /** Verify the registered upload and its backing object before accepting a new OCR job. */
+  def findForOcr(
+      imageId: ImageId,
+      owner: AccountId,
+      member: OcrSubmissionMember.Input,
+  ): F[Either[AppError, StoredImage]]
 
   def readStream(image: StoredImage): Stream[F, Byte]
   def delete(imageId: ImageId): F[Boolean]

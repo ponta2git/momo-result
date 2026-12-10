@@ -596,15 +596,6 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       response.as[Json].map(jsonField[String](_, "matchDraftId"))
     }
 
-  private def uploadPng(httpApp: TestHttpApp): IO[String] =
-    for
-      request <- uploadPngRequest()
-      response <- httpApp.run(request)
-      body <- response.as[Json]
-    yield
-      assertEquals(response.status, Status.Ok)
-      jsonField[String](body, "imageId")
-
   private def zipEntryNames(bytes: Array[Byte]): Set[String] =
     val names = scala.collection.mutable.Set.empty[String]
     val zip = ZipInputStream(ByteArrayInputStream(bytes))
@@ -733,7 +724,7 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
   ) { httpApp =>
     for
       matchDraftId <- createMatchDraft(httpApp)
-      imageId <- uploadPng(httpApp)
+      imageId <- uploadOcrPng(httpApp, matchDraftId)
       submissionId <- admitOcrSubmission(httpApp, matchDraftId)
       createJobRes <- httpApp.run(writePost(
         uri"/api/ocr-jobs",
@@ -781,9 +772,9 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     httpApp =>
       for
         matchDraftId <- createMatchDraft(httpApp)
-        totalAssetsImageId <- uploadPng(httpApp)
-        revenueImageId <- uploadPng(httpApp)
-        incidentLogImageId <- uploadPng(httpApp)
+        totalAssetsImageId <- uploadOcrPng(httpApp, matchDraftId)
+        revenueImageId <- uploadOcrPng(httpApp, matchDraftId, "revenue")
+        incidentLogImageId <- uploadOcrPng(httpApp, matchDraftId, "incident_log")
         submissionId <-
           admitOcrSubmission(httpApp, matchDraftId, List("total_assets", "revenue", "incident_log"))
         totalAssetsJobRes <- httpApp.run(writePost(

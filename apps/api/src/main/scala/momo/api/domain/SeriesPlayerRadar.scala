@@ -2,8 +2,6 @@ package momo.api.domain
 
 import java.time.Instant
 
-import cats.syntax.all.*
-
 import momo.api.domain.ids.GameTitleId
 import momo.api.errors.AppError
 
@@ -29,71 +27,13 @@ final case class SeriesPlayerRadarAchievementCurve(pointThresholds: List[Double]
       case _ => true
     }
 
-final case class SeriesPlayerRadarManualInput(
+/** A normalized manual input can be constructed only after checking the complete set of axes. */
+final case class SeriesPlayerRadarManualInput private (
     axes: List[SeriesPlayerRadarManualAxis],
-    achievementCurve: Option[SeriesPlayerRadarAchievementCurve] = None,
-):
-  def validated: Either[AppError, SeriesPlayerRadarManualInput] =
-    SeriesPlayerRadarCommand.validateManual(this)
+    achievementCurve: Option[SeriesPlayerRadarAchievementCurve],
+)
 
-/** Calculated scores are never accepted; manual commands contain only proposed boundaries. */
-final case class SeriesPlayerRadarCommand(
-    gameTitleId: GameTitleId,
-    kind: SeriesPlayerRadarOperationKind,
-    candidateId: Option[String],
-    previewId: Option[String],
-    expectedCurrentBasisId: Option[String],
-    originOperationId: Option[String],
-    evidenceKey: Option[String],
-    expectedCandidateId: Option[String] = None,
-    sourceBasisId: Option[String] = None,
-    sourceCandidateId: Option[String] = None,
-    manualInput: Option[SeriesPlayerRadarManualInput] = None,
-):
-  /** Validates new commands; persistence may restore historical commands separately. */
-  def validated: Either[AppError, SeriesPlayerRadarCommand] =
-    for
-      normalized <- manualInput.traverse(_.validated)
-      command = copy(manualInput = normalized)
-      _ <- SeriesPlayerRadarCommand.validateFields(command)
-    yield command
-
-object SeriesPlayerRadarCommand:
-  private def validateFields(value: SeriesPlayerRadarCommand): Either[AppError, Unit] =
-    import SeriesPlayerRadarOperationKind.*
-    val supplied = List(
-      "candidateId" -> value.candidateId,
-      "previewId" -> value.previewId,
-      "expectedCurrentBasisId" -> value.expectedCurrentBasisId,
-      "originOperationId" -> value.originOperationId,
-      "evidenceKey" -> value.evidenceKey,
-      "expectedCandidateId" -> value.expectedCandidateId,
-      "sourceBasisId" -> value.sourceBasisId,
-      "sourceCandidateId" -> value.sourceCandidateId,
-      "manualInput" -> value.manualInput.map(_ => "manual"),
-    ).collect { case (field, Some(_)) => field }.toSet
-    val (required, allowed) = value.kind match
-      case Candidate => Set.empty[String] -> Set.empty[String]
-      case Manual => Set("sourceBasisId", "manualInput") -> Set(
-          "sourceBasisId",
-          "sourceCandidateId",
-          "expectedCandidateId",
-          "expectedCurrentBasisId",
-          "manualInput"
-        )
-      case Preview => Set("candidateId") -> Set("candidateId")
-      case Apply => Set("candidateId", "previewId") ->
-          Set("candidateId", "previewId", "expectedCurrentBasisId")
-      case Withdraw => Set("candidateId") -> Set("candidateId", "originOperationId")
-      case Restore => Set.empty[String] -> Set("expectedCurrentBasisId")
-      case Acknowledge => Set("evidenceKey") -> Set("evidenceKey")
-      case Retry => Set("originOperationId") -> Set("originOperationId")
-    Either.cond(
-      required.subsetOf(supplied) && supplied.subsetOf(allowed),
-      (),
-      AppError.ValidationFailed(s"Invalid fields for radar ${value.kind.wire} operation."),
-    )
-
+object SeriesPlayerRadarManualInput:
   private val axisIds = List(
     "averageRank",
     "revenueP90",
@@ -103,10 +43,12 @@ object SeriesPlayerRadarCommand:
     "totalAssetsP90"
   )
 
-  private[domain] def validateManual(value: SeriesPlayerRadarManualInput)
-      : Either[AppError, SeriesPlayerRadarManualInput] =
-    val valid = value.achievementCurve.forall(_.valid) && value.axes.map(_.axisId) == axisIds &&
-      value.axes.forall { axis =>
+  def from(
+      axes: List[SeriesPlayerRadarManualAxis],
+      achievementCurve: Option[SeriesPlayerRadarAchievementCurve],
+  ): Either[AppError, SeriesPlayerRadarManualInput] =
+    val valid = achievementCurve.forall(_.valid) && axes.map(_.axisId) == axisIds &&
+      axes.forall { axis =>
         val bounds = axis.thresholds
         bounds.size == 9 && bounds.forall(_.isFinite) &&
         bounds.sliding(2).forall {
@@ -117,14 +59,14 @@ object SeriesPlayerRadarCommand:
       }
     Either.cond(
       valid,
-      value.copy(
-        achievementCurve = value.achievementCurve.map(curve =>
+      SeriesPlayerRadarManualInput(
+        achievementCurve = achievementCurve.map(curve =>
           curve.copy(pointThresholds =
             curve.pointThresholds.map(bound => if bound == 0 then 0.0 else bound)
           )
         ),
         axes =
-          value.axes.map(axis =>
+          axes.map(axis =>
             axis.copy(thresholds = axis.thresholds.map(bound => if bound == 0 then 0.0 else bound))
           )
       ),
@@ -132,6 +74,40 @@ object SeriesPlayerRadarCommand:
         "Manual radar boundaries require the six axes in order, nine finite strictly ordered values per axis, and an average-rank 10-point boundary of at least 1. Achievement points require nine finite, strictly increasing values between 0 and 102400."
       )
     )
+
+/** Commands accepted for a new operation. Persisted retry state is owned by the repository. */
+enum SeriesPlayerRadarCommand(val kind: SeriesPlayerRadarOperationKind):
+  def gameTitleId: GameTitleId
+
+  case Candidate(gameTitleId: GameTitleId)
+      extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Candidate)
+  case Manual(
+      gameTitleId: GameTitleId,
+      sourceBasisId: String,
+      manualInput: SeriesPlayerRadarManualInput,
+      sourceCandidateId: Option[String] = None,
+      expectedCandidateId: Option[String] = None,
+      expectedCurrentBasisId: Option[String] = None,
+  ) extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Manual)
+  case Preview(gameTitleId: GameTitleId, candidateId: String)
+      extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Preview)
+  case Apply(
+      gameTitleId: GameTitleId,
+      candidateId: String,
+      previewId: String,
+      expectedCurrentBasisId: Option[String]
+  ) extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Apply)
+  case Withdraw(
+      gameTitleId: GameTitleId,
+      candidateId: String,
+      originOperationId: Option[String] = None
+  ) extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Withdraw)
+  case Restore(gameTitleId: GameTitleId, expectedCurrentBasisId: Option[String])
+      extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Restore)
+  case Acknowledge(gameTitleId: GameTitleId, evidenceKey: String)
+      extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Acknowledge)
+  case Retry(gameTitleId: GameTitleId, originOperationId: String)
+      extends SeriesPlayerRadarCommand(SeriesPlayerRadarOperationKind.Retry)
 
 final case class SeriesPlayerRadarHistoryRequest(
     gameTitleId: Option[GameTitleId],

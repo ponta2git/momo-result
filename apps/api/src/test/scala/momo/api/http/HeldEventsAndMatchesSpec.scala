@@ -3,7 +3,7 @@ package momo.api.http
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.util.zip.ZipInputStream
 
-import cats.effect.IO
+import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.circe.*
@@ -13,6 +13,7 @@ import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.bootstrap.ApiApp
+import momo.api.errors.AppError
 import momo.api.http.HttpAssertions.{assertProblem, jsonField, optionalHeaderValue}
 import momo.api.testing.TestImages
 
@@ -46,6 +47,12 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     yield ()
 
   private val pngBytes: Array[Byte] = TestImages.png1x1
+
+  private val preview =
+    ResourceFunFixture(Resource.eval(Ref.of[IO, Option[AppError]](None)).flatMap {
+      failure =>
+        httpAppWithImageFailure("momo-api-preview", failure.getAndSet(None)).tupleRight(failure)
+    })
 
   app.test("POST /api/held-events creates event and lists it") { httpApp =>
     val createReq = writePost(
@@ -719,9 +726,9 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     yield ()
   }
 
-  app.test(
-    "GET /api/match-drafts/:draftId/source-images/:kind returns the stored image media type"
-  ) { httpApp =>
+  preview.test(
+    "GET /api/match-drafts/:draftId/source-images/:kind returns verified bytes or a typed storage error"
+  ) { (httpApp, nextFailure) =>
     for
       matchDraftId <- createMatchDraft(httpApp)
       imageId <- uploadOcrPng(httpApp, matchDraftId)
@@ -748,7 +755,26 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       invalidRes <- httpApp.run(readGet(Uri.unsafeFromString(
         s"/api/match-drafts/$matchDraftId/source-images/total_assets?imageId=%20"
       )))
-      _ <- assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "imageId")
+      _ <-
+        assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "imageId")
+      unconsumed = AppError.ServiceUnavailable("HEAD must not read storage")
+      _ <- nextFailure.set(Some(unconsumed))
+      head <- httpApp.run(readRequest(Method.HEAD, Uri.unsafeFromString(descriptorUrl)))
+      headBody <- head.body.compile.toVector
+      remaining <- nextFailure.getAndSet(None)
+      _ = assertEquals(head.status, Status.MethodNotAllowed)
+      _ = assertEquals(headBody, Vector.empty[Byte])
+      _ = assertEquals(remaining.map(_.code), Some(unconsumed.code))
+      _ <- List(
+        AppError.NotFound("source image", imageId) -> Status.NotFound,
+        AppError.DependencyFailed("stored checksum mismatch") -> Status.ServiceUnavailable,
+        AppError.ServiceUnavailable("storage unavailable") -> Status.ServiceUnavailable,
+      ).traverse_ { case (error, status) =>
+        nextFailure.set(Some(error)) *>
+          httpApp.run(readGet(Uri.unsafeFromString(descriptorUrl))).flatMap(response =>
+            assertProblem(response, status, error.code, error.detail)
+          )
+      }
       sourceImageRes <- httpApp.run(readGet(
         Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images/total_assets"),
         accountId = "account_eu",
@@ -764,7 +790,10 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       assertEquals(pinnedImageRes.status, Status.Ok)
       assertEquals(pinnedBody.toVector, pngBytes.toVector)
       assertEquals(sourceImageRes.status, Status.Ok)
-      assertEquals(optionalHeaderValue(sourceImageRes, CIString("Content-Type")), Some("image/png"))
+      assertEquals(
+        optionalHeaderValue(sourceImageRes, CIString("Content-Type")),
+        Some("image/png")
+      )
       assertEquals(body.toVector, pngBytes.toVector)
   }
 

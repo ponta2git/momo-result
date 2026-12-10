@@ -2,6 +2,7 @@ package momo.api.http.modules
 
 import cats.effect.Async
 import cats.syntax.all.*
+import fs2.Stream
 import org.slf4j.LoggerFactory
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.tapir.server.ServerEndpoint
@@ -212,22 +213,22 @@ object MatchDraftModule:
                   draftId = id.value,
                   detail = Some(parsedKind.wire),
                 )
-              case true => getMatchDraftSourceImages.stream(id, parsedKind, imageId).flatMap {
+              case true => getMatchDraftSourceImages.preview(id, parsedKind, imageId).flatMap {
                   case Left(error) => security.toProblemF(error).map(Left(_))
                   case Right(image) =>
                     Async[F].pure(Right(MatchDraftEndpoints.SourceImageStreamOutput(
-                      contentType = image.contentType,
+                      contentType = image.metadata.mediaType,
                       cacheControl = HttpDownloadHeaders.PrivateNoStore,
                       contentTypeOptions = HttpDownloadHeaders.Nosniff,
-                      body = SourceImageTransferLogging.observe(
-                        image.body,
+                      body = SourceImageTransferLogging.observe[F](
+                        Stream.chunk(image.bytes),
                         SourceImageTransferContext(
                           requestId = requestId,
                           event = "source_image_transfer_completed",
                           fields =
                             s"accountId=${member.accountId.value} draftId=${id.value} " +
                               s"kind=${parsedKind.wire} " +
-                              s"expectedBodyBytes=${image.bodyBytes.toString}",
+                              s"expectedBodyBytes=${image.bytes.size.toString}",
                         ),
                       ),
                     )))

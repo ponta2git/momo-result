@@ -5,13 +5,12 @@ import scala.concurrent.duration.*
 
 import cats.Applicative
 import cats.effect.{Clock, IO, Ref}
-import fs2.Stream
 
 import momo.api.auth.{DiscordOAuthClient, DiscordUser}
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.domain.{OcrSubmissionMember, StoredImage, StoredImageLocation}
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash}
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash, VerifiedImage}
 import momo.api.repositories.{AppSession, AppSessionsRepository}
 
 object FixedClock:
@@ -31,8 +30,8 @@ final case class NoReadImageStore(image: StoredImage) extends ImageStorage[IO]:
     .pure(Option.when(imageId == image.imageId)(image))
   override def findForOcr(imageId: ImageId, owner: AccountId, member: OcrSubmissionMember.Input)
       : IO[Either[AppError, StoredImage]] = failIfCalled("findForOcr")
-  override def readStream(image: StoredImage): Stream[IO, Byte] = Stream
-    .eval(failIfCalled("readStream"))
+  override def readVerified(imageId: ImageId): IO[Either[AppError, VerifiedImage]] =
+    failIfCalled("readVerified")
   override def delete(imageId: ImageId): IO[Boolean] = failIfCalled("delete")
 
   private def failIfCalled[A](method: String): IO[A] = IO

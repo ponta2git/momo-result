@@ -3,12 +3,12 @@ package momo.api.testing
 import cats.effect.std.Random
 import cats.effect.{Ref, Sync}
 import cats.syntax.all.*
-import fs2.Stream
+import fs2.Chunk
 
 import momo.api.domain.ids.{AccountId, ImageId}
 import momo.api.domain.{OcrSubmissionMember, StoredImage, StoredImageLocation}
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash}
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageIdempotencyHash, VerifiedImage}
 
 /** Supplies image descriptors and bytes to HTTP, OCR and download tests. */
 object TestImageStorage:
@@ -21,7 +21,7 @@ object TestImageStorage:
 
   def create[F[_]: Sync: Random]: F[ImageStorage[F]] = create(Sync[F].pure(Option.empty[AppError]))
 
-  def create[F[_]: Sync: Random](saveFailure: F[Option[AppError]]): F[ImageStorage[F]] = Ref
+  def create[F[_]: Sync: Random](nextFailure: F[Option[AppError]]): F[ImageStorage[F]] = Ref
     .of[F, Map[ImageId, Upload]](Map.empty).map { images =>
       new ImageStorage[F]:
         def save(
@@ -30,7 +30,7 @@ object TestImageStorage:
             idempotencyHash: Option[SourceImageIdempotencyHash]
         )
             : F[Either[AppError, StoredImage]] =
-          saveFailure.flatMap {
+          nextFailure.flatMap {
             case Some(error) => error.asLeft[StoredImage].pure[F]
             case None => image.validate.traverse { validated =>
                 ImageId.fresh[F].flatMap { id =>
@@ -65,8 +65,20 @@ object TestImageStorage:
             Left(AppError.Conflict("This submission member does not match the image."))
           case None => Left(AppError.NotFound("image", imageId.value)))
 
-        def readStream(image: StoredImage): Stream[F, Byte] =
-          fs2.io.readInputStream(images.get.map(_(image.imageId).bytes.openStream()), 8192)
+        def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]] =
+          nextFailure.flatMap {
+            case Some(error) => error.asLeft[VerifiedImage].pure[F]
+            case None => images.get.map(_.get(imageId).toRight(AppError.NotFound(
+                "source image",
+                imageId.value
+              )).map {
+                upload =>
+                  VerifiedImage(
+                    upload.stored,
+                    Chunk.array(upload.bytes.openStream().readNBytes(upload.bytes.length))
+                  )
+              })
+          }
 
         def delete(imageId: ImageId): F[Boolean] =
           images.modify(values => values.removed(imageId) -> values.contains(imageId))

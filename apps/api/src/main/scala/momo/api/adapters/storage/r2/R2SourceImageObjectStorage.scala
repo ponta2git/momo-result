@@ -1,6 +1,7 @@
 package momo.api.adapters.storage.r2
 
 import java.io.InputStream
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.{Base64, HexFormat}
 
 import scala.jdk.CollectionConverters.*
@@ -13,11 +14,13 @@ import software.amazon.awssdk.core.checksums.{
   ResponseChecksumValidation
 }
 import software.amazon.awssdk.core.sync.RequestBody
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
+import software.amazon.awssdk.http.apache5.Apache5HttpClient
+import software.amazon.awssdk.http.{ExecutableHttpRequest, HttpExecuteRequest, SdkHttpClient}
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.retries.DefaultRetryStrategy
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.*
+import software.amazon.awssdk.utils.AttributeMap
 
 import momo.api.ports.storage.{
   ImageUpload,
@@ -92,12 +95,24 @@ final class R2SourceImageObjectStorage[F[_]: Async] private[r2] (
 
   override def get(
       key: SourceImageObjectKey
-  ): F[Either[SourceImageObjectFailure, SourceImageObject]] = run {
-    val responseStream = client.getObject(
-      GetObjectRequest.builder().bucket(bucket).key(key.value).build()
+  ): F[Either[SourceImageObjectFailure, SourceImageObject]] = Async[F].defer {
+    val cancellation = new GetCancellation
+    Async[F].cancelable(
+      run {
+        ScopedValue.where(ActiveGet, cancellation).call { () =>
+          val response =
+            client.getObject(GetObjectRequest.builder().bucket(bucket).key(key.value).build())
+          try
+            val result = readAndValidate(key, response.response(), response)
+            // Closing an unread Apache response drains it to reuse the connection. Reject invalid
+            // lengths or metadata immediately, even when the provider is still sending the body.
+            if result.isLeft then response.abort()
+            result
+          finally response.close()
+        }
+      },
+      Async[F].blocking(cancellation.cancel())
     )
-    try readAndValidate(key, responseStream.response(), responseStream)
-    finally responseStream.close()
   }
 
   override def delete(
@@ -118,6 +133,35 @@ final class R2SourceImageObjectStorage[F[_]: Async] private[r2] (
 object R2SourceImageObjectStorage:
   private val Sha256MetadataKey = "momo-sha256"
   private val AllowedMediaTypes = Set("image/png", "image/jpeg", "image/webp")
+  private val ActiveGet = ScopedValue.newInstance[GetCancellation]()
+
+  // One GET can have multiple SDK attempts. Aborting the current request releases both a header
+  // wait and a partially consumed response; a cancellation between attempts prevents the next one.
+  private final class GetCancellation:
+    private val canceled = new AtomicBoolean()
+    private val active = new AtomicReference[ExecutableHttpRequest]()
+
+    def attach(call: ExecutableHttpRequest): Unit =
+      active.set(call)
+      if canceled.get() then call.abort()
+
+    def cancel(): Unit =
+      canceled.set(true)
+      Option(active.get()).foreach(_.abort())
+
+  private final class HttpClientBuilder(config: R2SourceImageObjectStorageConfig)
+      extends SdkHttpClient.Builder[HttpClientBuilder]:
+    override def buildWithDefaults(defaults: AttributeMap): SdkHttpClient =
+      val underlying =
+        Apache5HttpClient.builder().connectionTimeout(config.apiCallAttemptTimeout)
+          .socketTimeout(config.apiCallAttemptTimeout).buildWithDefaults(defaults)
+      new SdkHttpClient:
+        override def prepareRequest(request: HttpExecuteRequest): ExecutableHttpRequest =
+          val call = underlying.prepareRequest(request)
+          if ActiveGet.isBound then ActiveGet.get().attach(call)
+          call
+        override def clientName(): String = underlying.clientName()
+        override def close(): Unit = underlying.close()
 
   def resource[F[_]: Async](
       config: R2SourceImageObjectStorageConfig
@@ -140,10 +184,7 @@ object R2SourceImageObjectStorage:
 
     S3Client.builder().endpointOverride(config.endpoint).region(Region.of(config.region))
       .credentialsProvider(StaticCredentialsProvider.create(credentials))
-      .httpClientBuilder(
-        UrlConnectionHttpClient.builder().connectionTimeout(config.apiCallAttemptTimeout)
-          .socketTimeout(config.apiCallAttemptTimeout)
-      )
+      .httpClientBuilder(new HttpClientBuilder(config))
       .overrideConfiguration { builder =>
         val _ = builder.apiCallTimeout(config.apiCallTimeout)
           .apiCallAttemptTimeout(config.apiCallAttemptTimeout).retryStrategy(retryStrategy)

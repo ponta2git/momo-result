@@ -258,9 +258,8 @@ lazy val root = (project in file("."))
       Seq(
         "org.typelevel" %% "cats-effect" % catsEffectVersion,
         ("software.amazon.awssdk" % "s3" % awsSdkVersion)
-          .exclude("software.amazon.awssdk", "apache5-client")
           .exclude("software.amazon.awssdk", "netty-nio-client"),
-        "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
+        "software.amazon.awssdk" % "apache5-client" % awsSdkVersion,
         "is.cir" %% "ciris" % cirisVersion,
         "org.typelevel" %% "log4cats-slf4j" % log4catsVersion,
         "org.http4s" %% "http4s-ember-server" %

@@ -31,7 +31,7 @@ private[api] object HttpTestRuntime:
 
   def wiredWithHandles[F[_]: Async](
       config: AppConfig,
-      imageSaveFailure: F[Option[AppError]],
+      imageFailure: F[Option[AppError]],
   ): Resource[F, ApiApp.WiredRuntime[F]] =
     Resource.eval(SecureRandom.javaSecuritySecureRandom[F]).flatMap { case given SecureRandom[F] =>
       JavaDiscordOAuthClient.resource[F](JavaDiscordOAuthClient.Config(
@@ -39,18 +39,18 @@ private[api] object HttpTestRuntime:
         clientSecret = config.auth.discordClientSecret.getOrElse(""),
         redirectUri = config.auth.discordRedirectUri.getOrElse(""),
         scope = config.auth.discordScope,
-      )).flatMap(client => resource(config, client, imageSaveFailure))
+      )).flatMap(client => resource(config, client, imageFailure))
     }
 
   private def resource[F[_]: Async: SecureRandom](
       config: AppConfig,
       oauthClient: DiscordOAuthClient[F],
-      imageSaveFailure: F[Option[AppError]],
+      imageFailure: F[Option[AppError]],
   ): Resource[F, ApiApp.WiredRuntime[F]] =
     given LoggerFactory[F] = Slf4jFactory.create[F]
     for
       infrastructure <- RuntimeInfrastructure.resource[F](config, Clock[F].realTimeInstant)
-      imageStore <- Resource.eval(TestImageStorage.create[F](imageSaveFailure))
+      imageStore <- Resource.eval(TestImageStorage.create[F](imageFailure))
       repositories <- Resource.eval(createRepositories(config, imageStore))
       oauthStateReplayGuard <-
         Resource.eval(InMemoryOAuthStateReplayGuard.create[F](Clock[F].realTimeInstant))

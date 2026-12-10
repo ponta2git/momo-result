@@ -42,7 +42,7 @@ trait HttpAppTestFixtures:
   protected def wiredHttpAppResource(prefix: String): Resource[IO, TestHttpApp] =
     wiredHttpAppResourceWith(prefix, identity, _ => IO.unit)
 
-  protected def httpAppWithImageSaveFailure(
+  protected def httpAppWithImageFailure(
       prefix: String,
       failure: IO[Option[AppError]]
   ): Resource[IO, TestHttpApp] =

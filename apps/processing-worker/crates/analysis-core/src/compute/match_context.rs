@@ -8,7 +8,7 @@ use crate::{
     competition_rank::{
         calculate_by_match as competition_ranks_by_match, rank_for as competition_rank_for,
     },
-    contract::ScopeRef,
+    contract::{MATCH_CONTEXT_SCHEMA_VERSION, ScopeRef},
     model::PlayerMatchInput,
 };
 
@@ -194,7 +194,7 @@ pub(super) fn build(
         .filter(|item_id| aggregate_item_ids.contains(item_id))
         .collect::<Vec<_>>();
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": MATCH_CONTEXT_SCHEMA_VERSION,
         "scope": scope_summary_json(scope, index.match_count),
         "matchId": match_id,
         "sourceMatchRevision": group.first().map_or(0, |row| row.match_revision).to_string(),

@@ -6,21 +6,14 @@
 use serde_json::{Map, Value};
 
 use super::{PayloadError, array, required_string, required_u64};
-use crate::numeric::exact_i64_as_f64;
+use crate::{
+    expected_rank_gap::{
+        EVIDENCE_LIMIT, Item, JUDGED_MATCH_COUNT, MAXIMUM_LEVEL_COUNT, MINIMUM_CELL_COUNT,
+        MINIMUM_MATCH_COUNT, PLAYER_COUNT, Variable,
+    },
+    numeric::exact_i64_as_f64,
+};
 
-const ITEMS: [&str; 5] = [
-    "card_shop",
-    "plus_station",
-    "card_station",
-    "minus_station",
-    "ginji",
-];
-const TWO_LEVEL_ITEMS: [&str; 2] = ["minus_station", "ginji"];
-const EVIDENCE_LIMIT: u64 = 5;
-const MINIMUM_MATCH_COUNT: u64 = 3;
-const JUDGED_MATCH_COUNT: u64 = 20;
-const MINIMUM_CELL_COUNT: u64 = 3;
-const PLAYER_COUNT: u64 = 4;
 const RANK_TOTAL_PER_MATCH: f64 = 10.0;
 const TOLERANCE: f64 = 1e-9;
 
@@ -89,7 +82,7 @@ impl Totals {
         let rank_total = RANK_TOTAL_PER_MATCH * as_f64(match_count)?;
         self.reconcile(Self {
             count: match_count
-                .checked_mul(PLAYER_COUNT)
+                .checked_mul(u64::try_from(PLAYER_COUNT)?)
                 .ok_or(PayloadError::InvalidSchema)?,
             expected: rank_total,
             actual: rank_total,
@@ -120,24 +113,24 @@ pub(super) fn validate_aggregate(
                 && gap.get("hasMergedLayers") == Some(&Value::Bool(false)),
         )?;
         return ensure(
-            match_count < MINIMUM_MATCH_COUNT
+            match_count < u64::try_from(MINIMUM_MATCH_COUNT)?
                 && reasons.first().and_then(Value::as_str) == Some("insufficient_matches"),
         );
     }
     let judged = status == "ok";
     ensure(
-        match_count >= MINIMUM_MATCH_COUNT
-            && judged == (match_count >= JUDGED_MATCH_COUNT)
+        match_count >= u64::try_from(MINIMUM_MATCH_COUNT)?
+            && judged == (match_count >= u64::try_from(JUDGED_MATCH_COUNT)?)
             && (if judged {
                 reasons.is_empty()
             } else {
                 reasons.len() == 1
                     && reasons.first().and_then(Value::as_str) == Some("insufficient_matches")
             })
-            && u64::try_from(players.len())? == PLAYER_COUNT,
+            && players.len() == PLAYER_COUNT,
     )?;
     let cell_count = match_count
-        .checked_mul(PLAYER_COUNT)
+        .checked_mul(u64::try_from(PLAYER_COUNT)?)
         .ok_or(PayloadError::InvalidSchema)?;
     validate_layers(gap, layers, match_count, cell_count)?;
     validate_member_order(gap_players, players)?;
@@ -150,11 +143,11 @@ pub(super) fn validate_aggregate(
         player_totals.add(player)?;
     }
     player_totals.reconcile_scope(match_count)?;
-    if items.len() != ITEMS.len() {
+    if items.len() != Item::ALL.len() {
         return Err(PayloadError::InvalidSchema);
     }
-    for (item, code) in items.iter().zip(ITEMS) {
-        validate_item(item, code, gap_players, match_count, cell_count, status)?;
+    for (item, expected) in items.iter().zip(Item::ALL) {
+        validate_item(item, expected, gap_players, match_count, cell_count, status)?;
     }
     Ok(())
 }
@@ -228,7 +221,7 @@ fn validate_summary(summary: &Value, denominator: u64, status: &str) -> Result<(
     let band = number(summary.get("band"))?;
     let expected_quality = if count == 0 {
         "no_target"
-    } else if count < MINIMUM_CELL_COUNT {
+    } else if count < u64::try_from(MINIMUM_CELL_COUNT)? {
         "reference"
     } else {
         status
@@ -251,7 +244,7 @@ fn validate_summary(summary: &Value, denominator: u64, status: &str) -> Result<(
 
 fn validate_item(
     item: &Value,
-    code: &str,
+    expected: Item,
     gap_players: &[Value],
     match_count: u64,
     cell_count: u64,
@@ -259,12 +252,14 @@ fn validate_item(
 ) -> Result<(), PayloadError> {
     let item = object(item)?;
     let levels = array(item.get("levels"))?;
-    let expected_levels = if TWO_LEVEL_ITEMS.contains(&code) {
-        2
+    let expected_levels = if expected.has_three_levels() {
+        MAXIMUM_LEVEL_COUNT
     } else {
-        3
+        2
     };
-    ensure(required_string(item.get("item"))? == code && levels.len() == expected_levels)?;
+    ensure(
+        required_string(item.get("item"))? == expected.code() && levels.len() == expected_levels,
+    )?;
     let mut next_minimum = 0_i64;
     let players = gap_players
         .iter()
@@ -319,23 +314,24 @@ fn validate_item(
         return ensure(!reported);
     }
     ensure(reported)?;
-    validate_background(background, code, &judged_levels)
+    validate_background(background, expected, &judged_levels)
 }
 
 fn validate_background(
     background: &Value,
-    code: &str,
+    item: Item,
     judged_levels: &[u64],
 ) -> Result<(), PayloadError> {
     let variables = array(background.get("variables"))?
         .iter()
         .map(|variable| required_string(Some(variable)))
         .collect::<Result<Vec<_>, _>>()?;
-    let expected_variables = ["revenue_share", "total_assets"]
-        .into_iter()
-        .chain(ITEMS.into_iter().filter(|item| *item != code))
-        .collect::<Vec<_>>();
-    ensure(variables == expected_variables)?;
+    let expected = Variable::for_item(item);
+    ensure(
+        variables
+            .into_iter()
+            .eq(expected.iter().map(|variable| variable.code())),
+    )?;
     let rows = array(background.get("rows"))?;
     let levels = rows
         .iter()
@@ -344,9 +340,9 @@ fn validate_background(
     ensure(levels == judged_levels)?;
     for row in rows {
         let values = array(row.get("values"))?;
-        ensure(values.len() == variables.len())?;
-        for (variable, value) in variables.iter().zip(values) {
-            if *variable == "total_assets" {
+        ensure(values.len() == expected.len())?;
+        for (variable, value) in expected.iter().zip(values) {
+            if !variable.can_be_marked() {
                 ensure(value.get("marked") == Some(&Value::Bool(false)))?;
             }
         }
@@ -368,10 +364,10 @@ pub(super) fn validate_evidence(
     }
     let status = required_string(summary.get("status"))?;
     ensure(if status == "no_target" {
-        match_count < MINIMUM_MATCH_COUNT
+        match_count < u64::try_from(MINIMUM_MATCH_COUNT)?
     } else {
-        match_count >= MINIMUM_MATCH_COUNT
-            && (status == "ok") == (match_count >= JUDGED_MATCH_COUNT)
+        match_count >= u64::try_from(MINIMUM_MATCH_COUNT)?
+            && (status == "ok") == (match_count >= u64::try_from(JUDGED_MATCH_COUNT)?)
     })?;
     let mut match_ids = std::collections::BTreeSet::new();
     let mut match_indices = std::collections::BTreeSet::new();
@@ -382,7 +378,7 @@ pub(super) fn validate_evidence(
     ] {
         let rows = array(detail.get(side))?;
         let total = required_u64(summary.get(count_field))?;
-        if u64::try_from(rows.len())? != total.min(EVIDENCE_LIMIT) {
+        if u64::try_from(rows.len())? != total.min(u64::try_from(EVIDENCE_LIMIT)?) {
             return Err(PayloadError::ItemCountMismatch);
         }
         listed = listed

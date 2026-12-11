@@ -14,7 +14,7 @@ pub(in crate::series_analysis) fn validate(
     context: &RadarReadContext,
     before_basis: Option<&RadarBasis>,
 ) -> Result<NormalizedAnalysisInput, RadarError> {
-    if prepared.schema_version != 2
+    if prepared.schema_version != Preparation::SCHEMA_VERSION
         || context.work_kind != "radar_prepare"
         || context.operation_id.as_deref() != Some(prepared.operation_id.as_str())
         || context.candidate_id.as_deref() != Some(prepared.candidate_id.as_str())

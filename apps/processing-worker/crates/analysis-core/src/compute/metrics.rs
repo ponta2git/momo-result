@@ -13,7 +13,7 @@ use super::{
     signals::{play_order_spread_signal, relative_intensity},
 };
 
-const RECENT_WINDOW: usize = 20;
+pub(crate) const RECENT_RANK_WINDOW: usize = 20;
 
 fn maxima_by_match<'a>(
     rows: &[&'a PlayerMatchInput],
@@ -364,13 +364,13 @@ pub(super) fn recent_ranks(
         .iter()
         .map(|member_id| {
             let rows = player_matches_by_member.get(member_id).map_or(&[][..], Vec::as_slice);
-            let start = rows.len().saturating_sub(RECENT_WINDOW);
+            let start = rows.len().saturating_sub(RECENT_RANK_WINDOW);
             let selected = rows.get(start..).unwrap_or_default();
             json!({
                 "memberId": member_id,
-                "windowSize": RECENT_WINDOW,
+                "windowSize": RECENT_RANK_WINDOW,
                 "targetCount": selected.len(),
-                "usedFallback": rows.len() < RECENT_WINDOW,
+                "usedFallback": rows.len() < RECENT_RANK_WINDOW,
                 "qualityStatus": quality_status(selected.len()),
                 "averageRank": average(selected.iter().map(|row| f64::from(row.rank))),
                 "podiumRate": rate(selected.iter().filter(|row| row.rank <= 2).count(), selected.len()),

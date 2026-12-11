@@ -1,6 +1,11 @@
 use serde_json::Value;
 
 use super::PayloadError;
+use crate::contract::{
+    AGGREGATE_SCHEMA_VERSION, DRILLDOWN_SCHEMA_VERSION, DrilldownMetric,
+    MATCH_CONTEXT_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION,
+};
+use crate::expected_rank_gap::{self, Item, Variable};
 
 mod achievements;
 mod outlook;
@@ -16,9 +21,10 @@ pub(super) fn validate_achievements(value: &Value) -> Result<(), PayloadError> {
 #[derive(Clone, Copy)]
 enum Schema {
     Bool,
-    ExactUnsigned(u64),
+    Version(u32),
+    ExactCount(usize),
     Integer { minimum: i64, maximum: i64 },
-    Unsigned { maximum: u64 },
+    Count { minimum: usize, maximum: usize },
     Number,
     NumberRange { minimum: f64, maximum: f64 },
     String { non_empty: bool },
@@ -56,11 +62,14 @@ const fn optional_field(name: &'static str, schema: &'static Schema) -> Field {
 }
 
 const BOOL: Schema = Schema::Bool;
-const SCHEMA_V1: Schema = Schema::ExactUnsigned(1);
-const SCHEMA_V4: Schema = Schema::ExactUnsigned(4);
-const SCHEMA_V7: Schema = Schema::ExactUnsigned(7);
-const COUNT: Schema = Schema::Unsigned { maximum: 1_000_000 };
-const INDEX: Schema = Schema::Unsigned { maximum: 1_000_000 };
+const COUNT: Schema = Schema::Count {
+    minimum: 0,
+    maximum: 1_000_000,
+};
+const INDEX: Schema = Schema::Count {
+    minimum: 0,
+    maximum: 1_000_000,
+};
 const I32: Schema = Schema::Integer {
     minimum: -2_147_483_648,
     maximum: 2_147_483_647,
@@ -317,7 +326,10 @@ const RANK_HISTORY_EVENT_ROWS: Schema = Schema::Array {
     maximum: MAX_ITEMS,
 };
 const RANK_HISTORY_FIELDS: &[Field] = &[
-    field("kind", &Schema::StringEnum(&["rank_average_history"])),
+    field(
+        "kind",
+        &Schema::StringEnum(&[DrilldownMetric::RankAverageHistory.payload_kind()]),
+    ),
     field("summary", &RANK_HISTORY_SUMMARY),
     field("matchRows", &RANK_HISTORY_MATCH_ROWS),
     field("eventRows", &RANK_HISTORY_EVENT_ROWS),
@@ -391,7 +403,10 @@ const PLAY_ORDER_ROWS: Schema = Schema::Array {
     maximum: 4,
 };
 const PLAY_ORDER_HISTORY_FIELDS: &[Field] = &[
-    field("kind", &Schema::StringEnum(&["play_order_rank_history"])),
+    field(
+        "kind",
+        &Schema::StringEnum(&[DrilldownMetric::PlayOrderRankHistory.payload_kind()]),
+    ),
     field("summary", &PLAY_ORDER_SUMMARY),
     field("seriesByPlayOrder", &PLAY_ORDER_SERIES_ROWS),
     field("rows", &PLAY_ORDER_ROWS),
@@ -428,20 +443,20 @@ const GAP_REASON_CODES: Schema = Schema::Array {
     maximum: 1,
 };
 const GAP_ITEM: Schema = Schema::StringEnum(&[
-    "card_shop",
-    "plus_station",
-    "card_station",
-    "minus_station",
-    "ginji",
+    Item::CardShop.code(),
+    Item::PlusStation.code(),
+    Item::CardStation.code(),
+    Item::MinusStation.code(),
+    Item::Ginji.code(),
 ]);
 const GAP_VARIABLE: Schema = Schema::StringEnum(&[
-    "revenue_share",
-    "total_assets",
-    "card_shop",
-    "plus_station",
-    "card_station",
-    "minus_station",
-    "ginji",
+    Variable::RevenueShare.code(),
+    Variable::TotalAssets.code(),
+    Item::CardShop.code(),
+    Item::PlusStation.code(),
+    Item::CardStation.code(),
+    Item::MinusStation.code(),
+    Item::Ginji.code(),
 ]);
 const GAP_SIGNAL: Schema = Schema::Nullable(&Schema::StringEnum(&["trend", "hint", "chance"]));
 const GAP_RANK: Schema = Schema::NumberRange {
@@ -504,7 +519,13 @@ const GAP_LEVEL: Schema = Schema::Object(GAP_LEVEL_FIELDS);
 const GAP_BACKGROUND_VALUE: Schema =
     Schema::Object(&[field("value", &NUMBER), field("marked", &BOOL)]);
 const GAP_BACKGROUND_ROW: Schema = Schema::Object(&[
-    field("levelIndex", &Schema::Unsigned { maximum: 2 }),
+    field(
+        "levelIndex",
+        &Schema::Count {
+            minimum: 0,
+            maximum: 2,
+        },
+    ),
     field(
         "values",
         &Schema::Array {
@@ -526,7 +547,7 @@ const GAP_BACKGROUND_FIELDS: &[Field] = &[
         "rows",
         &Schema::Array {
             item: &GAP_BACKGROUND_ROW,
-            maximum: 3,
+            maximum: expected_rank_gap::MAXIMUM_LEVEL_COUNT,
         },
     ),
 ];
@@ -541,7 +562,7 @@ const GAP_ITEM_FIELDS: &[Field] = &[
         "levels",
         &Schema::Array {
             item: &GAP_LEVEL,
-            maximum: 3,
+            maximum: expected_rank_gap::MAXIMUM_LEVEL_COUNT,
         },
     ),
     field("background", &Schema::Nullable(&GAP_BACKGROUND)),
@@ -551,7 +572,10 @@ const EXPECTED_RANK_GAP_FIELDS: &[Field] = &[
     field("status", &QUALITY),
     field("reasonCodes", &GAP_REASON_CODES),
     field("matchCount", &COUNT),
-    field("permutationCount", &Schema::ExactUnsigned(2_000)),
+    field(
+        "permutationCount",
+        &Schema::ExactCount(expected_rank_gap::PERMUTATION_COUNT),
+    ),
     field("hasMergedLayers", &BOOL),
     field(
         "layers",
@@ -565,7 +589,7 @@ const EXPECTED_RANK_GAP_FIELDS: &[Field] = &[
         "items",
         &Schema::Array {
             item: &GAP_ITEM_ROW,
-            maximum: 5,
+            maximum: Item::ALL.len(),
         },
     ),
 ];
@@ -586,7 +610,7 @@ const GAP_EVIDENCE_ROW_FIELDS: &[Field] = &[
 const GAP_EVIDENCE_ROW: Schema = Schema::Object(GAP_EVIDENCE_ROW_FIELDS);
 const GAP_EVIDENCE_ROWS: Schema = Schema::Array {
     item: &GAP_EVIDENCE_ROW,
-    maximum: 5,
+    maximum: expected_rank_gap::EVIDENCE_LIMIT,
 };
 const GAP_EVIDENCE_SUMMARY_FIELDS: &[Field] = &[
     field("status", &QUALITY),
@@ -596,7 +620,10 @@ const GAP_EVIDENCE_SUMMARY_FIELDS: &[Field] = &[
 ];
 const GAP_EVIDENCE_SUMMARY: Schema = Schema::Object(GAP_EVIDENCE_SUMMARY_FIELDS);
 const GAP_EVIDENCE_DRILLDOWN_FIELDS: &[Field] = &[
-    field("kind", &Schema::StringEnum(&["expected_rank_gap_evidence"])),
+    field(
+        "kind",
+        &Schema::StringEnum(&[DrilldownMetric::ExpectedRankGapEvidence.payload_kind()]),
+    ),
     field("summary", &GAP_EVIDENCE_SUMMARY),
     field("above", &GAP_EVIDENCE_ROWS),
     field("below", &GAP_EVIDENCE_ROWS),
@@ -1304,7 +1331,7 @@ const FOLD_SCORE_FIELDS: &[Field] = &[
 const FOLD_SCORE: Schema = Schema::Object(FOLD_SCORE_FIELDS);
 const FOLD_SCORES: Schema = Schema::Array {
     item: &FOLD_SCORE,
-    maximum: 5,
+    maximum: crate::outcome_model::FOLD_COUNT,
 };
 const CROWN_SHARE_FIELDS: &[Field] = &[field("memberId", &ID), field("share", &RATE)];
 const CROWN_SHARE: Schema = Schema::Object(CROWN_SHARE_FIELDS);
@@ -1321,7 +1348,10 @@ const CROWN_FIELDS: &[Field] = &[
 ];
 const CROWN: Schema = Schema::Object(CROWN_FIELDS);
 const RANK_ANALYSIS_FIELDS: &[Field] = &[
-    field("modelVersion", &Schema::StringEnum(&["rank-bt-v1"])),
+    field(
+        "modelVersion",
+        &Schema::StringEnum(&[crate::outcome_model::MODEL_VERSION]),
+    ),
     field("status", &QUALITY),
     field("reasonCodes", &REASON_CODES),
     field("heldEventCount", &COUNT),
@@ -1373,7 +1403,8 @@ const AGGREGATE_BODY_FIELDS: &[Field] = &[
     field("dataQuality", &DATA_QUALITY),
     field("source", &SOURCE),
 ];
-const OWNER_COUNT: Schema = Schema::Unsigned {
+const OWNER_COUNT: Schema = Schema::Integer {
+    minimum: 0,
     maximum: 9_007_199_254_740_991,
 };
 const OWNER_AVERAGE: Schema = Schema::Object(&[field("average", &NULLABLE_NUMBER)]);
@@ -1446,64 +1477,64 @@ const OWNER_COMPARISON: Schema = Schema::Object(&[
             maximum: 4,
         },
     ),
-    field("recordedOwnerCount", &Schema::Unsigned { maximum: 4 }),
+    field(
+        "recordedOwnerCount",
+        &Schema::Count {
+            minimum: 0,
+            maximum: 4,
+        },
+    ),
 ]);
 const OWNER_FIELDS: &[Field] = &[field("ownerComparison", &OWNER_COMPARISON)];
-const V7_RESOURCE_FIELDS: &[Field] = &[field("schemaVersion", &SCHEMA_V7), field("scope", &SCOPE)];
-const V4_RESOURCE_FIELDS: &[Field] = &[field("schemaVersion", &SCHEMA_V4), field("scope", &SCOPE)];
-const V1_RESOURCE_FIELDS: &[Field] = &[field("schemaVersion", &SCHEMA_V1), field("scope", &SCOPE)];
+const fn resource_header(version: &'static Schema) -> [Field; 2] {
+    [field("schemaVersion", version), field("scope", &SCOPE)]
+}
+const DRILLDOWN_HEADER: &[Field] = &resource_header(&Schema::Version(DRILLDOWN_SCHEMA_VERSION));
 const AGGREGATE: Schema = Schema::MergedObject(&[
-    V7_RESOURCE_FIELDS,
+    &resource_header(&Schema::Version(AGGREGATE_SCHEMA_VERSION)),
     AGGREGATE_BODY_FIELDS,
     OWNER_FIELDS,
     &[radar::RESOURCE_FIELD],
 ]);
-const REVIEW: Schema = Schema::MergedObject(&[V4_RESOURCE_FIELDS, REVIEW_BODY_FIELDS]);
+const REVIEW: Schema = Schema::MergedObject(&[
+    &resource_header(&Schema::Version(REVIEW_SCHEMA_VERSION)),
+    REVIEW_BODY_FIELDS,
+]);
 const DRILLDOWN_IDENTITY_FIELDS: &[Field] = &[field("player", &MEMBER_REF)];
 const RANK_HISTORY_PAYLOAD_FIELDS: &[Field] = &[field("payload", &RANK_HISTORY)];
 const PLAY_ORDER_HISTORY_PAYLOAD_FIELDS: &[Field] = &[field("payload", &PLAY_ORDER_HISTORY)];
 const GAP_EVIDENCE_PAYLOAD_FIELDS: &[Field] = &[field("payload", &GAP_EVIDENCE_DRILLDOWN)];
 const RANK_HISTORY_RESOURCE: Schema = Schema::MergedObject(&[
-    V4_RESOURCE_FIELDS,
+    DRILLDOWN_HEADER,
     DRILLDOWN_IDENTITY_FIELDS,
     RANK_HISTORY_PAYLOAD_FIELDS,
 ]);
 const PLAY_ORDER_HISTORY_RESOURCE: Schema = Schema::MergedObject(&[
-    V4_RESOURCE_FIELDS,
+    DRILLDOWN_HEADER,
     DRILLDOWN_IDENTITY_FIELDS,
     PLAY_ORDER_HISTORY_PAYLOAD_FIELDS,
 ]);
 const GAP_EVIDENCE_RESOURCE: Schema = Schema::MergedObject(&[
-    V4_RESOURCE_FIELDS,
+    DRILLDOWN_HEADER,
     DRILLDOWN_IDENTITY_FIELDS,
     GAP_EVIDENCE_PAYLOAD_FIELDS,
 ]);
-#[derive(Clone, Copy)]
-struct DrilldownVariant {
-    metric_id: &'static str,
-    schema: &'static Schema,
+const fn drilldown_schema(metric: DrilldownMetric) -> &'static Schema {
+    match metric {
+        DrilldownMetric::RankAverageHistory => &RANK_HISTORY_RESOURCE,
+        DrilldownMetric::PlayOrderRankHistory => &PLAY_ORDER_HISTORY_RESOURCE,
+        DrilldownMetric::ExpectedRankGapEvidence => &GAP_EVIDENCE_RESOURCE,
+    }
 }
-const DRILLDOWN_VARIANTS: &[DrilldownVariant] = &[
-    DrilldownVariant {
-        metric_id: "rank.averageHistory",
-        schema: &RANK_HISTORY_RESOURCE,
-    },
-    DrilldownVariant {
-        metric_id: "playOrder.rankHistory",
-        schema: &PLAY_ORDER_HISTORY_RESOURCE,
-    },
-    DrilldownVariant {
-        metric_id: "expectedRankGap.evidence",
-        schema: &GAP_EVIDENCE_RESOURCE,
-    },
-];
 const CONTEXT_RESOURCE_FIELDS: &[Field] = &[
     field("matchId", &ID),
     field("sourceMatchRevision", &ID),
     field("match", &CONTEXT_MATCH),
 ];
-const CONTEXT_RESOURCE: Schema =
-    Schema::MergedObject(&[V1_RESOURCE_FIELDS, CONTEXT_RESOURCE_FIELDS]);
+const CONTEXT_RESOURCE: Schema = Schema::MergedObject(&[
+    &resource_header(&Schema::Version(MATCH_CONTEXT_SCHEMA_VERSION)),
+    CONTEXT_RESOURCE_FIELDS,
+]);
 
 pub(super) fn validate_aggregate(value: &Value) -> Result<(), PayloadError> {
     validate(value, &AGGREGATE)
@@ -1520,13 +1551,13 @@ pub(super) fn validate_review(value: &Value) -> Result<(), PayloadError> {
     validate(value, &REVIEW)
 }
 
-pub(super) fn validate_drilldown(value: &Value, metric_id: &str) -> Result<(), PayloadError> {
-    let schema = DRILLDOWN_VARIANTS
-        .iter()
-        .find(|variant| variant.metric_id == metric_id)
-        .map(|variant| variant.schema)
-        .ok_or(PayloadError::IdentityMismatch)?;
-    validate(value, schema)
+pub(super) fn validate_drilldown(
+    value: &Value,
+    metric_id: &str,
+) -> Result<DrilldownMetric, PayloadError> {
+    let metric = DrilldownMetric::from_wire(metric_id).ok_or(PayloadError::IdentityMismatch)?;
+    validate(value, drilldown_schema(metric))?;
+    Ok(metric)
 }
 
 pub(super) fn validate_match_context(value: &Value) -> Result<(), PayloadError> {
@@ -1555,7 +1586,10 @@ fn validate(value: &Value, schema: &Schema) -> Result<(), PayloadError> {
             .as_bool()
             .map(|_| ())
             .ok_or(PayloadError::InvalidSchema),
-        Schema::ExactUnsigned(expected) => (value.as_u64() == Some(*expected))
+        Schema::Version(expected) => (value.as_u64() == Some(u64::from(*expected)))
+            .then_some(())
+            .ok_or(PayloadError::InvalidSchema),
+        Schema::ExactCount(expected) => (value.as_u64() == Some(u64::try_from(*expected)?))
             .then_some(())
             .ok_or(PayloadError::InvalidSchema),
         Schema::Integer { minimum, maximum } => value
@@ -1563,9 +1597,10 @@ fn validate(value: &Value, schema: &Schema) -> Result<(), PayloadError> {
             .filter(|number| number >= minimum && number <= maximum)
             .map(|_| ())
             .ok_or(PayloadError::InvalidSchema),
-        Schema::Unsigned { maximum } => value
+        Schema::Count { minimum, maximum } => value
             .as_u64()
-            .filter(|number| number <= maximum)
+            .and_then(|number| usize::try_from(number).ok())
+            .filter(|number| number >= minimum && number <= maximum)
             .map(|_| ())
             .ok_or(PayloadError::InvalidSchema),
         Schema::Number => value
@@ -1673,11 +1708,18 @@ mod json_schema_export_tests {
 
     use serde_json::{Map, Number, Value, json};
 
-    use crate::contract::{ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_CONTRACT_ID};
+    use crate::{
+        achievements::AchievementPayload,
+        contract::{
+            AGGREGATE_SCHEMA_VERSION, ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_CONTRACT_ID,
+            DRILLDOWN_SCHEMA_VERSION, MATCH_CONTEXT_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION,
+        },
+        outlook::{Reference, Summary},
+    };
 
     use super::{
-        AGGREGATE, CONTEXT_RESOURCE, DRILLDOWN_VARIANTS, DrilldownVariant, Field, MAX_ITEMS,
-        MAX_TEXT_BYTES, REVIEW, Schema, achievements, outlook, radar, validate_aggregate,
+        AGGREGATE, CONTEXT_RESOURCE, DrilldownMetric, Field, MAX_ITEMS, MAX_TEXT_BYTES, REVIEW,
+        Schema, achievements, drilldown_schema, outlook, radar, validate_aggregate,
         validate_drilldown, validate_match_context, validate_review,
     };
 
@@ -1693,7 +1735,7 @@ mod json_schema_export_tests {
     );
 
     struct GeneratedSchema {
-        file_name: &'static str,
+        file_name: String,
         contents: String,
     }
 
@@ -1759,24 +1801,29 @@ mod json_schema_export_tests {
         })
     }
 
+    fn exact_number(value: &Value) -> Value {
+        json!({
+            "const": value,
+            "minimum": 0,
+            "type": "integer",
+            "x-momo-integerToken": true
+        })
+    }
+
     fn draft_schema(schema: &Schema) -> Value {
         match schema {
             Schema::Bool => json!({ "type": "boolean" }),
-            Schema::ExactUnsigned(expected) => json!({
-                "const": expected,
-                "minimum": 0,
-                "type": "integer",
-                "x-momo-integerToken": true
-            }),
+            Schema::Version(expected) => exact_number(&Value::from(*expected)),
+            Schema::ExactCount(expected) => exact_number(&usize_value(*expected)),
             Schema::Integer { minimum, maximum } => json!({
                 "maximum": maximum,
                 "minimum": minimum,
                 "type": "integer",
                 "x-momo-integerToken": true
             }),
-            Schema::Unsigned { maximum } => json!({
+            Schema::Count { minimum, maximum } => json!({
                 "maximum": maximum,
-                "minimum": 0,
+                "minimum": minimum,
                 "type": "integer",
                 "x-momo-integerToken": true
             }),
@@ -1835,15 +1882,19 @@ mod json_schema_export_tests {
         }
     }
 
-    fn document(file_name: &'static str, title: &str, schema: &Schema) -> GeneratedSchema {
-        document_from_value(file_name, title, draft_schema(schema))
+    fn analysis_resource(slug: &str, title: &str, version: u32, schema: Value) -> GeneratedSchema {
+        document_from_value(
+            format!("series-analysis-{slug}-v{version}.schema.json"),
+            &format!("Series Analysis {title} Resource v{version}"),
+            schema,
+        )
     }
 
-    fn document_from_value(
-        file_name: &'static str,
-        title: &str,
-        mut schema: Value,
-    ) -> GeneratedSchema {
+    fn document(file_name: &str, title: &str, schema: &Schema) -> GeneratedSchema {
+        document_from_value(file_name.to_owned(), title, draft_schema(schema))
+    }
+
+    fn document_from_value(file_name: String, title: &str, mut schema: Value) -> GeneratedSchema {
         let object = schema
             .as_object_mut()
             .unwrap_or_else(|| panic!("resource schema root is not an object: {file_name}"));
@@ -1863,50 +1914,48 @@ mod json_schema_export_tests {
         }
     }
 
-    fn annotated_drilldown(variant: &DrilldownVariant) -> Value {
-        let mut branch = draft_schema(variant.schema);
+    fn annotated_drilldown(metric: DrilldownMetric) -> Value {
+        let mut branch = draft_schema(drilldown_schema(metric));
         branch
             .as_object_mut()
             .unwrap_or_else(|| {
                 panic!(
                     "drilldown schema branch is not an object: {}",
-                    variant.metric_id
+                    metric.wire()
                 )
             })
-            .insert(
-                String::from("x-momo-metricId"),
-                Value::from(variant.metric_id),
-            );
+            .insert(String::from("x-momo-metricId"), Value::from(metric.wire()));
         branch
     }
 
     fn drilldown_document() -> GeneratedSchema {
         let mut mapping = Map::new();
-        let branches = DRILLDOWN_VARIANTS
-            .iter()
-            .map(|variant| {
-                let branch = annotated_drilldown(variant);
+        let branches = DrilldownMetric::ALL
+            .into_iter()
+            .map(|metric| {
+                let branch = annotated_drilldown(metric);
                 let payload_kind = branch
                     .pointer("/properties/payload/properties/kind/const")
                     .and_then(Value::as_str)
                     .unwrap_or_else(|| {
                         panic!(
                             "drilldown descriptor has no payload.kind const: {}",
-                            variant.metric_id
+                            metric.wire()
                         )
                     });
                 assert!(
                     mapping
-                        .insert(String::from(payload_kind), Value::from(variant.metric_id))
+                        .insert(String::from(payload_kind), Value::from(metric.wire()))
                         .is_none(),
                     "duplicate drilldown payload.kind: {payload_kind}"
                 );
                 branch
             })
             .collect::<Vec<_>>();
-        document_from_value(
-            "series-analysis-drilldown-v4.schema.json",
-            "Series Analysis Drilldown Resource v4",
+        analysis_resource(
+            "drilldown",
+            "Drilldown",
+            DRILLDOWN_SCHEMA_VERSION,
             json!({
                 "oneOf": branches,
                 "x-momo-discriminator": {
@@ -1927,49 +1976,55 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("publication contract serialization failed: {error}"));
         contents.push('\n');
         GeneratedSchema {
-            file_name: "series-analysis-publication-contract-v2.json",
+            file_name: "series-analysis-publication-contract-v2.json".to_owned(),
             contents,
         }
     }
 
     fn generated_schemas() -> [GeneratedSchema; 13] {
         [
-            document(
-                "series-analysis-achievements-v2.schema.json",
-                "Series Analysis Achievements Resource v2",
-                &achievements::ACHIEVEMENTS,
+            analysis_resource(
+                "achievements",
+                "Achievements",
+                AchievementPayload::SCHEMA_VERSION,
+                draft_schema(&achievements::ACHIEVEMENTS),
             ),
             document(
                 "series-player-radar-achievements-v1.schema.json",
                 "Series Player Radar Achievement Comparison v1",
                 &achievements::PREVIEW,
             ),
-            document(
-                "series-analysis-aggregate-v7.schema.json",
-                "Series Analysis Aggregate Resource v7",
-                &AGGREGATE,
+            analysis_resource(
+                "aggregate",
+                "Aggregate",
+                AGGREGATE_SCHEMA_VERSION,
+                draft_schema(&AGGREGATE),
             ),
-            document(
-                "series-analysis-review-v4.schema.json",
-                "Series Analysis Review Resource v4",
-                &REVIEW,
+            analysis_resource(
+                "review",
+                "Review",
+                REVIEW_SCHEMA_VERSION,
+                draft_schema(&REVIEW),
             ),
             drilldown_document(),
-            document(
-                "series-analysis-match-context-v1.schema.json",
-                "Series Analysis Match Context Resource v1",
-                &CONTEXT_RESOURCE,
+            analysis_resource(
+                "match-context",
+                "Match Context",
+                MATCH_CONTEXT_SCHEMA_VERSION,
+                draft_schema(&CONTEXT_RESOURCE),
             ),
             publication_contract_document(),
-            document(
-                "series-analysis-outlook-summary-v1.schema.json",
-                "Series Analysis Outlook Summary Resource v1",
-                &outlook::SUMMARY,
+            analysis_resource(
+                "outlook-summary",
+                "Outlook Summary",
+                Summary::SCHEMA_VERSION,
+                draft_schema(&outlook::SUMMARY),
             ),
-            document(
-                "series-analysis-outlook-reference-v1.schema.json",
-                "Series Analysis Outlook Reference Resource v1",
-                &outlook::REFERENCE,
+            analysis_resource(
+                "outlook-reference",
+                "Outlook Reference",
+                Reference::SCHEMA_VERSION,
+                draft_schema(&outlook::REFERENCE),
             ),
             document(
                 "series-player-radar-basis-v1.schema.json",

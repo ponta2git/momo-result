@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{FoldScore, MINIMUM_IMPROVED_FOLDS, OutcomeModelAnalysis};
+use super::{FoldScore, MINIMUM_IMPROVED_FOLDS, MODEL_VERSION, OutcomeModelAnalysis};
 
 impl OutcomeModelAnalysis {
     /// Model summary and the crown certainty. Rank signals stay internal: their stability is
@@ -8,7 +8,7 @@ impl OutcomeModelAnalysis {
     #[must_use]
     pub(crate) fn aggregate_json(&self) -> Value {
         json!({
-            "modelVersion": "rank-bt-v1",
+            "modelVersion": MODEL_VERSION,
             "status": self.quality.wire(),
             "reasonCodes": self.reason_codes,
             "heldEventCount": self.held_event_count,

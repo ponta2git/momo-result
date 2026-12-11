@@ -139,10 +139,22 @@ async fn preview_source(
     candidate_id: &str,
     preview_id: Option<String>,
 ) -> Result<radar::RadarSourceSnapshot, ControlError> {
-    let row = transaction.query_opt(
-        "SELECT evaluation_snapshot,input_checksum FROM series_radar_previews WHERE legacy_id=$1 AND candidate_id=(SELECT id FROM series_radar_candidates WHERE legacy_id=$2) AND game_title_id=(SELECT id FROM game_titles WHERE legacy_id=$3) AND octet_length(evaluation_snapshot::text)<=33554432",
-        &[&preview_id,&candidate_id,&claim.game_title_id],
-    ).await?.ok_or(ControlError::InvalidMetadata)?;
+    let row = transaction
+        .query_opt(
+            "SELECT evaluation_snapshot, input_checksum FROM series_radar_previews
+             WHERE legacy_id = $1
+               AND candidate_id = (SELECT id FROM series_radar_candidates WHERE legacy_id = $2)
+               AND game_title_id = (SELECT id FROM game_titles WHERE legacy_id = $3)
+               AND octet_length(evaluation_snapshot::text) <= $4",
+            &[
+                &preview_id,
+                &candidate_id,
+                &claim.game_title_id,
+                &radar_prepare::MAX_STORED_PAYLOAD_BYTES,
+            ],
+        )
+        .await?
+        .ok_or(ControlError::InvalidMetadata)?;
     let value: serde_json::Value = row.try_get(0)?;
     let source: radar::RadarSourceSnapshot =
         serde_json::from_value(value).map_err(|_invalid| ControlError::InvalidMetadata)?;

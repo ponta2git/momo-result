@@ -10,11 +10,12 @@ use super::{
     snapshot::{map_counts, snapshot, source_matches},
     types::{
         RADAR_DEFINITION_VERSION, RADAR_METHOD_VERSION, RADAR_MINIMUM_EVENTS,
-        RADAR_MINIMUM_MATCHES, RADAR_MINIMUM_SCORING_MATCHES, RADAR_WINDOW_SIZE, RadarAxis,
-        RadarAxisBasis, RadarBasis, RadarCandidate, RadarCandidateAxis,
-        RadarCandidateUnavailableReason, RadarCell, RadarError, RadarEvaluation, RadarManualInput,
-        RadarManualProvenance, RadarPlayer, RadarSample, RadarSampleQuality,
-        RadarScoreUnavailableReason, RadarSourceMatch, RadarSourceSummary,
+        RADAR_MINIMUM_MATCHES, RADAR_MINIMUM_SCORING_MATCHES, RADAR_WINDOW_SIZE,
+        RADAR_WINDOW_STRIDE, RadarAxis, RadarAxisBasis, RadarBasis, RadarCandidate,
+        RadarCandidateAxis, RadarCandidateUnavailableReason, RadarCell, RadarError,
+        RadarEvaluation, RadarManualInput, RadarManualProvenance, RadarPlayer, RadarSample,
+        RadarSampleQuality, RadarScoreUnavailableReason, RadarSourceMatch, RadarSourceSummary,
+        candidate_window_count,
     },
 };
 
@@ -40,13 +41,17 @@ pub fn generate_candidate(input: &NormalizedAnalysisInput) -> Result<RadarCandid
         reasons.push(RadarCandidateUnavailableReason::InsufficientEvents);
     }
     let window_count = if reasons.is_empty() {
-        source.matches.len().saturating_sub(RADAR_WINDOW_SIZE - 1)
+        candidate_window_count(source.matches.len())
     } else {
         0
     };
     let mut distributions: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
     if reasons.is_empty() {
-        for window in source.matches.windows(RADAR_WINDOW_SIZE) {
+        for window in source
+            .matches
+            .windows(RADAR_WINDOW_SIZE)
+            .step_by(RADAR_WINDOW_STRIDE)
+        {
             let metrics = source_metrics(window);
             for values in metrics.values() {
                 for (distribution, value) in distributions.iter_mut().zip(values) {
@@ -84,7 +89,7 @@ pub fn generate_candidate(input: &NormalizedAnalysisInput) -> Result<RadarCandid
             definition_version: RADAR_DEFINITION_VERSION.to_owned(),
             method_version: RADAR_METHOD_VERSION.to_owned(),
             window_size: RADAR_WINDOW_SIZE,
-            window_stride: 1,
+            window_stride: RADAR_WINDOW_STRIDE,
             source: source_summary.clone(),
             axes: valid_axes,
             achievement_curve: Some(achievement_generation.curve()),
@@ -158,7 +163,7 @@ pub fn create_manual_basis(
         definition_version: RADAR_DEFINITION_VERSION.to_owned(),
         method_version: RADAR_METHOD_VERSION.to_owned(),
         window_size: RADAR_WINDOW_SIZE,
-        window_stride: 1,
+        window_stride: RADAR_WINDOW_STRIDE,
         source: source_basis.source.clone(),
         achievement_generation_source: None,
         achievement_curve: Some(
@@ -255,7 +260,7 @@ pub fn validate_basis(basis: &RadarBasis) -> Result<(), RadarError> {
     if basis.definition_version != RADAR_DEFINITION_VERSION
         || basis.method_version != RADAR_METHOD_VERSION
         || basis.window_size != RADAR_WINDOW_SIZE
-        || basis.window_stride != 1
+        || basis.window_stride != RADAR_WINDOW_STRIDE
         || basis.source.match_count < RADAR_MINIMUM_MATCHES
         || basis.source.held_event_count < RADAR_MINIMUM_EVENTS
         || !valid_nonempty_source(&basis.source)

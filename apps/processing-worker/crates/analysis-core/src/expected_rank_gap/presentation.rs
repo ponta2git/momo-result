@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use crate::contract::DrilldownMetric;
+
 use super::{
     EvidenceRow, ExpectedRankGap, ItemGap, PERMUTATION_COUNT, Quality, Signal, Summary,
     background::{Background, Variable},
@@ -61,7 +63,7 @@ impl ExpectedRankGap<'_> {
                 .collect::<Vec<_>>()
         };
         json!({
-            "kind": "expected_rank_gap_evidence",
+            "kind": DrilldownMetric::ExpectedRankGapEvidence.payload_kind(),
             "summary": {
                 "status": self.status.wire(),
                 "matchCount": self.match_count,

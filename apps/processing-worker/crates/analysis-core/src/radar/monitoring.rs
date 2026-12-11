@@ -9,9 +9,10 @@ use super::{
     calculation::{evaluate_matches, sample, validate_basis},
     snapshot::snapshot,
     types::{
-        RADAR_MINIMUM_EVENTS, RADAR_MINIMUM_MATCHES, RADAR_WINDOW_SIZE, RadarAxis, RadarBasis,
-        RadarError, RadarMonitoring, RadarMonitoringStatus, RadarMonitoringWindow,
-        RadarReviewReason, RadarReviewReasonKind, RadarSourceMatch, RadarSourceSnapshot,
+        MONITORING_WINDOW_COUNT, RADAR_MINIMUM_EVENTS, RADAR_MINIMUM_MATCHES, RADAR_WINDOW_SIZE,
+        RadarAxis, RadarBasis, RadarError, RadarMonitoring, RadarMonitoringStatus,
+        RadarMonitoringWindow, RadarReviewReason, RadarReviewReasonKind, RadarSourceMatch,
+        RadarSourceSnapshot,
     },
 };
 
@@ -62,7 +63,7 @@ pub fn monitor(
         .collect::<Vec<_>>();
     let completed_window_count = later_matches.len() / RADAR_WINDOW_SIZE;
     let pending_match_count = later_matches.len() % RADAR_WINDOW_SIZE;
-    if completed_window_count < 2 {
+    if completed_window_count < MONITORING_WINDOW_COUNT {
         return Ok(RadarMonitoring {
             status: RadarMonitoringStatus::InsufficientMatches,
             post_source_match_count: later_matches.len(),
@@ -74,7 +75,7 @@ pub fn monitor(
             reasons,
         });
     }
-    let start = (completed_window_count - 2) * RADAR_WINDOW_SIZE;
+    let start = (completed_window_count - MONITORING_WINDOW_COUNT) * RADAR_WINDOW_SIZE;
     let end = completed_window_count * RADAR_WINDOW_SIZE;
     let latest = later_matches
         .get(start..end)

@@ -1,7 +1,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use momo_analysis_core::canonical::{CanonicalError, parse_canonical_json, write_canonical};
@@ -14,7 +14,12 @@ pub(crate) use momo_analysis_core::child::{
 
 pub(crate) const RESERVED_BYTES: u64 = 4_096;
 pub(crate) const RESERVED_FILES: u64 = 1;
-const REPORT_FILE_NAME: &str = ".child-report-v3.json";
+fn report_path(directory: &Path) -> PathBuf {
+    directory.join(format!(
+        ".child-report-v{}.json",
+        ChildReport::SCHEMA_VERSION
+    ))
+}
 
 pub(crate) const fn matches_process_outcome(
     report: ChildReportOutcome,
@@ -76,7 +81,7 @@ pub(crate) fn write(directory: &Path, report: &ChildReport) -> Result<(), ChildR
     if u64::try_from(bytes.len()).map_or(true, |length| length > RESERVED_BYTES) {
         return Err(ChildReportError::Invalid);
     }
-    let path = directory.join(REPORT_FILE_NAME);
+    let path = report_path(directory);
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(&bytes)?;
     file.flush()?;
@@ -84,7 +89,7 @@ pub(crate) fn write(directory: &Path, report: &ChildReport) -> Result<(), ChildR
 }
 
 pub(crate) fn take(directory: &Path) -> Result<ChildReport, ChildReportError> {
-    let path = directory.join(REPORT_FILE_NAME);
+    let path = report_path(directory);
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > RESERVED_BYTES {
         return Err(ChildReportError::Invalid);
@@ -151,7 +156,7 @@ mod tests {
     fn malformed_report_is_removed_before_decode_failure_is_returned() {
         let directory =
             TempDir::new().unwrap_or_else(|error| panic!("temporary directory: {error}"));
-        fs::write(directory.path().join(REPORT_FILE_NAME), b"{ }")
+        fs::write(directory.path().join(".child-report-v3.json"), b"{ }")
             .unwrap_or_else(|error| panic!("write malformed report: {error}"));
 
         assert!(matches!(

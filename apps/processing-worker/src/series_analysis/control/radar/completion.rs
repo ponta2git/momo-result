@@ -24,7 +24,7 @@ pub(in crate::series_analysis::control) async fn complete_preparation(
         directory,
         config.execution_limits.temporary_bytes_limit.get(),
     )?;
-    if prepared.schema_version != 2
+    if prepared.schema_version != Preparation::SCHEMA_VERSION
         || prepared.game_title_id != claim.game_title_id
         || prepared.input_revision != claim.input_revision
         || Some(prepared.operation_id.as_str()) != claim.radar_operation_id.as_deref()
@@ -359,7 +359,7 @@ async fn save_basis_identity(
 
 fn json(value: &impl serde::Serialize) -> Result<serde_json::Value, ControlError> {
     let encoded = serde_json::to_vec(value).map_err(|_invalid| ControlError::InvalidMetadata)?;
-    if encoded.len() > 32 * 1024 * 1024 {
+    if encoded.len() > usize::try_from(radar_prepare::MAX_STORED_PAYLOAD_BYTES)? {
         return Err(ControlError::InvalidMetadata);
     }
     serde_json::from_slice(&encoded).map_err(|_invalid| ControlError::InvalidMetadata)

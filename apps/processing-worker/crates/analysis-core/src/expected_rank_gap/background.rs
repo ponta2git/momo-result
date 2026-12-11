@@ -15,14 +15,14 @@ use super::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Variable {
+pub(crate) enum Variable {
     RevenueShare,
     TotalAssets,
     Count(Item),
 }
 
 impl Variable {
-    pub(super) const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::RevenueShare => "revenue_share",
             Self::TotalAssets => "total_assets",
@@ -35,7 +35,7 @@ impl Variable {
     }
 
     /// Total assets are close to the saved rank itself and are shown without a judgement.
-    pub(super) const fn can_be_marked(self) -> bool {
+    pub(crate) const fn can_be_marked(self) -> bool {
         !matches!(self, Self::TotalAssets)
     }
 
@@ -47,7 +47,7 @@ impl Variable {
         }
     }
 
-    fn for_item(item: Item) -> Vec<Self> {
+    pub(crate) fn for_item(item: Item) -> Vec<Self> {
         [Self::RevenueShare, Self::TotalAssets]
             .into_iter()
             .chain(

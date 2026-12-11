@@ -229,7 +229,7 @@ export async function withSystemEnvironment(
     phase = "seed retained result notifications";
     const retained = controlled
       ? undefined
-      : await seedRetainedNotifications(postgres.getId(), signal);
+      : await seedRetainedNotifications(postgres.getId(), controlDir, signal);
     phase = "start Discord fixture";
     const discord = await startDiscordRecorder(runDir, retained?.channel);
     resources.push({ label: "Discord fixture", close: discord.close });
@@ -366,10 +366,12 @@ export async function withSystemEnvironment(
     );
     if (retained) {
       phase = "resume retained result notifications";
-      await until(retained.settled, "retained result delivery", signal, () =>
-        containerExited(workerContainer),
+      await until(
+        () => retained.reached("FAILED", 0),
+        "retained final part rejection",
+        signal,
+        () => containerExited(workerContainer),
       );
-      await retained.verify(discord.messagesFile);
       phase = "initialize current analysis release";
       // Migrations intentionally preserve their historical algorithm baseline.
       // Exercise the candidate's release controller once live reader/worker
@@ -442,6 +444,27 @@ export async function withSystemEnvironment(
         () => containerExited(workerContainer),
       );
       await attest(true);
+      // A retry from a separate CLI process must wake the resident Worker after boot,
+      // while the isolated stack is idle and before any browser mutation can wake it.
+      phase = "retry retained result with the worker CLI";
+      await docker(
+        [
+          "exec",
+          workerContainer,
+          "/usr/local/bin/momo-processing-worker",
+          "notifications",
+          "retry",
+          retained.id,
+        ],
+        signal,
+      );
+      await until(
+        () => retained.reached("DELIVERED", 1),
+        "retried result delivery",
+        signal,
+        () => containerExited(workerContainer),
+      );
+      await retained.verify(discord.messagesFile);
     }
     phase = "check candidate API through edge";
     await until(

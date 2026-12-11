@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+import { discordAttempts, scriptDiscordFailures } from "./discord-recorder.mts";
 import { command, requireSuccess } from "./worker-smoke-support.mts";
 
 /** A pre-cutover analysis with its original plan; part zero was already delivered. */
-export async function seedRetainedNotifications(container: string, signal: AbortSignal) {
+export async function seedRetainedNotifications(
+  container: string,
+  controlDir: string,
+  signal: AbortSignal,
+) {
   const path = new URL(
     "../../apps/processing-worker/crates/notifications/src/render/fixtures/legacy-analysis.json",
     import.meta.url,
@@ -17,6 +22,9 @@ export async function seedRetainedNotifications(container: string, signal: Abort
   };
   assert.ok(fixture.parts.length > 1);
   assert.deepEqual(fixture.payload.data.matches, []); // This aggregate-only result has no match targets.
+  const lastPart = fixture.parts.at(-1);
+  assert.ok(lastPart);
+  await scriptDiscordFailures(controlDir, lastPart.nonce, ["forbidden"]);
   const id = fixture.payload.notificationId;
   const cancelled = {
     ...fixture.payload,
@@ -81,12 +89,17 @@ export async function seedRetainedNotifications(container: string, signal: Abort
   );
 
   return {
+    id,
     channel: fixture.context.channelId,
-    async settled() {
-      return (
-        (await sql("SELECT status FROM discord_notifications WHERE id=:'id';", { id })) ===
-        "DELIVERED"
+    async reached(status: "FAILED" | "DELIVERED", cycle: number) {
+      const result = await sql(
+        `SELECT n.status=:'status' AND n.retry_cycle=:cycle
+        AND p.attempt_count=:cycle+1 AND (p.delivered_message_id IS NOT NULL)=(n.status='DELIVERED')
+        FROM discord_notifications n JOIN discord_notification_parts p ON p.notification_id=n.id
+        WHERE n.id=:'id' AND p.part_no=n.part_count-1;`,
+        { id, status, cycle: String(cycle) },
       );
+      return result === "t";
     },
     async verify(messagesFile: string) {
       const recorded = (await readFile(messagesFile, "utf8"))
@@ -118,6 +131,11 @@ export async function seedRetainedNotifications(container: string, signal: Abort
         previousMessage,
         ...recorded.map((message) => message.id),
       ]);
+      assert.equal(new Set(evidence.split("\n")).size, fixture.parts.length);
+      assert.deepEqual(
+        (await discordAttempts(controlDir, lastPart.nonce)).map((attempt) => attempt.outcome),
+        ["forbidden", "success"],
+      );
       assert.equal(
         await sql("SELECT status FROM discord_notifications WHERE id=:'id';", {
           id: cancelled.notificationId,

@@ -1,6 +1,6 @@
 [package]
 name = "momo-notifications"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -10,12 +10,12 @@ publish.workspace = true
 test-fixtures = []
 
 [dependencies]
-base64 = "0.23.1"
+base64.workspace = true
 percent-encoding = "2.3"
-uuid = "1.26.1"
+uuid.workspace = true
 sha2.workspace = true
 time = { version = "0.3.55", features = ["parsing"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+reqwest = { workspace = true, features = ["native-tls-no-alpn"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

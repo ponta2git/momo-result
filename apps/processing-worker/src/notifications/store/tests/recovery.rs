@@ -81,7 +81,11 @@ pub(super) async fn alternate_kind(db: &mut Client, original: &Claim) -> TestRes
     Ok(())
 }
 
-pub(super) async fn retained_payload(db: &mut Client, settings: &str) -> TestResult {
+pub(super) async fn retained_payload(
+    db: &mut Client,
+    peer: &mut Client,
+    settings: &str,
+) -> TestResult {
     let active = body("notification-store-contract-active", settings);
     assert_eq!(
         receive(db, active.as_bytes(), true).await?,
@@ -98,21 +102,7 @@ pub(super) async fn retained_payload(db: &mut Client, settings: &str) -> TestRes
         .insert("memo".to_owned(), "x".repeat(270 * 1024).into());
     let raw = serde_json::to_string(&payload)?;
     assert_eq!(receive(db, raw.as_bytes(), true).await?, Receipt::TooLarge);
-    // Seed the pre-upgrade producer's complete JSONB and its immutable content hash.
-    // This fixture contains integer tokens only, so JSONB text requires no numeric scale trim.
-    db.execute(
-        "WITH p AS (SELECT $2::text::jsonb AS body)
-         INSERT INTO discord_notifications(id,family,kind,dedupe_key,payload,payload_hash)
-         SELECT $1,'result','analysis_completed',$1,body,
-             encode(sha256(convert_to(body::text,'UTF8')),'hex') FROM p",
-        &[&RETAINED, &raw],
-    )
-    .await?;
-    db.execute(
-        "INSERT INTO discord_notification_results(notification_id,kind,source_job_id,occurred_at,settings_generation)
-         VALUES($1,'analysis_completed',$2,clock_timestamp(),$3::text::bigint)",
-        &[&RETAINED, &source, &settings],
-    ).await?;
+    receive_during_legacy_commit(db, peer, &raw, source, settings).await?;
     assert_eq!(
         receive(db, raw.as_bytes(), false).await?,
         Receipt::Duplicate
@@ -168,6 +158,60 @@ pub(super) async fn retained_payload(db: &mut Client, settings: &str) -> TestRes
             .await?
             .is_none()
     );
+    Ok(())
+}
+
+async fn receive_during_legacy_commit(
+    db: &mut Client,
+    peer: &mut Client,
+    raw: &str,
+    source: &str,
+    settings: &str,
+) -> TestResult {
+    // Seed the pre-upgrade producer's complete JSONB and its immutable content hash.
+    // This fixture contains integer tokens only, so JSONB text requires no numeric scale trim.
+    let waiter: i32 = peer
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .try_get(0)?;
+    let legacy = transaction(db).await?;
+    legacy
+        .execute(
+            "WITH p AS (SELECT $2::text::jsonb AS body)
+         INSERT INTO discord_notifications(id,family,kind,dedupe_key,payload,payload_hash)
+         SELECT $1,'result','analysis_completed',$1,body,
+             encode(sha256(convert_to(body::text,'UTF8')),'hex') FROM p",
+            &[&RETAINED, &raw],
+        )
+        .await?;
+    legacy.execute(
+        "INSERT INTO discord_notification_results(notification_id,kind,source_job_id,occurred_at,settings_generation)
+         VALUES($1,'analysis_completed',$2,clock_timestamp(),$3::text::bigint)",
+        &[&RETAINED, &source, &settings],
+    ).await?;
+    // The caller sees no identity before normalization and waits for this uncommitted
+    // legacy receipt at the result gate. Its second lookup must accept the retained hash.
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let waiting = legacy.query_one(
+                    "SELECT EXISTS (
+                         SELECT FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted
+                     )",
+                    &[&waiter],
+                ).await?;
+                if waiting.try_get::<_, bool>(0)? {
+                    return Ok::<_, tokio_postgres::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await??;
+        legacy.commit().await?;
+        TestResult::Ok(())
+    };
+    let (committed, collision) = tokio::join!(release, receive(peer, raw.as_bytes(), false));
+    committed?;
+    assert_eq!(collision?, Receipt::Duplicate);
     Ok(())
 }
 

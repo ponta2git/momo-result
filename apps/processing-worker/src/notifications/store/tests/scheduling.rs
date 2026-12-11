@@ -3,7 +3,8 @@ use super::*;
 pub(super) async fn reclaim_unstarted(db: &mut Client, first: Claim) -> TestResult<Claim> {
     let fresh = db
         .query_one(
-            "SELECT claim_expires_at > clock_timestamp() + interval '50 seconds'
+            "SELECT claim_expires_at BETWEEN updated_at + interval '59 seconds'
+                                         AND updated_at + interval '61 seconds'
              FROM discord_notifications WHERE id = $1",
             &[&first.id],
         )

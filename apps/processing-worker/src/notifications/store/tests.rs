@@ -169,7 +169,7 @@ async fn contracts(db: &mut Client, peer: &mut Client, url: &str) -> TestResult 
     multipart(db).await?;
     purge(db, &raw).await?;
     cancelled_after_begin(db, peer, &generation).await?;
-    recovery::retained_payload(db, &generation).await?;
+    recovery::retained_payload(db, peer, &generation).await?;
     scheduling::invalid_saved_context(db).await?;
     recovery::unknown_commits(db, url, &generation).await?;
     recovery::setting_change(db, peer, &generation).await?;

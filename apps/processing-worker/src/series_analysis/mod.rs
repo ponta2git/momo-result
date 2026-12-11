@@ -157,6 +157,47 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    /// Expand analysis work even while its runner is occupied. Each command gets its own
+    /// deadline; contention is deferred and shutdown is observed between the two commands.
+    pub(crate) async fn materialize_pending(
+        db: &mut tokio_postgres::Client,
+        timeout: Duration,
+        stopping: impl FnOnce() -> bool,
+    ) -> Result<(bool, bool), materialization::MaterializationError> {
+        const BATCH: u8 = 64;
+        let expanded = match tokio::time::timeout(
+            timeout,
+            materialization::expand_pending_campaign_targets(db, i64::from(BATCH)),
+        )
+        .await?
+        {
+            Ok(count) => Some(count),
+            Err(materialization::MaterializationError::Postgres(error))
+                if crate::postgres::is_lock_contention(&error) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        if stopping() {
+            return Ok((false, false));
+        }
+        let radar = match tokio::time::timeout(
+            timeout,
+            control::radar::materialize_pending(db, i64::from(BATCH)),
+        )
+        .await?
+        {
+            Ok(count) => Some(count),
+            Err(error) if error.is_contention() => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok((
+            expanded == Some(usize::from(BATCH)) || radar == Some(usize::from(BATCH)),
+            expanded.is_none() || radar.is_none(),
+        ))
+    }
+
     pub(crate) fn admitted(&self) -> bool {
         self.admission.admitted()
     }

@@ -6,9 +6,19 @@ use crate::canonical::{CanonicalError, FramedSha256};
 pub const RADAR_DEFINITION_VERSION: &str = "player-radar-six-axes-v1";
 pub const RADAR_METHOD_VERSION: &str = "player-radar-spread-v1";
 pub const RADAR_WINDOW_SIZE: usize = 20;
+pub(crate) const RADAR_WINDOW_STRIDE: usize = 1;
+pub(crate) const MONITORING_WINDOW_COUNT: usize = 2;
 pub const RADAR_MINIMUM_MATCHES: usize = 40;
 pub const RADAR_MINIMUM_EVENTS: usize = 8;
 pub const RADAR_MINIMUM_SCORING_MATCHES: usize = 3;
+
+pub(crate) const fn candidate_window_count(matches: usize) -> usize {
+    if let Some(last_start) = matches.checked_sub(RADAR_WINDOW_SIZE) {
+        last_start / RADAR_WINDOW_STRIDE + 1
+    } else {
+        0
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,9 +237,7 @@ impl RadarBasis {
         let window_count = if self.manual.is_some() {
             0
         } else {
-            self.source
-                .match_count
-                .saturating_sub(RADAR_WINDOW_SIZE - 1)
+            candidate_window_count(self.source.match_count)
         };
         let values_per_axis = window_count
             .checked_mul(4)

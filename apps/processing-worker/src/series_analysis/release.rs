@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio_postgres::{Client, Row, Transaction};
 
-use crate::postgres::{PostgresError, connect};
+use crate::postgres::{DATABASE_URL_ENV, PostgresError, connect};
 use crate::worker::wake_http;
 
 use super::control::{ALGORITHM_VERSION, CAPABILITY_FRESH_SECONDS};
@@ -93,7 +93,7 @@ pub(crate) struct CompletenessViolation {
 
 #[derive(Debug, Error)]
 pub(crate) enum ReleaseError {
-    #[error("DATABASE_URL must be set for release inspection")]
+    #[error("{DATABASE_URL_ENV} must be set for release inspection")]
     MissingDatabaseUrl,
     #[error("fresh attestations from the running reader and worker are required")]
     MissingFleetEvidence,
@@ -311,7 +311,7 @@ async fn notify_scheduler() {
 pub(crate) fn isolated_release_fixture() -> bool {
     env::var_os("FLY_MACHINE_ID").is_none()
         && env::var("ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED").as_deref() == Ok("true")
-        && env::var("DATABASE_URL").is_ok_and(|database| {
+        && env::var(DATABASE_URL_ENV).is_ok_and(|database| {
             !database.is_empty()
                 && env::var("ANALYSIS_CONTROL_SMOKE_DATABASE_URL").as_deref()
                     == Ok(database.as_str())
@@ -1007,7 +1007,7 @@ fn inspect_title(
 }
 
 fn database_url() -> Result<String, ReleaseError> {
-    env::var("DATABASE_URL")
+    env::var(DATABASE_URL_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(ReleaseError::MissingDatabaseUrl)

@@ -15,12 +15,9 @@ pub enum OcrMediaType {
 impl OcrMediaType {
     #[must_use]
     pub fn parse_wire(value: &str) -> Option<Self> {
-        match value {
-            "image/png" => Some(Self::Png),
-            "image/jpeg" => Some(Self::Jpeg),
-            "image/webp" => Some(Self::Webp),
-            _ => None,
-        }
+        [Self::Png, Self::Jpeg, Self::Webp]
+            .into_iter()
+            .find(|media_type| media_type.wire() == value)
     }
 
     #[must_use]
@@ -42,14 +39,11 @@ pub enum RequestedScreenType {
 }
 
 impl RequestedScreenType {
+    pub const ALL: [Self; 3] = [Self::TotalAssets, Self::Revenue, Self::IncidentLog];
+
     #[must_use]
     pub fn parse_wire(value: &str) -> Option<Self> {
-        match value {
-            "total_assets" => Some(Self::TotalAssets),
-            "revenue" => Some(Self::Revenue),
-            "incident_log" => Some(Self::IncidentLog),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|screen| screen.wire() == value)
     }
 
     #[must_use]
@@ -106,6 +100,15 @@ pub struct OcrHints {
 }
 
 impl OcrHints {
+    /// Creates otherwise empty hints for a caller that already selected a known layout.
+    #[must_use]
+    pub fn for_layout_family(layout_family: Option<crate::LayoutFamily>) -> Self {
+        Self {
+            layout_family: layout_family.map(|family| String::from(family.wire())),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn layout_family(&self) -> Result<Option<crate::layout_family::LayoutFamily>, ()> {
         self.layout_family
             .as_deref()

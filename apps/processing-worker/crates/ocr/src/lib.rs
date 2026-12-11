@@ -11,10 +11,12 @@ mod layout_family;
 mod output_contract;
 pub mod protocol;
 mod result;
+pub mod source_image;
 
 pub use contract::{OcrHints, OcrJobInput, OcrMediaType, RequestedScreenType};
 pub use core::{
     OcrPhase, OcrPhaseEvent, PageSegmentationMode, RecognitionError, RecognitionFrame,
     RecognitionLanguage, RecognitionPort, RecognizedText, analyze as analyze_image_bytes,
 };
+pub use layout_family::LayoutFamily;
 pub use result::{InvalidOcrTimings, OcrAnalysis, OcrFailure, OcrOutput, OcrTimings};

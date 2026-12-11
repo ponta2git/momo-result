@@ -7,8 +7,11 @@ use std::{
     time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use momo_ocr::OcrOutput;
+use clap::{
+    Args, Parser, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
+use momo_ocr::{LayoutFamily, OcrOutput};
 
 use crate::{
     ocr::{
@@ -27,8 +30,6 @@ use crate::{
 };
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
-
-const MAXIMUM_OCR_PILOT_IMAGE_BYTES: u64 = 3 * 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -49,6 +50,11 @@ enum Command {
         arguments: Vec<OsString>,
     },
     Worker,
+    /// Inspect delivery state or retry an eligible failed completion notification.
+    Notifications {
+        #[command(subcommand)]
+        operation: NotificationCommand,
+    },
     ReleaseAudit {
         #[arg(long)]
         require_current: bool,
@@ -119,10 +125,10 @@ enum Command {
     OcrPilot {
         #[arg(long)]
         image: PathBuf,
-        #[arg(long, value_enum)]
-        screen_type: OcrPilotScreenType,
-        #[arg(long, value_enum)]
-        layout_family: Option<OcrPilotLayoutFamily>,
+        #[arg(long, value_parser = ocr_choices(RequestedScreenType::ALL, RequestedScreenType::wire))]
+        screen_type: RequestedScreenType,
+        #[arg(long, value_parser = ocr_choices(LayoutFamily::ALL, LayoutFamily::wire))]
+        layout_family: Option<LayoutFamily>,
         #[arg(long)]
         tessdata_path: Option<PathBuf>,
     },
@@ -180,48 +186,26 @@ enum Command {
     },
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum OcrPilotScreenType {
-    #[value(name = "total_assets")]
-    TotalAssets,
-    #[value(name = "revenue")]
-    Revenue,
-    #[value(name = "incident_log")]
-    IncidentLog,
+#[derive(Debug, Subcommand)]
+enum NotificationCommand {
+    Inspect { id: String },
+    Retry { id: String },
 }
 
-impl From<OcrPilotScreenType> for RequestedScreenType {
-    fn from(value: OcrPilotScreenType) -> Self {
-        match value {
-            OcrPilotScreenType::TotalAssets => Self::TotalAssets,
-            OcrPilotScreenType::Revenue => Self::Revenue,
-            OcrPilotScreenType::IncidentLog => Self::IncidentLog,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum OcrPilotLayoutFamily {
-    #[value(name = "reiwa")]
-    Reiwa,
-    #[value(name = "world")]
-    World,
-    #[value(name = "momotetsu_2")]
-    Momotetsu2,
-}
-
-impl OcrPilotLayoutFamily {
-    const fn wire(self) -> &'static str {
-        match self {
-            Self::Reiwa => "reiwa",
-            Self::World => "world",
-            Self::Momotetsu2 => "momotetsu_2",
-        }
-    }
+fn ocr_choices<T: Copy + Send + Sync + 'static, const N: usize>(
+    choices: [T; N],
+    wire: fn(T) -> &'static str,
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(choices.map(wire)).try_map(move |input| {
+        choices
+            .into_iter()
+            .find(|&choice| wire(choice) == input)
+            .ok_or("unknown OCR option")
+    })
 }
 
 #[derive(Debug, Args)]
-struct OcrR2EnduranceArgs {
+struct OcrEnduranceArgs {
     #[arg(long)]
     manifest: PathBuf,
     #[arg(long, default_value_t = 100)]
@@ -234,66 +218,48 @@ struct OcrR2EnduranceArgs {
     ocr_timeout_ms: u64,
     #[arg(long, default_value_t = 1_000)]
     stop_grace_ms: u64,
+    #[arg(long, default_value_t = 7_500)]
+    maximum_child_peak_basis_points: u16,
+    #[arg(long, default_value_t = 7_500)]
+    maximum_runtime_peak_basis_points: u16,
+    #[arg(long, default_value_t = 5_000)]
+    maximum_ocr_p99_ms: u64,
+    #[arg(long, default_value_t = 10_000)]
+    maximum_ocr_ms: u64,
+    #[arg(long, default_value_t = 15_000)]
+    maximum_total_ms: u64,
+    #[arg(long)]
+    require_full_hd: bool,
+    #[arg(long)]
+    require_sub_full_hd: bool,
+}
+
+#[derive(Debug, Args)]
+struct OcrR2EnduranceArgs {
+    #[command(flatten)]
+    common: OcrEnduranceArgs,
     #[arg(long, default_value_t = 10_000)]
     r2_operation_timeout_ms: u64,
     #[arg(long, default_value_t = 5_000)]
     r2_attempt_timeout_ms: u64,
     #[arg(long, default_value_t = 2)]
     r2_maximum_attempts: u32,
-    #[arg(long, default_value_t = 7_500)]
-    maximum_child_peak_basis_points: u16,
-    #[arg(long, default_value_t = 7_500)]
-    maximum_runtime_peak_basis_points: u16,
     #[arg(long, default_value_t = 2_000)]
     maximum_download_p99_ms: u64,
     #[arg(long, default_value_t = 5_000)]
     maximum_download_ms: u64,
-    #[arg(long, default_value_t = 5_000)]
-    maximum_ocr_p99_ms: u64,
-    #[arg(long, default_value_t = 10_000)]
-    maximum_ocr_ms: u64,
-    #[arg(long, default_value_t = 15_000)]
-    maximum_total_ms: u64,
-    #[arg(long)]
-    require_full_hd: bool,
-    #[arg(long)]
-    require_sub_full_hd: bool,
 }
 
 #[derive(Debug, Args)]
 struct OcrLocalEnduranceArgs {
-    #[arg(long)]
-    manifest: PathBuf,
-    #[arg(long, default_value_t = 100)]
-    runs: u32,
-    #[arg(long, default_value_t = 201_326_592)]
-    child_memory_limit_bytes: u64,
-    #[arg(long, default_value_t = 536_870_912)]
-    expected_runtime_memory_limit_bytes: u64,
-    #[arg(long, default_value_t = 30_000)]
-    ocr_timeout_ms: u64,
+    #[command(flatten)]
+    common: OcrEnduranceArgs,
     #[arg(long, default_value_t = 600_000)]
     maximum_endurance_ms: u64,
-    #[arg(long, default_value_t = 1_000)]
-    stop_grace_ms: u64,
-    #[arg(long, default_value_t = 7_500)]
-    maximum_child_peak_basis_points: u16,
-    #[arg(long, default_value_t = 7_500)]
-    maximum_runtime_peak_basis_points: u16,
     #[arg(long, default_value_t = 100)]
     maximum_input_p99_ms: u64,
     #[arg(long, default_value_t = 500)]
     maximum_input_ms: u64,
-    #[arg(long, default_value_t = 5_000)]
-    maximum_ocr_p99_ms: u64,
-    #[arg(long, default_value_t = 10_000)]
-    maximum_ocr_ms: u64,
-    #[arg(long, default_value_t = 15_000)]
-    maximum_total_ms: u64,
-    #[arg(long)]
-    require_full_hd: bool,
-    #[arg(long)]
-    require_sub_full_hd: bool,
 }
 
 /// Parses the process command line and runs the selected worker operation.
@@ -383,6 +349,7 @@ async fn execute_cli(shutdown_deadline: &mut Option<tokio::time::Instant>) -> Ex
             );
         }
         Command::Worker
+        | Command::Notifications { .. }
         | Command::ReleaseAttest { .. }
         | Command::ReleaseAudit { .. }
         | Command::ReleasePromote { .. }
@@ -456,6 +423,7 @@ async fn run(
 ) -> Result<(), String> {
     match command {
         Command::ReleaseAttest { active } => release_attest(active).await,
+        Command::Notifications { operation } => notification_command(operation).await,
         Command::Worker => Box::pin(run_worker(shutdown_deadline)).await,
         Command::ReleaseAudit {
             require_current,
@@ -569,23 +537,23 @@ async fn run_ocr_child_lifecycle_probe(timeout_ms: u64, stop_grace_ms: u64) -> R
 
 async fn run_ocr_pilot(
     image_path: &std::path::Path,
-    screen_type: OcrPilotScreenType,
-    layout_family: Option<OcrPilotLayoutFamily>,
+    screen_type: RequestedScreenType,
+    layout_family: Option<LayoutFamily>,
     tessdata_path: Option<PathBuf>,
 ) -> Result<(), String> {
     let (bytes, hints) = read_ocr_pilot_input(image_path, layout_family).await?;
-    let output =
-        crate::ocr::analyze_local_image_bytes(tessdata_path, &bytes, screen_type.into(), &hints)
-            .map_err(|error| format!("OCR pilot failed: {error:?}"))?;
+    let output = crate::ocr::analyze_local_image_bytes(tessdata_path, &bytes, screen_type, &hints)
+        .map_err(|error| format!("OCR pilot failed: {error:?}"))?;
     write_ocr_pilot_output(&output)
 }
 
 async fn run_ocr_r2_endurance(arguments: OcrR2EnduranceArgs) -> Result<(), String> {
+    let common = arguments.common;
     let object_store = R2ObjectStoreConfig::new_with_session_token(
-        &required_environment("SOURCE_IMAGE_R2_ENDPOINT")?,
-        &required_environment("SOURCE_IMAGE_R2_BUCKET")?,
-        required_environment("SOURCE_IMAGE_R2_ACCESS_KEY_ID")?,
-        required_environment("SOURCE_IMAGE_R2_SECRET_ACCESS_KEY")?,
+        &required_environment(R2ObjectStoreConfig::ENDPOINT_ENV)?,
+        &required_environment(R2ObjectStoreConfig::BUCKET_ENV)?,
+        required_environment(R2ObjectStoreConfig::ACCESS_KEY_ID_ENV)?,
+        required_environment(R2ObjectStoreConfig::SECRET_ACCESS_KEY_ENV)?,
         optional_environment("SOURCE_IMAGE_R2_SESSION_TOKEN"),
         Duration::from_millis(arguments.r2_operation_timeout_ms),
         Duration::from_millis(arguments.r2_attempt_timeout_ms),
@@ -593,24 +561,24 @@ async fn run_ocr_r2_endurance(arguments: OcrR2EnduranceArgs) -> Result<(), Strin
     )
     .map_err(|error| error.to_string())?;
     let report = crate::ocr::endurance::run_r2_endurance(&R2OcrEnduranceRequest {
-        manifest_path: arguments.manifest,
-        runs: arguments.runs,
-        child_memory_limit_bytes: arguments.child_memory_limit_bytes,
-        expected_runtime_memory_limit_bytes: arguments.expected_runtime_memory_limit_bytes,
-        ocr_timeout: Duration::from_millis(arguments.ocr_timeout_ms),
-        stop_grace: Duration::from_millis(arguments.stop_grace_ms),
+        manifest_path: common.manifest,
+        runs: common.runs,
+        child_memory_limit_bytes: common.child_memory_limit_bytes,
+        expected_runtime_memory_limit_bytes: common.expected_runtime_memory_limit_bytes,
+        ocr_timeout: Duration::from_millis(common.ocr_timeout_ms),
+        stop_grace: Duration::from_millis(common.stop_grace_ms),
         object_store,
         thresholds: R2OcrEnduranceThresholds {
-            child_peak_basis_points: arguments.maximum_child_peak_basis_points,
-            runtime_peak_basis_points: arguments.maximum_runtime_peak_basis_points,
+            child_peak_basis_points: common.maximum_child_peak_basis_points,
+            runtime_peak_basis_points: common.maximum_runtime_peak_basis_points,
             download_p99_milliseconds: arguments.maximum_download_p99_ms,
             download_milliseconds: arguments.maximum_download_ms,
-            ocr_p99_milliseconds: arguments.maximum_ocr_p99_ms,
-            ocr_milliseconds: arguments.maximum_ocr_ms,
-            total_milliseconds: arguments.maximum_total_ms,
+            ocr_p99_milliseconds: common.maximum_ocr_p99_ms,
+            ocr_milliseconds: common.maximum_ocr_ms,
+            total_milliseconds: common.maximum_total_ms,
         },
-        require_full_hd: arguments.require_full_hd,
-        require_sub_full_hd: arguments.require_sub_full_hd,
+        require_full_hd: common.require_full_hd,
+        require_sub_full_hd: common.require_sub_full_hd,
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -624,25 +592,26 @@ async fn run_ocr_r2_endurance(arguments: OcrR2EnduranceArgs) -> Result<(), Strin
 }
 
 async fn run_ocr_local_endurance(arguments: OcrLocalEnduranceArgs) -> Result<(), String> {
+    let common = arguments.common;
     let report = crate::ocr::endurance::run_local_endurance(&LocalOcrEnduranceRequest {
-        manifest_path: arguments.manifest,
-        runs: arguments.runs,
-        child_memory_limit_bytes: arguments.child_memory_limit_bytes,
-        expected_runtime_memory_limit_bytes: arguments.expected_runtime_memory_limit_bytes,
-        ocr_timeout: Duration::from_millis(arguments.ocr_timeout_ms),
+        manifest_path: common.manifest,
+        runs: common.runs,
+        child_memory_limit_bytes: common.child_memory_limit_bytes,
+        expected_runtime_memory_limit_bytes: common.expected_runtime_memory_limit_bytes,
+        ocr_timeout: Duration::from_millis(common.ocr_timeout_ms),
         maximum_endurance: Duration::from_millis(arguments.maximum_endurance_ms),
-        stop_grace: Duration::from_millis(arguments.stop_grace_ms),
+        stop_grace: Duration::from_millis(common.stop_grace_ms),
         thresholds: LocalOcrEnduranceThresholds {
-            child_peak_basis_points: arguments.maximum_child_peak_basis_points,
-            runtime_peak_basis_points: arguments.maximum_runtime_peak_basis_points,
+            child_peak_basis_points: common.maximum_child_peak_basis_points,
+            runtime_peak_basis_points: common.maximum_runtime_peak_basis_points,
             input_p99_milliseconds: arguments.maximum_input_p99_ms,
             input_milliseconds: arguments.maximum_input_ms,
-            ocr_p99_milliseconds: arguments.maximum_ocr_p99_ms,
-            ocr_milliseconds: arguments.maximum_ocr_ms,
-            total_milliseconds: arguments.maximum_total_ms,
+            ocr_p99_milliseconds: common.maximum_ocr_p99_ms,
+            ocr_milliseconds: common.maximum_ocr_ms,
+            total_milliseconds: common.maximum_total_ms,
         },
-        require_full_hd: arguments.require_full_hd,
-        require_sub_full_hd: arguments.require_sub_full_hd,
+        require_full_hd: common.require_full_hd,
+        require_sub_full_hd: common.require_sub_full_hd,
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -671,26 +640,18 @@ fn optional_environment(name: &'static str) -> Option<String> {
 
 async fn read_ocr_pilot_input(
     image_path: &std::path::Path,
-    layout_family: Option<OcrPilotLayoutFamily>,
+    layout_family: Option<LayoutFamily>,
 ) -> Result<(Vec<u8>, OcrHints), String> {
     let metadata = tokio::fs::metadata(image_path)
         .await
         .map_err(|_error| String::from("OCR pilot image metadata could not be read"))?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM_OCR_PILOT_IMAGE_BYTES
-    {
+    if !metadata.is_file() || !momo_ocr::source_image::valid_byte_length(metadata.len()) {
         return Err(String::from("OCR pilot image violates the byte bound"));
     }
     let bytes = tokio::fs::read(image_path)
         .await
         .map_err(|_error| String::from("OCR pilot image could not be read"))?;
-    let hints = layout_family.map_or_else(
-        || Ok(OcrHints::default()),
-        |family| {
-            serde_json::from_value(serde_json::json!({ "layoutFamily": family.wire() }))
-                .map_err(|_error| String::from("OCR pilot hints could not be constructed"))
-        },
-    )?;
-    Ok((bytes, hints))
+    Ok((bytes, OcrHints::for_layout_family(layout_family)))
 }
 
 fn write_ocr_pilot_output(output: &OcrOutput) -> Result<(), String> {
@@ -740,6 +701,37 @@ async fn shadow_endurance(
         .map_err(|error| error.to_string())?;
     write_json_line(&report)?;
     Ok(())
+}
+
+async fn notification_command(operation: NotificationCommand) -> Result<(), String> {
+    use crate::notifications::store;
+    let database = std::env::var(crate::postgres::DATABASE_URL_ENV)
+        .map_err(|_error| String::from("notification database is not configured"))?;
+    let mut client = crate::postgres::connect(&database)
+        .await
+        .map_err(|error| error.to_string())?;
+    match operation {
+        NotificationCommand::Inspect { id } => {
+            let row = store::inspect(&mut client, &id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| String::from("result notification not found"))?;
+            write_json_line(&row)
+        }
+        NotificationCommand::Retry { id } => {
+            if !store::retry(&mut client, &id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Err(String::from("result notification is ineligible for retry"));
+            }
+            drop(client);
+            if crate::worker::wake_http::notify_api().await.is_err() {
+                tracing::warn!(event = "result_notification_retry_wake_failed");
+            }
+            write_json_line(&serde_json::json!({"notificationId":id,"queued":true}))
+        }
+    }
 }
 
 fn write_json_line(value: &impl serde::Serialize) -> Result<(), String> {
@@ -844,6 +836,33 @@ mod tests {
             .chain(["--screen-type", "auto"])
             .collect::<Vec<_>>();
         assert!(Cli::try_parse_from(auto).is_err());
+    }
+
+    #[test]
+    fn ocr_pilot_accepts_only_canonical_layout_names() {
+        let parse = |name| {
+            Cli::try_parse_from([
+                "momo-processing-worker",
+                "ocr-pilot",
+                "--image",
+                "sample.png",
+                "--screen-type",
+                "revenue",
+                "--layout-family",
+                name,
+            ])
+        };
+        for (name, expected) in [
+            ("reiwa", LayoutFamily::Reiwa),
+            ("world", LayoutFamily::World),
+            ("momotetsu_2", LayoutFamily::Momotetsu2),
+        ] {
+            assert!(matches!(parse(name), Ok(Cli { command: Command::OcrPilot {
+                layout_family: Some(family), ..
+            } }) if family == expected));
+        }
+        assert!(parse("default").is_err());
+        assert!(parse("momotetsu2").is_err());
     }
 
     #[test]

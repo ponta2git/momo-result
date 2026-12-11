@@ -1,27 +1,46 @@
 //! Business notification content and recoverable preparation inside the worker transaction.
 
 pub(crate) mod analysis;
+mod delivery;
 pub(crate) mod ocr;
 mod preparation;
 mod runtime;
+pub(crate) mod store;
 
 pub(crate) use runtime::{NotificationDriver, NotificationHandle};
 
 pub(crate) use momo_notifications::{
-    NotificationConfig, NotificationConfigError, NotificationEnvelope, NotificationKind,
-    NotificationRejection, NotificationReservation, NotificationSink, PreparedNotification,
+    NotificationConfigError, NotificationEnvelope, NotificationKind, NotificationRejection,
+    NotificationReservation, NotificationSink, PreparedNotification,
 };
+
+pub(crate) type NotificationConfig = Option<momo_notifications::DiscordClient>;
 
 pub(crate) fn config_from_environment() -> Result<NotificationConfig, NotificationConfigError> {
     use std::env;
-
     match env::var("RESULT_NOTIFICATIONS_MODE").as_deref() {
-        Ok("disabled") | Err(env::VarError::NotPresent) => Ok(NotificationConfig::disabled()),
-        Ok("http") => NotificationConfig::http(
-            &env::var("RESULT_NOTIFICATIONS_URL").map_err(|_error| NotificationConfigError)?,
-            &env::var("RESULT_NOTIFICATIONS_BEARER_TOKEN")
-                .map_err(|_error| NotificationConfigError)?,
-        ),
+        Ok("disabled") | Err(env::VarError::NotPresent) => Ok(None),
+        Ok("discord") => {
+            let required = |key| env::var(key).map_err(|_error| NotificationConfigError);
+            let recorder = env::var("RESULT_NOTIFICATIONS_DISCORD_API_BASE");
+            let recorder = match &recorder {
+                Ok(base)
+                    if env::var("ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED").as_deref()
+                        == Ok("true") =>
+                {
+                    Some(base.as_str())
+                }
+                Err(env::VarError::NotPresent) => None,
+                _ => return Err(NotificationConfigError),
+            };
+            momo_notifications::DiscordClient::new(
+                &required("DISCORD_BOT_TOKEN")?,
+                &required("DISCORD_CHANNEL_ID")?,
+                &required("RESULT_NOTIFICATIONS_WEB_ORIGIN")?,
+                recorder,
+            )
+            .map(Some)
+        }
         Ok(_) | Err(env::VarError::NotUnicode(_)) => Err(NotificationConfigError),
     }
 }

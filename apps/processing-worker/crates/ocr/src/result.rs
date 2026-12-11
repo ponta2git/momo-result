@@ -144,8 +144,9 @@ pub enum OcrFailure {
 }
 
 impl OcrFailure {
+    /// Stable code used by the child protocol and by reports of child-domain failures.
     #[must_use]
-    pub(crate) const fn wire(self) -> &'static str {
+    pub const fn wire(self) -> &'static str {
         match self {
             Self::InvalidImage => "invalid_image",
             Self::UnsupportedImageFormat => "unsupported_image_format",
@@ -159,16 +160,17 @@ impl OcrFailure {
 
     #[must_use]
     pub(crate) fn from_wire(value: &str) -> Option<Self> {
-        match value {
-            "invalid_image" => Some(Self::InvalidImage),
-            "unsupported_image_format" => Some(Self::UnsupportedImageFormat),
-            "decode_failed" => Some(Self::DecodeFailed),
-            "category_undetected" => Some(Self::CategoryUndetected),
-            "layout_unsupported" => Some(Self::LayoutUnsupported),
-            "engine_unavailable" => Some(Self::EngineUnavailable),
-            "parser_failed" => Some(Self::ParserFailed),
-            _ => None,
-        }
+        [
+            Self::InvalidImage,
+            Self::UnsupportedImageFormat,
+            Self::DecodeFailed,
+            Self::CategoryUndetected,
+            Self::LayoutUnsupported,
+            Self::EngineUnavailable,
+            Self::ParserFailed,
+        ]
+        .into_iter()
+        .find(|failure| failure.wire() == value)
     }
 }
 

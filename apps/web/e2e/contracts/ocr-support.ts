@@ -20,7 +20,15 @@ export type Submission = components["schemas"]["OcrSubmissionResponse"];
 export type Screen = "total_assets" | "revenue" | "incident_log";
 export const screens: Screen[] = ["total_assets", "revenue", "incident_log"];
 export type CapturedSubmission = { id: string; draftId: string; request: SubmissionRequest };
-type Message = { body: { content: string; nonce: string; allowedMentions: { parse: string[] } } };
+type Message = {
+  id: string;
+  body: {
+    content: string;
+    nonce: string;
+    enforce_nonce: boolean;
+    allowed_mentions: { parse: string[] };
+  };
+};
 const runtimeSchema = z.object({
   runDir: z.string().min(1),
   controlDir: z.string().min(1),
@@ -54,8 +62,7 @@ export async function runtime(): Promise<Runtime> {
     !basename(result.runDir).startsWith("mom24_e2e_") ||
     result.databaseName !== "mom24_e2e" ||
     resolve(result.controlDir) !== join(resolve(result.runDir), "control") ||
-    resolve(result.messagesFile) !==
-      join(resolve(result.runDir), "recorder", "summit-messages.jsonl") ||
+    resolve(result.messagesFile) !== join(resolve(result.runDir), "discord-messages.jsonl") ||
     screens.some(
       (screen) =>
         resolve(result.images[screen].path) !== join(resolve(result.runDir), `${screen}.png`),
@@ -76,6 +83,15 @@ export async function outcomes(values: Partial<Record<Screen, string>>) {
 }
 export async function release(screen: Screen) {
   await writeFile(join((await runtime()).controlDir, `${screen}.release`), "release\n");
+}
+export async function withDiscordResponsesHeld<T>(exercise: () => Promise<T>): Promise<T> {
+  const marker = join((await runtime()).controlDir, "discord-hold-response");
+  await writeFile(marker, "", { flag: "wx" });
+  try {
+    return await exercise();
+  } finally {
+    await rm(marker, { force: true });
+  }
 }
 export async function waitForRecheck() {
   const path = join((await runtime()).controlDir, "coordinator.checkpoint");
@@ -134,24 +150,35 @@ export async function successfulMembers(id: string) {
 }
 export async function receipt(id: string) {
   const raw = await sql(
-    `SELECT json_build_object('status',status,'schemaVersion',schema_version,'rendererVersion',renderer_version,'partCount',part_count,'payload',payload) FROM discord_notifications WHERE id='result:ocr_completed:submission:${validatedId(id)}'`,
+    `SELECT json_build_object('status',n.status,'schemaVersion',n.schema_version,'rendererVersion',n.renderer_version,
+         'partCount',n.part_count,'messageId',p.delivered_message_id,'attempts',n.attempt_count,
+         'partAttempts',p.attempt_count,'lastError',n.last_error)
+       FROM discord_notifications n LEFT JOIN discord_notification_parts p ON p.notification_id = n.id AND p.part_no = 0
+       WHERE n.family='result' AND n.id='result:ocr_completed:submission:${validatedId(id)}'`,
   );
   return raw ? JSON.parse(raw) : null;
 }
-export async function messages(id: string): Promise<Message[]> {
-  const nonce = createHash("sha256")
-    .update(JSON.stringify([`result:ocr_completed:submission:${id}`, 0]))
-    .digest("base64url")
-    .slice(0, 25);
+export async function recordedMessages(): Promise<Message[]> {
   const text = await readFile((await runtime()).messagesFile, "utf8");
   return text
     .trim()
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as Message)
-    .filter((message) => message.body.nonce === nonce);
+    .map((line) => JSON.parse(line) as Message);
 }
-export async function delivered(request: APIRequestContext, operation: CapturedSubmission) {
+export function ocrNonce(id: string): string {
+  return createHash("sha256")
+    .update(JSON.stringify([`result:ocr_completed:submission:${id}`, 0]))
+    .digest("base64url")
+    .slice(0, 25);
+}
+export async function messages(id: string): Promise<Message[]> {
+  return (await recordedMessages()).filter((message) => message.body.nonce === ocrNonce(id));
+}
+export async function delivered(
+  request: APIRequestContext,
+  operation: Pick<CapturedSubmission, "id" | "draftId">,
+) {
   await expect
     .poll(async () => (await submission(request, operation.id)).status, { timeout: 45_000 })
     .toBe("settled");
@@ -167,7 +194,9 @@ export async function delivered(request: APIRequestContext, operation: CapturedS
   expect(recorded).toHaveLength(1);
   const first = recorded[0];
   if (!first) throw new Error("No recorded message.");
-  expect(first.body.allowedMentions.parse).toEqual([]);
+  expect((await receipt(operation.id)).messageId).toBe(first.id);
+  expect(first.body.allowed_mentions.parse).toEqual([]);
+  expect(first.body.enforce_nonce).toBe(true);
   expect(first.body.content).toContain(`/review/${operation.draftId}`);
   return first.body.content;
 }

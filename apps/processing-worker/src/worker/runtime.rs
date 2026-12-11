@@ -1,11 +1,11 @@
 use super::{
-    PostCommitSink, PostCommitSinkClosed, WakeReceiver,
+    ACTIVE_MAINTENANCE_INTERVAL, PostCommitSink, PostCommitSinkClosed, WakeReceiver,
     plan::{EnabledConsumers, WorkerRuntimePlan},
     selection, wake_http,
 };
 use crate::{
     execution::ExecutionHandle,
-    notifications::{NotificationDriver, NotificationHandle},
+    notifications::{NotificationConfig, NotificationDriver, NotificationHandle, NotificationSink},
     ocr::{self, OcrConsumerRuntimeConfig},
     postgres,
     resource_budget::{ResourceBudget, ResourceBudgetError, ResourceLimits},
@@ -70,7 +70,6 @@ pub(crate) enum WorkerError {
     UnsupportedPlatform,
 }
 
-const ACTIVE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 const SESSION_LIMITS: &str = "SET statement_timeout='10000ms'; SET lock_timeout='100ms'";
 
 struct Settings {
@@ -237,8 +236,14 @@ impl WorkState {
         if dispatch::stopping(shutdown) {
             return Ok(Duration::ZERO);
         }
-        let (materialization_pending, materialization_deferred) =
-            self.materialize(shutdown).await?;
+        let (materialization_pending, materialization_deferred) = if self.config.is_some() {
+            series_analysis::Module::materialize_pending(&mut self.database, timeout, || {
+                dispatch::stopping(shutdown)
+            })
+            .await?
+        } else {
+            (false, false)
+        };
         deferred |= materialization_deferred;
         if dispatch::stopping(shutdown) {
             return Ok(Duration::ZERO);
@@ -302,39 +307,6 @@ impl WorkState {
         Ok(deadline.map_or(delay, |at| {
             delay.min(at.saturating_duration_since(time::Instant::now()))
         }))
-    }
-    async fn materialize(
-        &mut self,
-        shutdown: &watch::Receiver<bool>,
-    ) -> Result<(bool, bool), WorkerError> {
-        if self.config.is_none() {
-            return Ok((false, false));
-        }
-        let timeout = self.settings.operation_timeout;
-        let expanded = defer_contention(
-            bounded(
-                timeout,
-                series_analysis::materialization::expand_pending_campaign_targets(
-                    &mut self.database,
-                    64,
-                ),
-            )
-            .await,
-        )?;
-        if dispatch::stopping(shutdown) {
-            return Ok((false, false));
-        }
-        let radar = defer_contention(
-            bounded(
-                timeout,
-                series_analysis::control::radar::materialize_pending(&mut self.database, 64),
-            )
-            .await,
-        )?;
-        Ok((
-            expanded == Some(64) || radar == Some(64),
-            expanded.is_none() || radar.is_none(),
-        ))
     }
 }
 
@@ -451,6 +423,16 @@ impl Runtime {
             wake: None,
         }
     }
+    fn start_notifications(
+        &mut self,
+        config: NotificationConfig,
+        database: &str,
+    ) -> NotificationSink {
+        let (sink, driver) = NotificationDriver::start(config, database, self.stopped.clone());
+        self.notifications = Some(driver);
+        sink
+    }
+
     const fn stopping(&self) -> bool {
         self.deadline.is_some()
     }
@@ -807,8 +789,7 @@ async fn bootstrap(
         ..
     } = enabled;
     preflight(&config)?;
-    let (notification_sink, driver) = NotificationDriver::new(notifications)?;
-    runtime.notifications = Some(driver.spawn());
+    let notification_sink = runtime.start_notifications(notifications, &config.database_url);
     let config = config.with_notifications(notification_sink.clone());
     let settings = Settings::from(&config);
     let database = runtime
@@ -871,10 +852,18 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
         return Ok(());
     };
     let mut round: Option<(wake_http::ScanTicket, time::Instant)> = None;
+    let mut notified_generation = None;
     let mut recovery_at = time::Instant::now();
     let mut supervisor_at = time::Instant::now();
     let recovery_interval = work.settings.recovery_interval.min(Duration::from_secs(30));
     while !runtime.stopping() {
+        let ticket = runtime.monitor.scan_ticket();
+        if notified_generation.is_none_or(|last| !ticket.same_generation(last)) {
+            if let Some(notifications) = &runtime.notifications {
+                notifications.rescan();
+            }
+            notified_generation = Some(ticket);
+        }
         if let Some(runner) = runtime.returned.take() {
             work.restore(runner);
         }
@@ -895,7 +884,6 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
             supervisor_at = now + super::until_supervisor(std::time::SystemTime::now());
         }
         if !runtime.monitor.healthy() {
-            let ticket = runtime.monitor.scan_ticket();
             let obsolete = round.is_some_and(|(held, _)| !ticket.same_generation(held));
             if now >= recovery_at || obsolete {
                 runtime.submissions_dirty = true;
@@ -938,13 +926,13 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
                 .is_none_or(|receipts| !runtime.submissions_dirty && receipts.can_park())
             && runtime.reconcile.is_none();
         if idle
-            && let Some((ticket, started)) = round
+            && let Some((completed_ticket, started)) = round
             && runtime
                 .submissions
                 .as_ref()
                 .is_none_or(|receipts| receipts.scanned_since(started))
         {
-            runtime.monitor.scanned(ticket);
+            runtime.monitor.scanned(completed_ticket);
             round = None;
         }
         if runtime.monitor.healthy() {
@@ -964,9 +952,7 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
 pub(crate) async fn run_ocr_only(
     config: ocr::consumer::OcrConsumerConfig,
     launcher: Box<dyn ocr::consumer::OcrChildLauncher>,
-    sink: PostCommitSink,
-    wake: WakeReceiver,
-    submissions: ocr::submissions::runtime::Reconciler,
+    observed: watch::Sender<u64>,
     external: watch::Receiver<bool>,
 ) -> Result<(), WorkerError> {
     let bound = config.shutdown_finalization_bound();
@@ -983,12 +969,23 @@ pub(crate) async fn run_ocr_only(
         bound + Duration::from_secs(10),
         Duration::from_secs(1),
     );
+    let (sink, wake) = PostCommitSink::channel();
     runtime.wake = Some(wake);
-    runtime.submissions = Some(submissions);
+    let notifications = runtime.start_notifications(
+        crate::notifications::config_from_environment()?,
+        &settings.database_url,
+    );
+    runtime.submissions = Some(
+        ocr::submissions::runtime::Reconciler::initialize(
+            settings.database_url.clone(),
+            bound,
+            notifications,
+        )
+        .await?
+        .observing(observed),
+    );
     let database = postgres::connect(&settings.database_url).await?;
-    database
-        .batch_execute("SET statement_timeout='10000ms'; SET lock_timeout='100ms'")
-        .await?;
+    database.batch_execute(SESSION_LIMITS).await?;
     runtime.start_transport(sink.clone());
     let ocr_config = Some(config.control.clone());
     let ocr = Some(ocr::orchestrator::ImageRunner::new(config, launcher).await?);

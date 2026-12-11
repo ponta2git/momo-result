@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 const MINUS_SIGNS: &str = "-−ー一–—‐";
+const MAN_YEN_PER_OKU: i64 = 10_000;
 
 static MONEY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     static_regex(
@@ -61,11 +62,14 @@ fn unit_candidates(value: &str) -> Vec<Candidate> {
             let bare = capture_integer(&captures, "bare");
             match (oku, oku_man, man, bare) {
                 (Some(oku_value), Some(man_value), None, None) => Some(Candidate {
-                    amount: sign * (oku_value.checked_mul(10_000)?.checked_add(man_value)?),
+                    amount: sign
+                        * (oku_value
+                            .checked_mul(MAN_YEN_PER_OKU)?
+                            .checked_add(man_value)?),
                     score: 4,
                 }),
                 (Some(oku_value), None, None, None) => Some(Candidate {
-                    amount: sign * oku_value.checked_mul(10_000)?,
+                    amount: sign * oku_value.checked_mul(MAN_YEN_PER_OKU)?,
                     score: 3,
                 }),
                 (None, None, Some(man_value), None) => Some(Candidate {
@@ -98,7 +102,7 @@ fn partial_oku_candidates(value: &str) -> Vec<Candidate> {
             let oku = capture_integer(&captures, "oku")?;
             let man = capture_integer(&captures, "man")?;
             Some(Candidate {
-                amount: sign * oku.checked_mul(10_000)?.checked_add(man)?,
+                amount: sign * oku.checked_mul(MAN_YEN_PER_OKU)?.checked_add(man)?,
                 score: 3,
             })
         })

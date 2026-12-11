@@ -1,27 +1,21 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 
 import { dockerFailure } from "../../apps/web/scripts/e2e/ocr-fixtures.mts";
 import {
   applyMigrations,
-  childEnvironment,
   configureDockerHost,
   createInterruptionSignal,
-  runCommand,
   startPostgres,
 } from "../../apps/web/scripts/e2e/runtime.mts";
-import { summitNode } from "./summit-node.mts";
 import { cleanupResources } from "./system-environment.mts";
 
 // This producer fixture changes global member names, so it owns a separate database.
-const root = fileURLToPath(new URL("../../", import.meta.url));
 const execute = promisify(execFile);
 const signal = createInterruptionSignal("Notification contract");
-const consumerNode = await summitNode();
 configureDockerHost();
 const image = process.env["MOMO_E2E_CONTROLLED_WORKER_IMAGE"];
 if (!image) throw new Error("MOMO_E2E_CONTROLLED_WORKER_IMAGE is required.");
@@ -49,7 +43,6 @@ try {
     [
       `ANALYSIS_CONTROL_SMOKE_DATABASE_URL=postgres://postgres:postgres@host.docker.internal:${postgres.getMappedPort(5432)}/mom24_e2e`,
       "ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED=true",
-      "ANALYSIS_NOTIFICATION_LIMIT_FIXTURE_PATH=/notification-contract/analysis.json",
       "",
     ].join("\n"),
     { mode: 0o600, flag: "wx" },
@@ -66,46 +59,36 @@ try {
     },
   });
   signal.throwIfAborted();
-  try {
-    await execute(
-      "docker",
-      [
-        "run",
-        "--rm",
-        "--name",
-        name,
-        "--memory",
-        "768m",
-        "--cpus",
-        "2",
-        "--add-host",
-        "host.docker.internal:host-gateway",
-        "--env-file",
-        environment,
-        "--mount",
-        `type=bind,src=${directory},dst=/notification-contract`,
-        "--entrypoint",
-        "/usr/local/bin/mom24-worker-test",
-        imageId,
-        "series_analysis::control::integration_tests::notifications::policy::limits::real_postgres_maximum_standard_notification_exports_consumer_fixture",
-        "--ignored",
-        "--exact",
-      ],
-      { signal, timeout: 120_000 },
-    );
-  } catch (error) {
-    throw dockerFailure("Notification producer contract", "run", error);
-  }
-  await runCommand(
-    consumerNode,
+  const result = await execute(
+    "docker",
     [
-      join(root, "apps/web/scripts/e2e/analysis-notification-contract.mts"),
-      resolve(process.env["MOMO_E2E_SUMMIT_DIR"] ?? join(root, "_deps/summit")),
-      join(directory, "analysis.json"),
-      "http://127.0.0.1:8080",
+      "run",
+      "--rm",
+      "--name",
+      name,
+      "--memory",
+      "768m",
+      "--cpus",
+      "2",
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "--env-file",
+      environment,
+      "--entrypoint",
+      "/usr/local/bin/mom24-worker-test",
+      imageId,
+      "series_analysis::control::integration_tests::notifications::policy::limits::real_postgres_maximum_standard_notification_passes_discord_rendering",
+      "--ignored",
+      "--exact",
     ],
-    { cwd: root, env: childEnvironment({}), label: "Notification consumer contract", signal },
-  );
+    { signal, timeout: 120_000 },
+  ).catch((error: unknown) => {
+    throw dockerFailure("Notification contract", "run", error);
+  });
+  // libtest also succeeds for an unmatched filter; the named contract must actually run.
+  if (!/test result: ok\. 1 passed; 0 failed;/u.test(result.stdout)) {
+    throw new Error("Expected the Worker image to pass the notification contract test.");
+  }
 } catch (error) {
   if (!signal.aborted) {
     console.error(error instanceof Error ? error.message : "Notification contract failed.");

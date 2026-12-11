@@ -12,6 +12,7 @@ use aws_sdk_s3::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
+use momo_ocr::source_image;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use url::Url;
@@ -20,9 +21,6 @@ use super::contract::{OcrMediaType, SourceImageClaims};
 
 const REGION: &str = "auto";
 const SHA256_METADATA_KEY: &str = "momo-sha256";
-const MAXIMUM_IMAGE_BYTES: usize = 3 * 1024 * 1024;
-const MAXIMUM_WIDTH: u32 = 1920;
-const MAXIMUM_HEIGHT: u32 = 1080;
 const MAXIMUM_CREDENTIAL_BYTES: usize = 512;
 const MAXIMUM_SESSION_TOKEN_BYTES: usize = 16 * 1024;
 
@@ -43,6 +41,11 @@ impl fmt::Debug for R2ObjectStoreConfig {
 }
 
 impl R2ObjectStoreConfig {
+    pub(crate) const ENDPOINT_ENV: &str = "SOURCE_IMAGE_R2_ENDPOINT";
+    pub(crate) const BUCKET_ENV: &str = "SOURCE_IMAGE_R2_BUCKET";
+    pub(crate) const ACCESS_KEY_ID_ENV: &str = "SOURCE_IMAGE_R2_ACCESS_KEY_ID";
+    pub(crate) const SECRET_ACCESS_KEY_ENV: &str = "SOURCE_IMAGE_R2_SECRET_ACCESS_KEY";
+
     pub(crate) const fn operation_timeout(&self) -> Duration {
         self.operation_timeout
     }
@@ -356,7 +359,7 @@ async fn read_bounded(
 ) -> Result<Vec<u8>, OcrObjectStoreError> {
     let expected = usize::try_from(expected_length)
         .ok()
-        .filter(|length| *length <= MAXIMUM_IMAGE_BYTES)
+        .filter(|length| *length <= source_image::MAXIMUM_BYTES)
         .ok_or(OcrObjectStoreError::Integrity)?;
     let mut bytes = Vec::with_capacity(expected);
     while let Some(chunk) = body.next().await {
@@ -365,7 +368,7 @@ async fn read_bounded(
             .len()
             .checked_add(chunk.len())
             .ok_or(OcrObjectStoreError::Integrity)?;
-        if next_length > expected || next_length > MAXIMUM_IMAGE_BYTES {
+        if next_length > expected {
             return Err(OcrObjectStoreError::Integrity);
         }
         bytes.extend_from_slice(&chunk);
@@ -415,16 +418,21 @@ fn inspect_dimensions(
     // not inherit the decoder's much larger default allocation budget. Pixel decoding remains
     // inside the isolated child; the parent grants metadata only the encoded-image byte budget.
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAXIMUM_WIDTH);
-    limits.max_image_height = Some(MAXIMUM_HEIGHT);
-    limits.max_alloc =
-        Some(u64::try_from(MAXIMUM_IMAGE_BYTES).map_err(|_error| OcrObjectStoreError::Integrity)?);
+    limits.max_image_width = Some(source_image::MAXIMUM_WIDTH);
+    limits.max_image_height = Some(source_image::MAXIMUM_HEIGHT);
+    limits.max_alloc = Some(
+        u64::try_from(source_image::MAXIMUM_BYTES)
+            .map_err(|_error| OcrObjectStoreError::Integrity)?,
+    );
     reader.limits(limits);
     let (width, height) = reader
         .into_dimensions()
         .map_err(|_error| OcrObjectStoreError::Integrity)?;
-    validate_dimensions(width, height)?;
-    Ok((width, height))
+    if source_image::valid_dimensions(width, height) {
+        Ok((width, height))
+    } else {
+        Err(OcrObjectStoreError::Integrity)
+    }
 }
 
 const fn image_format(media_type: OcrMediaType) -> ImageFormat {
@@ -432,14 +440,6 @@ const fn image_format(media_type: OcrMediaType) -> ImageFormat {
         OcrMediaType::Png => ImageFormat::Png,
         OcrMediaType::Jpeg => ImageFormat::Jpeg,
         OcrMediaType::Webp => ImageFormat::WebP,
-    }
-}
-
-const fn validate_dimensions(width: u32, height: u32) -> Result<(), OcrObjectStoreError> {
-    if width == 0 || height == 0 || width > MAXIMUM_WIDTH || height > MAXIMUM_HEIGHT {
-        Err(OcrObjectStoreError::Integrity)
-    } else {
-        Ok(())
     }
 }
 

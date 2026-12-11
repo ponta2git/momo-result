@@ -208,6 +208,26 @@ fn completion_requires_closed_bounded_coherent_warnings() {
     );
     assert_invalid_completion(&claim, &legacy_string);
 
+    for invalid_code in [json!("UNKNOWN_WARNING"), json!({"MISSING_AMOUNT": null})] {
+        let mut candidate = completion_with_missing_amount_warning();
+        replace_json_pointer(
+            &mut candidate.output.warnings,
+            "/0/code",
+            invalid_code.clone(),
+        );
+        replace_json_pointer(
+            &mut candidate.output.payload,
+            "/warnings/0/code",
+            invalid_code.clone(),
+        );
+        replace_json_pointer(
+            &mut candidate.output.payload,
+            "/category_payload/rows/0/warnings/0",
+            invalid_code,
+        );
+        assert_invalid_completion(&claim, &candidate);
+    }
+
     let mut open_warning = completion_with_missing_amount_warning();
     open_warning.output.warnings = json!([{
         "code": "MISSING_AMOUNT",

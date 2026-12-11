@@ -8,7 +8,7 @@ const MATCH_PREFIX: &str = "analysis-notification-limit-match-";
     reason = "finish consumes the harness and asynchronously drains and cleans its resources"
 )]
 #[ignore = "requires explicitly isolated ANALYSIS_CONTROL_SMOKE_DATABASE_URL"]
-async fn real_postgres_maximum_standard_notification_exports_consumer_fixture() -> SmokeResult {
+async fn real_postgres_maximum_standard_notification_passes_discord_rendering() -> SmokeResult {
     let mut harness = Harness::start().await?;
     let names = harness
         .client
@@ -116,6 +116,7 @@ async fn maximum_snapshot(harness: &mut Harness) -> SmokeResult {
         .collect();
     let expected: Vec<_> = ids.iter().map(String::as_str).collect();
     let payload = harness.expect_matches(&first, &expected).await?;
+    assert_boundary_fields(&payload)?;
     assert_eq!(
         payload
             .pointer("/data/seasons")
@@ -137,16 +138,66 @@ async fn maximum_snapshot(harness: &mut Harness) -> SmokeResult {
         usize::try_from(jsonb_bytes)? > body.len(),
         "the consumer byte oracle includes JSONB formatting, not only compact serialization"
     );
-    if let Ok(path) = std::env::var("ANALYSIS_NOTIFICATION_LIMIT_FIXTURE_PATH") {
-        fs::write(
-            path,
-            serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "body": body,
-                "wireBytes": body.len(),
-                "jsonbBytes": jsonb_bytes
-            }))?,
-        )?;
+    let rendered = momo_notifications::render::plan(
+        &payload,
+        "https://results.example.com",
+        momo_notifications::render::RenderMode::New,
+    )?;
+    assert!(
+        (2..=momo_notifications::render::NEW_PART_LIMIT).contains(&rendered.part_count()),
+        "maximum producer fixture must span several permitted Discord messages"
+    );
+    let mut joined = String::new();
+    for no in 0..rendered.part_count() {
+        let content = rendered.content(no).ok_or("missing planned part")?;
+        assert!(
+            content.encode_utf16().count() <= 2_000,
+            "Discord content limit"
+        );
+        joined.push_str(&content);
+    }
+    for id in expected {
+        assert!(
+            joined.contains(&format!("/matches/{id}>")),
+            "missing match link: {id}"
+        );
+    }
+    Ok(())
+}
+
+// Every field that seeded this limit case must reach its exact Unicode-scalar budget.
+// A producer that silently truncates fields would otherwise produce a smaller valid message.
+fn assert_boundary_fields(value: &Value) -> SmokeResult {
+    match value {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                let points = match key.as_str() {
+                    "gameTitleName" | "seasonName" | "mapName" => Some(256),
+                    "displayName" | "ownerName" => Some(32),
+                    "note" => Some(150),
+                    _ => None,
+                };
+                if let Some(points) = points {
+                    assert_eq!(
+                        child
+                            .as_str()
+                            .ok_or("missing boundary text")?
+                            .chars()
+                            .count(),
+                        points,
+                        "producer boundary field {key}"
+                    );
+                } else {
+                    assert_boundary_fields(child)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                assert_boundary_fields(child)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }

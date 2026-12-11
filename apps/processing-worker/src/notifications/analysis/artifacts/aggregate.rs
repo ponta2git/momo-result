@@ -35,8 +35,7 @@ pub(in crate::notifications::analysis) fn decode_ranks(bytes: &[u8]) -> Result<R
             match_count: metric.denominator,
             average_rank: metric.rank.average,
         };
-        if metric.member_id.is_empty()
-            || metric.member_id.len() > 200
+        if !super::valid_id(&metric.member_id)
             || !sample
                 .average_rank
                 .map_or(sample.match_count == 0, |average| {

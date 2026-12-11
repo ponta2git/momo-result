@@ -8,8 +8,12 @@ use std::{
 use thiserror::Error;
 
 use crate::cgroup::{CgroupError, ChildCgroup};
+use crate::postgres::DATABASE_URL_ENV;
 use crate::resource_budget::MemoryBudget;
 
+pub(crate) const WORKER_ID_ENV: &str = "MOMO_ANALYSIS_WORKER_ID";
+pub(super) const READ_DATABASE_URL_ENV: &str = "MOMO_ANALYSIS_READ_DATABASE_URL";
+const CONFIG_VERSION_ENV: &str = "MOMO_ANALYSIS_CONFIG_VERSION";
 const PUBLICATION_MODE_ENV: &str = "MOMO_ANALYSIS_PUBLICATION_MODE";
 pub(crate) const CHILD_MEMORY_LIMIT_ENV: &str = "MOMO_ANALYSIS_CHILD_MEMORY_LIMIT_BYTES";
 
@@ -196,14 +200,11 @@ impl AnalysisConsumerConfig {
         if required_margin.is_none_or(|required| required >= lease_duration) {
             return Err(AnalysisConfigError::UnsafeLeaseRelationship);
         }
-        let worker_id = required_string(lookup, "MOMO_ANALYSIS_WORKER_ID")?;
-        let effective_config_version = required_string(lookup, "MOMO_ANALYSIS_CONFIG_VERSION")?;
+        let worker_id = required_string(lookup, WORKER_ID_ENV)?;
+        let effective_config_version = required_string(lookup, CONFIG_VERSION_ENV)?;
         for (name, value) in [
-            ("MOMO_ANALYSIS_WORKER_ID", worker_id.as_str()),
-            (
-                "MOMO_ANALYSIS_CONFIG_VERSION",
-                effective_config_version.as_str(),
-            ),
+            (WORKER_ID_ENV, worker_id.as_str()),
+            (CONFIG_VERSION_ENV, effective_config_version.as_str()),
         ] {
             if !crate::runtime_identifier::valid(value) {
                 return Err(AnalysisConfigError::UnsafeRuntimeIdentifier { name });
@@ -217,8 +218,8 @@ impl AnalysisConsumerConfig {
         let child_cgroup = open_cgroup(execution_limits.memory.child_bytes())
             .map_err(|error| AnalysisConfigError::ChildCgroup { kind: error.kind() })?;
         Ok(Self {
-            database_url: required_string(lookup, "DATABASE_URL")?,
-            read_database_url: required_string(lookup, "MOMO_ANALYSIS_READ_DATABASE_URL")?,
+            database_url: required_string(lookup, DATABASE_URL_ENV)?,
+            read_database_url: required_string(lookup, READ_DATABASE_URL_ENV)?,
             worker_id,
             temporary_root,
             effective_config_version,

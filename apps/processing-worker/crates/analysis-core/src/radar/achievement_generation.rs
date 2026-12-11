@@ -7,8 +7,6 @@ use crate::{
     stats::percentile_f64,
 };
 
-const METHOD: &str = "achievement-points-spread-v1";
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AchievementGenerationPlayer {
@@ -37,6 +35,8 @@ pub struct AchievementGeneration {
 }
 
 impl AchievementGenerationSource {
+    pub(crate) const METHOD_VERSION: &'static str = "achievement-points-spread-v1";
+
     /// # Errors
     /// Rejects a missing or malformed overall four-member summary.
     pub fn from_payload(payload: &AchievementPayload) -> Result<Self, RadarError> {
@@ -46,7 +46,7 @@ impl AchievementGenerationSource {
             .find(|summary| summary.map_master_id.is_none())
             .ok_or(RadarError::InvalidSource)?;
         let source = Self {
-            method_version: METHOD.to_owned(),
+            method_version: Self::METHOD_VERSION.to_owned(),
             total_points: summary.total_points,
             players: summary
                 .players
@@ -78,7 +78,7 @@ impl AchievementGenerationSource {
 
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.method_version == METHOD
+        self.method_version == Self::METHOD_VERSION
             && self.total_points <= 102_400
             && self.players.iter().all(|p| {
                 crate::model::valid_input_id(&p.member_id) && p.earned_points <= self.total_points

@@ -15,6 +15,7 @@ use thiserror::Error;
 use tokio_postgres::{Client, Config, Connection, Socket};
 use tracing::error;
 
+pub(crate) const DATABASE_URL_ENV: &str = "DATABASE_URL";
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_TCP_USER_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(target_os = "linux")]

@@ -21,14 +21,14 @@
 
 ## E2E スイート
 
-全スイートで Node.js と Web 依存関係を必要とし、UI・システム・回復 E2E では Playwright ブラウザを使用する。システム・回復 E2E と通知契約テストでは、Docker、ホストの `jq`、`.momo-db-ref` 対応マイグレーション、および依存導入・ビルド済みの `.summit-ref` 固定 Summit checkout（既定配置は `_deps/momo-db` と `_deps/summit`、いずれも Node.js 26.13.0 以上の 26 系と固定 pnpm 11 で準備）を使用する。ランナーを Node.js 24 で動かす場合は `MOMO_E2E_SUMMIT_NODE` に Node.js 26 実行ファイルの絶対パスを指定する。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
+全スイートで Node.js と Web 依存関係を必要とし、UI・システム・回復 E2E では Playwright ブラウザを使用する。システム・回復 E2E と通知契約テストは Docker、ホストの `jq`、依存導入・ビルド済みの `.momo-db-ref` 対応 `momo-db` checkout を使用する（CI では `_deps/momo-db`）。結果通知は Worker と実 DB を通し、Discord の投稿先だけをローカルのテスト用サーバーに置き換える。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
 
 | スイート | コマンド | 検証対象 | 事前指定する成果物・イメージ |
 | --- | --- | --- | --- |
 | UI E2E | `pnpm web:e2e:ui` | ビルド済み Web と制御した HTTP 応答によるブラウザ操作 | なし |
 | システム E2E | `pnpm e2e` | 実 Runtime / Worker を通す保存・OCR・分析・通知・権限と記録操作の回復 | `MOMO_E2E_EDGE_DIR`（Web edge）、`MOMO_E2E_RUNTIME_IMAGE`（Runtime 本番イメージ）、`MOMO_E2E_WORKER_IMAGE`（Worker 本番イメージ）、`MOMO_E2E_SESSION_FIXTURE_DIR`（対応セッションフィクスチャ） |
 | 回復 E2E | `pnpm e2e:recovery` | 制御 Worker による OCR 回復と、ブラウザ非経由の通知結合契約 | `MOMO_E2E_EDGE_DIR`、`MOMO_E2E_RUNTIME_IMAGE`、`MOMO_E2E_CONTROLLED_WORKER_IMAGE`（Worker `e2e-test` ターゲット）、`MOMO_E2E_SESSION_FIXTURE_DIR` |
-| 通知契約 | `pnpm test:notification-contract` | 独立 DB での分析通知生成側と固定 Summit 受信側の上限・描画互換性 | `MOMO_E2E_CONTROLLED_WORKER_IMAGE` |
+| 通知契約 | `pnpm test:notification-contract` | 独立 DB で生成した上限サイズの分析通知と、Worker による Discord 投稿への分割・描画 | `MOMO_E2E_CONTROLLED_WORKER_IMAGE` |
 
 - **ローカル成果物の準備**: `pnpm e2e:prepare` が現在の作業ツリーから Web edge 成果物・各イメージ・セッションフィクスチャ（ルート `Dockerfile` の `e2e-session-fixture` ターゲット）を CI と同一ターゲットでビルドし、環境変数を `target/e2e/prepared.env` に出力する（BuildKit の内容キャッシュを利用し、コミット SHA での再利用やビルド未済時の sbt フォールバックは行わない）。ランナーは開始時に不変なイメージ ID とセッションフィクスチャの対応を検証し、不一致時は資源作成前に失敗する。
 - **Playwright MCP による手動実確認**: `pnpm e2e --hold`（制御 Worker は `pnpm e2e:recovery --hold`）で隔離環境を保持し、出力された接続先とセッションフィクスチャを用いて確認する（メタデータ・Cookie・CSRF・env ファイルはローカルに留め、確認完了後にランナーを中断して資源を回収する）。

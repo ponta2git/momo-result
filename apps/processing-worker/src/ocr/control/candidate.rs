@@ -137,7 +137,7 @@ fn decode_candidate(
     ) else {
         return Ok(None);
     };
-    if width == 0 || height == 0 || width > 1920 || height > 1080 {
+    if !momo_ocr::source_image::valid_dimensions(width, height) {
         return Ok(None);
     }
     Ok(Some(OcrClaimCandidate {

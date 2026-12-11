@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{
     competition_rank::calculate_by_match as competition_ranks_by_match,
-    contract::ScopeRef,
+    contract::{AGGREGATE_SCHEMA_VERSION, ScopeRef},
     expected_rank_gap::ExpectedRankGap,
     model::{PlayerMatchInput, PlayerMatchesByMember},
     outcome_model::OutcomeModelAnalysis,
@@ -68,7 +68,7 @@ pub(super) fn aggregate(
     let (leader_member_ids, rank_spread) = leader_summary(players, player_matches_by_member);
 
     object([
-        ("schemaVersion", 7.into()),
+        ("schemaVersion", AGGREGATE_SCHEMA_VERSION.into()),
         ("playerRadar", json!(player_radar)),
         ("scope", scope_summary_json(scope, groups.len())),
         (

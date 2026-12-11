@@ -3,19 +3,18 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::{
-    OcrHints, OcrOutput, RequestedScreenType, core::names_match, layout_family::LayoutFamily,
+    OcrHints, OcrOutput, RequestedScreenType,
+    core::{
+        PARSED_STATUS, WARNING_SEVERITY, WarningCode,
+        incident_pipeline::{
+            self, GAME_TURNS, GINJI, INCIDENT_NAMES, MAXIMUM_PLAUSIBLE_GINJI_TOTAL,
+            MAXIMUM_PLAUSIBLE_STATION_TOTAL,
+        },
+        names_match,
+        player_order::{EXPECTED_COLORS, MINIMUM_COLOR_CONFIDENCE},
+    },
     result::valid_timing_values,
 };
-
-const INCIDENT_NAMES: [&str; 6] = [
-    "目的地",
-    "プラス駅",
-    "マイナス駅",
-    "カード駅",
-    "カード売り場",
-    "スリの銀次",
-];
-const EXPECTED_COLORS: [&str; 4] = ["blue", "red", "yellow", "green"];
 
 #[derive(Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -40,7 +39,7 @@ impl<T> Nullable<T> {
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct WarningCandidate {
-    code: String,
+    code: WarningCode,
     message: String,
     severity: String,
     field_path: Nullable<String>,
@@ -133,7 +132,7 @@ struct RankedRowCandidate {
     raw_player_name: Nullable<String>,
     amount_man_yen: Nullable<i64>,
     confidence: Nullable<f64>,
-    warnings: Vec<String>,
+    warnings: Vec<WarningCode>,
 }
 
 #[derive(Deserialize)]
@@ -154,7 +153,7 @@ struct IncidentRowCandidate {
     raw_player_name: Nullable<String>,
     counts: BTreeMap<String, Nullable<u32>>,
     confidence: Nullable<f64>,
-    warnings: Vec<String>,
+    warnings: Vec<WarningCode>,
 }
 
 #[derive(Deserialize)]
@@ -247,7 +246,7 @@ fn valid_ranked_category(
     hints: &OcrHints,
     warnings: &[WarningCandidate],
 ) -> bool {
-    category.status == "parsed"
+    category.status == PARSED_STATUS
         && category.parser == screen.wire()
         && !category.include_raw_text
         && valid_player_order(&category.player_order)
@@ -393,19 +392,17 @@ fn valid_incident_category(
     hints: &OcrHints,
     warnings: &[WarningCandidate],
 ) -> bool {
-    category.status == "parsed"
+    category.status == PARSED_STATUS
         && category.parser == RequestedScreenType::IncidentLog.wire()
-        && matches!(
-            category.layout_profile_id.as_str(),
-            "full-hd-incident-log-v1" | "full-hd-incident-log-compact-v1"
-        )
         && !category.include_raw_text
         && category
             .incident_names
             .iter()
             .map(String::as_str)
             .eq(INCIDENT_NAMES)
-        && valid_incident_layout(category, hints)
+        && hints.layout_family().is_ok_and(|family| {
+            incident_pipeline::accepts_profile(family, &category.layout_profile_id)
+        })
         && valid_player_order(&category.player_order)
         && valid_incident_players(players, &category.player_order)
         && valid_incident_warnings(players, category, warnings)
@@ -426,20 +423,6 @@ fn valid_incident_category(
                 })
                 && row.warnings == expected_incident_row_warning_codes(warnings, index)
         })
-}
-
-fn valid_incident_layout(category: &IncidentCategoryCandidate, hints: &OcrHints) -> bool {
-    match hints.layout_family() {
-        Ok(Some(LayoutFamily::World)) => category.layout_profile_id == "full-hd-incident-log-v1",
-        Ok(Some(LayoutFamily::Reiwa | LayoutFamily::Momotetsu2)) => {
-            category.layout_profile_id == "full-hd-incident-log-compact-v1"
-        }
-        Ok(None) => matches!(
-            category.layout_profile_id.as_str(),
-            "full-hd-incident-log-v1" | "full-hd-incident-log-compact-v1"
-        ),
-        Err(()) => false,
-    }
 }
 
 fn valid_incident_players(players: &[PlayerCandidate], order: &PlayerOrderCandidate) -> bool {
@@ -513,9 +496,8 @@ fn valid_player_order(order: &PlayerOrderCandidate) -> bool {
 
 fn valid_warnings(warnings: &[WarningCandidate]) -> bool {
     warnings.iter().all(|warning| {
-        valid_warning_code(&warning.code)
-            && !warning.message.is_empty()
-            && warning.severity == "warning"
+        !warning.message.is_empty()
+            && warning.severity == WARNING_SEVERITY
             && warning
                 .field_path
                 .as_ref()
@@ -540,7 +522,7 @@ fn valid_ranked_warnings(
         };
         if player.raw_player_name.value.is_null() {
             expected.push((
-                "UNKNOWN_PLAYER_ALIAS",
+                WarningCode::UnknownPlayerAlias,
                 format!("players[{index}].raw_player_name"),
             ));
         }
@@ -550,7 +532,10 @@ fn valid_ranked_warnings(
                 RequestedScreenType::Revenue => "revenue_man_yen",
                 RequestedScreenType::IncidentLog => return false,
             };
-            expected.push(("MISSING_AMOUNT", format!("players[{index}].{field}")));
+            expected.push((
+                WarningCode::MissingAmount,
+                format!("players[{index}].{field}"),
+            ));
         }
     }
     if screen == RequestedScreenType::Revenue {
@@ -561,7 +546,7 @@ fn valid_ranked_warnings(
             };
             if first_index_by_member.contains_key(member_id) {
                 expected.push((
-                    "DUPLICATE_MEMBER_ALIAS",
+                    WarningCode::DuplicateMemberAlias,
                     format!("players[{index}].member_id"),
                 ));
             } else {
@@ -588,35 +573,35 @@ fn valid_incident_warnings(
                 return false;
             };
             match field.value.as_ref() {
-                Some(value) if incident_name == "スリの銀次" => {
+                Some(value) if incident_name == GINJI => {
                     ginji_total = ginji_total.saturating_add(*value);
                 }
                 Some(value) => {
-                    if *value > 12 {
+                    if *value > GAME_TURNS {
                         expected.push((
-                            "SUSPICIOUS_INCIDENT_COUNT",
+                            WarningCode::SuspiciousIncidentCount,
                             format!("players[{player_index}].incidents[{incident_name:?}]"),
                         ));
                     }
                     station_total = station_total.saturating_add(*value);
                 }
                 None => expected.push((
-                    "MISSING_INCIDENT_COUNT",
+                    WarningCode::MissingIncidentCount,
                     format!("players[{player_index}].incidents[{incident_name:?}]"),
                 )),
             }
         }
-        if station_total > 14 {
+        if station_total > MAXIMUM_PLAUSIBLE_STATION_TOTAL {
             expected.push((
-                "SUSPICIOUS_INCIDENT_COUNT",
+                WarningCode::SuspiciousIncidentCount,
                 format!("players[{player_index}].incidents"),
             ));
         }
     }
-    if ginji_total > 2 {
+    if ginji_total > MAXIMUM_PLAUSIBLE_GINJI_TOTAL {
         expected.push((
-            "SUSPICIOUS_INCIDENT_COUNT",
-            String::from("players[].incidents['スリの銀次']"),
+            WarningCode::SuspiciousIncidentCount,
+            incident_pipeline::ginji_total_path(),
         ));
     }
     warning_multiset_matches(warnings, &expected)
@@ -624,17 +609,17 @@ fn valid_incident_warnings(
 
 fn expected_player_order_warnings(
     slots: &[PlayerOrderSlotCandidate],
-) -> Vec<(&'static str, String)> {
+) -> Vec<(WarningCode, String)> {
     slots
         .iter()
         .enumerate()
         .filter(|(index, slot)| {
             slot.detected_color.as_ref().map(String::as_str) != EXPECTED_COLORS.get(*index).copied()
-                || slot.color_confidence < 0.45
+                || slot.color_confidence < MINIMUM_COLOR_CONFIDENCE
         })
         .map(|(index, _slot)| {
             (
-                "PLAYER_ORDER_UNDETECTED",
+                WarningCode::PlayerOrderUndetected,
                 format!("player_order[{index}].detected_color"),
             )
         })
@@ -644,13 +629,13 @@ fn expected_player_order_warnings(
 fn expected_ranked_row_warning_codes(
     player: &PlayerCandidate,
     amount: &Nullable<i64>,
-) -> Vec<String> {
+) -> Vec<WarningCode> {
     let mut expected = Vec::with_capacity(2);
     if player.raw_player_name.value.is_null() {
-        expected.push(String::from("UNKNOWN_PLAYER_ALIAS"));
+        expected.push(WarningCode::UnknownPlayerAlias);
     }
     if amount.is_null() {
-        expected.push(String::from("MISSING_AMOUNT"));
+        expected.push(WarningCode::MissingAmount);
     }
     expected
 }
@@ -658,7 +643,7 @@ fn expected_ranked_row_warning_codes(
 fn expected_incident_row_warning_codes(
     warnings: &[WarningCandidate],
     player_index: usize,
-) -> Vec<String> {
+) -> Vec<WarningCode> {
     let prefix = format!("players[{player_index}].");
     warnings
         .iter()
@@ -668,11 +653,11 @@ fn expected_incident_row_warning_codes(
                 .as_ref()
                 .is_some_and(|path| path.starts_with(&prefix))
         })
-        .map(|warning| warning.code.clone())
+        .map(|warning| warning.code)
         .collect()
 }
 
-fn warnings_match(actual: &[WarningCandidate], expected: &[(&str, String)]) -> bool {
+fn warnings_match(actual: &[WarningCandidate], expected: &[(WarningCode, String)]) -> bool {
     actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(warning, (code, path))| {
             warning.code == *code
@@ -680,7 +665,10 @@ fn warnings_match(actual: &[WarningCandidate], expected: &[(&str, String)]) -> b
         })
 }
 
-fn warning_multiset_matches(actual: &[WarningCandidate], expected: &[(&str, String)]) -> bool {
+fn warning_multiset_matches(
+    actual: &[WarningCandidate],
+    expected: &[(WarningCode, String)],
+) -> bool {
     if actual.len() != expected.len() {
         return false;
     }
@@ -688,7 +676,7 @@ fn warning_multiset_matches(actual: &[WarningCandidate], expected: &[(&str, Stri
         .iter()
         .map(|warning| {
             (
-                warning.code.as_str(),
+                warning.code,
                 warning.field_path.as_ref().map(String::as_str),
             )
         })
@@ -700,18 +688,6 @@ fn warning_multiset_matches(actual: &[WarningCandidate], expected: &[(&str, Stri
     actual.sort_unstable();
     expected.sort_unstable();
     actual == expected
-}
-
-fn valid_warning_code(code: &str) -> bool {
-    matches!(
-        code,
-        "PLAYER_ORDER_UNDETECTED"
-            | "UNKNOWN_PLAYER_ALIAS"
-            | "MISSING_AMOUNT"
-            | "DUPLICATE_MEMBER_ALIAS"
-            | "MISSING_INCIDENT_COUNT"
-            | "SUSPICIOUS_INCIDENT_COUNT"
-    )
 }
 
 fn valid_timings(timings: &TimingCandidate, parent_elapsed_milliseconds: u32) -> bool {

@@ -3,10 +3,11 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::radar::{
-    RADAR_DEFINITION_VERSION, RADAR_METHOD_VERSION, RADAR_MINIMUM_EVENTS, RADAR_MINIMUM_MATCHES,
-    RADAR_MINIMUM_SCORING_MATCHES, RadarAggregate, RadarAxis, RadarBasis, RadarCandidateSummary,
-    RadarEvaluation, RadarMapCount, RadarMonitoring, RadarMonitoringStatus, RadarSampleQuality,
-    RadarScoreUnavailableReason, score_value, validate_basis,
+    MONITORING_WINDOW_COUNT, RADAR_DEFINITION_VERSION, RADAR_METHOD_VERSION, RADAR_MINIMUM_EVENTS,
+    RADAR_MINIMUM_MATCHES, RADAR_MINIMUM_SCORING_MATCHES, RADAR_WINDOW_SIZE, RadarAggregate,
+    RadarAxis, RadarBasis, RadarCandidateSummary, RadarEvaluation, RadarMapCount, RadarMonitoring,
+    RadarMonitoringStatus, RadarSampleQuality, RadarScoreUnavailableReason, candidate_window_count,
+    score_value, validate_basis,
 };
 
 use super::{PayloadError, schema};
@@ -84,7 +85,7 @@ pub fn radar_candidate_from_payload(value: &Value) -> Result<RadarCandidateSumma
         .as_ref()
         .is_some_and(|basis| basis.manual.is_some());
     let expected_windows = if eligible && !manual {
-        candidate.source_summary.match_count.saturating_sub(19)
+        candidate_window_count(candidate.source_summary.match_count)
     } else {
         0
     };
@@ -162,7 +163,7 @@ pub fn radar_monitoring_from_payload(value: &Value) -> Result<RadarMonitoring, P
     schema::validate_radar_monitoring(value)?;
     let monitoring: RadarMonitoring = serde_json::from_value(value.clone())?;
     if monitoring.post_source_match_count
-        != monitoring.completed_window_count * 20 + monitoring.pending_match_count
+        != monitoring.completed_window_count * RADAR_WINDOW_SIZE + monitoring.pending_match_count
         || monitoring.evaluated_held_event_count > monitoring.evaluated_match_count
         || monitoring
             .reasons
@@ -181,7 +182,7 @@ pub fn radar_monitoring_from_payload(value: &Value) -> Result<RadarMonitoring, P
             }
         }
         RadarMonitoringStatus::InsufficientMatches => {
-            if monitoring.completed_window_count >= 2
+            if monitoring.completed_window_count >= MONITORING_WINDOW_COUNT
                 || !monitoring.latest_windows.is_empty()
                 || monitoring.evaluated_match_count != 0
             {
@@ -189,10 +190,10 @@ pub fn radar_monitoring_from_payload(value: &Value) -> Result<RadarMonitoring, P
             }
         }
         RadarMonitoringStatus::InsufficientEvents | RadarMonitoringStatus::Ready => {
-            if monitoring.latest_windows.len() != 2
-                || monitoring.completed_window_count < 2
-                || monitoring.evaluated_match_count != 40
-                || (monitoring.evaluated_held_event_count >= 8)
+            if monitoring.latest_windows.len() != MONITORING_WINDOW_COUNT
+                || monitoring.completed_window_count < MONITORING_WINDOW_COUNT
+                || monitoring.evaluated_match_count != RADAR_WINDOW_SIZE * MONITORING_WINDOW_COUNT
+                || (monitoring.evaluated_held_event_count >= RADAR_MINIMUM_EVENTS)
                     != (monitoring.status == RadarMonitoringStatus::Ready)
             {
                 return Err(PayloadError::InvalidSchema);

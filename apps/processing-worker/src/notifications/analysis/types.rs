@@ -72,7 +72,7 @@ impl BaselinePointer {
     ) -> Result<Self, SkipReason> {
         match (state, artifact_id) {
             ("initial", None) => Ok(Self::Initial),
-            ("artifact", Some(id)) if !id.is_empty() && id.len() <= 200 => Ok(Self::Artifact(id)),
+            ("artifact", Some(id)) if super::valid_id(&id) => Ok(Self::Artifact(id)),
             ("unknown", None) => Ok(Self::Unknown),
             _ => Err(SkipReason::InvalidSnapshot),
         }

@@ -1,0 +1,36 @@
+{
+  "payload": {
+    "notificationId": "result:ocr_completed:submission:11111111-1111-4111-8111-111111111111",
+    "kind": "ocr_completed",
+    "schemaVersion": 2,
+    "sourceJobId": "submission:11111111-1111-4111-8111-111111111111",
+    "occurredAt": "2026-09-09T12:00:00.000Z",
+    "settingsGeneration": "9007199254740993",
+    "data": {
+      "matchDraftId": "draft-1",
+      "submissionId": "11111111-1111-4111-8111-111111111111",
+      "failures": [
+        {
+          "screenType": "incident_log",
+          "reason": "ocr_timeout"
+        }
+      ],
+      "context": {
+        "gameTitleName": "テスト作品",
+        "heldDateIso": "2026-09-08",
+        "matchNoInEvent": 2
+      }
+    }
+  },
+  "context": {
+    "webOrigin": "https://results.example.com",
+    "channelId": "222222222222222222"
+  },
+  "rendererVersion": 2,
+  "parts": [
+    {
+      "content": "OCRの処理が終了しました。\n作品: テスト作品\n開催日: 2026-09-08\n試合番号: 第2試合\n完了日時: 2026-09-09 21:00:00 JST\n\n読み取れなかった画像:\n事件簿: 読み取りの制限時間を超えました。\n\n下書きを確認: <https://results.example.com/review/draft-1>",
+      "nonce": "b_8V4uF-GI3vrOSO_HiehGF8o"
+    }
+  ]
+}

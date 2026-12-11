@@ -54,14 +54,26 @@ const AXIS_BASIS: Schema = Schema::Object(&[
 ]);
 const ACHIEVEMENT_PLAYER: Schema = Schema::Object(&[
     field("memberId", &ID),
-    field("earnedPoints", &Schema::Unsigned { maximum: 102_400 }),
+    field(
+        "earnedPoints",
+        &Schema::Count {
+            minimum: 0,
+            maximum: 102_400,
+        },
+    ),
 ]);
 const ACHIEVEMENT_SOURCE: Schema = Schema::Object(&[
     field(
         "methodVersion",
-        &Schema::StringEnum(&["achievement-points-spread-v1"]),
+        &Schema::StringEnum(&[crate::radar::AchievementGenerationSource::METHOD_VERSION]),
     ),
-    field("totalPoints", &Schema::Unsigned { maximum: 102_400 }),
+    field(
+        "totalPoints",
+        &Schema::Count {
+            minimum: 0,
+            maximum: 102_400,
+        },
+    ),
     field("players", &Schema::Tuple(&[&ACHIEVEMENT_PLAYER; 4])),
 ]);
 const ACHIEVEMENT_GENERATION: Schema = Schema::Object(&[
@@ -81,8 +93,14 @@ const ACHIEVEMENT_GENERATION: Schema = Schema::Object(&[
 const BASIS_COMMON: &[Field] = &[
     field("definitionVersion", &DEFINITION),
     field("methodVersion", &METHOD),
-    field("windowSize", &Schema::ExactUnsigned(20)),
-    field("windowStride", &Schema::ExactUnsigned(1)),
+    field(
+        "windowSize",
+        &Schema::ExactCount(crate::radar::RADAR_WINDOW_SIZE),
+    ),
+    field(
+        "windowStride",
+        &Schema::ExactCount(crate::radar::RADAR_WINDOW_STRIDE),
+    ),
     field("source", &SOURCE),
     optional_field("achievementCurve", &super::achievements::CURVE),
 ];
@@ -233,14 +251,20 @@ pub(super) const MONITORING: Schema = Schema::Object(&[
     ),
     field("postSourceMatchCount", &COUNT),
     field("completedWindowCount", &COUNT),
-    field("pendingMatchCount", &Schema::Unsigned { maximum: 19 }),
+    field(
+        "pendingMatchCount",
+        &Schema::Count {
+            minimum: 0,
+            maximum: crate::radar::RADAR_WINDOW_SIZE - 1,
+        },
+    ),
     field("evaluatedMatchCount", &COUNT),
     field("evaluatedHeldEventCount", &COUNT),
     field(
         "latestWindows",
         &Schema::Array {
             item: &MONITORING_WINDOW,
-            maximum: 2,
+            maximum: crate::radar::MONITORING_WINDOW_COUNT,
         },
     ),
     field(

@@ -11,12 +11,11 @@ use super::{
 use crate::{
     contract::{OcrHints, RequestedScreenType},
     result::{OcrAnalysis, OcrFailure},
+    source_image::{MAXIMUM_HEIGHT, MAXIMUM_WIDTH},
 };
 
 const MINIMUM_WIDTH: u32 = 640;
 const MINIMUM_HEIGHT: u32 = 360;
-const MAXIMUM_WIDTH: u32 = 1920;
-const MAXIMUM_HEIGHT: u32 = 1080;
 
 /// Capability phase whose elapsed time may be observed by the runtime adapter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -6,7 +6,8 @@ use thiserror::Error;
 use crate::contract::ScopeRef;
 use crate::radar::{RadarError, RadarMonitoring, RadarPublishedBasis, validate_basis};
 
-pub const MAXIMUM_INPUT_ID_BYTES: usize = 128;
+pub use crate::contract::MAXIMUM_IDENTIFIER_BYTES as MAXIMUM_INPUT_ID_BYTES;
+pub(crate) use crate::contract::valid_identifier as valid_input_id;
 pub const MAXIMUM_PLAYER_MATCH_ROWS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -295,14 +296,6 @@ fn valid_match(player_matches: &[&PlayerMatchInput]) -> bool {
         && player_matches
             .iter()
             .all(|player_match| player_match.has_same_match_metadata_as(first))
-}
-
-pub(crate) fn valid_input_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAXIMUM_INPUT_ID_BYTES
-        && value.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_alphanumeric() || (index > 0 && b"._:-".contains(&byte))
-        })
 }
 
 pub(crate) fn valid_timestamp_shape(value: &str) -> bool {

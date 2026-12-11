@@ -6,13 +6,17 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{DurationDistribution, MemoryEvidence, OcrEnduranceError, RunTiming, valid_label};
+use super::{
+    DurationDistribution, MAXIMUM_IMAGES, MAXIMUM_RUNS, MemoryEvidence, OcrEnduranceError,
+    RunTiming, read_manifest_bytes, valid_label, valid_peak_threshold,
+};
 use crate::ocr::contract::{OcrHints, RequestedScreenType};
 
 #[cfg(target_os = "linux")]
 use super::{
-    distribution, domain_failure_kind, duration_within, elapsed_microseconds, evidence,
-    milliseconds, runtime_cgroup_evidence, vm_memory::VmMemorySampler, within_peak_threshold,
+    covered_dimensions, dimension_class, distribution, duration_within, elapsed_microseconds,
+    evidence, milliseconds, runtime_cgroup_evidence, vm_memory::VmMemorySampler,
+    within_peak_threshold,
 };
 #[cfg(target_os = "linux")]
 use image::ImageReader;
@@ -23,11 +27,6 @@ use tokio::time;
 #[cfg(target_os = "linux")]
 use tracing::info;
 
-#[cfg(target_os = "linux")]
-const MAXIMUM_LOCAL_IMAGE_BYTES: u64 = 3 * 1024 * 1024;
-const MAXIMUM_MANIFEST_BYTES: u64 = 64 * 1024;
-const MAXIMUM_IMAGES: usize = 24;
-const MAXIMUM_RUNS: u32 = 1_000;
 const MAXIMUM_ENDURANCE_DURATION: Duration = Duration::from_hours(1);
 const PREFLIGHT_ROOT: &str = "/var/lib/momo-analysis/preflight";
 
@@ -167,7 +166,7 @@ pub(crate) async fn run_local_endurance(
     request: &LocalOcrEnduranceRequest,
 ) -> Result<LocalOcrEnduranceReport, OcrEnduranceError> {
     validate_request(request)?;
-    let manifest = read_manifest(&request.manifest_path).await?;
+    let manifest = decode_manifest(&read_manifest_bytes(&request.manifest_path).await?)?;
     let images = prepare_images(manifest)?;
     run_linux(request, images).await
 }
@@ -182,8 +181,8 @@ fn validate_request(request: &LocalOcrEnduranceRequest) -> Result<(), OcrEnduran
         || request.maximum_endurance.is_zero()
         || request.maximum_endurance > MAXIMUM_ENDURANCE_DURATION
         || request.stop_grace.is_zero()
-        || !(1..10_000).contains(&thresholds.child_peak_basis_points)
-        || !(1..10_000).contains(&thresholds.runtime_peak_basis_points)
+        || !valid_peak_threshold(thresholds.child_peak_basis_points)
+        || !valid_peak_threshold(thresholds.runtime_peak_basis_points)
         || thresholds.input_p99_milliseconds == 0
         || thresholds.input_p99_milliseconds > thresholds.input_milliseconds
         || thresholds.ocr_p99_milliseconds == 0
@@ -193,19 +192,6 @@ fn validate_request(request: &LocalOcrEnduranceRequest) -> Result<(), OcrEnduran
         return Err(OcrEnduranceError::Configuration);
     }
     Ok(())
-}
-
-async fn read_manifest(path: &Path) -> Result<LocalManifest, OcrEnduranceError> {
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .map_err(|_error| OcrEnduranceError::ManifestRead)?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM_MANIFEST_BYTES {
-        return Err(OcrEnduranceError::Manifest);
-    }
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|_error| OcrEnduranceError::ManifestRead)?;
-    decode_manifest(&bytes)
 }
 
 fn decode_manifest(bytes: &[u8]) -> Result<LocalManifest, OcrEnduranceError> {
@@ -391,11 +377,7 @@ async fn run_linux(
         };
         let input = elapsed_microseconds(input_started);
         input_durations.push(input);
-        let dimension_class = if loaded.width == 1_920 && loaded.height == 1_080 {
-            "full_hd"
-        } else {
-            "sub_full_hd"
-        };
+        let dimension_class = dimension_class(loaded.width, loaded.height);
         increment(&mut dimension_class_runs, dimension_class);
 
         let Some((ocr_timeout, ocr_limited_by_endurance)) = bounded_phase_timeout(
@@ -458,7 +440,7 @@ async fn run_linux(
             }
             Ok(Err(failure)) => {
                 failures.domain = failures.domain.saturating_add(1);
-                let kind = domain_failure_kind(failure);
+                let kind = failure.wire();
                 failures.category(kind);
                 kind
             }
@@ -551,18 +533,11 @@ async fn run_linux(
         && images
             .iter()
             .all(|image| image_runs.get(&image.label).copied().unwrap_or_default() > 0)
-        && (!request.require_full_hd
-            || dimension_class_runs
-                .get("full_hd")
-                .copied()
-                .unwrap_or_default()
-                > 0)
-        && (!request.require_sub_full_hd
-            || dimension_class_runs
-                .get("sub_full_hd")
-                .copied()
-                .unwrap_or_default()
-                > 0);
+        && covered_dimensions(
+            &dimension_class_runs,
+            request.require_full_hd,
+            request.require_sub_full_hd,
+        );
 
     Ok(LocalOcrEnduranceReport {
         schema_version: 4,
@@ -655,7 +630,7 @@ async fn read_local_image(path: &Path) -> Result<LocalImageBytes, &'static str> 
     let metadata = tokio::fs::metadata(path)
         .await
         .map_err(|_error| "local_input_metadata")?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM_LOCAL_IMAGE_BYTES {
+    if !metadata.is_file() || !momo_ocr::source_image::valid_byte_length(metadata.len()) {
         return Err("local_input_bounds");
     }
     let bytes = tokio::fs::read(path)
@@ -667,7 +642,7 @@ async fn read_local_image(path: &Path) -> Result<LocalImageBytes, &'static str> 
     let (width, height) = reader
         .into_dimensions()
         .map_err(|_error| "local_input_dimensions")?;
-    if width == 0 || height == 0 || width > 1_920 || height > 1_080 {
+    if !momo_ocr::source_image::valid_dimensions(width, height) {
         return Err("local_input_dimensions");
     }
     Ok(LocalImageBytes {

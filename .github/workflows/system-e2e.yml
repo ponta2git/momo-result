@@ -70,43 +70,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read pinned cross-repository revisions
+      - name: Read pinned database revision
         id: revisions
         run: |
           db_ref="$(tr -d '\r\n' < .momo-db-ref)"
-          summit_ref="$(tr -d '\r\n' < .summit-ref)"
-          [[ "${db_ref}" =~ ^[0-9a-f]{40}$ && "${summit_ref}" =~ ^[0-9a-f]{40}$ ]]
-          printf 'db=%s\nsummit=%s\n' "${db_ref}" "${summit_ref}" >> "${GITHUB_OUTPUT}"
+          [[ "${db_ref}" =~ ^[0-9a-f]{40}$ ]]
+          printf 'db=%s\n' "${db_ref}" >> "${GITHUB_OUTPUT}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/momo-db
           ref: ${{ steps.revisions.outputs.db }}
           path: _deps/momo-db
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/summit
-          ref: ${{ steps.revisions.outputs.summit }}
-          path: _deps/summit
-          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          package_json_file: _deps/summit/package.json
+          package_json_file: _deps/momo-db/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.0
           check-latest: true
           cache: pnpm
-          cache-dependency-path: |
-            _deps/momo-db/pnpm-lock.yaml
-            _deps/summit/pnpm-lock.yaml
-      - name: Preserve Summit runtime before restoring the Web toolchain
-        run: printf 'MOMO_E2E_SUMMIT_NODE=%s\n' "$(command -v node)" >> "$GITHUB_ENV"
+          cache-dependency-path: _deps/momo-db/pnpm-lock.yaml
       - name: Build shared schema
         working-directory: _deps/momo-db
-        run: pnpm install --frozen-lockfile && pnpm build
-      - name: Prepare pinned notification receiver
-        working-directory: _deps/summit
         run: pnpm install --frozen-lockfile && pnpm build
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -317,7 +303,7 @@ jobs:
         env:
           MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
         run: pnpm e2e:recovery
-      - name: Verify pinned notification producer and consumer contract
+      - name: Verify analysis notification generation and Discord rendering
         env:
           MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
         run: pnpm test:notification-contract

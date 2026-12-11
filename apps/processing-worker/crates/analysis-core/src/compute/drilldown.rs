@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::{
-    contract::ScopeRef,
+    contract::{DRILLDOWN_SCHEMA_VERSION, ScopeRef},
     expected_rank_gap::ExpectedRankGap,
     model::PlayerMatchInput,
     numeric::count_as_f64,
@@ -71,7 +71,7 @@ pub(super) fn build(
         }
     };
     object([
-        ("schemaVersion", 4.into()),
+        ("schemaVersion", DRILLDOWN_SCHEMA_VERSION.into()),
         ("scope", scope_summary_json(scope, match_count)),
         ("player", member_ref_json(member_id)),
         ("payload", payload),
@@ -116,7 +116,10 @@ fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
         .map(|(first, current)| current - first);
     let event_history = event_rank_history(rows);
     object([
-        ("kind", "rank_average_history".into()),
+        (
+            "kind",
+            DrilldownMetric::RankAverageHistory.payload_kind().into(),
+        ),
         (
             "summary",
             json!({
@@ -144,7 +147,10 @@ fn play_order_history_payload(
         .map(PlayOrderBreakdown::to_json)
         .collect::<Vec<_>>();
     object([
-        ("kind", "play_order_rank_history".into()),
+        (
+            "kind",
+            DrilldownMetric::PlayOrderRankHistory.payload_kind().into(),
+        ),
         ("summary", summary),
         ("seriesByPlayOrder", series.into()),
         ("rows", rows_by_order.into()),

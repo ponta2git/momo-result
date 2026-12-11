@@ -3,8 +3,8 @@ use super::{PayloadError, ScopeResources, schema};
 use crate::{
     contract::ScopeRef,
     outlook::{
-        EXAMPLE_SIZE, MAX_WINDOW, Period, Reference, Summary, Window, availability, average,
-        example_distance, rank_sum,
+        EXAMPLE_SIZE, MAX_TITLE_MATCHES, MAX_WINDOW, PREVIEW_WINDOW_SIZES, Period, Reference,
+        Summary, Window, availability, average, example_distance, rank_sum,
     },
     stats::quality_status,
 };
@@ -35,7 +35,7 @@ pub(super) fn summary(
     let summary = Summary::deserialize(payload)?;
     let n = summary.scope.match_count;
     let t = summary.source.title_match_count;
-    require(t <= 25_000 && n <= t && summary.quality_status == quality_status(n))?;
+    require(t <= MAX_TITLE_MATCHES && n <= t && summary.quality_status == quality_status(n))?;
     require(summary.players.len() == if n == 0 { 0 } else { 4 })?;
     if count != u64::try_from(summary.players.len())? {
         return Err(PayloadError::ItemCountMismatch);
@@ -83,12 +83,12 @@ pub(super) fn summary(
             .iter()
             .all(|p| members.contains(p.member_id.as_str())),
     )?;
-    require(summary.best_windows.len() == members.len() * 2)?;
+    require(summary.best_windows.len() == members.len() * PREVIEW_WINDOW_SIZES.len())?;
     let mut seen = BTreeSet::new();
     for preview in &summary.best_windows {
         require(
             members.contains(preview.member_id.as_str())
-                && [50, 100].contains(&preview.window_size)
+                && PREVIEW_WINDOW_SIZES.contains(&preview.window_size)
                 && seen.insert((&preview.member_id, preview.window_size)),
         )?;
         require(preview.status == availability(t >= preview.window_size))?;
@@ -188,7 +188,7 @@ pub(super) fn reference(
     require(
         *scope == ScopeRef::Overall
             && reference.member_id == member_id
-            && (1..=25_000).contains(&t)
+            && (1..=MAX_TITLE_MATCHES).contains(&t)
             && reference.scope.match_count == t,
     )?;
     if count != u64::try_from(reference.best_windows.len() + reference.examples.types.len())? {

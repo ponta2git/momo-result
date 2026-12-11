@@ -1,5 +1,5 @@
 use super::{
-    PostCommitSink, PostCommitSinkClosed, WakeReceiver,
+    ACTIVE_MAINTENANCE_INTERVAL, PostCommitSink, PostCommitSinkClosed, WakeReceiver,
     plan::{EnabledConsumers, WorkerRuntimePlan},
     selection, wake_http,
 };
@@ -70,7 +70,6 @@ pub(crate) enum WorkerError {
     UnsupportedPlatform,
 }
 
-const ACTIVE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 const SESSION_LIMITS: &str = "SET statement_timeout='10000ms'; SET lock_timeout='100ms'";
 
 struct Settings {
@@ -986,9 +985,7 @@ pub(crate) async fn run_ocr_only(
         .observing(observed),
     );
     let database = postgres::connect(&settings.database_url).await?;
-    database
-        .batch_execute("SET statement_timeout='10000ms'; SET lock_timeout='100ms'")
-        .await?;
+    database.batch_execute(SESSION_LIMITS).await?;
     runtime.start_transport(sink.clone());
     let ocr_config = Some(config.control.clone());
     let ocr = Some(ocr::orchestrator::ImageRunner::new(config, launcher).await?);

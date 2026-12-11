@@ -12,12 +12,14 @@ pub(crate) use runtime::run_ocr_only;
 pub(crate) use runtime::{WorkerError, run};
 pub(crate) mod wake_http;
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
+const ACTIVE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// Shared supervisors align across restarts on UTC :00 and :30. Known job deadlines may wake earlier.
-pub(crate) fn until_supervisor(now: std::time::SystemTime) -> std::time::Duration {
-    use std::time::{Duration, UNIX_EPOCH};
+pub(crate) fn until_supervisor(now: SystemTime) -> Duration {
     let interval = Duration::from_mins(30);
     let elapsed = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     interval.saturating_sub(Duration::new(

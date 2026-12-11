@@ -8,6 +8,8 @@ use crate::{
     },
 };
 
+const IDLE_SCAN_SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
+
 pub(super) struct EnabledConsumers {
     pub(super) notifications: NotificationConfig,
     pub(super) series_analysis: AnalysisConsumerConfig,
@@ -50,7 +52,7 @@ impl WorkerRuntimePlan {
         // have a claim/heartbeat operation in flight, then stop its child and durably finalize.
         // Analysis subsequently persists its capability's draining state.
         let analysis_shutdown_timeout = composed_shutdown_drain_timeout(
-            Duration::from_secs(10),
+            IDLE_SCAN_SHUTDOWN_BOUND,
             series_analysis.renewal_window(),
             series_analysis.child_stop_grace,
             series_analysis.execution_limits.finalization_timeout,
@@ -60,7 +62,7 @@ impl WorkerRuntimePlan {
             OcrConsumerRuntimeConfig::Disabled => analysis_shutdown_timeout,
             OcrConsumerRuntimeConfig::Enabled(ocr) => {
                 analysis_shutdown_timeout.max(composed_shutdown_drain_timeout(
-                    Duration::from_secs(10),
+                    IDLE_SCAN_SHUTDOWN_BOUND,
                     ocr.shutdown_attempt_operation_bound(),
                     series_analysis.child_stop_grace,
                     ocr.shutdown_finalization_bound(),

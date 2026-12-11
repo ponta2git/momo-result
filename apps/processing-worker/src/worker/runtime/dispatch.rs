@@ -119,7 +119,7 @@ async fn claim_ocr(
             budget.page(&scheduler.database, true, scheduler.ocr_cursor.as_ref()),
         )
         .await?;
-        let complete = jobs.len() < usize::from(selection::PAGE);
+        let complete = jobs.len() < usize::from(selection::CANDIDATE_PAGE_SIZE);
         for cursor in jobs {
             if stopping(shutdown) {
                 return Ok(false);
@@ -189,7 +189,7 @@ async fn claim_analysis(
             ),
         )
         .await?;
-        let complete = jobs.len() < usize::from(selection::PAGE);
+        let complete = jobs.len() < usize::from(selection::CANDIDATE_PAGE_SIZE);
         for cursor in jobs {
             if stopping(shutdown) {
                 return Ok(false);

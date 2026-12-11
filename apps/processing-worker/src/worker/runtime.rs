@@ -237,8 +237,14 @@ impl WorkState {
         if dispatch::stopping(shutdown) {
             return Ok(Duration::ZERO);
         }
-        let (materialization_pending, materialization_deferred) =
-            self.materialize(shutdown).await?;
+        let (materialization_pending, materialization_deferred) = if self.config.is_some() {
+            series_analysis::Module::materialize_pending(&mut self.database, timeout, || {
+                dispatch::stopping(shutdown)
+            })
+            .await?
+        } else {
+            (false, false)
+        };
         deferred |= materialization_deferred;
         if dispatch::stopping(shutdown) {
             return Ok(Duration::ZERO);
@@ -302,39 +308,6 @@ impl WorkState {
         Ok(deadline.map_or(delay, |at| {
             delay.min(at.saturating_duration_since(time::Instant::now()))
         }))
-    }
-    async fn materialize(
-        &mut self,
-        shutdown: &watch::Receiver<bool>,
-    ) -> Result<(bool, bool), WorkerError> {
-        if self.config.is_none() {
-            return Ok((false, false));
-        }
-        let timeout = self.settings.operation_timeout;
-        let expanded = defer_contention(
-            bounded(
-                timeout,
-                series_analysis::materialization::expand_pending_campaign_targets(
-                    &mut self.database,
-                    64,
-                ),
-            )
-            .await,
-        )?;
-        if dispatch::stopping(shutdown) {
-            return Ok((false, false));
-        }
-        let radar = defer_contention(
-            bounded(
-                timeout,
-                series_analysis::control::radar::materialize_pending(&mut self.database, 64),
-            )
-            .await,
-        )?;
-        Ok((
-            expanded == Some(64) || radar == Some(64),
-            expanded.is_none() || radar.is_none(),
-        ))
     }
 }
 

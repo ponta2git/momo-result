@@ -560,6 +560,10 @@ fn campaign_stable_id(prefix: &str, target: &CampaignTarget) -> String {
 
 #[derive(Debug, Error)]
 pub(crate) enum MaterializationError {
+    #[error("analysis materialization exceeded its deadline")]
+    Deadline(#[from] tokio::time::error::Elapsed),
+    #[error("analysis radar preparation failed")]
+    Radar(#[from] super::control::ControlError),
     #[error("analysis materialization PostgreSQL operation failed")]
     Postgres(#[from] tokio_postgres::Error),
     #[error("analysis materialization row violates its database contract")]

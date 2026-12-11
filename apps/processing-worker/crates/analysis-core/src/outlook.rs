@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub(crate) const MAX_WINDOW: usize = 1_000;
+pub(crate) const MAX_TITLE_MATCHES: usize = 25_000;
+pub(crate) const PREVIEW_WINDOW_SIZES: [usize; 2] = [50, 100];
 pub(crate) const EXAMPLE_SIZE: usize = 20;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -110,6 +112,10 @@ pub(crate) struct Summary {
     pub best_windows: Vec<BestPreview>,
 }
 
+impl Summary {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Example {
@@ -134,6 +140,10 @@ pub(crate) struct Reference {
     pub recent_rank_counts: [usize; 4],
     pub best_windows: Vec<Window>,
     pub examples: Examples,
+}
+
+impl Reference {
+    pub(crate) const SCHEMA_VERSION: u32 = 1;
 }
 
 /// Title-wide reference facts are computed once, independent of the number of seasons.
@@ -166,7 +176,7 @@ impl TitleFacts {
         let recent_count = match_count.min(EXAMPLE_SIZE);
         let mut references = Vec::with_capacity(member_ids.len());
         let mut recent_players = Vec::with_capacity(member_ids.len());
-        let mut previews = Vec::with_capacity(member_ids.len() * 2);
+        let mut previews = Vec::with_capacity(member_ids.len() * PREVIEW_WINDOW_SIZES.len());
         for (member_id, member_rows) in &by_member {
             let recent_rows = member_rows
                 .get(match_count.saturating_sub(EXAMPLE_SIZE)..)
@@ -180,7 +190,7 @@ impl TitleFacts {
                 average_rank: average(sum, recent_count),
             });
             let best_windows = best_windows(member_rows);
-            for h in [50, 100] {
+            for h in PREVIEW_WINDOW_SIZES {
                 let window = best_windows.get(h - 1).cloned();
                 previews.push(BestPreview {
                     member_id: member_id.clone(),
@@ -190,7 +200,7 @@ impl TitleFacts {
                 });
             }
             references.push(Reference {
-                schema_version: 1,
+                schema_version: Reference::SCHEMA_VERSION,
                 scope: Scope {
                     kind: "overall".into(),
                     season_master_id: None,
@@ -264,7 +274,7 @@ impl TitleFacts {
             None
         };
         Summary {
-            schema_version: 1,
+            schema_version: Summary::SCHEMA_VERSION,
             scope: Scope {
                 kind: if season_master_id.is_some() {
                     "season"

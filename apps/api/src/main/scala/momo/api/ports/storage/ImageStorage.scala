@@ -1,39 +1,46 @@
 package momo.api.ports.storage
 
-import java.time.Instant
+import cats.MonadThrow
+import fs2.{Chunk, Stream}
 
-import fs2.Stream
-
-import momo.api.domain.StoredImage
 import momo.api.domain.ids.{AccountId, ImageId}
-import momo.api.errors.AppError
-
-final case class ImageStorageUsage(fileCount: Int, sizeBytes: Long)
+import momo.api.domain.{OcrSubmissionMember, StoredImage}
+import momo.api.errors.{AppError, AppException}
 
 final case class ImageDiskUsage(totalBytes: Long, usableBytes: Long):
   def usedBytes: Long = (totalBytes - usableBytes).max(0L)
 
+/** An immutable descriptor and the bounded bytes verified against it in the same read. */
+final case class VerifiedImage(metadata: StoredImage, bytes: Chunk[Byte])
+
 trait ImageStorage[F[_]]:
   def save(
       ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
+      image: ImageUpload,
+      idempotencyHash: Option[SourceImageIdempotencyHash],
   ): F[Either[AppError, StoredImage]]
-
-  def saveIdempotent(
-      ownerAccountId: AccountId,
-      fileName: Option[String],
-      contentType: Option[String],
-      bytes: Array[Byte],
-      idempotencyHash: SourceImageIdempotencyHash,
-  ): F[Either[AppError, StoredImage]] =
-    val _ = idempotencyHash
-    save(ownerAccountId, fileName, contentType, bytes)
 
   def find(imageId: ImageId): F[Option[StoredImage]]
 
-  def readStream(image: StoredImage): Stream[F, Byte]
+  /** Verify the registered upload and its backing object before accepting a new OCR job. */
+  def findForOcr(
+      imageId: ImageId,
+      owner: AccountId,
+      member: OcrSubmissionMember.Input,
+  ): F[Either[AppError, StoredImage]]
+
+  /** Verify the bounded image before its success response is selected. */
+  def readVerified(imageId: ImageId): F[Either[AppError, VerifiedImage]]
+
+  def readStream(image: StoredImage)(using MonadThrow[F]): Stream[F, Byte] =
+    Stream.eval(readVerified(image.imageId)).flatMap {
+      case Right(verified) if verified.metadata == image => Stream.chunk(verified.bytes)
+      case Right(_) => Stream.raiseError[F](
+          AppException(AppError.DependencyFailed("Stored image metadata changed."))
+        )
+      case Left(error) => Stream.raiseError[F](AppException(error))
+    }
+
   def delete(imageId: ImageId): F[Boolean]
 
 /**
@@ -45,19 +52,6 @@ trait ImageStorage[F[_]]:
 trait ImageStorageCapacityInspector[F[_]]:
   def diskUsage: F[Option[ImageDiskUsage]]
 
-/**
- * Standalone-filesystem inspection boundary.
- *
- * The caller supplies one reference snapshot; this interface is not used by DB-backed object
- * storage, whose SQL candidate/update transaction owns reference consistency.
- */
-trait ImageStorageInspector[F[_]] extends ImageStorageCapacityInspector[F]:
-  def unreferencedUsage(ownerAccountId: AccountId, referenced: Set[ImageId]): F[ImageStorageUsage]
-
 /** Runs one bounded cleanup batch while owning its reference-consistency policy internally. */
 trait ImageOrphanCleaner[F[_]]:
   def runOnce: F[Int]
-
-/** Standalone-filesystem cleanup primitive driven by an explicit reference snapshot and cutoff. */
-trait ReferenceAwareImageOrphanCleaner[F[_]]:
-  def deleteOrphans(referenced: Set[ImageId], olderThan: Instant): F[Int]

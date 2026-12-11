@@ -13,10 +13,7 @@ import momo.api.usecases.seriesanalysis.*
 
 object SeriesPlayerRadarModule:
   final case class UseCases[F[_]](
-      getHistory: GetSeriesPlayerRadarHistory[F],
-      getState: GetSeriesPlayerRadarState[F],
-      getPreview: GetSeriesPlayerRadarPreview[F],
-      getOperation: GetSeriesPlayerRadarOperation[F],
+      reads: SeriesPlayerRadarReads[F],
       requestOperation: RequestSeriesPlayerRadarOperation[F],
   )
 
@@ -41,17 +38,13 @@ object SeriesPlayerRadarModule:
                 AppError.ValidationFailed("limit must be between 1 and 50.")
               )
             yield SeriesPlayerRadarHistoryRequest(title, limit, cursor)
-          execution.execute(
-            decoded
-          )(request => getHistory.list(request))(
-            _.payload
-          )
+          execution.execute(decoded)(reads.radarHistory)(_.payload)
       },
       SecuredEndpoint.operatorReadLogic(security, SeriesPlayerRadarEndpoints.revision) {
         _ => id =>
           execution.execute(
             SeriesPlayerRadarCodec.opaqueId("revisionId", id)
-          )(revision => getHistory.detail(revision))(
+          )(reads.radarRevision)(
             _.payload
           )
       },
@@ -59,7 +52,7 @@ object SeriesPlayerRadarModule:
         _ => rawTitle =>
           execution.execute(
             SeriesAnalysisCodec.gameTitleId(rawTitle)
-          )(title => getState.run(title))(
+          )(reads.radarState)(
             _.payload
           )
       },
@@ -71,11 +64,7 @@ object SeriesPlayerRadarModule:
               preview <- SeriesPlayerRadarCodec.opaqueId("previewId", input.previewId)
               scope <- SeriesAnalysisCodec.scope(input.seasonMasterId, input.mapMasterId)
             yield SeriesPlayerRadarPreviewRequest(title, preview, scope)
-          execution.execute(
-            decoded
-          )(request => getPreview.run(request))(
-            _.payload
-          )
+          execution.execute(decoded)(reads.radarPreview)(_.payload)
       },
       SecuredEndpoint.operatorReadLogic(security, SeriesPlayerRadarEndpoints.operation) {
         _ => input =>
@@ -87,10 +76,7 @@ object SeriesPlayerRadarModule:
           execution.execute(
             decoded
           ) { case (title, operation) =>
-            getOperation.run(
-              title,
-              operation
-            )
+            reads.radarOperation(title, operation)
           }(
             SeriesPlayerRadarOperationResponse.from
           )

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
+import { delivered, runtime } from "../contracts/ocr-support";
 import { seedHeldEventContext } from "../fixtures/records";
 import { postJson } from "../support";
 import {
@@ -100,32 +101,13 @@ test("reads an uploaded image with the native Worker, corrects it and saves the 
     })),
   ).toEqual(expected.players);
 
-  const metadataPath = process.env["MOMO_E2E_METADATA"];
-  if (!metadataPath) throw new Error("Missing isolated system metadata");
-  const metadata = JSON.parse(await readFile(metadataPath, "utf8")) as {
-    messagesFile: string;
-    webOrigin: string;
-  };
-  let notificationLink: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        const lines = await readFile(metadata.messagesFile, "utf8");
-        const messages = lines
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as { body: { content: string } })
-          .filter((message) => message.body.content.includes(`/review/${draftId}`));
-        notificationLink = messages[0]?.body.content
-          .match(/https?:\/\/[^\s<>)]+/gu)
-          ?.find((link) => new URL(link).pathname === `/review/${draftId}`);
-        return messages.length;
-      },
-      { timeout: 45_000 },
-    )
-    .toBe(1);
+  const submissionId = expectGeneratedId(body["submissionId"], "native OCR submission");
+  const text = await delivered(request, { id: submissionId, draftId });
+  const notificationLink = text
+    .match(/https?:\/\/[^\s<>)]+/gu)
+    ?.find((link) => new URL(link).pathname === `/review/${draftId}`);
   if (!notificationLink) throw new Error("Notification did not contain a review link");
-  expect(new URL(notificationLink).origin).toBe(metadata.webOrigin);
+  expect(new URL(notificationLink).origin).toBe((await runtime()).webOrigin);
   await page.goto(notificationLink);
   await expect(page.getByLabel("ぽんた 総資産（万円）", { exact: true })).toHaveValue("400");
   await page.getByLabel("ぽんた 総資産（万円）", { exact: true }).fill("450");

@@ -1,6 +1,7 @@
 package momo.api.http
 
-import java.io.EOFException
+import java.io.{BufferedReader, EOFException, InputStreamReader}
+import java.net.{InetAddress, ServerSocket, SocketException, URI}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 
@@ -17,9 +18,100 @@ import org.http4s.{HttpApp, Request, Response, Status}
 import scodec.bits.ByteVector
 
 import momo.api.MomoCatsEffectSuite
+import momo.api.adapters.storage.r2.{
+  R2Credentials,
+  R2SourceImageObjectStorage,
+  R2SourceImageObjectStorageConfig
+}
 import momo.api.config.{AppConfig, AppEnv, IngressConfig}
+import momo.api.domain.ids.ImageId
+import momo.api.ports.storage.{ImageValidation, Sha256Hex, SourceImageObjectKey}
+import momo.api.testing.TestImages
 
 final class RequestBodyAdmissionHttp2Spec extends MomoCatsEffectSuite:
+  List(false, true).foreach { sendHeaders =>
+    val phase = if sendHeaders then "body" else "headers"
+    test(
+      s"resetting a preview awaiting storage $phase closes its connection and releases the download slot"
+    ) {
+      val path = "/api/match-drafts/example/source-images/"
+      val listener = Resource.fromAutoCloseable(IO.blocking {
+        val socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        socket.setSoTimeout(5000)
+        socket
+      })
+      listener.use { backend =>
+        val credentials = R2Credentials.fromStrings("test", "test").fold(fail(_), identity)
+        val config = R2SourceImageObjectStorageConfig.create(
+          URI.create(s"http://127.0.0.1:${backend.getLocalPort}"),
+          "auto",
+          "wire-test",
+          credentials,
+          java.time.Duration.ofSeconds(20),
+          java.time.Duration.ofSeconds(15),
+          2,
+        ).fold(fail(_), identity)
+        val key = SourceImageObjectKey.forImage(ImageId.unsafeFromString("preview"), "png")
+          .fold(fail(_), identity)
+        R2SourceImageObjectStorage.resource[IO](config).use { storage =>
+          for
+            admission <- RequestBodyAdmission.create[IO](1L, 1L, 1L, 1L, 1L)
+            released <- Deferred[IO, Unit]
+            admitted = admission(Kleisli[IO, Request[IO], Response[IO]] { req =>
+              if req.uri.path.renderString == path + "total_assets" then
+                storage.get(key).map(_.fold(
+                  _ => Response[IO](Status.BadGateway),
+                  image =>
+                    Response[IO](Status.Ok).withBodyStream(Stream.chunk(image.bytes))
+                ))
+              else IO.pure(Response[IO](Status.Ok).withEntity("recovered"))
+            })
+            app = Kleisli[IO, Request[IO], Response[IO]](req =>
+              admitted.run(req).onCancel(released.complete(()).void)
+            )
+            _ <- server(app).use { address =>
+              peer(address).use { client =>
+                client.get(1, path + "total_assets") *>
+                  Resource.fromAutoCloseable(IO.blocking(backend.accept())).use { connection =>
+                    for
+                      _ <- IO.blocking {
+                        connection.setSoTimeout(5000)
+                        val headers = new BufferedReader(new InputStreamReader(
+                          connection.getInputStream,
+                          UTF_8
+                        ))
+                        assert(headers.readLine().startsWith("GET "))
+                        while Option(headers.readLine()).exists(_.nonEmpty) do ()
+                        if sendHeaders then
+                          // Write beyond the socket buffer so the client is consuming the body before reset.
+                          connection.setSendBufferSize(8192)
+                          val bytes =
+                            java.util.Arrays.copyOf(TestImages.png1x1, ImageValidation.MaxBytes)
+                          val response =
+                            s"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${bytes.length}\r\nx-amz-meta-momo-sha256: ${Sha256Hex.digest(bytes).value}\r\n\r\n"
+                          connection.getOutputStream.write(response.getBytes(UTF_8))
+                          connection.getOutputStream.write(bytes, 0, bytes.length - 1)
+                          connection.getOutputStream.flush()
+                      }
+                      _ <- client.resetAndAwaitAck(1)
+                      _ <- IO.blocking {
+                        // A canceled fiber alone is insufficient: the storage peer must observe closure.
+                        try assertEquals(connection.getInputStream.read(), -1)
+                        catch case _: SocketException => ()
+                      }
+                      _ <- released.get.timeout(5.seconds)
+                      _ <- client.get(3, path + "revenue")
+                      next <- client.body(3).timeout(5.seconds)
+                    yield assertEquals(next, "recovered")
+                  }
+              }
+            }
+          yield ()
+        }
+      }
+    }
+  }
+
   test("an authenticated protocol probe recognizes the actual HTTP/2 loopback peer") {
     val credential = "test-only-origin-credential-32-bytes"
     for

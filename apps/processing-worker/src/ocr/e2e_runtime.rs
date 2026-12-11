@@ -9,11 +9,6 @@ use super::{
     contract::{OcrHints, RequestedScreenType},
     object_store::VerifiedSourceImage,
     runtime_config::{OcrConsumerMode, OcrConsumerRuntimeConfig},
-    submissions,
-};
-use crate::{
-    notifications::{NotificationDriver, config_from_environment},
-    worker::PostCommitSink,
 };
 use std::{
     error::Error,
@@ -41,31 +36,20 @@ async fn controlled_worker_process() -> TestResult {
     let database = std::env::var("OCR_CONTROL_SMOKE_DATABASE_URL")?;
     let OcrConsumerRuntimeConfig::Enabled(config) = OcrConsumerRuntimeConfig::from_environment(
         OcrConsumerMode::Enabled,
-        database.clone(),
+        database,
         Duration::from_secs(5),
     )?
     else {
         return Err("controlled OCR runtime is disabled".into());
     };
-    let (notifications, driver) = NotificationDriver::new(config_from_environment()?)?;
-    let (sink, wake) = PostCommitSink::channel();
     let (shutdown, stop) = watch::channel(false);
     let launcher = Launcher {
         directory: control_dir.clone(),
         sequence: AtomicU64::new(0),
     };
     let (observed, mut checkpoints) = watch::channel(0_u64);
-    let bound = config.shutdown_finalization_bound();
-    let computation = crate::worker::run_ocr_only(
-        *config,
-        Box::new(launcher),
-        sink,
-        wake,
-        submissions::runtime::Reconciler::initialize(database, bound, notifications)
-            .await?
-            .observing(observed),
-        stop.clone(),
-    );
+    let computation =
+        crate::worker::run_ocr_only(*config, Box::new(launcher), observed, stop.clone());
     let checkpoint_directory = control_dir.clone();
     let checkpoint_writer = async move {
         let mut stop = stop;
@@ -105,8 +89,7 @@ async fn controlled_worker_process() -> TestResult {
         shutdown.send_replace(true);
         result
     };
-    let (business, ()) = tokio::join!(work, driver.run());
-    business?;
+    Box::pin(work).await?;
     Ok(())
 }
 

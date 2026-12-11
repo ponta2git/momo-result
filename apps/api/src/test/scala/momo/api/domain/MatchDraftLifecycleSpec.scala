@@ -64,66 +64,30 @@ final class MatchDraftLifecycleSpec extends FunSuite:
     )
     assertEquals(result, Left(MatchDraftError.ConfirmedRequiresMatchId))
 
-  test("OCR slot projection keeps the domain status precedence in one pure rule"):
-    def slot(status: Option[OcrJobStatus], warnings: Boolean) = MatchDraftOcrSlot(status, warnings)
-
-    assertEquals(
-      MatchDraftOcrStatus.project(
-        MatchDraftStatus.OcrRunning,
-        List(slot(Some(OcrJobStatus.Succeeded), warnings = false), slot(None, warnings = false)),
-      ),
-      MatchDraftStatus.OcrRunning,
-    )
-    assertEquals(
-      MatchDraftOcrStatus.project(
-        MatchDraftStatus.OcrRunning,
-        List(
-          slot(Some(OcrJobStatus.Succeeded), warnings = true),
-          slot(Some(OcrJobStatus.Failed), warnings = false),
-        ),
-      ),
-      MatchDraftStatus.OcrFailed,
-    )
-    assertEquals(
-      MatchDraftOcrStatus.project(
-        MatchDraftStatus.OcrRunning,
-        List(slot(Some(OcrJobStatus.Succeeded), warnings = true)),
-      ),
-      MatchDraftStatus.NeedsReview,
-    )
-    assertEquals(
-      MatchDraftOcrStatus.project(
-        MatchDraftStatus.OcrRunning,
-        List(slot(Some(OcrJobStatus.Succeeded), warnings = false)),
-      ),
-      MatchDraftStatus.DraftReady,
-    )
-    assertEquals(
-      MatchDraftOcrStatus.project(MatchDraftStatus.NeedsReview, List(slot(None, warnings = false))),
-      MatchDraftStatus.NeedsReview,
-    )
-
   test("confirmation requires each requested OCR reference to match the draft"):
     import MatchDraftConfirmability.Rejection
-    val ref = Some(OcrDraftId.unsafeFromString("ocr-reference"))
+    val assets = Some(OcrDraftId.unsafeFromString("ocr-total-assets"))
+    val revenue = Some(OcrDraftId.unsafeFromString("ocr-revenue"))
+    val incident = Some(OcrDraftId.unsafeFromString("ocr-incident-log"))
     val draft = newEditing(MatchDraftStatus.DraftReady).withCommon(_.copy(
-      totalAssetsDraftId = ref,
-      revenueDraftId = ref,
-      incidentLogDraftId = ref,
+      totalAssetsDraftId = assets,
+      revenueDraftId = revenue,
+      incidentLogDraftId = incident,
     ))
-    assertEquals(MatchDraftConfirmability.validate(draft, ref, ref, ref), Right(()))
-    assertEquals(
-      MatchDraftConfirmability.validate(draft, None, ref, ref),
-      Left(Rejection.TotalAssetsReference),
-    )
-    assertEquals(
-      MatchDraftConfirmability.validate(draft, ref, None, ref),
-      Left(Rejection.RevenueReference),
-    )
-    assertEquals(
-      MatchDraftConfirmability.validate(draft, ref, ref, None),
-      Left(Rejection.IncidentLogReference),
-    )
+    assertEquals(MatchDraftConfirmability.validate(draft, assets, revenue, incident), Right(()))
+    List(
+      (None, revenue, incident, Rejection.TotalAssetsReference),
+      (revenue, revenue, incident, Rejection.TotalAssetsReference),
+      (assets, None, incident, Rejection.RevenueReference),
+      (assets, incident, incident, Rejection.RevenueReference),
+      (assets, revenue, None, Rejection.IncidentLogReference),
+      (assets, revenue, assets, Rejection.IncidentLogReference),
+    ).foreach { (totalRef, revenueRef, incidentRef, expected) =>
+      assertEquals(
+        MatchDraftConfirmability.validate(draft, totalRef, revenueRef, incidentRef),
+        Left(expected)
+      )
+    }
 
   test("confirmation rejects running and terminal drafts even with matching references"):
     val running = newEditing(MatchDraftStatus.OcrRunning)

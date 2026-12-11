@@ -9,7 +9,7 @@ use crate::{
         CompetitionRanks, calculate_by_match as competition_ranks_by_match,
         rank_for as competition_rank_for,
     },
-    contract::ScopeRef,
+    contract::{REVIEW_SCHEMA_VERSION, ScopeRef},
     model::{PlayerMatchInput, PlayerMatchesByMember},
     numeric::count_as_f64,
     stats::{average, cliffs_delta, percentile_i32, quality_status, rate, round},
@@ -152,7 +152,7 @@ pub(super) fn build(
     }
 
     json!({
-        "schemaVersion": 4,
+        "schemaVersion": REVIEW_SCHEMA_VERSION,
         "scope": scope_value,
         "baseline": {
             "matchCount": match_count,

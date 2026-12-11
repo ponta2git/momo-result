@@ -461,7 +461,7 @@ pub(crate) async fn probe_isolated_child_lifecycle(
             Ok(Ok(result)) => result,
             Ok(Err(failure)) => {
                 completed_child.terminate_inner().await?;
-                return Err(process_failure_kind(failure));
+                return Err(failure.kind());
             }
             Err(_elapsed) => {
                 completed_child.terminate_inner().await?;
@@ -510,20 +510,12 @@ pub(crate) async fn analyze_isolated_local_image_bytes(
         Ok(Ok(result)) => Ok(result),
         Ok(Err(failure)) => {
             child.terminate_inner().await?;
-            Err(process_failure_kind(failure))
+            Err(failure.kind())
         }
         Err(_elapsed) => {
             child.terminate_inner().await?;
             Err("ocr_child_pilot_timeout")
         }
-    }
-}
-
-#[cfg(target_os = "linux")]
-const fn process_failure_kind(failure: OcrChildProcessFailure) -> &'static str {
-    match failure {
-        OcrChildProcessFailure::ProcessBoundary(kind) => kind,
-        OcrChildProcessFailure::ResourceExhausted => "ocr_child_resource_exhausted",
     }
 }
 

@@ -40,14 +40,14 @@ private[postgres] object PostgresAchievementRetirementOps:
       algorithm: String,
       schema: Int,
       validation: Option[String],
-      pending: Boolean,
+      calculationPendingOrFailed: Boolean,
       current: Option[String],
   )
 
   def state(title: GameTitleId, lock: Boolean)(using
       ids: PostgresIdentities): ConnectionIO[TitleState] =
     (fr"""SELECT s.input_revision, s.algorithm_version, s.artifact_schema_version,
-      s.validation_contract_id, s.pending_work,
+      s.validation_contract_id, (s.pending_work OR s.last_failure_code IS NOT NULL),
       ${ids.wireReference(Entity.AnalysisArtifacts, fr"s.current_artifact_id")}
       FROM series_analysis_title_states s
       WHERE s.game_title_id = ${ids.lookup(Entity.GameTitles, title.value)}""" ++
@@ -96,12 +96,13 @@ private[postgres] object PostgresAchievementRetirementOps:
           case Some(value) =>
             for
               _ <- PostgresAchievementWriteOps.ensure(
-                !current.pending && current.current.contains(value.artifact.artifactId) &&
+                !current.calculationPendingOrFailed &&
+                  current.current.contains(value.artifact.artifactId) &&
                   current.revision == value.artifact.inputRevision &&
                   current.algorithm == value.artifact.algorithmVersion &&
                   current.schema == value.artifact.artifactSchemaVersion &&
                   SeriesAnalysisArtifactContract.supports(current.schema, current.validation),
-                "The calculation changed or is still pending. Refresh and retire after it succeeds.",
+                "Refresh and retire after the latest calculation succeeds.",
               )
               snapshot = Json.obj(
                 "definition" -> definition(item, context),

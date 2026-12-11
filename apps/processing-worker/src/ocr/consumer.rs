@@ -36,6 +36,15 @@ pub(crate) enum OcrChildProcessFailure {
     ResourceExhausted,
 }
 
+impl OcrChildProcessFailure {
+    pub(super) const fn kind(self) -> &'static str {
+        match self {
+            Self::ProcessBoundary(kind) => kind,
+            Self::ResourceExhausted => "ocr_child_resource_exhausted",
+        }
+    }
+}
+
 pub(crate) trait OcrChildLiveness: Send {
     /// Extends the child watchdog only after the fenced database heartbeat succeeds.
     ///
@@ -460,7 +469,7 @@ async fn handle_resource_exhausted(
     config: &OcrConsumerConfig,
 ) -> Result<AttemptResult, OcrConsumerError> {
     warn!(
-        event = "ocr_child_resource_exhausted",
+        event = OcrChildProcessFailure::ResourceExhausted.kind(),
         "OCR child exceeded the cgroup memory budget; retrying through the existing unavailable policy"
     );
     requeue_transient(control_client, claim, &config.control).await?;

@@ -18,7 +18,6 @@ import momo.api.repositories.{
   OcrJobAcceptance,
   OcrJobCreationPlan,
   OcrJobCreationStore,
-  OcrJobDraftAttachment,
   OcrJobSubmissionBinding,
   OcrJobsRepository,
   OcrSubmissionsRepository,
@@ -58,12 +57,12 @@ final class CreateOcrJob[F[_]: MonadThrow](
       case None =>
         AppError.NotFound("OCR submission", command.submissionId).asLeft[OcrJobAcceptance].pure[F]
       case Some(submission) =>
-        submission.members.find(_.screenType == command.requestedScreenType) match
+        submission.member(command.requestedScreenType) match
           case None => AppError.Conflict(
               "This image is not a member of the submission."
             ).asLeft[OcrJobAcceptance].pure[F]
-          case Some(member) => member.jobId match
-              case Some(id) => (for
+          case Some(member) => member.outcome match
+              case OcrSubmissionMember.Outcome.Registered(id) => (for
                   job <- jobs.findAcceptance(id).orNotFound("OCR job", id.value)
                   sameImage <- EitherT.liftF(
                     if job.imageId == command.imageId then true.pure[F]
@@ -75,7 +74,10 @@ final class CreateOcrJob[F[_]: MonadThrow](
                     AppError.Conflict("This member already has another image.")
                   )
                 yield job).value
-              case None => create(command, requestId, owner, submission, member)
+              case OcrSubmissionMember.Outcome.Pending =>
+                create(command, requestId, owner, submission, member.input)
+              case OcrSubmissionMember.Outcome.Failed(_) =>
+                ClosedSubmission.asLeft[OcrJobAcceptance].pure[F]
     }
 
   private def create(
@@ -83,16 +85,16 @@ final class CreateOcrJob[F[_]: MonadThrow](
       requestId: Option[String],
       owner: AccountId,
       submission: OcrSubmission,
-      member: OcrSubmissionMember,
+      member: OcrSubmissionMember.Input,
   ): F[Either[AppError, OcrJobAcceptance]] = (for
     _ <- EitherT.fromEither[F](
       validateNewRequestScreenType(command.requestedScreenType)
     )
     timestamp <- EitherT.liftF(now)
     _ <- EitherT.cond[F](
-      submission.canAdmit(member.screenType, timestamp),
+      submission.canAdmit(command.requestedScreenType, timestamp),
       (),
-      AppError.Conflict("This OCR submission is closed. Start a new reading operation.")
+      ClosedSubmission
     )
     _ <- EitherT.fromEither[F](validateOcrHints(submission.ocrHints))
     _ <- EitherT(admissionGuard.ensureAvailable)
@@ -112,34 +114,22 @@ final class CreateOcrJob[F[_]: MonadThrow](
           ))
         else EitherT.rightT[F, AppError](draft)
       }
-    image <- imageStore.find(command.imageId).orNotFound("image", command.imageId.value)
+    image <- EitherT(imageStore.findForOcr(command.imageId, owner, member))
     createdAt <- EitherT.liftF(now)
     jobId <- EitherT.liftF(nextJobId)
     draftId <- EitherT.liftF(nextDraftId)
-    draft = initialDraft(draftId, jobId, command.requestedScreenType, createdAt)
-    job =
-      queuedJob(
-        jobId,
-        draftId,
-        image.imageId,
-        image.location,
-        command.requestedScreenType,
-        createdAt
-      )
-    input = OcrJobInput.initial(job, image, enrichedHints, requestId)
-    attachment = OcrJobDraftAttachment(
-      draftId = draftForMatch.id,
-      screenType = command.requestedScreenType,
-      sourceImageId = image.imageId,
-      ocrDraftId = draft.id,
-      updatedAt = createdAt,
-    )
     creationPlan = OcrJobCreationPlan(
       submission = OcrJobSubmissionBinding(submission.id, owner),
-      draft = draft,
-      job = job,
-      matchDraftAttachment = attachment,
-      input = input,
+      matchDraftId = draftForMatch.id,
+      input = OcrJobInput.initial(
+        jobId,
+        draftId,
+        command.requestedScreenType,
+        image,
+        enrichedHints,
+        requestId
+      ),
+      createdAt = createdAt,
       activeJobLimit = activeJobLimit,
     )
     stored <- storeDbRecords(creationPlan)
@@ -173,6 +163,9 @@ final class CreateOcrJob[F[_]: MonadThrow](
         .Conflict("source image is no longer available.").asLeft[StoredOcrJob].pure[F]
 
 object CreateOcrJob:
+  private val ClosedSubmission =
+    AppError.Conflict("This OCR submission is closed. Start a new reading operation.")
+
   private def validateNewRequestScreenType(screenType: ScreenType): Either[AppError, Unit] =
     if screenType == ScreenType.Auto then
       Left(AppError.ValidationFailed(
@@ -182,39 +175,3 @@ object CreateOcrJob:
 
   private def validateOcrHints(hints: OcrJobHints): Either[AppError, Unit] =
     OcrHintsCodec.validate(hints).left.map(AppError.ValidationFailed.apply)
-
-  private def initialDraft(
-      draftId: OcrDraftId,
-      jobId: OcrJobId,
-      screenType: ScreenType,
-      createdAt: Instant,
-  ): OcrDraft = OcrDraft(
-    id = draftId,
-    jobId = jobId,
-    requestedScreenType = screenType,
-    detectedScreenType = None,
-    profileId = None,
-    payloadJson = OcrDraftInitialPayloads.payload(screenType),
-    warningsJson = OcrDraftInitialPayloads.warnings,
-    timingsMsJson = OcrDraftInitialPayloads.timings,
-    createdAt = createdAt,
-    updatedAt = createdAt,
-  )
-
-  private def queuedJob(
-      jobId: OcrJobId,
-      draftId: OcrDraftId,
-      imageId: ImageId,
-      imageLocation: StoredImageLocation,
-      screenType: ScreenType,
-      createdAt: Instant,
-  ): OcrJob.Queued = OcrJob.Queued(
-    id = jobId,
-    draftId = draftId,
-    imageId = imageId,
-    imageLocation = imageLocation,
-    requestedScreenType = screenType,
-    attemptCount = 0,
-    createdAt = createdAt,
-    updatedAt = createdAt,
-  )

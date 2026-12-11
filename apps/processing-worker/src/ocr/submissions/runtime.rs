@@ -69,6 +69,8 @@ impl Default for Recovery {
     }
 }
 const MAX_BUSY_SUBMISSIONS: usize = 3;
+const INITIAL_RECONNECT_DELAY: Duration = Duration::from_millis(100);
+const MAXIMUM_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 // A scheduling yield, not an operation deadline. Every step may finish at least one receipt.
 const CONTINUATION_DELAY: Duration = Duration::from_millis(10);
 const STEP_SOFT_BUDGET: Duration = Duration::from_millis(250);
@@ -152,7 +154,7 @@ impl Reconciler {
             completed_pass: None,
             requested: false,
             reconnect_at: None,
-            reconnect_delay: Duration::from_millis(100),
+            reconnect_delay: INITIAL_RECONNECT_DELAY,
         }
     }
 
@@ -237,7 +239,7 @@ impl Reconciler {
         }
         match self.advance(shutdown).await {
             Ok(()) => {
-                self.reconnect_delay = Duration::from_millis(100);
+                self.reconnect_delay = INITIAL_RECONNECT_DELAY;
                 Ok(())
             }
             Err(error @ RuntimeError::Protocol(_)) => Err(error),
@@ -256,7 +258,7 @@ impl Reconciler {
         self.reconnect_delay = self
             .reconnect_delay
             .saturating_mul(2)
-            .min(Duration::from_secs(5));
+            .min(MAXIMUM_RECONNECT_DELAY);
     }
 
     async fn advance(&mut self, shutdown: &watch::Receiver<bool>) -> Result<(), RuntimeError> {

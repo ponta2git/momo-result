@@ -1,11 +1,13 @@
 import type { APIRequestContext } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
+import { recordedMessages, sql, withDiscordResponsesHeld } from "../contracts/ocr-support";
 import { seedConfirmedContext } from "../fixtures/records";
-import { expect, expectOk, selectControlOption, test } from "./support";
+import { expect, expectGeneratedId, expectOk, selectControlOption, test } from "./support";
 
 type Status = components["schemas"]["SeriesAnalysisStatusResponse"];
 type Aggregate = components["schemas"]["SeriesAnalysisAggregateV5Response"];
+type AnalysisReceipt = { id: string; revision: string; matches: string[]; messageIds: string[] };
 
 test("saved and edited results reach worker analysis, the browser and the original match", async ({
   e2eRun,
@@ -13,30 +15,81 @@ test("saved and edited results reach worker analysis, the browser and the origin
   request,
 }) => {
   test.setTimeout(180_000);
-  const fixture = await seedConfirmedContext(request, e2eRun);
-  const first = await waitForPublished(request, fixture.gameTitleId);
-  const initial = await readAggregate(request, fixture, first);
-  expect(initial.scope.matchCount).toBe(1);
-  expect(initial.strategyScatter.points).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        matchId: fixture.matchId,
-        memberId: "member_ponta",
-        totalAssetsManYen: 400,
-      }),
-    ]),
+  const { fixture, first, initialPoints } = await withDiscordResponsesHeld(async () => {
+    const confirmed = await seedConfirmedContext(request, e2eRun);
+    await expect
+      .poll(
+        async () =>
+          (await recordedMessages()).some((message) =>
+            message.body.content.includes(`/matches/${confirmed.matchId}`),
+          ),
+        { timeout: 45_000 },
+      )
+      .toBe(true);
+    const published = await waitForPublished(request, confirmed.gameTitleId);
+    const initial = await readAggregate(request, confirmed, published);
+    expect(initial.scope.matchCount).toBe(1);
+    expect(initial.strategyScatter.points).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          matchId: confirmed.matchId,
+          memberId: "member_ponta",
+          totalAssetsManYen: 400,
+        }),
+      ]),
+    );
+    return { fixture: confirmed, first: published, initialPoints: initial.strategyScatter.points };
+  });
+
+  const firstNotification = await waitForDeliveredAnalysis(fixture, first.inputRevision);
+  await page.goto("/admin/analysis");
+  await selectControlOption(
+    page,
+    page.getByRole("combobox", { name: "対象作品" }),
+    fixture.gameTitleId,
   );
+  const recalculated = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/admin/series-analysis/recalculations") &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "この作品を再計算" }).click();
+  const manualResponse = await recalculated;
+  expect(manualResponse.status()).toBe(202);
+  const accepted =
+    (await manualResponse.json()) as components["schemas"]["SeriesAnalysisRecalculationAcceptedResponse"];
+  // Identical inputs can reuse the published artifact. Wait for this manual run to finish.
+  const manual = await waitForPublished(
+    request,
+    fixture.gameTitleId,
+    undefined,
+    accepted.acceptedAt,
+  );
+  expect(manual.inputRevision).toBe(first.inputRevision);
+  const manualAggregate = await readAggregate(request, fixture, manual);
+  expect(manualAggregate.scope.matchCount).toBe(1);
+  expect(manualAggregate.strategyScatter.points).toEqual(initialPoints);
+  expect((await analysisReceipts(fixture.gameTitleId)).map((entry) => entry.id)).toEqual([
+    firstNotification,
+  ]);
 
   await page.goto(`/matches/${fixture.matchId}`);
   await page.getByRole("link", { name: "試合結果を編集" }).click();
   await page.getByLabel("ぽんた 総資産（万円）", { exact: true }).fill("7654");
   await page.getByRole("button", { exact: true, name: "保存" }).click();
   await expect(page).toHaveURL(`/m/${fixture.matchPublicId}`);
-  const updated = await waitForPublished(request, fixture.gameTitleId, first.artifactId);
+  const updated = await waitForPublished(request, fixture.gameTitleId, manual.artifactId);
   expect(updated.inputRevision).not.toBe(first.inputRevision);
   const aggregate = await readAggregate(request, fixture, updated);
   expect(aggregate.artifact.artifactId).toBe(updated.artifactId);
   expect(aggregate.scope.matchCount).toBe(1);
+  const editNotification = await waitForDeliveredAnalysis(fixture, updated.inputRevision);
+  expect(editNotification).not.toBe(firstNotification);
+  // The later edit has traversed the same receipt queue as the manual calculation.
+  // This also catches a delayed extra receipt, including one with no match targets.
+  expect((await analysisReceipts(fixture.gameTitleId)).map((entry) => entry.id).toSorted()).toEqual(
+    [firstNotification, editNotification].toSorted(),
+  );
   expect(aggregate.strategyScatter.points).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -78,36 +131,56 @@ test("saved and edited results reach worker analysis, the browser and the origin
   await expect(source).toHaveAttribute("href", `/matches/${fixture.matchId}`);
   await source.click();
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
-
-  // Manual administration is an independent input path; automatic publication was proved above.
-  await page.goto("/admin/analysis");
-  await selectControlOption(
-    page,
-    page.getByRole("combobox", { name: "対象作品" }),
-    fixture.gameTitleId,
-  );
-  const recalculated = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/admin/series-analysis/recalculations") &&
-      response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "この作品を再計算" }).click();
-  const response = await recalculated;
-  expect(response.status()).toBe(202);
-  const accepted =
-    (await response.json()) as components["schemas"]["SeriesAnalysisRecalculationAcceptedResponse"];
-  // Identical inputs can reuse the published artifact. Wait for this manual run to finish.
-  const manual = await waitForPublished(
-    request,
-    fixture.gameTitleId,
-    undefined,
-    accepted.acceptedAt,
-  );
-  expect(manual.inputRevision).toBe(updated.inputRevision);
-  const manualAggregate = await readAggregate(request, fixture, manual);
-  expect(manualAggregate.scope.matchCount).toBe(1);
-  expect(manualAggregate.strategyScatter.points).toEqual(aggregate.strategyScatter.points);
 });
+
+async function analysisReceipts(titleId: string): Promise<AnalysisReceipt[]> {
+  const id = expectGeneratedId(titleId, "analysis notification title");
+  const rows = await sql(`SELECT json_build_object('id',n.id,
+      'revision',n.payload #>> '{data,currentAnalysis,inputRevision}',
+      'matches',ARRAY(SELECT t.target_id FROM discord_notification_targets t
+        WHERE t.notification_id=n.id AND t.target_kind='match'),
+      'messageIds',ARRAY(SELECT p.delivered_message_id FROM discord_notification_parts p
+        WHERE p.notification_id=n.id AND p.status='DELIVERED' AND n.status='DELIVERED'
+          AND n.schema_version=1 AND n.renderer_version=1 ORDER BY p.part_no))
+    FROM discord_notifications n WHERE n.family='result' AND n.kind='analysis_completed'
+      AND n.payload #>> '{data,gameTitleId}'='${id}'`);
+  return rows
+    .split("\n")
+    .filter(Boolean)
+    .map((row) => JSON.parse(row) as AnalysisReceipt);
+}
+
+async function waitForDeliveredAnalysis(
+  fixture: { gameTitleId: string; matchId: string },
+  revision: string,
+): Promise<string> {
+  let notificationId = "";
+  await expect
+    .poll(
+      async () => {
+        const [receipts, posts] = await Promise.all([
+          analysisReceipts(fixture.gameTitleId),
+          recordedMessages(),
+        ]);
+        const posted = new Set(
+          posts
+            .filter((message) => message.body.content.includes(`/matches/${fixture.matchId}`))
+            .map((message) => message.id),
+        );
+        notificationId =
+          receipts.find(
+            (entry) =>
+              entry.revision === revision &&
+              entry.matches.includes(fixture.matchId) &&
+              entry.messageIds.some((id) => posted.has(id)),
+          )?.id ?? "";
+        return notificationId;
+      },
+      { timeout: 45_000 },
+    )
+    .not.toBe("");
+  return notificationId;
+}
 
 async function waitForPublished(
   request: APIRequestContext,

@@ -185,10 +185,16 @@ fn downloaded_bytes_require_matching_hash_type_and_fullhd_dimensions() {
         verify_bytes(&wrong_type, &metadata, png_bytes()),
         Err(OcrObjectStoreError::Integrity)
     );
-    assert_eq!(
-        validate_dimensions(MAXIMUM_WIDTH + 1, 1),
-        Err(OcrObjectStoreError::Integrity)
-    );
+    for (width, height) in [(1921, 1), (1, 1081)] {
+        let mut over_limit = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, height)
+            .write_to(&mut over_limit, ImageFormat::Png)
+            .unwrap_or_else(|error| panic!("encode oversized PNG: {error}"));
+        assert_eq!(
+            inspect_dimensions(over_limit.get_ref(), OcrMediaType::Png),
+            Err(OcrObjectStoreError::Integrity)
+        );
+    }
 }
 
 #[test]
@@ -198,15 +204,15 @@ fn parent_header_inspection_rejects_metadata_amplification_within_the_encoded_by
     let mut bytes = Vec::new();
     let mut encoder = PngEncoder::new(&mut bytes);
     encoder
-        .set_icc_profile(vec![0; MAXIMUM_IMAGE_BYTES * 2 / 3])
+        .set_icc_profile(vec![0; source_image::MAXIMUM_BYTES * 2 / 3])
         .unwrap_or_else(|error| panic!("set compressed PNG profile: {error}"));
     encoder
-        .set_exif_metadata(vec![0; MAXIMUM_IMAGE_BYTES / 2])
+        .set_exif_metadata(vec![0; source_image::MAXIMUM_BYTES / 2])
         .unwrap_or_else(|error| panic!("set PNG metadata: {error}"));
     encoder
         .write_image(&[0, 0, 0], 1, 1, ExtendedColorType::Rgb8)
         .unwrap_or_else(|error| panic!("encode PNG fixture: {error}"));
-    assert!(bytes.len() < MAXIMUM_IMAGE_BYTES);
+    assert!(bytes.len() < source_image::MAXIMUM_BYTES);
     assert_eq!(
         ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Png)
             .into_dimensions()

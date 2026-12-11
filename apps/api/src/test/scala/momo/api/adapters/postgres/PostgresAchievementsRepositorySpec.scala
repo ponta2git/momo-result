@@ -6,25 +6,29 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 
-import cats.effect.{IO, Resource}
+import scala.concurrent.duration.DurationInt
+
+import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.{parser, Json}
-import org.http4s.circe.*
+import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.{Method, Status, Uri}
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.bootstrap.ApiApp
 import momo.api.config.{AppConfig, SeriesAnalysisReadConfig}
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
+import momo.api.db.Database
 import momo.api.domain.*
 import momo.api.domain.ids.*
+import momo.api.endpoints.{AchievementCatalogResponse, AchievementClaimResponse}
 import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
-import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation}
+import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
 import momo.api.testing.TestTags
 import momo.api.usecases.testing.MatchFixtures
 
@@ -53,13 +57,13 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     new PostgresMatchesRepository(transactor, identitySchema)
   private def confirmations: PostgresMatchConfirmationRepository[IO] =
     new PostgresMatchConfirmationRepository(transactor, identitySchema)
-  private def repository: IO[PostgresAchievementsRepository[IO]] =
-    PostgresSeriesAnalysisRepository.create[IO](
-      transactor,
+  private def repository: IO[PostgresAchievementsRepository[IO]] = repositoryOn(transactor)
+  private def repositoryOn(xa: Transactor[IO]): IO[PostgresAchievementsRepository[IO]] =
+    PostgresSeriesAnalysisRepositories.create[IO](
+      xa,
       SeriesAnalysisReadConfig.defaults,
       identitySchema
-    )
-      .map(new PostgresAchievementsRepository(transactor, _, identitySchema))
+    ).map(readers => new PostgresAchievementsRepository(xa, readers.analysis, identitySchema))
   private def isConflict(error: AppError): Boolean = error match
     case AppError.Conflict(_) => true
     case _ => false
@@ -140,7 +144,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         AND a.id = ${identitySchema.lookup(Entity.Accounts, account.value)}
     """.update.run.void.transact(transactor)
   private def change(record: MatchRecord): MatchUpdate = MatchFixtures.update(record)
-    .copy(expectedVersion = Some(record.analysisRevision), updatedByAccountId = Some(account))
+    .copy(updatedByAccountId = Some(account))
 
   test("saved order includes retired items, appends additions and rejects concurrent stale orders"):
     for
@@ -253,16 +257,25 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         SELECT gen_random_uuid(), $title, '既存の実績', '', 'manual', 1, 'common', position
         FROM generate_series(0, 4094) AS position
       """.update.run.transact(transactor)
-      results <- (
-        repo.create(definition(world).copy(name = "Last A"), context),
+      (created, rejected) <- commitWhileBlocked(
+        xa =>
+          repositoryOn(xa).flatMap(_.create(
+            definition(world).copy(name = "Last A"),
+            context
+          )).map(right),
         repo.create(definition(world).copy(name = "Last B"), context),
-      ).parTupled
-      count <- sql"SELECT count(*) FROM achievement_items WHERE game_title_id = $title"
-        .query[Long].unique.transact(transactor)
+      )
+      stored <- sql"""SELECT count(*), count(*) FILTER (WHERE id = ${created.id})
+        FROM achievement_items WHERE game_title_id = $title""".query[(
+          Long,
+          Long
+      )].unique.transact(transactor)
     yield
-      assertEquals(List(results._1, results._2).count(_.isRight), 1)
-      assertEquals(List(results._1, results._2).count(_.left.exists(isConflict)), 1)
-      assertEquals(count, 4096L)
+      assertEquals(
+        rejected,
+        Left(AppError.Conflict("The achievement catalog has reached its supported size."))
+      )
+      assertEquals(stored, (4096L, 1L))
 
   test("unchanged claim corrections preserve history and comparison but still reject stale inputs"):
     for
@@ -327,6 +340,62 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       assertEquals(corrected.achievedAt, previous.achievedAt)
       assertEquals(afterChange, before + 1)
       assertEquals(previewAfter, "stale")
+
+  test("general match edits advance the result and request work only for the changes saved"):
+    for
+      world <- seed
+      repo <- repository
+      item <- repo.create(definition(world), context).map(right)
+      original = record(world, 1)
+      _ <- confirmations.confirm(original, None, now).map(right)
+      stored <- matches.find(original.id).map(_.get)
+      before <- revision(world)
+      addition = AddMatchAchievement(item.id, member, item.version, None)
+      // A later master edit can supply a different layout while the result itself is untouched.
+      addOnly = change(stored).copy(layoutFamily = "world", achievements = List(addition))
+      added <- matches.update(stored.id, addOnly, now.plusSeconds(1)).map(right)
+      evidence <- claims(repo, world)
+      existing = addition.copy(expectedClaimVersion = Some(evidence.head.version))
+      repeated <- matches.update(
+        stored.id,
+        addOnly.copy(achievements = List(existing)),
+        now.plusSeconds(2)
+      ).map(right)
+      // A fresh request must still validate the claim version, even if it is already achieved.
+      staleClaim <- matches.update(stored.id, addOnly, now.plusSeconds(3))
+      players = stored.players
+      edited = players.copy(p1 = players.p1.copy(totalAssetsManYen = ManYen.fromInt(120)))
+      resultOnly <- matches.update(
+        stored.id,
+        change(stored.copy(players = edited)),
+        now.plusSeconds(4)
+      ).map(right)
+      staleResult <- matches.update(
+        stored.id,
+        change(resultOnly).copy(expectedVersion = stored.analysisRevision),
+        now.plusSeconds(5)
+      )
+      other = addition.copy(memberId = MemberId.unsafeFromString(memberValues(1)))
+      combined <- matches.update(
+        stored.id,
+        change(resultOnly.copy(players = players)).copy(achievements = List(other)),
+        now.plusSeconds(6)
+      ).map(right)
+      finalClaims <- claims(repo, world)
+      triggers <- sql"""SELECT trigger FROM series_analysis_job_requests
+        WHERE game_title_id = ${UUID.fromString(world.title.value)} AND input_revision > $before
+        ORDER BY input_revision""".query[String].to[List].transact(transactor)
+    yield
+      assertEquals(added, stored)
+      assertEquals(repeated, stored)
+      assert(staleClaim.left.exists(isConflict))
+      assert(staleResult.left.exists(isConflict))
+      assertEquals(resultOnly.analysisRevision, stored.analysisRevision + 1)
+      assertEquals(resultOnly.players.p1.totalAssetsManYen.value, 120)
+      assertEquals(combined.analysisRevision, stored.analysisRevision + 2)
+      assertEquals(combined.players, stored.players)
+      assertEquals(finalClaims.map(_.memberId).toSet, Set(member, other.memberId))
+      assertEquals(triggers, List("achievement_mutation", "match_mutation", "match_mutation"))
 
   test(
     "confirmation and result edits roll back their changes when an achievement snapshot is stale"
@@ -795,18 +864,18 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       _ <- legacyAutomaticClaim(automaticId)
       unavailable <- repo.retire(automaticId, 1, context)
       artifact <- publishAchievementFixture(world, automaticId, manualId, matched.id)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identitySchema
-      )
+      ).map(_.analysis)
       request = SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Achievements,
         world.title,
         artifact,
         SeriesAnalysisScope.Overall
       )
-      hydrated <- analysis.chunk(request).map(right)
+      hydrated <- readWhileExtractingReferences(request)
       inputBefore <- revision(world)
       renamed <-
         repo.update(automaticId, UpdateAchievement("廃止時の名前", "廃止時の注記", 2, 1), context).map(right)
@@ -863,6 +932,17 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           ).downArray.downField("proofs").downArray.get[Boolean]("matchAvailable")
       assertEquals(proofAvailable(hydrated), Right(true))
       assertEquals(proofAvailable(missing), Right(false))
+      val displayedMaps = decoded(hydrated).hcursor.get[List[Json]]("maps").toOption.get
+      val summaryMapIds = decoded(hydrated).hcursor.get[List[Json]]("summaries").toOption.get
+        .flatMap(_.hcursor.get[String]("mapMasterId").toOption).distinct
+      assertEquals(
+        displayedMaps.map(_.hcursor.get[String]("mapMasterId").toOption.get),
+        summaryMapIds
+      )
+      assertEquals(
+        displayedMaps.map(_.hcursor.get[String]("displayName").toOption.get),
+        List("東日本", "削除済みマップ")
+      )
       assertEquals(
         decoded(reordered).hcursor.get[List[Json]](
           "items"
@@ -875,6 +955,53 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       )
       assertEquals(revisionAfterOrder, revisionBeforeOrder)
       assertEquals(durable, snapshot)
+
+  test("a failed recalculation after artifact preparation blocks retirement until success"):
+    for
+      world <- seed
+      titleId = UUID.fromString(world.title.value)
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
+        transactor,
+        SeriesAnalysisReadConfig.defaults,
+        identitySchema
+      ).map(_.analysis)
+      repo = new PostgresAchievementsRepository(transactor, analysis, identitySchema)
+      item <- repo.create(
+        definition(world).copy(
+          rule = AchievementRule.Destination,
+          threshold = Some(BigDecimal(6))
+        ),
+        context
+      ).map(right)
+      manual <- repo.create(definition(world).copy(name = "Manual"), context).map(right)
+      matched = record(world, 1)
+      _ <- confirmations.confirm(matched, None, now).map(right)
+      artifact <- publishAchievementFixture(world, item.id, manual.id, matched.id)
+      prepared <- analysis.retirementItem(world.title, artifact, item.id).map(right)
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = 'timeout',
+        last_failure_at = $now WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      savedState =
+        sql"""SELECT i.version, i.retired_at, s.input_revision, s.pending_work,
+        EXISTS(SELECT 1 FROM achievement_retired_snapshots WHERE item_id = i.id),
+        (SELECT count(*) FROM series_analysis_job_requests WHERE game_title_id = s.game_title_id)
+        FROM achievement_items i JOIN series_analysis_title_states s ON s.game_title_id = i.game_title_id
+        WHERE i.id = ${item.id}""".query[(Long, Option[Instant], Long, Boolean, Boolean, Long)]
+          .unique.transact(transactor)
+      before <- savedState
+      rejected <- RepositoryResult.capture(PostgresAchievementRetirementOps.retire(
+        item.id,
+        item.version,
+        Some(prepared),
+        context
+      )(using identitySchema).transact(transactor))
+      after <- savedState
+      _ <- sql"""UPDATE series_analysis_title_states SET last_failure_code = NULL,
+        last_failure_at = NULL WHERE game_title_id = $titleId""".update.run.transact(transactor)
+      retired <- repo.retire(item.id, item.version, context).map(right)
+    yield
+      assert(rejected.left.exists(isConflict))
+      assertEquals(after, before)
+      assertEquals(retired.retiredAt, Some(now))
 
   private def publishAchievementFixture(
       world: World,
@@ -954,7 +1081,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     yield artifact.toString
 
   test(
-    "HTTP keeps master edits operator-only, permits another player's declaration and replays before stale checks"
+    "HTTP protects master edits and lets users declare and correct another player's manual achievement"
   ):
     httpAppResource("achievement-contract").use { app =>
       for
@@ -997,13 +1124,16 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           .flatMap(response => response.as[Json].map(body => (response.status, body)))
         stale <- app.run(writeRequest(Method.PUT, updatePath, Some(fresh)).withEntity(updateBody))
         _ <- stale.body.compile.drain
+        otherMember = "member_otaka"
         declaration = Json.obj(
           "expectedMatchVersion" -> Json.fromString("0"),
-          "achievements" -> Json.arr(Json.obj(
-            "achievementId" -> Json.fromString(itemId),
-            "memberId" -> Json.fromString(member.value),
-            "expectedItemVersion" -> Json.fromString("2"),
-            "expectedClaimVersion" -> Json.Null
+          "achievements" -> Json.fromValues(List(member.value, otherMember).map(player =>
+            Json.obj(
+              "achievementId" -> Json.fromString(itemId),
+              "memberId" -> Json.fromString(player),
+              "expectedItemVersion" -> Json.fromString("2"),
+              "expectedClaimVersion" -> Json.Null
+            )
           ))
         )
         added <- app.run(writePost(
@@ -1013,6 +1143,31 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           Some(fresh)
         ))
         _ <- added.body.compile.drain
+        catalogPath =
+          Uri.unsafeFromString(s"/api/achievements/catalog?gameTitleId=${world.title.value}")
+        readClaims = app.run(readGet(catalogPath, "account_eu")).flatMap { response =>
+          assertEquals(response.status, Status.Ok)
+          response.as[AchievementCatalogResponse].map(_.claims.map(claim =>
+            claim.memberId -> claim
+          ).toMap)
+        }
+        before <- readClaims
+        original = before(member.value)
+        correction = Json.obj(
+          "expectedVersion" -> Json.fromString(original.version),
+          "expectedItemVersion" -> Json.fromString("2"),
+          "state" -> Json.fromString("cancelled"),
+        )
+        corrected <- app.run(writeRequest(
+          Method.PUT,
+          Uri.unsafeFromString(s"/api/achievements/claims/${original.claimId}"),
+          "account_eu",
+          Some(fresh)
+        ).withEntity(correction)).flatMap { response =>
+          assertEquals(response.status, Status.Ok)
+          response.as[AchievementClaimResponse]
+        }
+        after <- readClaims
         retired <- app.run(writePost(
           Uri.unsafeFromString(s"/api/achievements/items/$itemId/retire"),
           Json.obj("expectedVersion" -> Json.fromString("2")),
@@ -1021,20 +1176,33 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         _ <- retired.body.compile.drain
         replay <- app.run(writeRequest(Method.PUT, updatePath, Some(key)).withEntity(updateBody))
           .flatMap(response => response.as[Json].map(body => (response.status, body)))
-        actor <- sql"""SELECT a.legacy_id FROM achievement_claims c
-          JOIN momo_login_accounts a ON a.id = c.updated_by_account_id WHERE c.item_id = ${UUID.fromString(
-            itemId
-          )}"""
-          .query[String].unique.transact(transactor)
+        actors <- sql"""SELECT m.legacy_id, a.legacy_id FROM achievement_claims c
+          JOIN members m ON m.id = c.member_id
+          JOIN momo_login_accounts a ON a.id = c.updated_by_account_id
+          WHERE c.item_id = ${UUID.fromString(itemId)}""".query[(
+            String,
+            String
+        )].to[List].transact(transactor)
       yield
         assertEquals(forbidden.status, Status.Forbidden)
         assertEquals(created._1, Status.Ok)
         assertEquals(updated._1, Status.Ok)
         assertEquals(stale.status, Status.Conflict)
         assertEquals(added.status, Status.Ok)
+        assertEquals(original.state, "achieved")
+        assertEquals(original.matchId, Some(matched.id.value))
+        assertEquals(corrected.claimId, original.claimId)
+        assertEquals(corrected.achievementId, itemId)
+        assertEquals(corrected.memberId, member.value)
+        assertEquals(corrected.state, "cancelled")
+        assertEquals(corrected.matchId, None)
+        assertEquals(after, before.updated(member.value, corrected))
+        assertEquals(
+          actors.toMap,
+          Map(member.value -> "account_eu", otherMember -> "account_akane_mami")
+        )
         assertEquals(retired.status, Status.Ok)
         assertEquals(replay, updated)
-        assertEquals(actor, "account_akane_mami")
     }
 
   test(
@@ -1156,3 +1324,38 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
     yield
       assertEquals(corrected.state, "cancelled")
       assertEquals(sources, List(parent.id -> parent.generationId))
+
+  private def readWhileExtractingReferences(request: SeriesAnalysisChunkRequest)
+      : IO[SeriesAnalysisChunk] =
+    val config =
+      SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 30.seconds)
+    Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
+      for
+        repo <- PostgresSeriesAnalysisRepositories.create[IO](
+          single,
+          config,
+          identitySchema
+        ).map(_.analysis)
+        extracting <- Deferred[IO, Unit]
+        resume <- Deferred[IO, Unit]
+        result <- repo.readChunk(request)(payload =>
+          extracting.complete(()) *> resume.get *>
+            IO.blocking(PostgresAchievementDisplayOps.references(payload))
+        ).background.use { finished =>
+          for
+            _ <- extracting.get.timeout(5.seconds)
+            busy <- repo.chunk(request)
+            title <- new PostgresGameTitlesRepository[IO](single, identitySchema)
+              .find(request.gameTitleId).timeout(5.seconds)
+            _ <- resume.complete(())
+            chunk <- finished.flatMap(_.embedNever)
+          yield
+            assertEquals(
+              busy.left.toOption,
+              Some(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds))
+            )
+            assertEquals(title.map(_.id), Some(request.gameTitleId))
+            right(chunk)
+        }
+      yield result
+    }

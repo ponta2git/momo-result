@@ -1,7 +1,10 @@
 use super::{BOOL, ID, NULLABLE_ID, Schema, field};
 
 const LIMIT: usize = crate::achievements::MAXIMUM_ITEMS;
-const POINTS: Schema = Schema::Unsigned { maximum: 102_400 };
+const POINTS: Schema = Schema::Count {
+    minimum: 0,
+    maximum: 102_400,
+};
 const SCORE: Schema = Schema::NumberRange {
     minimum: 1.0,
     maximum: 10.0,
@@ -113,7 +116,10 @@ pub(super) const PREVIEW: Schema = Schema::Object(&[
     field("summary", &SUMMARY),
 ]);
 pub(super) const ACHIEVEMENTS: Schema = Schema::Object(&[
-    field("schemaVersion", &Schema::ExactUnsigned(2)),
+    field(
+        "schemaVersion",
+        &Schema::Version(crate::achievements::AchievementPayload::SCHEMA_VERSION),
+    ),
     field("scope", &SCOPE),
     field("gameTitleId", &ID),
     field("achievementCurve", &CURVE),

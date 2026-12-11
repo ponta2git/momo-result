@@ -1,3 +1,4 @@
+pub use crate::contract::DrilldownMetric;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -30,6 +31,7 @@ use aggregate::aggregate;
 use drilldown::build as build_drilldown;
 use grouping::{MatchGroup, group_player_matches};
 use match_context::{AggregateItemIds, MatchContextIndex, build as build_match_context};
+pub(crate) use metrics::RECENT_RANK_WINDOW;
 use review::build as build_review;
 use trends::AssetGapThresholds;
 
@@ -61,35 +63,6 @@ pub enum ComputedResourceKind {
     MatchContext {
         match_id: String,
     },
-}
-
-/// The finite set of drilldown identities emitted by the analysis contract.
-///
-/// Keeping this vocabulary typed prevents a new resource from silently becoming a generic
-/// string that is accepted by one layer and rejected by another.  `wire` remains the sole
-/// boundary conversion for the persisted/API metric id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DrilldownMetric {
-    RankAverageHistory,
-    PlayOrderRankHistory,
-    ExpectedRankGapEvidence,
-}
-
-impl DrilldownMetric {
-    const ALL: [Self; 3] = [
-        Self::RankAverageHistory,
-        Self::PlayOrderRankHistory,
-        Self::ExpectedRankGapEvidence,
-    ];
-
-    #[must_use]
-    pub const fn wire(self) -> &'static str {
-        match self {
-            Self::RankAverageHistory => "rank.averageHistory",
-            Self::PlayOrderRankHistory => "playOrder.rankHistory",
-            Self::ExpectedRankGapEvidence => "expectedRankGap.evidence",
-        }
-    }
 }
 
 /// A calculation failure aborts the candidate; it is never published as an empty metric.

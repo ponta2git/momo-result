@@ -6,7 +6,7 @@ SELECT EXTRACT(EPOCH FROM LEAST(
        AND algorithm_version = $1 AND artifact_schema_version = $2::bigint::integer AND validation_contract_id = $3),
     -- A cutoff may pass between the repair scan and this query. Keep that work on the
     -- active maintenance cadence, including lock contention, without scheduling a tight loop.
-    (SELECT CASE WHEN stale_at <= statement_timestamp() THEN statement_timestamp() + interval '30 seconds'
+    (SELECT CASE WHEN stale_at <= statement_timestamp() THEN statement_timestamp() + $7 * interval '1 second'
                  ELSE stale_at END
      FROM (SELECT MIN(COALESCE(started_at, created_at)) + $6 * interval '1 second' AS stale_at
            FROM ocr_jobs

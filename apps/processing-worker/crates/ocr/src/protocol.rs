@@ -3,17 +3,16 @@ use std::mem::size_of;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+use crate::source_image::MAXIMUM_BYTES;
 use crate::{OcrFailure, OcrHints, OcrOutput, RequestedScreenType};
 
 /// Version of the OCR parent/child frame contract.
 const PROTOCOL_VERSION: u8 = 1;
 /// Upper bound for the serialized request header.
 const MAXIMUM_HEADER_BYTES: usize = 16 * 1024;
-/// Upper bound for the encoded image sent to one child attempt.
-const MAXIMUM_IMAGE_BYTES: usize = 3 * 1024 * 1024;
 /// Upper bound for one complete parent-to-child request frame.
 pub const MAXIMUM_REQUEST_FRAME_BYTES: usize =
-    1 + size_of::<u32>() + MAXIMUM_HEADER_BYTES + MAXIMUM_IMAGE_BYTES;
+    1 + size_of::<u32>() + MAXIMUM_HEADER_BYTES + MAXIMUM_BYTES;
 /// Upper bound for one child response.
 pub const MAXIMUM_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAXIMUM_PROFILE_ID_BYTES: usize = 128;
@@ -65,7 +64,7 @@ pub fn encode_request_prefix(
     requested_screen_type: RequestedScreenType,
     hints: &OcrHints,
 ) -> Result<Vec<u8>, &'static str> {
-    if image_bytes == 0 || image_bytes > MAXIMUM_IMAGE_BYTES || !hints.is_valid() {
+    if image_bytes == 0 || image_bytes > MAXIMUM_BYTES || !hints.is_valid() {
         return Err("ocr_child_input_contract");
     }
     let image_bytes = u32::try_from(image_bytes).map_err(|_error| "ocr_child_input_contract")?;
@@ -134,7 +133,7 @@ pub fn decode_request(start_marker: u8, mut frame: Vec<u8>) -> Result<OcrRequest
         usize::try_from(header.image_bytes).map_err(|_error| "ocr_child_input_contract")?;
     if header.protocol_version != PROTOCOL_VERSION
         || image_length == 0
-        || image_length > MAXIMUM_IMAGE_BYTES
+        || image_length > MAXIMUM_BYTES
         || !header.hints.is_valid()
     {
         return Err("ocr_child_input_contract");
@@ -288,11 +287,25 @@ mod tests {
         );
         assert_eq!(decode_response(&encoded), Ok(Ok(succeeded)));
 
-        let failed = encode_response(Err(OcrFailure::DecodeFailed)).expect("failure encodes");
-        assert!(matches!(
-            decode_response(&failed),
-            Ok(Err(OcrFailure::DecodeFailed))
-        ));
+        for (failure, code) in [
+            (OcrFailure::InvalidImage, "invalid_image"),
+            (
+                OcrFailure::UnsupportedImageFormat,
+                "unsupported_image_format",
+            ),
+            (OcrFailure::DecodeFailed, "decode_failed"),
+            (OcrFailure::CategoryUndetected, "category_undetected"),
+            (OcrFailure::LayoutUnsupported, "layout_unsupported"),
+            (OcrFailure::EngineUnavailable, "engine_unavailable"),
+            (OcrFailure::ParserFailed, "parser_failed"),
+        ] {
+            let failed = encode_response(Err(failure)).expect("failure encodes");
+            assert_eq!(
+                serde_json::from_slice::<JsonValue>(&failed).expect("failure is JSON"),
+                serde_json::json!({"outcome":"failed", "failure":code}),
+            );
+            assert_eq!(decode_response(&failed), Ok(Err(failure)));
+        }
         assert!(decode_response(br#"{"outcome":"failed","failure":"unknown"}"#).is_err());
         assert!(
             decode_response(br#"{"outcome":"failed","failure":"decode_failed","extra":true}"#)

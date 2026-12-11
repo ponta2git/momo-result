@@ -16,7 +16,7 @@ use crate::{
     process::{ProcessError, current_process_peak_resident_bytes, current_process_resident_bytes},
 };
 
-use super::{artifact::validate_artifact_directory, child_report};
+use super::{artifact::validate_artifact_directory, child_report, config::READ_DATABASE_URL_ENV};
 
 const SHADOW_CHILD_STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -98,7 +98,7 @@ pub(crate) struct ResidentTrend {
 
 #[derive(Debug, Error)]
 pub(crate) enum ShadowError {
-    #[error("MOMO_ANALYSIS_READ_DATABASE_URL must be set for shadow calculation")]
+    #[error("{READ_DATABASE_URL_ENV} must be set for shadow calculation")]
     MissingReadDatabaseUrl,
     #[error("shadow run count must be between 1 and 1000")]
     InvalidRunCount,
@@ -157,7 +157,7 @@ pub(crate) async fn run(request: &ShadowRequest) -> Result<ShadowReport, ShadowE
     validate_empty_root(&request.temporary_root)?;
     let child_cgroup = ChildCgroup::from_environment(request.child_memory_limit_bytes)
         .map_err(ProcessError::from)?;
-    let read_database_url = env::var("MOMO_ANALYSIS_READ_DATABASE_URL")
+    let read_database_url = env::var(READ_DATABASE_URL_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(ShadowError::MissingReadDatabaseUrl)?;

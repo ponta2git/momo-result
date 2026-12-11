@@ -10,6 +10,9 @@ import doobie.implicits.*
 import doobie.postgres.circe.jsonb.implicits.*
 import doobie.postgres.implicits.*
 import io.circe.Json
+import org.postgresql.util.PSQLException
+import org.typelevel.log4cats.LoggerFactory
+import org.typelevel.log4cats.noop.NoOpFactory
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftsRepository,
@@ -19,24 +22,31 @@ import momo.api.adapters.postgres.{
   PostgresOcrSubmissionsRepository,
   PostgresSourceImagesRepository
 }
-import momo.api.contracts.ocrworker.OcrJobInputSnapshot
+import momo.api.adapters.storage.objectstore.ObjectBackedImageStore
+import momo.api.codec.OcrHintsCodec
 import momo.api.domain.ids.*
 import momo.api.domain.{OcrJobInput, *}
-import momo.api.ports.storage.{Sha256Hex, SourceImageIdempotencyHash, SourceImageObjectKey}
+import momo.api.ports.storage.{
+  ImageUpload,
+  Sha256Hex,
+  SourceImageIdempotencyHash,
+  SourceImageObjectFailure,
+  SourceImageObjectKey
+}
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
 import momo.api.repositories.contract.OcrJobCreationStoreContract
 import momo.api.repositories.contract.OcrJobCreationStoreContract.{CreationFixture, CreationState}
 import momo.api.repositories.{
   OcrJobCreationPlan,
   OcrJobCreationStore,
-  OcrJobDraftAttachment,
   OcrJobSubmissionBinding,
   SourceImageDeleteResult,
   SourceImageQuota,
   SourceImageReservation,
   SourceImageStatus
 }
-import momo.api.testing.JsonSchemaAssertions
+import momo.api.testing.{JsonSchemaAssertions, RecordingSourceImageObjectStorage, TestImages}
+import momo.api.usecases.ocr.{CreateOcrJob, CreateOcrJobCommand, OcrAdmissionGuard}
 
 final class PostgresOcrJobCreationStoreSpec
     extends IntegrationSuite with JsonSchemaAssertions with OcrJobCreationStoreContract:
@@ -60,7 +70,7 @@ final class PostgresOcrJobCreationStoreSpec
         WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
     yield CreationFixture(
       repo,
-      plan(job, draft, attachment, activeJobLimit = 12),
+      plan(activeJobLimit = 12),
       for
         savedJob <- PostgresOcrJobsRepository[IO](transactor).find(jobId)
         savedDraft <- PostgresOcrDraftsRepository[IO](transactor).find(draftId)
@@ -73,20 +83,14 @@ final class PostgresOcrJobCreationStoreSpec
     )
 
   private def matchDraftId = MatchDraftId.unsafeFromString("match-draft-ocr-create")
-  private def attachment: OcrJobDraftAttachment = OcrJobDraftAttachment(
-    matchDraftId,
-    ScreenType.TotalAssets,
-    imageId,
-    draftId,
-    now,
-  )
+  private def prepareMatchDraft: IO[Unit] = prepareMatchDraft(imageSha256, 128)
 
-  private def prepareMatchDraft: IO[Unit] = sql"""
+  private def prepareMatchDraft(sha256: String, byteLength: Int): IO[Unit] = sql"""
     INSERT INTO match_drafts (id, created_by_account_id, status, created_at, updated_at)
     VALUES (${matchDraftId.value}, 'account_ponta', 'draft_ready', $now, $now)
-  """.update.run.transact(transactor).void *> prepareSubmission
+  """.update.run.transact(transactor).void *> prepareSubmission(sha256, byteLength)
 
-  private def prepareSubmission: IO[Unit] = (
+  private def prepareSubmission(sha256: String, byteLength: Int): IO[Unit] = (
     sql"""INSERT INTO ocr_submissions
       (id, owner_account_id, match_draft_id, ocr_hints_json, status, admission_deadline, created_at)
       VALUES ('00000000-0000-4000-8000-000000000001', 'account_ponta', ${matchDraftId.value},
@@ -96,32 +100,56 @@ final class PostgresOcrJobCreationStoreSpec
       VALUES ('00000000-0000-4000-8000-000000000001', 'total_assets',
         ${SourceImageIdempotencyHash.uniqueFor(
           imageId
-        ).value}, $imageSha256, 128, 'pending')""".update.run
+        ).value}, $sha256, $byteLength, 'pending')""".update.run
   ).transact(transactor).void
 
-  private def draft: OcrDraft = OcrDraft(
-    id = draftId,
-    jobId = jobId,
-    requestedScreenType = ScreenType.TotalAssets,
-    detectedScreenType = None,
-    profileId = None,
-    payloadJson = "{}",
-    warningsJson = "[]",
-    timingsMsJson = "{}",
-    createdAt = now,
-    updatedAt = now,
-  )
-
-  private def job: OcrJob = OcrJob.Queued(
-    id = jobId,
-    draftId = draftId,
-    imageId = imageId,
-    imageLocation = StoredImageLocation.unsafeFromString(imageObjectKey.value),
-    requestedScreenType = ScreenType.TotalAssets,
-    attemptCount = 0,
-    createdAt = now,
-    updatedAt = now,
-  )
+  test("new OCR jobs wait for image storage; recovery and replay create one job"):
+    given LoggerFactory[IO] = NoOpFactory[IO]
+    val png = TestImages.png1x1
+    val owner = AccountId.unsafeFromString("account_ponta")
+    val command =
+      CreateOcrJobCommand(imageId, ScreenType.TotalAssets, "00000000-0000-4000-8000-000000000001")
+    val jobs = PostgresOcrJobsRepository[IO](transactor)
+    val persistedJobCount = sql"SELECT COUNT(*) FROM ocr_jobs".query[Long].unique
+      .transact(transactor)
+    for
+      _ <- prepareMatchDraft(Sha256Hex.digest(png).value, png.length)
+      objects <- RecordingSourceImageObjectStorage.create
+      images = ObjectBackedImageStore[IO](
+        sourceImages,
+        objects,
+        IO.pure(imageId),
+        IO.pure(now),
+        SourceImageQuota(10, Long.MaxValue)
+      )
+      _ <- images.save(owner, ImageUpload.copyOf(png, Some("image/png")), None)
+        .flatMap(_.fold(error => fail(s"unexpected upload failure: $error"), IO.pure))
+      create = CreateOcrJob[IO](
+        images,
+        repo,
+        PostgresMatchDraftsRepository[IO](transactor),
+        PostgresOcrSubmissionsRepository[IO](transactor),
+        jobs,
+        OcrAdmissionGuard.allowAll[IO],
+        IO.pure(now),
+        IO.pure(jobId),
+        IO.pure(draftId),
+        IO.pure(Map.empty),
+        12
+      )
+      _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
+      offline <- create.run(command, None, owner)
+      countBefore <- persistedJobCount
+      recovered <- create.run(command, None, owner)
+      _ <- objects.failNextGet(SourceImageObjectFailure.Unavailable)
+      replayed <- create.run(command, None, owner)
+      countAfter <- persistedJobCount
+    yield
+      assertEquals(offline.left.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
+      assertEquals(countBefore, 0L)
+      assertEquals(recovered.map(_.id), Right(jobId))
+      assertEquals(replayed, recovered)
+      assertEquals(countAfter, 1L)
 
   private def enqueueRequest: OcrJobInput = OcrJobInput(
     jobId = jobId,
@@ -144,23 +172,34 @@ final class PostgresOcrJobCreationStoreSpec
 
   test("store inserts OCR records and immutable input snapshot in one transaction"):
     for
-      result <- store(plan(job, draft, attachment, activeJobLimit = 12))
+      result <- store(plan(activeJobLimit = 12))
       row <- sql"""
-        SELECT status, attempt_count, input_snapshot->>'jobId', input_snapshot->>'requestId',
-               input_snapshot
-        FROM ocr_jobs
-        WHERE id = ${jobId.value}
-      """.query[(String, Int, String, String, Json)].unique.transact(transactor)
+        SELECT input_snapshot, num_nonnulls(
+          detected_screen_type, worker_id, failure_code, failure_message, failure_retryable,
+          failure_user_action, started_at, finished_at, duration_ms
+        )
+        FROM ocr_jobs WHERE id = ${jobId.value}
+      """.query[(Json, Int)].unique.transact(transactor)
     yield
+      val (snapshot, executionMetadataFields) = row
       assertEquals(result.map(_.created), Right(true))
-      assertEquals(row._1, "queued")
-      assertEquals(row._2, 0)
-      assertEquals(row._3, jobId.value)
-      assertEquals(row._4, "req-snapshot-1")
-      assertOcrJobInputSnapshotSchemaValid(row._5)
+      assertEquals(executionMetadataFields, 0)
+      assertOcrJobInputSnapshotSchemaValid(snapshot)
       assertEquals(
-        Right(row._5),
-        OcrJobInputSnapshot.fromInput(enqueueRequest).map(OcrJobInputSnapshot.toJson)
+        snapshot.as[Map[String, String]],
+        Right(Map(
+          "schemaVersion" -> "2",
+          "jobId" -> jobId.value,
+          "draftId" -> draftId.value,
+          "sourceImageId" -> imageId.value,
+          "imageObjectKey" -> imageObjectKey.value,
+          "sha256" -> imageSha256,
+          "byteLength" -> "128",
+          "mediaType" -> "image/png",
+          "requestedScreenType" -> "total_assets",
+          "ocrHintsJson" -> OcrHintsCodec.encode(enqueueRequest.hints),
+          "requestId" -> "req-snapshot-1",
+        ))
       )
 
   test("job creation rechecks the source draft creator while holding its write lock"):
@@ -169,7 +208,7 @@ final class PostgresOcrJobCreationStoreSpec
       _ <- prepareSourceImage
       _ <- sql"""UPDATE match_drafts SET created_by_account_id = 'account_eu'
         WHERE id = ${matchDraftId.value}""".update.run.transact(transactor)
-      result <- repo.store(plan(job, draft, attachment, activeJobLimit = 12))
+      result <- repo.store(plan(activeJobLimit = 12))
       counts <- sql"""
         SELECT (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
                (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
@@ -191,7 +230,7 @@ final class PostgresOcrJobCreationStoreSpec
         Some(OcrJobId.unsafeFromString("competing-ocr-job")),
       ).start
       backend <- locked.get
-      creation <- repo.store(plan(job, draft, attachment, activeJobLimit = 1)).start
+      creation <- repo.store(plan(activeJobLimit = 1)).start
       _ <- awaitBackendBlockedBy(backend)
       _ <- release.complete(())
       _ <- competing.joinWithNever
@@ -205,22 +244,35 @@ final class PostgresOcrJobCreationStoreSpec
       assertActiveLimit(result, 1)
       assertEquals(counts, (1L, 0L, 0L))
 
-  test("store rejects invalid draft JSON before inserting related rows"):
-    val invalidDraft = draft.copy(payloadJson = "{")
+  test(
+    "a duplicate job ID rolls back the inserted OCR draft and preserves the submission and slot"
+  ):
     for
-      result <- store(plan(job, invalidDraft, attachment, activeJobLimit = 12)).attempt
-      counts <- sql"""
-        SELECT
-          (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value} AND input_snapshot IS NOT NULL)
-      """.query[(Long, Long, Long)].unique.transact(transactor)
+      time <- IO.realTimeInstant
+      fixture <- freshCreationFixture(time.plusSeconds(3600))
+      _ <- sql"""INSERT INTO ocr_jobs (
+        id, draft_id, image_id, image_path, source_image_id, requested_screen_type,
+        status, attempt_count, finished_at, created_at, updated_at
+      ) VALUES (
+        ${jobId.value}, 'previous-draft', ${imageId.value}, ${imageObjectKey.value}, ${imageId.value},
+        'total_assets', 'cancelled', 0, $now, $now, $now
+      )""".update.run.transact(transactor)
+      before <- fixture.readState
+      result <- repo.store(fixture.plan).attempt
+      after <- fixture.readState
+      snapshot <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
+        .query[Option[Json]].unique.transact(transactor)
     yield
-      assert(result.left.exists(_.getMessage.contains("payloadJson")))
-      assertEquals(counts, (0L, 0L, 0L))
+      result match
+        case Left(error: PSQLException) =>
+          assertEquals(error.getSQLState, "23505")
+          assertEquals(error.getServerErrorMessage.getTable, "ocr_jobs")
+        case other => fail(s"expected an OCR job uniqueness violation, got $other")
+      assertEquals(after, before)
+      assertEquals(snapshot, None)
 
   test("store rejects input metadata that disagrees with the locked source image"):
-    val valid = plan(job, draft, attachment, activeJobLimit = 12)
+    val valid = plan(activeJobLimit = 12)
     val invalid = valid.copy(input = valid.input.copy(imageSha256 = "b" * 64))
 
     for
@@ -244,7 +296,7 @@ final class PostgresOcrJobCreationStoreSpec
       deletion <- holdDeletionTransition(deletionLocked, releaseDeletion).start
       deletionBackend <- deletionLocked.get
       resultReady <- Deferred[IO, OcrJobCreationStore.OcrJobCreationResult]
-      creation <- repo.store(plan(job, draft, attachment, activeJobLimit = 12))
+      creation <- repo.store(plan(activeJobLimit = 12))
         .flatTap(resultReady.complete).start
       _ <- awaitBackendBlockedBy(deletionBackend)
       beforeCommit <- resultReady.tryGet
@@ -281,21 +333,30 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(beforeCommit, None)
       assertEquals(deletion, SourceImageDeleteResult.NotReady(SourceImageStatus.Available))
 
-  test("a lost response replays the same member job after settlement without consuming quota"):
+  test("after expiry and settlement only the originally registered image replays without quota"):
     for
-      first <- store(plan(job, draft, attachment, activeJobLimit = 12))
-      _ <- sql"""UPDATE ocr_submissions SET status = 'settled', finished_at = clock_timestamp()
-        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
+      first <- store(plan(activeJobLimit = 12))
+      originalInput <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
+        .query[Json].unique.transact(transactor)
+      _ <-
+        sql"""UPDATE ocr_submissions SET status = 'settled', finished_at = clock_timestamp(),
+        created_at = clock_timestamp() - interval '20 minutes', admission_deadline = clock_timestamp() - interval '10 minutes'
+        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(
+          transactor
+        )
       _ <- sql"""UPDATE ocr_drafts
         SET payload_json = jsonb_build_object('text', repeat('x', 1048577))
         WHERE id = ${draftId.value}""".update.run.transact(transactor)
       replay <- withDatabaseLock(
         "SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"
       ) { (_, _) =>
-        repo.store(plan(job, draft, attachment, activeJobLimit = 0).copy(
+        repo.store(plan(activeJobLimit = 0).copy(
           input = enqueueRequest.copy(hints = OcrJobHints.empty, requestId = Some("later-request"))
         )).timeout(2.seconds)
       }
+      wrongImage <- repo.store(plan(activeJobLimit = 0).copy(
+        input = enqueueRequest.copy(imageId = ImageId.unsafeFromString("different-image"))
+      ))
       receipt <- PostgresOcrJobsRepository[IO](transactor).findAcceptance(jobId)
       input <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
         .query[Json].unique.transact(transactor)
@@ -306,12 +367,10 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(first.map(_.created), Right(true))
       assertEquals(replay.map(_.created), Right(false))
       assertEquals(replay.map(_.job.id), first.map(_.job.id))
+      assertEquals(wrongImage, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(receipt, first.toOption.map(_.job))
       assertEquals(counts, (1L, 1L))
-      assertEquals(
-        Right(input),
-        OcrJobInputSnapshot.fromInput(enqueueRequest).map(OcrJobInputSnapshot.toJson)
-      )
+      assertEquals(input, originalInput)
 
   test("a creator waiting for its source draft does not hold the global admission gate"):
     for
@@ -320,7 +379,7 @@ final class PostgresOcrJobCreationStoreSpec
       result <- withDatabaseLock(
         s"SELECT id FROM match_drafts WHERE id = '${matchDraftId.value}' FOR UPDATE"
       ) { (connection, blocker) =>
-        repo.store(plan(job, draft, attachment, activeJobLimit = 12)).background.use { creation =>
+        repo.store(plan(activeJobLimit = 12)).background.use { creation =>
           (for
             _ <- awaitBackendBlockedBy(blocker)
             gateAvailable <- sql"""SELECT pg_try_advisory_xact_lock(
@@ -346,7 +405,7 @@ final class PostgresOcrJobCreationStoreSpec
             SET admission_deadline = clock_timestamp() + interval '3 seconds'
             WHERE id = '00000000-0000-4000-8000-000000000001'
             RETURNING admission_deadline""".query[Instant].unique.transact(transactor)
-          rejected <- repo.store(plan(job, draft, attachment, activeJobLimit = 12))
+          rejected <- repo.store(plan(activeJobLimit = 12))
             .background.use { creation =>
               (for
                 _ <- awaitBackendBlockedBy(blocker)
@@ -373,7 +432,7 @@ final class PostgresOcrJobCreationStoreSpec
       _ <- prepareSourceImage
       _ <- sql"""UPDATE ocr_submissions SET admission_deadline = created_at + interval '1 second'
         WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
-      result <- repo.store(plan(job, draft, attachment, activeJobLimit = 12))
+      result <- repo.store(plan(activeJobLimit = 12))
       count <- sql"SELECT count(*) FROM ocr_jobs".query[Long].unique.transact(transactor)
     yield
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
@@ -501,23 +560,16 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(actualImageId, expectedImageId)
     case other => fail(s"expected source image rejection, got $other")
 
-  private def plan(
-      job: OcrJob,
-      draft: OcrDraft,
-      attachment: OcrJobDraftAttachment,
-      activeJobLimit: Int,
-  ): OcrJobCreationPlan =
-    OcrJobCreationPlan(
-      submission = OcrJobSubmissionBinding(
-        "00000000-0000-4000-8000-000000000001",
-        AccountId.unsafeFromString("account_ponta")
-      ),
-      draft = draft,
-      job = job,
-      matchDraftAttachment = attachment,
-      input = enqueueRequest,
-      activeJobLimit = activeJobLimit,
-    )
+  private def plan(activeJobLimit: Int): OcrJobCreationPlan = OcrJobCreationPlan(
+    submission = OcrJobSubmissionBinding(
+      "00000000-0000-4000-8000-000000000001",
+      AccountId.unsafeFromString("account_ponta")
+    ),
+    matchDraftId = matchDraftId,
+    input = enqueueRequest,
+    createdAt = now,
+    activeJobLimit = activeJobLimit,
+  )
 
   private def withDatabaseLock[A](query: String)(run: (Connection, Int) => IO[A]): IO[A] =
     Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>

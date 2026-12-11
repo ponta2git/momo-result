@@ -16,6 +16,10 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
   private val titleId = GameTitleId.unsafeFromString("title-request-concurrency")
   private val now = Instant.parse("2026-09-26T00:00:00Z")
 
+  private def analysisRepository =
+    PostgresSeriesAnalysisRepositories.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      .map(_.analysis)
+
   private def seedTitle(id: GameTitleId): IO[Unit] =
     sql"""
       UPDATE series_analysis_release_state
@@ -29,8 +33,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
   test("concurrent title retries replay the committed operation without adding work"):
     for
       _ <- seedTitle(titleId)
-      repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      repository <- analysisRepository
       results <- commitWhileBlocked(
         xa =>
           PostgresSeriesAnalysisTitleRequestOps.requestTitle(
@@ -59,8 +62,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
   test("concurrent all-title retries share one campaign and target snapshot"):
     for
       _ <- seedTitle(titleId)
-      repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      repository <- analysisRepository
       results <- commitWhileBlocked(
         xa =>
           PostgresSeriesAnalysisCampaignRequestOps.requestAll(
@@ -86,8 +88,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
     for
       _ <- seedTitle(titleId)
       _ <- seedTitle(otherId)
-      repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      repository <- analysisRepository
       first <- repository.requestTitleRecalculation(titleId, accountId, "scope-key")
       mismatch <- repository.requestTitleRecalculation(otherId, accountId, "scope-key")
       replay <- repository.requestTitleRecalculation(titleId, accountId, "scope-key")
@@ -120,8 +121,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
       coalesced <- queuedVersion
       _ <- sql"UPDATE series_radar_title_states SET generation = 5 WHERE game_title_id = $titleId"
         .update.run.transact(transactor)
-      repository <-
-        PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+      repository <- analysisRepository
       manual <- repository.requestTitleRecalculation(titleId, accountId, "explicit-binding")
       requested <- queuedVersion
       before <- sql"SELECT ctid::text FROM series_analysis_jobs WHERE game_title_id = $titleId"

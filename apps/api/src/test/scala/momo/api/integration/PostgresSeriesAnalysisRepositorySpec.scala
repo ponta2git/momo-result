@@ -18,6 +18,7 @@ import momo.api.adapters.postgres.{
   PostgresGameTitlesRepository,
   PostgresMatchNotesRepository,
   PostgresMatchesRepository,
+  PostgresSeriesAnalysisRepositories,
   PostgresSeriesAnalysisRepository
 }
 import momo.api.config.SeriesAnalysisReadConfig
@@ -54,7 +55,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       .createWithNextDisplayOrder(GameTitle(titleId, "分析契約作品", "momotetsu_2", 1, now)).void
 
   private def repository: IO[PostgresSeriesAnalysisRepository[IO]] =
-    PostgresSeriesAnalysisRepository.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
+    PostgresSeriesAnalysisRepositories.create[IO](
+      transactor,
+      SeriesAnalysisReadConfig.defaults
+    ).map(_.analysis)
 
   test("new title has an unavailable status without invoking synchronous analysis"):
     for
@@ -73,11 +77,17 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     for
       repo <- repository
       empty <- repo.options
+      emptyAdmin <- repo.adminOverview(None)
       _ <- seedTitle
       _ <- new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
         GameTitle(GameTitleId.unsafeFromString("title-empty"), "未記録作品", "momotetsu_2", 2, now)
       )
       unplayed <- repo.options
+      unplayedAdmin <- repo.adminOverview(None)
+      // The title with the latest match can follow an unplayed one in display order.
+      _ <- sql"UPDATE game_titles SET display_order = 3 WHERE id = $titleId".update.run.transact(
+        transactor
+      )
       _ <-
       (sql"""
         INSERT INTO season_masters (id, game_title_id, name, display_order)
@@ -112,21 +122,32 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         WHERE m.held_event_id = 'event-options'
       """.update.run).transact(transactor)
       played <- repo.options
+      playedAdmin <- repo.adminOverview(None)
     yield
       assertEquals(empty.map(_.titles), Right(Nil))
+      assertEquals(emptyAdmin.map(_.titleOptions), Right(Nil))
       assertEquals(unplayed.map(_.defaultGameTitleId), Right(Some(titleId)))
+      assertEquals(unplayedAdmin.map(_.selectedTitle.map(_.gameTitleId)), Right(Some(titleId)))
+      assertEquals(
+        playedAdmin.map(_.selectedTitle.map(_.gameTitleId)),
+        played.map(_.defaultGameTitleId)
+      )
+      assertEquals(
+        playedAdmin.map(_.titleOptions.map(row => row.gameTitleId -> row.confirmedMatchCount)),
+        played.map(_.titles.map(row => row.gameTitleId -> row.confirmedMatchCount))
+      )
       played match
         case Right(options) =>
           assertEquals(options.defaultGameTitleId, Some(titleId))
-          assertEquals(options.titles.map(_.confirmedMatchCount), List(3L, 0L))
-          val title = options.titles.head
+          assertEquals(options.titles.map(_.confirmedMatchCount), List(0L, 3L))
+          val title = options.titles.last
           assertEquals(title.seasons.map(_.displayName), List("年度B", "年度A"))
           assertEquals(title.maps.map(_.displayName), List("地図A", "地図B"))
           assertEquals(
             title.seasonMapPairs.map(pair => pair.seasonMasterId.value -> pair.mapMasterId.value),
             List("analysis-season-b" -> "analysis-map-b", "analysis-season-a" -> "analysis-map-a"),
           )
-          assertEquals(options.titles.last.seasonMapPairs, Nil)
+          assertEquals(options.titles.head.seasonMapPairs, Nil)
         case Left(error) => fail(s"expected options, got $error")
 
   test(
@@ -270,7 +291,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         """.update.run.transact(transactor).void
       }
       result <- assertReadSnapshot(xa =>
-        PostgresSeriesAnalysisRepository.create[IO](xa, SeriesAnalysisReadConfig.defaults)
+        PostgresSeriesAnalysisRepositories.create[IO](
+          xa,
+          SeriesAnalysisReadConfig.defaults
+        ).map(_.analysis)
           .flatMap(_.adminOverview(Some(titleId)))
       )
     yield result match
@@ -284,9 +308,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         )
       case Left(error) => fail(s"expected admin overview, got $error")
 
-  test("admin elapsed time uses the last recorded attempt and preserves unfinished times"):
+  test("admin overview counts running jobs across titles and reports attempt timing"):
+    val otherTitle = GameTitleId.unsafeFromString("title-analysis-other-running")
     for
       _ <- seedTitle
+      _ <- new PostgresGameTitlesRepository[IO](transactor)
+        .createWithNextDisplayOrder(GameTitle(otherTitle, "別の実行中の作品", "momotetsu_2", 2, now))
       _ <- sql"""
         INSERT INTO series_analysis_jobs (
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
@@ -306,6 +333,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           'running', 'manual', $now, ${now.plusSeconds(
           9
         )}, NULL, 456, 2, 1, 'timing-worker', 'timing-attempt', 1, ${now.plusSeconds(70)}
+        ), (
+          'timing-running-other', $otherTitle, 0, 'series-analysis-v15', 11,
+          'running', 'manual', $now, $now, NULL, NULL, 1, 0, 'other-worker', 'other-attempt', 1,
+          ${now.plusSeconds(70)}
         )
       """.update.run.transact(transactor)
       repo <- repository
@@ -315,6 +346,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         val times = overview.recentJobs.map(job =>
           job.jobId -> (job.elapsedMilliseconds, job.queueWaitMilliseconds)
         ).toMap
+        assertEquals(overview.globalExecution.runningCount, 2)
         assertEquals(times("timing-finished"), (Some(19000L), Some(7000L)))
         assertEquals(times("timing-unstarted"), (None, None))
         assertEquals(times("timing-running"), (None, Some(9000L)))
@@ -808,10 +840,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         None,
       )
       _ <- pointToArtifacts("artifact-metadata-snapshot", None)
-      repo <- PostgresSeriesAnalysisRepository.create[IO](
+      repo <- PostgresSeriesAnalysisRepositories.create[IO](
         Transactor.after.set(transactor, after),
         SeriesAnalysisReadConfig.defaults,
-      )
+      ).map(_.analysis)
       result <- repo.chunk(SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Aggregate,
         titleId,
@@ -909,10 +941,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           SeasonMasterId.unsafeFromString("absent-season")
         )
       ))
-      bounded <- PostgresSeriesAnalysisRepository.create[IO](
+      bounded <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults.copy(maxEncodedBytes = payload.length.toLong - 1)
-      )
+      ).map(_.analysis)
       oversized <- bounded.chunk(request)
     yield
       assertEquals(

@@ -23,7 +23,7 @@ mod validation;
 pub(super) use validation::validate;
 
 const PREPARATION_FILE: &str = "radar-preparation.json";
-const STORED_PAYLOAD_BOUND: i32 = 32 * 1024 * 1024;
+pub(super) const MAX_STORED_PAYLOAD_BYTES: i32 = 32 * 1024 * 1024;
 
 pub(super) struct RadarReadContext {
     pub(super) work_kind: String,
@@ -186,7 +186,7 @@ async fn load_manual_context(
     // Editing only needs the immutable criteria, not a possibly expired generation snapshot.
     let saved = tx.query_opt(
         "SELECT payload,checksum FROM series_radar_bases WHERE id=$1 AND game_title_id=$2 AND octet_length(payload::text)<=$3",
-        &[&source_basis_id,&title,&STORED_PAYLOAD_BOUND],
+        &[&source_basis_id,&title,&MAX_STORED_PAYLOAD_BYTES],
     ).await?.ok_or_else(invalid)?;
     let source_basis = decode_basis(&saved.try_get(0)?, &saved.try_get::<_, String>(1)?, title)?;
     Ok(ManualCandidateContext {
@@ -221,7 +221,7 @@ pub(super) async fn load_basis(
     let Some(id) = id else {
         return Ok((None, None));
     };
-    let row = tx.query_opt("SELECT payload,source_snapshot,checksum FROM series_radar_bases WHERE id=$1 AND game_title_id=$2 AND octet_length(payload::text)<=$3 AND octet_length(source_snapshot::text)<=$3", &[&id,&title,&STORED_PAYLOAD_BOUND]).await?.ok_or(InputRepositoryError::InputContract("radar basis is missing or oversized"))?;
+    let row = tx.query_opt("SELECT payload,source_snapshot,checksum FROM series_radar_bases WHERE id=$1 AND game_title_id=$2 AND octet_length(payload::text)<=$3 AND octet_length(source_snapshot::text)<=$3", &[&id,&title,&MAX_STORED_PAYLOAD_BYTES]).await?.ok_or(InputRepositoryError::InputContract("radar basis is missing or oversized"))?;
     let invalid = || InputRepositoryError::InputContract("radar basis snapshot is invalid");
     let basis = decode_basis(&row.try_get(0)?, &row.try_get::<_, String>(2)?, title)?;
     let source: Option<RadarSourceSnapshot> = row
@@ -260,6 +260,10 @@ pub(super) struct Preparation {
     pub(super) evaluation_snapshot: RadarSourceSnapshot,
     pub(super) candidate_source_valid: bool,
     pub(super) scopes: Vec<PreparationScope>,
+}
+
+impl Preparation {
+    pub(super) const SCHEMA_VERSION: u32 = 2;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -365,7 +369,7 @@ pub(super) fn compute(
         candidate.is_some()
     };
     Ok(Preparation {
-        schema_version: 2,
+        schema_version: Preparation::SCHEMA_VERSION,
         game_title_id: input.game_title_id().to_owned(),
         input_revision: input.input_revision(),
         operation_id: context

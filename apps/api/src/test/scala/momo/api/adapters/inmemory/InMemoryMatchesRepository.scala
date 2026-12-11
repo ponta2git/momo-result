@@ -31,7 +31,7 @@ final class InMemoryMatchesRepository[F[_]: Sync] private (ref: Ref[F, Map[Match
   ): F[Either[AppError, MatchRecord]] = ref.modify { current =>
     current.get(id) match
       case None => (current, Left(AppError.NotFound("match", id.value)))
-      case Some(existing) if change.expectedVersion.exists(_ != existing.analysisRevision) =>
+      case Some(existing) if change.expectedVersion != existing.analysisRevision =>
         (current, Left(AppError.Conflict("The match changed. Refresh before saving.")))
       case Some(_) if change.achievements.nonEmpty =>
         (
@@ -39,7 +39,7 @@ final class InMemoryMatchesRepository[F[_]: Sync] private (ref: Ref[F, Map[Match
           Left(AppError.ValidationFailed("Achievement persistence requires a PostgreSQL fixture."))
         )
       case Some(existing) =>
-        val record = change.applyTo(existing)
+        val record = change.changedResult(existing).getOrElse(existing)
         if containsMatchNo(current, record, excluding = Some(id)) then
           (current, Left(conflictError(record)))
         else (current.updated(id, record), Right(record))

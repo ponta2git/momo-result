@@ -29,7 +29,7 @@ final case class UpdateMatchCommand(
     playedAt: Instant,
     draftRefs: MatchDraftRefs,
     players: List[PlayerResult.Input],
-    expectedVersion: Option[Long] = None,
+    expectedVersion: Long,
     achievements: List[AddMatchAchievement] = Nil,
 )
 

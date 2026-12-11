@@ -15,6 +15,7 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.auth.AuthHeaderNames
 import momo.api.bootstrap.{ApiApp, HttpTestRuntime}
 import momo.api.config.{AppConfig, AppEnv}
+import momo.api.errors.AppError
 import momo.api.testing.TestImages
 
 trait HttpAppTestFixtures:
@@ -24,7 +25,6 @@ trait HttpAppTestFixtures:
     HttpTestRuntime.wiredWithHandles[IO](config)
 
   protected type TestHttpApp = Http4sApp[IO]
-  protected final case class FileBackedTestHttpApp(app: TestHttpApp, imageRoot: Path)
 
   protected val DefaultAccountId = "account_ponta"
 
@@ -42,13 +42,13 @@ trait HttpAppTestFixtures:
   protected def wiredHttpAppResource(prefix: String): Resource[IO, TestHttpApp] =
     wiredHttpAppResourceWith(prefix, identity, _ => IO.unit)
 
-  protected def fileBackedHttpAppResource(prefix: String): Resource[IO, FileBackedTestHttpApp] =
-    tempDirectory(prefix).flatMap { dir =>
-      runtimeResource(defaultConfig(dir, AppEnv.Test)).map(_.runtime.app).map(FileBackedTestHttpApp(
-        _,
-        dir
-      ))
-    }
+  protected def httpAppWithImageFailure(
+      prefix: String,
+      failure: IO[Option[AppError]]
+  ): Resource[IO, TestHttpApp] =
+    tempDirectory(prefix).flatMap(dir =>
+      HttpTestRuntime.wiredWithHandles(defaultConfig(dir, AppEnv.Test), failure).map(_.runtime.app)
+    )
 
   protected def seededWiredHttpAppResource(
       prefix: String,
@@ -154,6 +154,27 @@ trait HttpAppTestFixtures:
     )
       .putHeaders(multipart.headers).withEntity(multipart)
 
+  private def ocrUploadKey(draftId: String, screen: String): String =
+    java.util.UUID.nameUUIDFromBytes(
+      s"$draftId/$screen".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    ).toString
+
+  protected def uploadOcrPng(httpApp: TestHttpApp, draftId: String): IO[String] =
+    uploadOcrPng(httpApp, draftId, "total_assets")
+
+  protected def uploadOcrPng(
+      httpApp: TestHttpApp,
+      draftId: String,
+      screen: String
+  ): IO[String] =
+    for
+      request <- uploadPngRequestWithIdempotency(ocrUploadKey(draftId, screen))
+      response <- httpApp.run(request)
+      body <- response.as[Json]
+    yield
+      assertEquals(response.status, org.http4s.Status.Ok)
+      HttpAssertions.jsonField[String](body, "imageId")
+
   protected def admitOcrSubmission(httpApp: TestHttpApp, matchDraftId: String): IO[String] =
     admitOcrSubmission(httpApp, matchDraftId, List("total_assets"))
 
@@ -169,7 +190,7 @@ trait HttpAppTestFixtures:
       "members" -> Json.fromValues(screens.map(screen =>
         Json.obj(
           "screenType" -> Json.fromString(screen),
-          "uploadIdempotencyKey" -> Json.fromString(java.util.UUID.randomUUID().toString),
+          "uploadIdempotencyKey" -> Json.fromString(ocrUploadKey(matchDraftId, screen)),
           "imageSha256" -> Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
           "imageByteLength" -> Json.fromInt(bytes.length),
         )

@@ -19,6 +19,7 @@ use super::child_process::{
 use super::{
     artifact::{ArtifactBuildRequest, ArtifactError, build_artifact},
     child_report::{self, ChildPhase, ChildReport, ChildReportMetrics, ChildReportOutcome},
+    config::READ_DATABASE_URL_ENV,
     control::ALGORITHM_VERSION,
     input_repository::{InputRepositoryError, LoadedInput, load_job_input},
 };
@@ -103,7 +104,7 @@ async fn execute_inner(
     config: &AnalysisChildExecutionConfig<'_>,
     telemetry: &mut ChildTelemetry,
 ) -> Result<(), ChildFailure> {
-    let read_database_url = env::var("MOMO_ANALYSIS_READ_DATABASE_URL")
+    let read_database_url = env::var(READ_DATABASE_URL_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or(ChildFailure::CalculationFailed)?;

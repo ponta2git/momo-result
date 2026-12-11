@@ -11,14 +11,14 @@ import java.nio.file.{
 }
 
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 import cats.effect.Async
 import cats.syntax.all.*
 
-import momo.api.adapters.storage.ImageValidation
 import momo.api.ports.storage.{
   ImageDiskUsage,
-  Sha256Hex,
+  ImageUpload,
   SourceImageObject,
   SourceImageObjectFailure,
   SourceImageObjectKey,
@@ -40,39 +40,35 @@ final class LocalSourceImageObjectStorage[F[_]: Async](root: Path)
 
   override def put(
       key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      sha256: Sha256Hex,
-  ): F[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] = Async[F].defer {
-    expectedMetadata(key, mediaType, bytes, sha256) match
-      case Left(failure) => Async[F].pure(Left(failure))
-      case Right(expected) => run {
-          pathFor(key).flatMap { path =>
-            ancestorsAvailable(path, create = true).flatMap {
-              case false => Left(SourceImageObjectFailure.Unavailable)
-              case true if Files.exists(path, LinkOption.NOFOLLOW_LINKS) =>
-                readObject(key, path).flatMap(existing =>
+      image: ImageUpload.Validated,
+  ): F[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] = run {
+    image.metadataFor(key).flatMap { expected =>
+      pathFor(key).flatMap { path =>
+        ancestorsAvailable(path, create = true).flatMap {
+          case false => Left(SourceImageObjectFailure.Unavailable)
+          case true if Files.exists(path, LinkOption.NOFOLLOW_LINKS) =>
+            readObject(key, path).flatMap(existing =>
+              Either.cond(
+                existing.metadata == expected,
+                existing.metadata,
+                SourceImageObjectFailure.IntegrityViolation,
+              )
+            )
+          case true =>
+            try
+              writeNew(path, image)
+              Right(expected)
+            catch
+              case _: FileAlreadyExistsException => readObject(key, path).flatMap(existing =>
                   Either.cond(
                     existing.metadata == expected,
                     existing.metadata,
                     SourceImageObjectFailure.IntegrityViolation,
                   )
                 )
-              case true =>
-                try
-                  writeNew(path, bytes)
-                  Right(expected)
-                catch
-                  case _: FileAlreadyExistsException => readObject(key, path).flatMap(existing =>
-                      Either.cond(
-                        existing.metadata == expected,
-                        existing.metadata,
-                        SourceImageObjectFailure.IntegrityViolation,
-                      )
-                    )
-            }
-          }
         }
+      }
+    }
   }
 
   override def head(
@@ -173,21 +169,6 @@ final class LocalSourceImageObjectStorage[F[_]: Async](root: Path)
     .handleError(error => Left(failureFor(error)))
 
 object LocalSourceImageObjectStorage:
-  private def expectedMetadata(
-      key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      expectedSha256: Sha256Hex,
-  ): Either[SourceImageObjectFailure, SourceImageObjectMetadata] =
-    metadataFor(key, bytes).flatMap { metadata =>
-      Either.cond(
-        metadata.mediaType == ImageValidation.normalizeMediaType(mediaType) &&
-          metadata.sha256 == expectedSha256,
-        metadata,
-        SourceImageObjectFailure.IntegrityViolation,
-      )
-    }
-
   private[local] def readObject(
       key: SourceImageObjectKey,
       path: Path,
@@ -197,43 +178,29 @@ object LocalSourceImageObjectStorage:
     else if Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) then
       Left(SourceImageObjectFailure.IntegrityViolation)
     else
-      val bytes = readBounded(path)
-      metadataFor(key, bytes).map(SourceImageObject(_, bytes))
+      val input = Files.newInputStream(path, StandardOpenOption.READ)
+      try SourceImageObject.read(key, input, None).flatMap { result =>
+          Either.cond(
+            key.value.endsWith(s".${result.format.imageType.extension}"),
+            result,
+            SourceImageObjectFailure.IntegrityViolation
+          )
+        }
+      finally input.close()
 
-  private def metadataFor(
-      key: SourceImageObjectKey,
-      bytes: Array[Byte],
-  ): Either[SourceImageObjectFailure, SourceImageObjectMetadata] =
-    ImageValidation.validate(bytes, contentType = None).leftMap(_ =>
-      SourceImageObjectFailure.IntegrityViolation
-    ).flatMap { validated =>
-      Either.cond(
-        key.value.endsWith(s".${validated.imageType.extension}"),
-        SourceImageObjectMetadata(
-          key = key,
-          mediaType = validated.imageType.mediaType,
-          sizeBytes = bytes.length.toLong,
-          sha256 = Sha256Hex.digest(bytes),
-          etag = None,
-        ),
-        SourceImageObjectFailure.IntegrityViolation,
-      )
-    }
-
-  private def readBounded(path: Path): Array[Byte] =
-    val input = Files.newInputStream(path, StandardOpenOption.READ)
-    try input.readNBytes(ImageValidation.MaxBytes + 1)
-    finally input.close()
-
-  private def writeNew(path: Path, bytes: Array[Byte]): Unit =
+  private def writeNew(path: Path, image: ImageUpload.Validated): Unit =
     val temporary = Files.createTempFile(path.getParent, ".momo-source-image-", ".tmp")
     try
-      val _ = Files.write(
-        temporary,
-        bytes,
-        StandardOpenOption.TRUNCATE_EXISTING,
-        StandardOpenOption.WRITE,
-      )
+      Using.resources(
+        image.openStream(),
+        Files.newOutputStream(
+          temporary,
+          StandardOpenOption.WRITE,
+          StandardOpenOption.TRUNCATE_EXISTING
+        ),
+      ) { (input, output) =>
+        val _ = input.transferTo(output)
+      }
       // Publishing with a hard link is atomic and refuses to replace an existing immutable key.
       val _ = Files.createLink(path, temporary)
     finally

@@ -61,11 +61,7 @@ impl TesseractRecognizer {
         if let Some(engine) = slot.take() {
             return Ok(engine);
         }
-        let language_name = match language {
-            RecognitionLanguage::General => "jpn+eng",
-            RecognitionLanguage::IncidentDigits => "eng",
-        };
-        initialize(self.tessdata_path.as_deref(), language_name, language)
+        initialize(self.tessdata_path.as_deref(), language)
     }
 
     fn put(&mut self, language: RecognitionLanguage, engine: Tesseract) {
@@ -81,7 +77,6 @@ impl RecognitionPort for TesseractRecognizer {
         if self.general.is_none() {
             self.general = Some(initialize(
                 self.tessdata_path.as_deref(),
-                "jpn+eng",
                 RecognitionLanguage::General,
             )?);
         }
@@ -121,9 +116,12 @@ impl RecognitionPort for TesseractRecognizer {
 
 fn initialize(
     tessdata_path: Option<&std::path::Path>,
-    language_name: &str,
     language: RecognitionLanguage,
 ) -> Result<Tesseract, RecognitionError> {
+    let language_name = match language {
+        RecognitionLanguage::General => "jpn+eng",
+        RecognitionLanguage::IncidentDigits => "eng",
+    };
     let path = tessdata_path.and_then(std::path::Path::to_str);
     let engine = Tesseract::new_with_oem(path, Some(language_name), OcrEngineMode::LstmOnly)
         .map_err(initialization_failure_for_port)?;

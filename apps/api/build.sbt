@@ -14,7 +14,8 @@ addCommandAlias("apiQuality", "apiFormatCheck; apiLint; apiOpenApiCheck")
 addCommandAlias("apiCheck", "apiQuality; testFull")
 addCommandAlias("apiFullCheck", "apiCheck; apiDbQuality")
 // sbt 2's `test` is incremental/cached; CI and coverage need each test's actual execution.
-addCommandAlias("apiCoverage", "coverage; clean; testFull; coverageReport; coverageOff")
+addCommandAlias("apiCoverageTest", "coverage; clean; testFull")
+addCommandAlias("apiCoverage", "apiCoverageTest; coverageReport; coverageOff")
 addCommandAlias("apiR2Quality", "R2Test / testFull")
 addCommandAlias("apiDbQuality", "DbTest / testFull; CanonicalDbTest / testFull")
 addCommandAlias("apiLegacyDbQuality", "DbTest / testFull")
@@ -258,9 +259,8 @@ lazy val root = (project in file("."))
       Seq(
         "org.typelevel" %% "cats-effect" % catsEffectVersion,
         ("software.amazon.awssdk" % "s3" % awsSdkVersion)
-          .exclude("software.amazon.awssdk", "apache5-client")
           .exclude("software.amazon.awssdk", "netty-nio-client"),
-        "software.amazon.awssdk" % "url-connection-client" % awsSdkVersion,
+        "software.amazon.awssdk" % "apache5-client" % awsSdkVersion,
         "is.cir" %% "ciris" % cirisVersion,
         "org.typelevel" %% "log4cats-slf4j" % log4catsVersion,
         "org.http4s" %% "http4s-ember-server" %

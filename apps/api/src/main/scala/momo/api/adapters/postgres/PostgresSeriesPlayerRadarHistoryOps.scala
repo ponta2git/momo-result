@@ -24,7 +24,7 @@ private[postgres] object PostgresSeriesPlayerRadarHistoryOps:
     )} = r.candidate_id AND ${identities.retainedColumn("c", "game_title_id")} = r.game_title_id"""
 
   def list(request: SeriesPlayerRadarHistoryRequest)(using identities: PostgresIdentities)
-      : ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+      : ConnectionIO[Either[AppError, String]] =
     val title = request.gameTitleId.fold(Fragment.empty)(id =>
       fr"AND r.game_title_id = ${identities.wireReference(Entity.GameTitles, identities.lookup(Entity.GameTitles, id.value))}"
     )
@@ -44,13 +44,13 @@ private[postgres] object PostgresSeriesPlayerRadarHistoryOps:
         'items', COALESCE(jsonb_agg(item ORDER BY rn) FILTER (WHERE rn <= ${request.limit}), '[]'::jsonb),
         'nextCursor', CASE WHEN count(*) > ${request.limit} THEN
           max(operation_id) FILTER (WHERE rn = ${request.limit}) ELSE NULL END) AS document FROM ranked"""
-    PostgresSeriesPlayerRadarReadOps.document(
+    PostgresSeriesPlayerRadarReadOps.loadDocument(
       query,
       AppError.Internal("Radar history could not be read.")
     )
 
   def detail(id: String)(using
-      identities: PostgresIdentities): ConnectionIO[Either[AppError, SeriesPlayerRadarDocument]] =
+      identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
     val query = fr"SELECT jsonb_build_object('schemaVersion', 1, 'revision'," ++ summary ++
       fr""", 'beforeBasis', bb.payload, 'afterBasis', ab.payload,
         'beforeAchievementCurve', CASE WHEN bb.id IS NULL THEN NULL ELSE COALESCE(bb.payload->'achievementCurve', ${PostgresSeriesPlayerRadarReadOps.LegacyDefaultAchievementCurve.noSpaces}::jsonb) END,
@@ -62,4 +62,4 @@ private[postgres] object PostgresSeriesPlayerRadarHistoryOps:
           Entity.RadarOperations,
           identities.lookup(Entity.RadarOperations, id)
         )}"""
-    PostgresSeriesPlayerRadarReadOps.document(query, AppError.NotFound("radar revision", id))
+    PostgresSeriesPlayerRadarReadOps.loadDocument(query, AppError.NotFound("radar revision", id))

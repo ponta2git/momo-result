@@ -151,8 +151,7 @@ struct Harness {
     client: crate::postgres::ConnectedClient,
     config: AnalysisConsumerConfig,
     received: mpsc::Receiver<Value>,
-    server: tokio::task::JoinHandle<SmokeResult>,
-    sender: tokio::task::JoinHandle<()>,
+    sender: tokio::task::JoinHandle<SmokeResult>,
     _temporary: TempDir,
 }
 
@@ -166,23 +165,15 @@ impl Harness {
         client
             .batch_execute("UPDATE discord_notification_settings SET enabled=true, generation=0")
             .await?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!(
-            "http://{}/internal/discord-notifications",
-            listener.local_addr()?
-        );
-        let (sink, driver) =
-            NotificationDriver::new(NotificationConfig::http(&endpoint, &"x".repeat(32))?)?;
+        let (sink, queued) = NotificationSink::channel();
         let (sent, received) = mpsc::channel(16);
-        let server = tokio::spawn(capture(listener, sent, database_url.clone()));
-        let sender = tokio::spawn(driver.run());
+        let sender = tokio::spawn(capture(queued, sent, database_url.clone()));
         let temporary = TempDir::new()?;
         let config = config(&database_url, sink, temporary.path())?;
         Ok(Self {
             client,
             config,
             received,
-            server,
             sender,
             _temporary: temporary,
         })
@@ -229,18 +220,15 @@ impl Harness {
             client,
             config,
             mut received,
-            server,
             sender,
             _temporary,
         } = self;
         drop(config);
-        tokio::time::timeout(Duration::from_secs(6), sender).await??;
+        tokio::time::timeout(Duration::from_secs(6), sender).await???;
         assert!(
             received.try_recv().is_err(),
-            "suppressed jobs and failed HTTP sends must not enqueue/retry notifications"
+            "suppressed jobs must not enqueue notifications"
         );
-        server.abort();
-        let _server_result = server.await;
         client
             .batch_execute("UPDATE discord_notification_settings SET enabled=true, generation=0")
             .await?;

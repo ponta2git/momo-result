@@ -1,5 +1,7 @@
 package momo.api.testing
 
+import java.io.ByteArrayInputStream
+
 import cats.effect.{IO, Ref}
 
 import momo.api.ports.storage.*
@@ -7,25 +9,23 @@ import momo.api.ports.storage.*
 final class RecordingSourceImageObjectStorage private (
     ref: Ref[IO, RecordingSourceImageObjectStorage.State]
 ) extends SourceImageObjectStorage[IO]:
+  import RecordingSourceImageObjectStorage.StoredObject
+
   override def put(
       key: SourceImageObjectKey,
-      mediaType: String,
-      bytes: Array[Byte],
-      sha256: Sha256Hex,
+      image: ImageUpload.Validated,
   ): IO[Either[SourceImageObjectFailure, SourceImageObjectMetadata]] = ref.modify { state =>
     val next = state.copy(putCount = state.putCount + 1, nextPutFailure = None)
     state.nextPutFailure match
       case Some(failure) => next -> Left(failure)
       case None =>
-        val metadata = SourceImageObjectMetadata(
-          key,
-          mediaType,
-          bytes.length.toLong,
-          sha256,
-          Some("etag-recording"),
-        )
-        next.copy(objects = next.objects.updated(key, SourceImageObject(metadata, bytes))) ->
-          Right(metadata)
+        image.metadataFor(key) match
+          case Left(error) => next -> Left(error)
+          case Right(expected) =>
+            val metadata = expected.copy(etag = Some("etag-recording"))
+            val bytes = scala.util.Using.resource(image.openStream())(_.readAllBytes())
+            next.copy(objects = next.objects.updated(key, StoredObject(metadata, bytes))) ->
+              Right(metadata)
   }
 
   override def head(
@@ -40,7 +40,9 @@ final class RecordingSourceImageObjectStorage private (
     state.nextGetFailure match
       case Some(failure) => next -> Left(failure)
       case None => next -> state.objects.get(key).toRight(SourceImageObjectFailure.NotFound)
-  }
+  }.map(_.flatMap(stored =>
+    SourceImageObject.read(key, ByteArrayInputStream(stored.bytes), Some(stored.metadata))
+  ))
 
   override def delete(
       key: SourceImageObjectKey
@@ -72,13 +74,15 @@ final class RecordingSourceImageObjectStorage private (
       message => IO.raiseError(new IllegalArgumentException(message)),
       key =>
         ref.update(state =>
-          state.copy(objects = state.objects.updatedWith(key)(_.map(_.copy(bytes = bytes))))
+          state.copy(objects = state.objects.updatedWith(key)(_.map(_.copy(bytes = bytes.clone()))))
         ),
     )
 
 object RecordingSourceImageObjectStorage:
+  private final case class StoredObject(metadata: SourceImageObjectMetadata, bytes: Array[Byte])
+
   private final case class State(
-      objects: Map[SourceImageObjectKey, SourceImageObject],
+      objects: Map[SourceImageObjectKey, StoredObject],
       putCount: Int,
       nextPutFailure: Option[SourceImageObjectFailure],
       nextGetFailure: Option[SourceImageObjectFailure],

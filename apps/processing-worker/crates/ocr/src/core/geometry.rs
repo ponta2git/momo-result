@@ -1,7 +1,7 @@
 use image::DynamicImage;
 use thiserror::Error;
 
-const PROFILE_WIDTH: u32 = 1920;
+pub(super) const PROFILE_WIDTH: u32 = 1920;
 const PROFILE_HEIGHT: u32 = 1080;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -19,6 +19,7 @@ use super::{PostCommitEffects, PostCommitSink, WorkerError};
 // that window, including when an old process lost its COMMIT response just before restart.
 const SETTLE: Duration = Duration::from_secs(150);
 const MAX_RESPONSE: usize = 512;
+const INITIAL_POLL_BACKOFF: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 #[error("private worker wake channel unavailable")]
@@ -170,7 +171,7 @@ impl Peers {
         }
         let hosts = match hosts {
             Some(value) => value,
-            None if env::var_os("FLY_MACHINE_ID").is_none() => "127.0.0.1:9091".to_owned(),
+            None if env::var_os("FLY_MACHINE_ID").is_none() => "127.0.0.1".to_owned(),
             None => return Err(WakeHttpError),
         };
         let mut auth =
@@ -239,7 +240,7 @@ impl Peers {
         sink: &PostCommitSink,
     ) -> Result<(), WorkerError> {
         let mut last: Option<Cursor> = None;
-        let mut delay = Duration::from_secs(1);
+        let mut delay = INITIAL_POLL_BACKOFF;
         loop {
             if let Ok(next) = self.poll(url, last.as_ref()).await {
                 let previous = last.replace(next);
@@ -252,14 +253,15 @@ impl Peers {
                         if coverage.connected == coverage.writers {
                             tracing::info!(
                                 event = "processing_worker_wake_connected",
-                                worker_id = env::var("MOMO_ANALYSIS_WORKER_ID").unwrap_or_default(),
+                                worker_id = env::var(crate::series_analysis::config::WORKER_ID_ENV)
+                                    .unwrap_or_default(),
                                 "Connected to every admitted writer"
                             );
                         }
                     }
                     sink.submit(PostCommitEffects::WakeJobs)?;
                 }
-                delay = Duration::from_secs(1);
+                delay = INITIAL_POLL_BACKOFF;
             } else {
                 if last.take().is_some() {
                     monitor.change(Some(false), true);

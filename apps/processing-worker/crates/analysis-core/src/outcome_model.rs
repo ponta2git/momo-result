@@ -9,7 +9,8 @@ mod evaluation;
 mod presentation;
 mod solver;
 
-const FOLD_COUNT: usize = 5;
+pub(crate) const MODEL_VERSION: &str = "rank-bt-v1";
+pub(crate) const FOLD_COUNT: usize = 5;
 const BOOTSTRAP_ITERATIONS: usize = 128;
 const BOOTSTRAP_SEED: u64 = 0x6d6f_6d6f_7261_6e6b;
 const MINIMUM_IMPORTANCE: f64 = 0.0001;

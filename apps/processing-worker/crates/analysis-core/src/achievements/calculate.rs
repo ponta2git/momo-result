@@ -80,7 +80,7 @@ pub fn calculate(
         .map(|map| summarize(map, &items, &input.member_ids, achievement_curve))
         .collect();
     AchievementPayload {
-        schema_version: 2,
+        schema_version: AchievementPayload::SCHEMA_VERSION,
         scope: ScopeRef::Overall,
         game_title_id: title.into(),
         achievement_curve,
@@ -481,7 +481,7 @@ pub fn valid_player(player: &PlayerAchievement) -> bool {
 /// Checks scores against the saved item set. API readers need only the bounded shape defense.
 #[must_use]
 pub fn valid_payload(payload: &AchievementPayload) -> bool {
-    if payload.schema_version != 2
+    if payload.schema_version != AchievementPayload::SCHEMA_VERSION
         || !payload.achievement_curve.is_valid()
         || payload.scope != ScopeRef::Overall
         || !crate::model::valid_input_id(&payload.game_title_id)

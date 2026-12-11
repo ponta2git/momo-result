@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
+use momo_ocr::source_image;
 pub(crate) use momo_ocr::{OcrHints, RequestedScreenType};
 pub(crate) use momo_ocr::{OcrJobInput, OcrMediaType};
 use thiserror::Error;
 
-const SCHEMA_VERSION: &str = "2";
+pub(super) const INPUT_SCHEMA_VERSION: &str = "2";
 const MAXIMUM_ID_BYTES: usize = 128;
 const MAXIMUM_OBJECT_KEY_BYTES: usize = 512;
-const MAXIMUM_IMAGE_BYTES: u64 = 3 * 1024 * 1024;
 const MAXIMUM_HINT_BYTES: usize = 8192;
 const REQUIRED_FIELDS: [&str; 9] = [
     "schemaVersion",
@@ -56,7 +56,7 @@ impl SourceImageClaims {
     ) -> Option<Self> {
         if valid_object_key(&object_key)
             && valid_sha256(&sha256)
-            && (1..=MAXIMUM_IMAGE_BYTES).contains(&byte_length)
+            && source_image::valid_byte_length(byte_length)
         {
             Some(Self {
                 object_key,
@@ -128,7 +128,7 @@ fn parse_wire_fields<'a>(
     }
 
     let schema_version = required_string(&fields, "schemaVersion")?;
-    if schema_version != SCHEMA_VERSION {
+    if schema_version != INPUT_SCHEMA_VERSION {
         return Err(OcrInputError::InvalidField("schemaVersion"));
     }
     let job_id = validated_id(required_string(&fields, "jobId")?, "jobId")?;
@@ -145,7 +145,7 @@ fn parse_wire_fields<'a>(
     }
     let byte_length_value = required_string(&fields, "byteLength")?;
     let byte_length = positive_decimal(byte_length_value, "byteLength")?;
-    if byte_length > MAXIMUM_IMAGE_BYTES {
+    if !source_image::valid_byte_length(byte_length) {
         return Err(OcrInputError::InvalidField("byteLength"));
     }
     let media_type = OcrMediaType::parse_wire(required_string(&fields, "mediaType")?)
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(payload.job_id(), "job-v2-1");
         assert_eq!(payload.source_image_id(), "image-v2-1");
         assert_eq!(payload.sha256(), "ab".repeat(32));
-        assert_eq!(payload.byte_length(), MAXIMUM_IMAGE_BYTES);
+        assert_eq!(payload.byte_length(), 3_145_728);
         assert_eq!(
             payload.requested_screen_type(),
             RequestedScreenType::IncidentLog

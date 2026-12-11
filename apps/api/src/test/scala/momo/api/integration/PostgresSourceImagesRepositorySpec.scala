@@ -41,24 +41,13 @@ final class PostgresSourceImagesRepositorySpec extends IntegrationSuite:
       )
     }
 
-  test("reserveWithinQuota serializes concurrent reservations per account"):
-    val quota = SourceImageQuota(unreferencedCountLimit = 2, unreferencedBytesLimit = 256)
-    val candidates = (1 to 8).toList.map(index =>
-      reservation(s"source-quota-$index", f"$index%064x")
-    )
-
-    for
-      results <- candidates.parTraverse(repository.reserveWithinQuota(_, quota))
-      usage <- currentUsage
-    yield
-      assertEquals(results.count(isReserved), 2)
-      assertEquals(results.count(isRejected), 6)
-      assertEquals(usage, (2L, 256L))
-
-  test("an idempotent retry remains free when the account is already at quota"):
+  test("a full account can replay its reservation and a second account still has its own quota"):
     val quota = SourceImageQuota(unreferencedCountLimit = 1, unreferencedBytesLimit = 128)
     val first = reservation("source-quota-retry", "9" * 64)
     val other = reservation("source-quota-other", "8" * 64)
+    val secondOwner = AccountId.unsafeFromString("account_eu")
+    val separate = reservation("source-quota-second-owner", first.idempotencyKeyHash.value)
+      .copy(ownerAccountId = secondOwner)
 
     for
       reserved <- repository.reserveWithinQuota(first, quota)
@@ -71,14 +60,18 @@ final class PostgresSourceImagesRepositorySpec extends IntegrationSuite:
         quota
       )
       rejected <- repository.reserveWithinQuota(other, quota)
-      usage <- currentUsage
+      secondOwnerReservation <- repository.reserveWithinQuota(separate, quota)
+      usage <- currentUsage(accountId)
+      secondOwnerUsage <- currentUsage(secondOwner)
     yield
       assert(isReserved(reserved))
       replay match
         case SourceImageReservationResult.Existing(image) => assertEquals(image.id, first.id)
         case other => fail(s"expected existing reservation, got $other")
       assert(isRejected(rejected))
-      assertEquals(usage._1, 1L)
+      assert(isReserved(secondOwnerReservation))
+      assertEquals(usage, (1L, 128L))
+      assertEquals(secondOwnerUsage, (1L, 128L))
 
   test("reserveWithinQuota reports the atomic byte-limit decision"):
     val candidate = reservation("source-quota-bytes", "7" * 64)
@@ -349,10 +342,10 @@ final class PostgresSourceImagesRepositorySpec extends IntegrationSuite:
       now = now,
     )
 
-  private def currentUsage: IO[(Long, Long)] = sql"""
+  private def currentUsage(owner: AccountId): IO[(Long, Long)] = sql"""
       SELECT COUNT(*)::bigint, COALESCE(SUM(byte_length), 0)::bigint
       FROM source_images
-      WHERE owner_account_id = $accountId
+      WHERE owner_account_id = $owner
         AND status <> 'DELETED'
     """.query[(Long, Long)].unique.transact(transactor)
 

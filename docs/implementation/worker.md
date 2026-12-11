@@ -1,77 +1,61 @@
 # Processing Worker 規約
 
-目的: `apps/processing-worker` の parent / child 境界、runtime と listener と停止、資源予約と scheduling、分析の公開と release 制御、OCR capability の役割、通知の準備と送信の実装契約を定める。現在の設定名・既定値・timeout は runtime 設定、payload の shape / limit は schema を正本とし、本書ではその正本を参照する。
+`apps/processing-worker` における親子プロセス境界、ランタイムとリスナー・停止制御、資源予約とスケジューリング、戦績分析の公開とリリース制御、OCR 実行と送出調停、Discord 通知送出の実装契約を定める。設定名・既定値・タイムアウトの現在値はランタイム設定を、ペイロードの構造と上限は JSON Schema を正とする。
 
-API と Worker の非同期 job 契約は [OCR job 契約](ocr-job.md)、job / artifact / version の要求は [分析 batch 要求](../requirements/series-analysis-batch.md)、DB の lock 順・staging・gate は [DB 規約](database.md#consumer-contract)、ログと診断の制約は [アーキテクチャの Runtime / Security](../architecture.md#runtime--security) を参照する。品質証拠は [テスト・品質規約](../development/test-policy.md#processing-worker-evidence-catalog) から選ぶ。
+非同期ジョブ契約は [OCR ジョブ契約](ocr-job.md) と [分析バッチ要求](../requirements/series-analysis-batch.md)、DB のロック順・staging・ゲートは [DB 利用規約](database.md#利用側の実装契約)、機密とログの制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証)、テスト境界は [テスト・品質規約](../development/test-policy.md#processing-worker-検証カタログ) を参照する。
 
-## Process Boundary
+## 文言・バージョン・上限の変更先
 
-| 関心事 | parent process | attempt child process |
+| 変更したいもの | 定義元 |
+| --- | --- |
+| Discord の本文・見出し・描画版 | [OCR の文面](../../apps/processing-worker/crates/notifications/src/render/ocr/message.rs)・[戦績分析の文面](../../apps/processing-worker/crates/notifications/src/render/analysis/message.rs)。文面や分割規則を変えるときは描画版を追加し、保存済み通知の再送で旧版の本文と分割位置を再現できるようにする。 |
+| 通知 ID・ペイロードの版・掲載上限 | [通知種別とエンベロープ](../../apps/processing-worker/crates/notifications/src/envelope.rs)・[ペイロード上限](../../apps/processing-worker/crates/notifications/src/payload_limits.rs) |
+| OCR の入力画像上限・画面種別・認識プロファイル | [画像の入力条件](../../apps/processing-worker/crates/ocr/src/source_image.rs)・[OCR 入力契約](../../apps/processing-worker/crates/ocr/src/contract.rs) |
+| 戦績分析の成果物・各リソースの版 | [成果物・集計・レビュー等の契約](../../apps/processing-worker/crates/analysis-core/src/contract.rs)・[実績](../../apps/processing-worker/crates/analysis-core/src/achievements.rs)・[展望](../../apps/processing-worker/crates/analysis-core/src/outlook.rs) |
+| Worker と同梱クレートのパッケージ版・共通依存の版 | [Cargo ワークスペース](../../apps/processing-worker/Cargo.toml) |
+
+## 親子プロセス境界
+
+| 関心事 | 親プロセス（parent） | 試行子プロセス（attempt child） |
 | --- | --- | --- |
-| 外部 I/O | DB、object storage、通知を所有 | 分析の read-only snapshot に限って許可する |
-| lifecycle | claim、lease / fence、spawn、制限、timeout、停止、reap | 1 attempt だけを実行する |
-| 出力 | candidate を検証し、transaction で初めて確定する | bounded で非 authoritative な candidate を返す |
-| 完了 | durable commit、post-commit effect、slot 解放 | job 終端、公開、要求の変更は parent に任せる |
+| 外部 I/O | DB 読み書き、オブジェクトストレージ、通知送信をすべて所有 | 分析の読み取り専用 DB スナップショットのみ許可（OCR は外部 I/O なし） |
+| ライフサイクル | claim、lease / fence、子プロセス起動、cgroup 制限、タイムアウト、強制停止・回収（reap） | 1回分の試行（attempt）計算のみを実行 |
+| 出力と確定 | 候補を検証し、DB トランザクションの commit で初めて確定・公開、事後通知と枠解放を実行 | サイズ制限付きの非権威的な候補（candidate）を返すのみ |
 
-- Analysis / OCR は同じ parent lifecycle を共有し、種類固有の入力、claim、状態遷移、計算を分ける。
-- capability crate は決定論的な domain / 計算 / version 付き論理契約を所有し、DB、filesystem、clock、async runtime から独立させる。runtime から capability への一方向依存とする。
-- 通知基盤の `momo-notifications` は件数・bytes の予約、envelope の serialize、呼出側 transaction による最終 JSONB サイズ検証、transport 設定の検証と HTTP 送信を所有する。通知内容を作る producer、業務 SQL、DB 接続、SAVEPOINT と commit、環境変数の読取り、sender の監督・停止期限は worker が所有する。worker から通知基盤への一方向依存とする。
-- TERM・KILL・process group の回収は共通化し、分析の入力設定・終了分類と OCR の frame・結果 decode は各 capability の process adapter に残す。`unsafe` の例外は OS FFI を checked な safe API の内側へ閉じるためにだけ使い、許す module と理由は workspace lint とその例外指定を正本とする。
-- child の計算完了と durable な公開を分け、二つの所有を区別する。job の durable 更新・公開の権限と stale owner の拒否は、process 内 semaphore や台数ではなく、DB の lease と fencing token で世代をまたいで守る。lease の失効が担うのは旧 owner の write の拒否である。子 process の物理的な停止は parent の実行管理と process adapter が担い、次の計算枠は parent の資源予算が所有する（[Resource Reservation and Scheduling](#resource-reservation-and-scheduling)）。
+- **一方向のクレート依存**: 決定論的なドメイン・計算・バージョン付き論理契約を担う `capability` クレートは DB・ファイルシステム・時計・非同期ランタイムから独立させ、`runtime → capability` の一方向依存とする。同様に通知基盤クレートへも `worker → momo-notifications`（予約・シリアライズ・サイズ検証・通知の描画・Discord への1投稿を所有）の一方向依存とする。`unsafe` は OS FFI を安全な API 内に閉じ込める用途に限定し、`Cargo.toml` の workspace lints で管理する。
+- **DB 排他と物理計算枠の分離**: 永続状態の更新・公開権限と旧 owner の排除は DB の lease と単調増加 fencing token で世代を超えて保証する。一方、lease 失効は旧プロセスの書き込み拒否を担うだけで子プロセスを自動停止させないため、物理的な停止・プロセスグループ回収（`SIGTERM` / `SIGKILL`）と次計算の許可は親プロセスの実行管理と資源予算が所有する。
 
-## Runtime / Listener / Shutdown
+## ランタイム・リスナー・停止制御
 
-- `worker` の単一 runtime が構成、共通 preflight、module の bootstrap、job 選択、所有 task の監視と停止を管理する。supervisor と scheduler の制御も共通の run loop にまとめる。停止・業務側の回復不能な異常を検知した時点で新規 claim と調停 step の開始を止め、一つの絶対期限で終了する。通常の確定処理の予算に強制停止・回収確認の猶予を加え、同じ期限内に予約する。DB 処理中も停止・task 異常を監視し、進行中の transaction は通常の wake があっても継続する。
-- 停止 signal・回収 handle・最初の異常原因は、起動・通常運転の Future が捕捉可能な panic で失われても保持する。panic の捕捉は終了処理へ移るためだけに使う（失われた業務状態を再利用して通常運転へ戻らない）。業務異常は後始末が成功しても異常として扱い、最初の原因と停止期限は二次的な失敗があっても保つ。commit 成否不明の仕事は推測で確定せず、DB の lease・fence と次回起動時の復旧に委ねる。
-- Worker は許可された各書込 API へ認証付き HTTP long poll を張る。初回接続・世代交替・切断では全種類の仕事を再走査する。安定した世代では番号の変更で起床し、走査中の更新も次回へ引き継ぐ。
-- 全 writer を観測し、旧 transaction の確定期限を過ぎて開始した走査が完了するまで短い間隔で補完する。同期後は既知の実行・受付・lease 期限または毎時 00 分・30 分に DB を調べる。空の long poll 応答では SQL を発行しない。
-- Worker runtime は起動・再接続時の走査、bounded drain、実行可能時刻、lease 回復、backoff を扱い、低頻度走査で通知欠落を補う。候補選択と実行権取得を分け、claim / fence で複数親の競合と古い owner の更新を制御する。
-- 親の非同期実行は current-thread runtime を使い、bootstrap と資源を保持する module state は親の runtime 内で保持する（独立 task にしない）。
-- 計算 attempt は種類ごとの型付き Runner で実行し、停止・終了・子と補助 task の回収は共通の実行管理 handle で監視する。通常の Err でも Runner 資源を返して task の panic と区別し、完了待ちが中断されても回収の所有権を保つ。実行の正常終了と成果物公開の成功は別々に判定する。業務固有の claim や成果物は共通 handle の外に置き、次の attempt へ渡すのは回収を確認した資源と実行枠だけとする。
-- module の bootstrap は接続・capability・入力前提を整え、未完了仕事も通常運転の有限な発見・実行経路へ渡す。起動条件は全件列挙や全受付の終端から独立させる。取得済みの資源は bootstrap 全体の成功前から回収可能にし、登録済み capability は後続の起動失敗時にも draining へ移す。分析の module state は work 準備・保守・draining と再利用資源を所有し、Runner は claim 済み attempt に絞る。実行中も後続 work の準備を進め、attempt 間に履歴と一時領域を整理する。起動時に残った一時領域の再確認期限も通常運転へ引き継ぐ。
-- 親の重い blocking 処理は一つの実行枠を実処理の完了まで保持する。呼出 Future が timeout した場合も同じとし、処理が残る場合は worker を停止する。Tokio runtime の終了は、blocking task の待機を含めて同じ停止期限の残り時間に収める。
+- **単一ランタイムと停止期限**: `worker` は `current-thread` 非同期ランタイム上の単一ループで構成・共通 preflight・モジュール初期化・ジョブ選択・タスク監視・停止を管理する（モジュール状態は独立タスクにせず親ランタイム内に保持する）。停止要求または回復不能な業務異常を検知した時点で新規 claim と調停ステップを止め、確定処理と強制停止・回収猶予を含めた **単一の絶対期限** 内に全処理を終了させる（親の重い blocking 処理も完了まで実行枠を保持し、タイムアウトで残存する場合は Worker を停止する）。
+- **異常原因の保持**: 起動や通常運転の Future が捕捉可能な panic で終了した場合も、停止処理へ移るためにのみ捕捉し（業務状態を再利用して運転再開しない）、最初の異常原因・停止期限・回収ハンドルを二次失敗から保護する。commit 成否が不明なジョブは推測で確定せず、DB の lease / fence と次回起動時の回復に委ねる。
+- **API への long poll と補完走査**: 許可された各書込 API へ認証付き HTTP long poll を維持する。初回接続・世代交代・切断時は全種別のジョブを再走査し、安定世代では通知番号の進行で起床する（空応答では SQL を発行しない）。全 writer の旧トランザクション確定期限を越える走査が完了するまでは短間隔で補完し、同期完了後は既知の期限（次回実行・受付・lease）または毎時 00 分・30 分の低頻度走査で通知欠落を補う。
+- **型付き Runner と起動時の回収準備**: 計算試行は種別ごとの Runner で実行し、通常の `Err` とタスク panic を区別しつつ、待機中断時も子プロセスと補助タスクの回収所有権を維持する（実行終了と公開成功は別判定とし、回収確認済みの資源枠のみを次試行へ渡す）。モジュール初期化は全件列挙を待たずに通常運転の有限走査へ引き継ぎ、途中失敗時も取得済み資源の解放と登録済み capability の `draining` 遷移を行う。
 
-## Resource Reservation and Scheduling
+## 資源予約とスケジューリング
 
-- instance の CPU・memory 予算は一つの attempt 全体に予約し、同時実行数は 1 に固定する。予約は claim 前に取得し、claim が成立しなかったと確認できた場合、または子 process と補助 task の回収確認後にだけ返す。lease は durable write の許可であり local compute の排他ではないため、次の計算の許可は lease 失効、timeout、Future の破棄ではなく回収確認に基づく。将来の子 task も同じ予算を使い、task を分割しても同時実行数は 1 に保つ。
-- 子 process tree の CPU bandwidth と hard memory limit は実 runtime の cgroup で保証する。CPU 予算は専用の設定値で指定し、runtime の CPU 割当を超える構成は拒否する。memory は child limit と親用 headroom の合計を runtime budget 内に収める。開始 barrier を開く前に両 controller への所属と制限値を読み戻し、v1 の別 hierarchy も両方が空になるまで回収を続ける。非対応 OS や未検証の制限は job claim 前に fail closed にする。
-- 候補走査の soft な時間予算は一回の処理量を区切る目安とし、候補取得だけで予算を使い切っても候補があれば少なくとも一件を試みる。続きは cursor と次回期限へ引き継ぐ。停止要求、SQL の上限、lease・fence などの実行権の条件は、この予算にかかわらず守る。
-- Busy 後の早期再確認は consumer ごとの共有予算で回数・開始期限・同時数を制限し、予算は新しい配送や再接続の後も引き継ぐ。上限到達時は元の回復・保守期限へ戻す。開始済み claim の確定と post-commit effect を処理してから次の候補へ進み、実行権は wake ではなく claim で得る。
-- 待機候補では OCR を先に選び、試合の記録作業の待ちを抑える。実行中の分析は完了させるため、OCR が分析の終了を待つ場合はあり、この優先順は待ち時間の上限を保証しない。共有実行枠、再 queue、失敗回数、公開の詳細は [分析 batch 要求](../requirements/series-analysis-batch.md#3-job--delivery) を正本とする。
+- **同時実行数 1 と回収確認ベースの解放**: インスタンスの CPU・メモリ予算は1つの試行全体に予約し、プロセスあたりの同時実行数を **1** に固定する（内部タスクを分割しても合計同時実行数 1 を維持する）。予約は claim 前に取得し、「claim 不成立の確認時」または「子プロセスツリーと補助タスクの完全回収の確認後」にのみ解放する（lease 失効・タイムアウト・Future 破棄だけでは解放しない）。
+- **cgroup による資源隔離**: 子プロセスツリーの CPU 帯域とハードメモリ上限（子上限＋親 headroom ≦ ランタイム予算）は Linux cgroup で強制する。実行開始バリアを開く前に両コントローラへの所属と設定値を読み戻して検証し、終了時は cgroup v1 の別階層を含め空になるまで回収する。非対応 OS や制限未検証の環境では claim 前に fail-closed で停止する。
+- **走査予算と優先順**: 候補走査のソフト時間予算を超過しても候補があれば最低1件は試行し、残りはカーソルと次回期限へ引き継ぐ。ビジー後の早期再確認は回数・期限・同時数を共有予算で制限し、上限到達時は通常の回復期限へ戻す。待機候補では記録作業の待ち時間を抑えるため **OCR を分析より先に選択** し、既に実行中の分析は完了まで継続させる（[分析バッチ要求](../requirements/series-analysis-batch.md#3-ジョブ状態とスケジューリング)）。
 
-## Analysis Publication and Release Control
+## 分析成果物の公開とリリース制御
 
-- 分析 worker 内の Rust validator を payload 意味、canonical encoding、resource 集合・相互参照の単一 owner とする。parent は完全検証を通った opaque artifact だけを version 付きで公開する。API はこの意味検証を Worker に任せ、immutable publication attestation、生成 schema、reader resource 上限に加え、request identity・metadata・pointer の整合を独立に検証する。
-- 分析成果物の公開とレーダー基準準備を実行目的で区別する。基準準備も同じ queue・共有実行枠・親子 process 境界を使い、保存元と全 scope の比較を検証する。準備の成功は、通常の分析要求の充足や公開完了とは別に扱う。
-- 分析 release controller は active な algorithm / artifact schema / validation contract singleton と全 title への promotion を所有する。API / worker の capability registry を検査中だけ凍結し、互換判定から desired-state 切替まで、照合対象の registry の世代を保つ。lock 順は [DB 規約](database.md#consumer-contract) に従う。
-- 入力 version、algorithm version、artifact schema version、固定採点基準を別の識別として扱い、同じ入力・algorithm・基準の内容では決定論的にする。基準の適用日時と公開競合の世代は、計算内容の checksum から分離する。
-- 計算順序や乱数列に意味がある最適化は、出力の canonical bytes まで比較する。結果の意味を変える場合は algorithm version の変更として扱う。
-- 公開前の DB 照合は transaction 内で行う。順序の違いを許容する照合でも欠落・余剰・重複・値の不一致を拒否する。
-- 分析の terminal 履歴と未参照 artifact の保持・整理は Worker の control 処理が所有し、API の起動とは独立に行う。保持条件は [分析 batch 要求](../requirements/series-analysis-batch.md#5-artifact-contract) を正本とし、公開済み current / previous の保護と bounded cleanup を同じ DB 境界で保証する。
+- **単一の意味バリデータ**: Worker 内の Rust validator をペイロードの意味整合・正規化エンコーディング（canonical bytes）・リソース集合・相互参照の唯一の検証主体とし、完全検証を通過した不変成果物のみをバージョン付きで公開する（最適化時も canonical bytes の一致を確認し、結果が変わる変更は `algorithm version` を進める）。API 側は意味検証を再実装せず、公開証明（attestation）・生成スキーマ・読み取り上限・ポインタ整合を検証する。
+- **通常公開とレーダー基準準備の分離**: レーダー基準候補の準備も同じキュー・共有実行枠・親子プロセス境界を使うが、通常の分析公開や要求充足とは明確に分離する。計算内容は入力・アルゴリズム・採点基準に対して決定論的とし、適用日時や競合世代はチェックサムから分離する。
+- **リリース昇格と履歴整理**: リリース制御は API・Worker の capability registry を検査中ロックで凍結し、互換確認から `release singleton` および全作品の目標世代更新までを一体で確定する（ロック順は [DB 利用規約](database.md#利用側の実装契約)）。終端ジョブ履歴と未参照成果物の定期 cleanup は API から独立して Worker が所有し、`current / previous` と通知用入力基準が参照する成果物を保護する（[分析バッチ要求](../requirements/series-analysis-batch.md#5-成果物契約と履歴保持)）。
 
-## OCR Capability
+## OCR 実行と送出調停
 
-- OCR の object / 入力 / 状態契約は [OCR job 契約](ocr-job.md) と schema を正本とし、URL、credential、local path を runtime 間 payload にしない。
-- 認識 fallback は既存の評価順を保ち、必要になった画像だけ生成する。
-- OCR の不確かな読取値は、必要な警告を保持して要確認結果として保存する。件数の妥当性しきい値は警告条件として使い（保存拒否の上限ではない）、parser と保存前検証で警告条件を一致させる。構造・型・対応関係が壊れた候補や警告の欠落は拒否する。
-- API は送出の受付で、所有者・固定画像集合（member 集合）・受付期限を原子的に保存する。その後の各画像の job 登録は、対応する member の registered 化と一つの transaction にする。送出受付と job 登録は別の transaction であり、pending member のまま upload・job 登録が続く経路や、画像 job 0 件のまま受付期限を迎える経路も成立させる（[ドメイン規約の OCR送出](../domain-rule.md#ocr送出)）。同一操作の PUT と登録済み member の再送は同じ識別子へ収束する。Web は全画像の内容識別と upload key を送出受付前に固定する。保存形は [DB 規約](database.md#durable-state-rules) に従う。
-- OCR の受付調停は現在の下書き slot ではなく固定 member と対応 job の終端を読み、全員終了後だけ送出を確定する。下書き → 送出の順に lock し、業務更新後の最後に result gate と設定を読む。ON なら文脈と失敗だけを固定し、OFF でも送出は終端にし、通知を省略した確定状態を保つ。確定後に通知を再構築しない。画像 0 件の期限終了も回収し、後の送出・slot 状態はそのまま保つ。
-- 受付調停は Worker の起動・再接続・期限・低頻度の安全走査で open を巡回する。worker が最大一つの有限 step を駆動し、cursor・上限付きの発見済み ID・Busy 再確認予算を wake と接続交換の間も保持する。soft な走査予算を使い切っても先頭の一件は試み、途中の進捗を次の step へ渡す。Busy だった送出だけを早期再確認し、通常の安全走査・受付期限を後ろへ延ばさない。
-- 受付調停と画像 Runner は可変資源を別々に所有し、OCR 画像・分析の実行資源予約と独立して調停を進める。task・接続は受付数から独立した構成とし、発見済み ID を上限付きで保持する。全受付の待機一覧は持たない。画像 Runner の生成と呼出しは OCR orchestrator に閉じ、各画像は Worker が process の資源を予約して job lease を claim した後だけ実行する。未到着 member の受付期限と登録済み画像 job の実行期限は別々に扱う。
-- commit 後の wake hint は損失可能で、正本は保存状態。各送出を有限の transaction で扱い、settled commit を確認した経路だけが通知を dispatch する。共有 wire・宣言的な保存構造と排他契約は対象 `momo-db` checkout の `docs/discord-notifications.md` を正本とし、DB へ終了 policy や trigger を置かない。
-- OCR の実行枠は通知の HTTP 完了と独立に解放する。
+- **段階的認識と警告保持**: 画像フォールバックは既存の評価順を守って必要時のみ生成する。不確かな読取値は警告付きの要確認結果として保存し（件数の妥当性閾値は保存拒否ではなく警告条件とし、パーサと保存前検証で一致させる）、構造・型破綻や警告欠落は拒否する。
+- **送出受付と調停の分離**: API は送出受付（所有者・固定画像枠・受付期限の保存）と各画像のジョブ登録（枠の `registered` 化）を別トランザクションで処理する（[ドメイン規約](../domain-rule.md#ocr-ジョブと送出)）。Worker の送出調停は計算用の資源予約とは独立した軽量ステップとして起動・再接続・期限・定期走査で `open` 送出を巡回し、下書きスロットではなく **固定画像枠と対応ジョブの終端状態** を確認して全員終端後にのみ `下書き → 送出` のロック順で `settled` を確定する（画像0件の期限切れも回収する）。
+- **確定時の通知固定**: 送出確定トランザクションの末尾で通知ゲートと設定を読み、ON なら文脈と失敗情報のみを固定して commit 後にディスパッチし、OFF でも送出自体は `settled` で閉じて後から通知を再構築しない。OCR の計算実行枠は通知 HTTP 通信の完了を待たずに解放する。
 
-## Notifications
+## Discord 通知の生成と送信
 
-何を・いつ通知するかは [基本要求の Discord通知設定](../requirements/base.md#34-discord通知設定) と [分析 batch 要求の分析完了通知](../requirements/series-analysis-batch.md#分析完了通知)、transaction・lock・gate・SAVEPOINT の順序は [DB 規約](database.md#consumer-contract) を正本とする。本節は Worker 側の envelope、producer の入力、時間予算、sender の挙動を定める。
+通知対象と条件は [基本要求](../requirements/base.md#34-discord-通知設定) と [分析バッチ要求](../requirements/series-analysis-batch.md#分析完了通知)、DB 排他と SAVEPOINT 順序は [DB 利用規約](database.md#discord-通知の保存と排他) を正本とする。
 
-- OCR・分析通知の envelope は `momo-notifications` が種類と source identity から通知 ID と wire version を構築する。OCR は送出単位の v2、分析は論理 job 単位の v1。各 producer は固定 data と確定時刻・世代を渡し、commit 後の handoff は制御側が所有する。
-- 新規 producer 送出は [通知サイズと送出可否](../requirements/base.md#通知サイズと送出可否) に従い、最終 envelope の HTTP 本文・JSONB text 表現と掲載内容を制限する。新規送出上限は、共有 wire の保存互換や分析の比較履歴読取とは別に扱う。上限超過は通知全体の省略とし、業務成功と分析の入力基準更新を維持する。描画後の投稿数検証は Summit が所有する。
-- 分析完了通知は実行 attempt に結び付いた試合変更要求と前後の immutable 入力を照合し、公開 transaction 末尾で要求の完了を再確認して表示 metadata を固定する。入力が変わらない成果物の再利用は公開制御側で通知準備を省略する。通知準備は OCR と同じ回復可能な SAVEPOINT 境界を使い、正常 commit を確認した経路だけが共通 sender へ渡す。分析 child・API・Summit に平均計算や producer 送出の責務を移さない。
-- 通知 producer へ渡すのは通知に必要な job・attempt・作品・成果物 version の識別情報だけとし、producer は DB の claim 型、lease、fence や全体設定から独立させる。
-- 通知の入力基準は画面用 current / previous から分離する。公開制御は通知の可否とは独立して、公開・再利用成功と基準の更新を一つの transaction にする。初回と不明を区別し、読取不能な旧形式でも入力 metadata の完全性を確かめた範囲で差分を扱う。旧平均を現行形式として解釈せず、基準不足を全試合の追加に置き換えない。
-- 比較用の成果物取得は同じ snapshot 内で前後の全試合 identity と scope metadata を照合し、差分判定後に作品通算と影響シーズンの保存済み player metrics だけを取得する。公開 validator が保証する immutable 成果物の意味検証に依存し、元成果物の byte・件数上限、全 identity・scope 整合性、取得した順位の typed decode は維持する。比較準備の時間枠には接続確立と全 DB 往復を含め、確定 transaction 内の準備とともに親の絶対期限から業務 commit・復旧の余裕を残す。比較 read transaction が正常 commit した新規接続は続く公開 transaction に再利用し、失敗・timeout 時は破棄する。
-- 通知準備は確定処理と同じ絶対期限から残り時間を計算し、実行中 SQL の終了・SAVEPOINT 復旧・業務 commit の時間を確保する。通知用 SQL は余裕がある場合に限って実行し、復旧可能な準備失敗では業務成功を保って通知を省略する。commit 成功後だけ、件数・bytes・同時接続数に上限を持つ共通 sender へ渡す。
-- 共有 gate 取得と snapshot 取得は別 statement のまま維持する（[DB 規約の Notifications](database.md#notifications)）。比較・準備の timeout、残時間不足、DB エラーは区別し、準備失敗には処理段階・時間予算・経過時間・SQLSTATE を記録する。
-- sender は DNS・接続・応答を含む単一の request 期限内で一度だけ HTTP を試み、整合する受付応答を永続受付の証拠として扱う。予約から dispatch、送信 queue 待ち、HTTP 処理の時間を既存の attempt・receipt 記録で区別する。DNS・接続・応答と TCP の一時的な停滞からの回復は、この単一の request 期限内で扱う。接続だけを先に打ち切る短い期限は重ねず、停止時は共通の停止・drain 期限に従う。応答不明時も試行は一度で終え、通知 outbox・再試行・再起動時の再構築は持たない。
-- 停止時は producer の確定と最後の dispatch まで通知受付を保ち、producer の sink・予約を解放してから、残りの共通期限で通知を drain して task 終了を確認する。通知待ちだけの期限切れでは、正常な業務停止を成功のまま扱う。sender は独立した task として監視し、捕捉可能な panic・予期しない終了では通知受付を閉じて業務を継続する。通知 task は自動再起動せず、終了確認は所有者の破棄ではなく task の終了で行う。この異常隔離は稼働中の sender が対象で、通知設定不正や HTTP client 初期化失敗は起動失敗として扱う。
+- **エンベロープ生成とサイズ上限**　`momo-notifications` が種別と元 ID から通知 ID と wire バージョンを構築する。OCR は送出単位、分析は論理ジョブ単位で識別する。新規送出は [通知サイズ上限](../requirements/base.md#通知サイズと送出可否) を厳守し、超過時は通知全体を省略して業務 commit と分析の通知基準更新を維持する。Worker は受付前に分析通知の投稿数も検証する。
+- **分析通知の差分準備と時間予算**: 公開ロック前に同一スナップショットで前後の全試合 ID・リビジョン・スコープを照合し、作品通算と影響シーズンの保存済み指標のみを取得する（正常終了した読み取り接続は続く公開トランザクションへ再利用し、失敗時は破棄する）。公開トランザクション内の通知準備は親の絶対期限から「実行中 SQL 終了・`SAVEPOINT` 復旧・業務 commit」の余裕時間を差し引いた残り時間内でのみ実行し、時間不足や準備失敗時は `SAVEPOINT` を戻して通知を省略し業務成功を守る（失敗ログには段階・時間予算・経過時間・SQLSTATE を記録する）。
+- **永続受付**　親は業務 commit 後の通知を有界キューで受け取り、別の短いトランザクションで `family=result` の通知・固定した本文・内容ハッシュ・対象を保存する。同じ ID と内容は既存通知に収束する。永続受付前の欠落は許容し、後から現在の業務データで作り直さない。
+- **Discord への配送**　初回に描画版、投稿先、リンク生成元、分割数を固定する。各投稿の直前に DB で実行権・取消・先行部分の完了を確認し、トランザクションを閉じて送信する。受付・業務処理は Discord 応答から独立して進み、送達記録には Discord のメッセージ ID を保存する。出欠・募集は `momo-summit` が配送する。
+- **再試行と停止**　起動・受付・期限到来・補完走査で DB に残る配送対象を確認し、同じ nonce で未送達部分を有限回再試行する。Discord 受理後の応答喪失では重複し得る。手動再送は本文を保持する再送可能な失敗に限る。停止時は進行中の処理を共通期限まで待ち、次回起動で受付済み通知を再開する。

@@ -39,9 +39,7 @@ pub(super) async fn recoverable(
         set_timeouts(transaction, budget).await?;
         // A separate statement ensures READ COMMITTED takes its snapshot after waiting.
         phase = "settings_gate";
-        transaction
-            .query_typed_one("SELECT pg_advisory_xact_lock(19790514, 1)", &[])
-            .await?;
+        super::store::lock_results(transaction).await?;
         phase = "snapshot";
         let result = snapshot.await?;
         phase = "restore_timeouts";

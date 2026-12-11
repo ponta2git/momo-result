@@ -1,12 +1,13 @@
 //! Non-locking candidate discovery. Claims revalidate under title/draft -> job locks.
-use super::{PostCommitSink, runtime::WorkerError};
+use super::{ACTIVE_MAINTENANCE_INTERVAL, PostCommitSink, runtime::WorkerError};
 use crate::{job_lease::ExpiredJobLease, series_analysis::control::ALGORITHM_VERSION};
 use momo_analysis_core::contract::{ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_CONTRACT_ID};
 use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 use tokio_postgres::{Client, Row, types::Type};
 
-pub(super) const PAGE: u16 = 64;
+pub(super) const CANDIDATE_PAGE_SIZE: u16 = 64;
+const RECOVERY_PAGE_SIZE: u16 = 64;
 
 #[derive(Clone, Debug)]
 pub(super) struct Cursor {
@@ -39,7 +40,7 @@ const FIRST_SCAN: &str = concat!(
         SELECT legacy_id, available_at, created_at AS requested_at
         FROM ocr_jobs
         WHERE $4 AND status = 'queued' AND available_at <= statement_timestamp()
-        ORDER BY available_at, created_at, legacy_id LIMIT $7
+        ORDER BY available_at, created_at, legacy_id LIMIT $8
     ), candidates AS MATERIALIZED (
         SELECT legacy_id, available_at, requested_at, true AS ocr FROM ocr_page
         UNION ALL
@@ -47,7 +48,7 @@ const FIRST_SCAN: &str = concat!(
          WHERE $5 AND NOT EXISTS (SELECT FROM ocr_page)
            AND status = 'queued' AND available_at <= statement_timestamp()
            AND algorithm_version = $1 AND artifact_schema_version = $2::bigint::integer AND validation_contract_id = $3
-         ORDER BY available_at, requested_at, legacy_id LIMIT $7)
+         ORDER BY available_at, requested_at, legacy_id LIMIT $8)
     )
     SELECT legacy_id, available_at, requested_at, ocr, NULL::double precision FROM candidates
     UNION ALL
@@ -75,7 +76,8 @@ pub(super) async fn first_scan(
                 (&ocr, Type::BOOL),
                 (&analysis, Type::BOOL),
                 (&ocr_stale_after.as_secs_f64(), Type::FLOAT8),
-                (&i64::from(PAGE), Type::INT8),
+                (&ACTIVE_MAINTENANCE_INTERVAL.as_secs_f64(), Type::FLOAT8),
+                (&i64::from(CANDIDATE_PAGE_SIZE), Type::INT8),
             ],
         )
         .await?;
@@ -107,10 +109,10 @@ pub(super) async fn candidates(
     let requested = after.map(|cursor| cursor.requested_at);
     let id = after.map(|cursor| cursor.id.as_str());
     let rows = if ocr {
-        client.query("SELECT legacy_id,available_at,created_at FROM ocr_jobs WHERE status='queued' AND available_at <= statement_timestamp() AND ($2::timestamptz IS NULL OR (available_at,created_at,legacy_id)>($2,$3,$4)) ORDER BY available_at,created_at,legacy_id LIMIT $1", &[&i64::from(PAGE),&available,&requested,&id]).await?
+        client.query("SELECT legacy_id,available_at,created_at FROM ocr_jobs WHERE status='queued' AND available_at <= statement_timestamp() AND ($2::timestamptz IS NULL OR (available_at,created_at,legacy_id)>($2,$3,$4)) ORDER BY available_at,created_at,legacy_id LIMIT $1", &[&i64::from(CANDIDATE_PAGE_SIZE),&available,&requested,&id]).await?
     } else {
         let schema = i64::from(ARTIFACT_SCHEMA_VERSION);
-        client.query("SELECT legacy_id,available_at,requested_at FROM series_analysis_jobs WHERE status='queued' AND available_at <= statement_timestamp() AND ($2::timestamptz IS NULL OR (available_at,requested_at,legacy_id)>($2,$3,$4)) AND algorithm_version=$5 AND artifact_schema_version=$6::bigint::integer AND validation_contract_id=$7 ORDER BY available_at,requested_at,legacy_id LIMIT $1", &[&i64::from(PAGE),&available,&requested,&id,&ALGORITHM_VERSION,&schema,&ARTIFACT_VALIDATION_CONTRACT_ID]).await?
+        client.query("SELECT legacy_id,available_at,requested_at FROM series_analysis_jobs WHERE status='queued' AND available_at <= statement_timestamp() AND ($2::timestamptz IS NULL OR (available_at,requested_at,legacy_id)>($2,$3,$4)) AND algorithm_version=$5 AND artifact_schema_version=$6::bigint::integer AND validation_contract_id=$7 ORDER BY available_at,requested_at,legacy_id LIMIT $1", &[&i64::from(CANDIDATE_PAGE_SIZE),&available,&requested,&id,&ALGORITHM_VERSION,&schema,&ARTIFACT_VALIDATION_CONTRACT_ID]).await?
     };
     rows.iter().map(Cursor::from_row).collect()
 }
@@ -133,6 +135,7 @@ pub(super) async fn next_due(
                 (&ocr, Type::BOOL),
                 (&analysis, Type::BOOL),
                 (&ocr_stale_after.as_secs_f64(), Type::FLOAT8),
+                (&ACTIVE_MAINTENANCE_INTERVAL.as_secs_f64(), Type::FLOAT8),
             ],
         )
         .await?;
@@ -171,8 +174,22 @@ pub(super) async fn recover_page(
 ) -> Result<RecoveryProgress, WorkerError> {
     let kind = after.as_ref().map(|cursor| cursor.0.as_str());
     let id = after.as_ref().map(|cursor| cursor.1.as_str());
-    let rows=client.query("SELECT * FROM (SELECT 'analysis'::text AS kind,legacy_id AS id,lease_owner,legacy_lease_attempt_id,lease_fencing_token FROM series_analysis_jobs WHERE status='running' AND lease_expires_at<=clock_timestamp() UNION ALL SELECT 'ocr',legacy_id,lease_owner,attempt_id::text,lease_fencing_token FROM ocr_jobs WHERE status='running' AND lease_expires_at<=clock_timestamp()) orphan WHERE ($1::text IS NULL OR (kind,id)>($1,$2)) ORDER BY kind,id LIMIT 64", &[&kind,&id]).await?;
-    let more = rows.len() == 64;
+    let rows = client
+        .query(
+            "SELECT * FROM (
+                 SELECT 'analysis'::text AS kind, legacy_id AS id, lease_owner,
+                        legacy_lease_attempt_id, lease_fencing_token
+                 FROM series_analysis_jobs WHERE status='running' AND lease_expires_at<=clock_timestamp()
+                 UNION ALL
+                 SELECT 'ocr', legacy_id, lease_owner, attempt_id::text, lease_fencing_token
+                 FROM ocr_jobs WHERE status='running' AND lease_expires_at<=clock_timestamp()
+             ) orphan
+             WHERE $1::text IS NULL OR (kind,id)>($1,$2)
+             ORDER BY kind,id LIMIT $3",
+            &[&kind, &id, &i64::from(RECOVERY_PAGE_SIZE)],
+        )
+        .await?;
+    let more = rows.len() == usize::from(RECOVERY_PAGE_SIZE);
     let mut deferred = false;
     for row in rows {
         *after = Some((row.try_get(0)?, row.try_get(1)?));

@@ -1,21 +1,31 @@
 //! Bounded saved facts used by the rank outlook. Scenario inputs are never persisted here.
 
-use super::{ID, OVERALL_SCOPE, QUALITY, SCHEMA_V1, SEASON_SCOPE, Schema, field};
+use super::{ID, OVERALL_SCOPE, QUALITY, SEASON_SCOPE, Schema, field};
+use crate::outlook::{EXAMPLE_SIZE, MAX_TITLE_MATCHES, MAX_WINDOW, Reference, Summary};
 
-const MATCH_COUNT: Schema = Schema::Unsigned { maximum: 25_000 };
-const RANK_SUM: Schema = Schema::Unsigned { maximum: 100_000 };
+const MATCH_COUNT: Schema = Schema::Count {
+    minimum: 0,
+    maximum: MAX_TITLE_MATCHES,
+};
+const RANK_SUM: Schema = Schema::Count {
+    minimum: 0,
+    maximum: 100_000,
+};
 const AVERAGE: Schema = Schema::NumberRange {
     minimum: 1.0,
     maximum: 4.0,
 };
-const RECENT_COUNT: Schema = Schema::Unsigned { maximum: 20 };
-const WINDOW_SIZE: Schema = Schema::Integer {
-    minimum: 1,
-    maximum: 1_000,
+const RECENT_COUNT: Schema = Schema::Count {
+    minimum: 0,
+    maximum: EXAMPLE_SIZE,
 };
-const SEQUENCE: Schema = Schema::Integer {
+const WINDOW_SIZE: Schema = Schema::Count {
     minimum: 1,
-    maximum: 25_000,
+    maximum: MAX_WINDOW,
+};
+const SEQUENCE: Schema = Schema::Count {
+    minimum: 1,
+    maximum: MAX_TITLE_MATCHES,
 };
 const TIMESTAMP: Schema = Schema::String { non_empty: true };
 const RANK_COUNTS: Schema =
@@ -92,7 +102,7 @@ const BEST_PREVIEWS: Schema = Schema::Array {
 const SUMMARY_SCOPE: Schema = Schema::OneOf(&[&OVERALL_SCOPE, &SEASON_SCOPE]);
 
 pub(super) const SUMMARY: Schema = Schema::Object(&[
-    field("schemaVersion", &SCHEMA_V1),
+    field("schemaVersion", &Schema::Version(Summary::SCHEMA_VERSION)),
     field("scope", &SUMMARY_SCOPE),
     field("source", &SOURCE),
     field("qualityStatus", &QUALITY),
@@ -104,7 +114,7 @@ pub(super) const SUMMARY: Schema = Schema::Object(&[
 
 const BEST_WINDOWS: Schema = Schema::Array {
     item: &WINDOW,
-    maximum: 1_000,
+    maximum: MAX_WINDOW,
 };
 const EXAMPLE: Schema =
     Schema::Object(&[field("rankCounts", &RANK_COUNTS), field("window", &WINDOW)]);
@@ -119,7 +129,7 @@ const EXAMPLES: Schema = Schema::Object(&[
     ),
 ]);
 pub(super) const REFERENCE: Schema = Schema::Object(&[
-    field("schemaVersion", &SCHEMA_V1),
+    field("schemaVersion", &Schema::Version(Reference::SCHEMA_VERSION)),
     field("scope", &OVERALL_SCOPE),
     field("source", &SOURCE),
     field("memberId", &ID),

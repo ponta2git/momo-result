@@ -24,6 +24,7 @@ fi
 tests=(
   "identity::schema::tests::real_postgres_requires_complete_canonical_columns_and_relationships"
   "notifications::bounds_tests::real_postgres_preparation_enforces_complete_jsonb_limits"
+  "notifications::store::tests::real_postgres_result_delivery_preserves_receipts_parts_and_ownership"
   "series_analysis::control::integration_tests::heartbeat::real_postgres_heartbeat_owns_deadline_and_connection"
   "series_analysis::control::integration_tests::transitions::real_postgres_requeues_bind_current_radar_and_every_exit_clears_the_lease"
   "series_analysis::release::promotion_tests::real_postgres_promotion_detaches_obsolete_empty_title_pointers_without_deleting_artifacts"
@@ -45,7 +46,7 @@ tests=(
   "series_analysis::control::integration_tests::notifications::policy::real_postgres_coalesced_requests_notify_only_actual_match_changes"
   "series_analysis::control::integration_tests::notifications::policy::real_postgres_notification_baseline_advances_only_with_success"
   "series_analysis::control::integration_tests::notifications::policy::reader::real_postgres_notification_reader_preserves_history_and_selects_affected_ranks"
-  "series_analysis::control::integration_tests::notifications::policy::limits::real_postgres_maximum_standard_notification_exports_consumer_fixture"
+  "series_analysis::control::integration_tests::notifications::policy::limits::real_postgres_maximum_standard_notification_passes_discord_rendering"
   "series_analysis::control::integration_tests::notifications::policy::limits::real_postgres_notification_limits_preserve_success_and_baseline"
   "series_analysis::control::integration_tests::notifications::policy::release::real_postgres_release_detachment_preserves_notification_input_history"
   "series_analysis::release::tests::real_postgres_release_capabilities_require_exact_singleton_arrays"

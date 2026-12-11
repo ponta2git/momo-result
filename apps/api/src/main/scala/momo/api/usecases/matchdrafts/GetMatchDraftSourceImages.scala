@@ -14,7 +14,7 @@ import org.slf4j.LoggerFactory
 import momo.api.domain.ids.{ImageId, *}
 import momo.api.domain.{ScreenType, StoredImage}
 import momo.api.errors.{AppError, AppException}
-import momo.api.ports.storage.ImageStorage
+import momo.api.ports.storage.{ImageStorage, VerifiedImage}
 import momo.api.repositories.MatchDraftsRepository
 import momo.api.usecases.syntax.UseCaseSyntax.*
 
@@ -36,12 +36,6 @@ final case class MatchDraftSourceImage(
     imageId: ImageId,
     contentType: Option[String],
     createdAt: Instant,
-)
-
-final case class MatchDraftSourceImageBinary[F[_]](
-    contentType: String,
-    bodyBytes: Long,
-    body: Stream[F, Byte],
 )
 
 final case class MatchDraftSourceImageArchive[F[_]](
@@ -75,11 +69,11 @@ final class GetMatchDraftSourceImages[F[_]: Async](
     )
   yield entries).value
 
-  def stream(
+  def preview(
       draftId: MatchDraftId,
       kind: MatchDraftSourceImageKind,
       expectedImageId: Option[ImageId],
-  ): F[Either[AppError, MatchDraftSourceImageBinary[F]]] = (for
+  ): F[Either[AppError, VerifiedImage]] = (for
     draft <- EitherT(loadDraft(draftId))
     _ <- EitherT.cond[F](
       draft.sourceImagesDeletedAt.isEmpty,
@@ -94,12 +88,8 @@ final class GetMatchDraftSourceImages[F[_]: Async](
       (),
       AppError.Conflict("Source image changed. Reload the draft to review the current image."),
     )
-    image <- imageStore.find(imageId).orNotFound("source image", s"${draftId.value}:${kind.wire}")
-  yield MatchDraftSourceImageBinary(
-    contentType = image.mediaType,
-    bodyBytes = image.sizeBytes,
-    body = imageStore.readStream(image),
-  )).value
+    image <- EitherT(imageStore.readVerified(imageId))
+  yield image).value
 
   def archive(
       draftId: MatchDraftId,

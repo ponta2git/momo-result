@@ -1,13 +1,12 @@
 package momo.api.domain
+
 import java.time.Instant
 
-import cats.effect.IO
-import munit.CatsEffectSuite
+import munit.FunSuite
 
-import momo.api.adapters.inmemory.InMemoryOcrJobsRepository
 import momo.api.domain.ids.*
 
-final class OcrJobLifecycleSpec extends CatsEffectSuite:
+final class OcrJobLifecycleSpec extends FunSuite:
   private val createdAt = Instant.parse("2026-05-04T10:00:00Z")
   private val laterAt = Instant.parse("2026-05-04T10:05:00Z")
 
@@ -15,11 +14,7 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
       job: OcrJob,
       status: OcrJobStatus,
       detectedScreenType: Option[ScreenType] = None,
-      workerId: Option[String] = None,
       failure: Option[OcrFailure] = None,
-      startedAt: Option[Instant] = None,
-      finishedAt: Option[Instant] = None,
-      durationMs: Option[Int] = None,
   )
 
   private def queued: OcrJob.Queued = OcrJob.Queued(
@@ -92,36 +87,19 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
     )
     val contracts = List(
       AccessorContract(q, OcrJobStatus.Queued),
-      AccessorContract(
-        r,
-        OcrJobStatus.Running,
-        workerId = Some("w1"),
-        startedAt = Some(laterAt),
-      ),
+      AccessorContract(r, OcrJobStatus.Running),
       AccessorContract(
         s,
         OcrJobStatus.Succeeded,
         detectedScreenType = Some(ScreenType.Revenue),
-        workerId = Some("w2"),
-        startedAt = Some(createdAt),
-        finishedAt = Some(laterAt),
-        durationMs = Some(300000),
       ),
       AccessorContract(
         f,
         OcrJobStatus.Failed,
         detectedScreenType = Some(ScreenType.IncidentLog),
-        workerId = Some("w3"),
         failure = Some(failure),
-        startedAt = Some(createdAt),
-        finishedAt = Some(laterAt),
-        durationMs = Some(300000),
       ),
-      AccessorContract(
-        c,
-        OcrJobStatus.Cancelled,
-        finishedAt = Some(laterAt),
-      ),
+      AccessorContract(c, OcrJobStatus.Cancelled),
     )
 
     assertEquals(contracts.map(_.status), OcrJobStatus.values.toList)
@@ -129,35 +107,7 @@ final class OcrJobLifecycleSpec extends CatsEffectSuite:
       val clue = s"status=${contract.status.wire}"
       assertEquals(contract.job.status, contract.status, clue)
       assertEquals(OcrJob.detectedScreenType(contract.job), contract.detectedScreenType, clue)
-      assertEquals(OcrJob.workerId(contract.job), contract.workerId, clue)
       assertEquals(OcrJob.failure(contract.job), contract.failure, clue)
-      assertEquals(OcrJob.startedAt(contract.job), contract.startedAt, clue)
-      assertEquals(OcrJob.finishedAt(contract.job), contract.finishedAt, clue)
-      assertEquals(OcrJob.durationMs(contract.job), contract.durationMs, clue)
     }
-
-  test("InMemoryOcrJobsRepository.cancelQueued only succeeds on Queued"):
-    for
-      repo <- InMemoryOcrJobsRepository.create[IO]
-      _ <- repo.create(queued)
-      cancelled1 <- repo.cancelQueued(queued.id, laterAt)
-      _ = assert(cancelled1)
-      after <- repo.find(queued.id)
-      _ = assertEquals(
-        after,
-        Some(OcrJob.Cancelled(
-          id = queued.id,
-          draftId = queued.draftId,
-          imageId = queued.imageId,
-          imageLocation = queued.imageLocation,
-          requestedScreenType = queued.requestedScreenType,
-          attemptCount = queued.attemptCount,
-          cancelledFinishedAt = laterAt,
-          createdAt = queued.createdAt,
-          updatedAt = laterAt,
-        )),
-      )
-      cancelled2 <- repo.cancelQueued(queued.id, laterAt)
-    yield assert(!cancelled2)
 
 end OcrJobLifecycleSpec

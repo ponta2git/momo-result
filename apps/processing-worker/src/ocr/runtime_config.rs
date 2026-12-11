@@ -9,6 +9,7 @@ use super::{
 };
 
 const CONSUMER_MODE_ENV: &str = "MOMO_OCR_V2_CONSUMER_MODE";
+const MAXIMUM_CONFIGURED_RETRIES: i32 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OcrConsumerMode {
@@ -44,13 +45,13 @@ impl OcrConsumerRuntimeConfig {
         match mode {
             OcrConsumerMode::Disabled => Ok(Self::Disabled),
             OcrConsumerMode::Enabled => {
-                let endpoint = required(&mut lookup, "SOURCE_IMAGE_R2_ENDPOINT")?;
-                let bucket = required(&mut lookup, "SOURCE_IMAGE_R2_BUCKET")?;
+                let endpoint = required(&mut lookup, R2ObjectStoreConfig::ENDPOINT_ENV)?;
+                let bucket = required(&mut lookup, R2ObjectStoreConfig::BUCKET_ENV)?;
                 let object_store = R2ObjectStoreConfig::new(
                     &endpoint,
                     &bucket,
-                    required(&mut lookup, "SOURCE_IMAGE_R2_ACCESS_KEY_ID")?,
-                    required(&mut lookup, "SOURCE_IMAGE_R2_SECRET_ACCESS_KEY")?,
+                    required(&mut lookup, R2ObjectStoreConfig::ACCESS_KEY_ID_ENV)?,
+                    required(&mut lookup, R2ObjectStoreConfig::SECRET_ACCESS_KEY_ENV)?,
                     duration(&mut lookup, "MOMO_OCR_V2_R2_OPERATION_TIMEOUT_MS")?,
                     duration(&mut lookup, "MOMO_OCR_V2_R2_ATTEMPT_TIMEOUT_MS")?,
                     positive(&mut lookup, "MOMO_OCR_V2_R2_MAXIMUM_ATTEMPTS")?,
@@ -94,10 +95,10 @@ fn mode_from_lookup<F>(lookup: &mut F) -> Result<OcrConsumerMode, OcrRuntimeConf
 where
     F: FnMut(&'static str) -> Option<String>,
 {
-    match lookup(CONSUMER_MODE_ENV).as_deref().unwrap_or("disabled") {
-        "disabled" => Ok(OcrConsumerMode::Disabled),
-        "enabled" => Ok(OcrConsumerMode::Enabled),
-        _ => Err(OcrRuntimeConfigError::InvalidMode),
+    match lookup(CONSUMER_MODE_ENV).as_deref() {
+        None | Some("disabled") => Ok(OcrConsumerMode::Disabled),
+        Some("enabled") => Ok(OcrConsumerMode::Enabled),
+        Some(_) => Err(OcrRuntimeConfigError::InvalidMode),
     }
 }
 
@@ -139,7 +140,7 @@ where
     lookup(name).map_or(Ok(None), |raw| {
         raw.parse::<i32>()
             .ok()
-            .filter(|value| (0..=10).contains(value))
+            .filter(|value| (0..=MAXIMUM_CONFIGURED_RETRIES).contains(value))
             .map(Some)
             .ok_or(OcrRuntimeConfigError::InvalidRetryLimit { name })
     })
@@ -160,7 +161,7 @@ pub(crate) enum OcrRuntimeConfigError {
     Missing { name: &'static str },
     #[error("{name} must be a positive integer")]
     InvalidPositiveInteger { name: &'static str },
-    #[error("{name} must be an integer between 0 and 10")]
+    #[error("{name} must be an integer between 0 and {MAXIMUM_CONFIGURED_RETRIES}")]
     InvalidRetryLimit { name: &'static str },
     #[error("Rust OCR v2 object-store configuration is unsafe")]
     ObjectStore(#[from] R2ObjectStoreConfigError),

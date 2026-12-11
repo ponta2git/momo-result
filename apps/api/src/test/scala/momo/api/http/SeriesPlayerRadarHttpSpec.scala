@@ -2,7 +2,6 @@ package momo.api.http
 
 import java.time.Instant
 
-import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.circe.*
 import org.http4s.implicits.*
@@ -80,52 +79,6 @@ final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
       assertEquals(withdrawn.status, Status.Accepted)
       assertEquals(after.hcursor.downField("candidate").get[String]("status"), Right("withdrawn"))
       assertEquals(after.hcursor.downField("currentBasis").focus, Some(Json.Null))
-  }
-
-  app.test("radar administration requires operator access and mutation idempotency") { http =>
-    val command = Json.obj(
-      "gameTitleId" -> Json.fromString(title.value),
-      "kind" -> Json.fromString("candidate")
-    )
-    for
-      deniedRead <- http.run(readGet(stateUri, "account_akane_mami"))
-      _ <- assertProblem(deniedRead, Status.Forbidden, "FORBIDDEN", "Operator access")
-      deniedWrite <- http.run(writePost(operationsUri, command, "account_akane_mami"))
-      _ <- assertProblem(deniedWrite, Status.Forbidden, "FORBIDDEN", "Operator access")
-      missingKey <- http.run(writePost(operationsUri, command))
-      _ <- assertProblem(
-        missingKey,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "Idempotency-Key is required"
-      )
-    yield ()
-  }
-
-  app.test("apply cannot bypass the saved comparison and irrelevant command fields are rejected") {
-    http =>
-      val commands = List(
-        Json.obj(
-          "gameTitleId" -> Json.fromString(title.value),
-          "kind" -> Json.fromString("apply"),
-          "candidateId" -> Json.fromString("candidate-without-preview")
-        ),
-        Json.obj(
-          "gameTitleId" -> Json.fromString(title.value),
-          "kind" -> Json.fromString("candidate"),
-          "previewId" -> Json.fromString("unrelated-preview")
-        ),
-      )
-      commands.zipWithIndex.traverse_ { case (body, index) =>
-        http.run(writePost(operationsUri, body, Some(s"radar-invalid-$index"))).flatMap(response =>
-          assertProblem(
-            response,
-            Status.UnprocessableContent,
-            "VALIDATION_FAILED",
-            "Invalid fields"
-          )
-        )
-      }
   }
 
   app.test("scope resolution is a member read and reports empty separately from invalid identity") {

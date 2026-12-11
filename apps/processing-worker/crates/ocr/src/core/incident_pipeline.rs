@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use image::{DynamicImage, GrayImage};
 use serde_json::json;
 
-use crate::layout_family::LayoutFamily;
+use crate::{LayoutFamily, RequestedScreenType};
 
 use super::{
-    CountRecognition, OcrField, OcrWarning, PlayerDraft, PsmAttempt, RecognitionPort, Rect, crop,
+    CountRecognition, OcrField, OcrWarning, PARSED_STATUS, PlayerDraft, PsmAttempt,
+    RecognitionPort, Rect, WarningCode, crop,
     incident::{is_pure_pipe_noise, parse_count, select_count_recognition, vote_count},
     pipeline::{CoreOcrError, ParsedScreen},
     player_order::PlayerOrderDetection,
@@ -15,14 +16,18 @@ use super::{
     scale_profile_rect,
 };
 
-const INCIDENT_NAMES: [&str; 6] = [
+pub(crate) const GINJI: &str = "スリの銀次";
+pub(crate) const INCIDENT_NAMES: [&str; 6] = [
     "目的地",
     "プラス駅",
     "マイナス駅",
     "カード駅",
     "カード売り場",
-    "スリの銀次",
+    GINJI,
 ];
+pub(crate) const GAME_TURNS: u32 = 12;
+pub(crate) const MAXIMUM_PLAUSIBLE_STATION_TOTAL: u32 = 14;
+pub(crate) const MAXIMUM_PLAUSIBLE_GINJI_TOTAL: u32 = 2;
 const CELL_XS: [u32; 4] = [878, 1148, 1418, 1680];
 const DEFAULT_YS: [u32; 6] = [330, 420, 510, 600, 690, 780];
 const COMPACT_YS: [u32; 6] = [360, 450, 540, 630, 720, 810];
@@ -60,7 +65,7 @@ pub(super) fn parse(
 ) -> Result<ParsedScreen, CoreOcrError> {
     let profiles = selected_profiles(layout_family_hint);
     let mut attempts = Vec::with_capacity(profiles.len());
-    for profile in profiles {
+    for &profile in profiles {
         let attempt = parse_profile(image, profile, recognition)?;
         let profile_is_complete = attempt.missing_count == 0;
         attempts.push(attempt);
@@ -106,7 +111,7 @@ fn parse_profile(
             if recognized.count.is_none() {
                 missing_count = missing_count.saturating_add(1);
                 warnings.push(OcrWarning::warning(
-                    "MISSING_INCIDENT_COUNT",
+                    WarningCode::MissingIncidentCount,
                     format!(
                         "Could not read {incident_name} count for player column {}.",
                         player_index.saturating_add(1)
@@ -144,10 +149,10 @@ fn recognize_cell(
     for fallback in prepare_fallback_count_cells(image) {
         fallbacks.push(recognize_count_variant(&fallback, recognition)?);
     }
-    let maximum = if incident_name == "スリの銀次" {
-        2
+    let maximum = if incident_name == GINJI {
+        MAXIMUM_PLAUSIBLE_GINJI_TOTAL
     } else {
-        12
+        GAME_TURNS
     };
     let selected = select_count_recognition(&primary, &fallbacks, maximum);
     if selected.count.is_some() {
@@ -224,7 +229,7 @@ fn build_result(
                     OcrField::recognized(String::from(name), name, slot.name_confidence);
             }
         }
-        let row_warning_codes: Vec<&str> = selected
+        let row_warning_codes: Vec<_> = selected
             .warnings
             .iter()
             .filter(|warning| {
@@ -255,8 +260,8 @@ fn build_result(
     Ok(ParsedScreen {
         players,
         category_payload: json!({
-            "status": "parsed",
-            "parser": "incident_log",
+            "status": PARSED_STATUS,
+            "parser": RequestedScreenType::IncidentLog.wire(),
             "layout_profile_id": selected.profile.id,
             "incident_names": INCIDENT_NAMES,
             "rows": payload_rows,
@@ -274,16 +279,16 @@ fn plausibility_warnings(player_counts: &[BTreeMap<String, OcrField<u32>>]) -> V
         let mut station_total = 0_u32;
         for (incident_name, field) in counts {
             let value = field.value.unwrap_or(0);
-            if incident_name == "スリの銀次" {
+            if incident_name == GINJI {
                 ginji_total = ginji_total.saturating_add(value);
                 continue;
             }
             station_total = station_total.saturating_add(value);
-            if value > 12 {
+            if value > GAME_TURNS {
                 warnings.push(OcrWarning::warning(
-                    "SUSPICIOUS_INCIDENT_COUNT",
+                    WarningCode::SuspiciousIncidentCount,
                     format!(
-                        "{incident_name} count for player column {} is {value}, which is high for a 12-turn game.",
+                        "{incident_name} count for player column {} is {value}, which is high for a {GAME_TURNS}-turn game.",
                         player_index.saturating_add(1)
                     ),
                     Some(format!(
@@ -292,31 +297,43 @@ fn plausibility_warnings(player_counts: &[BTreeMap<String, OcrField<u32>>]) -> V
                 ));
             }
         }
-        if station_total > 14 {
+        if station_total > MAXIMUM_PLAUSIBLE_STATION_TOTAL {
             warnings.push(OcrWarning::warning(
-                "SUSPICIOUS_INCIDENT_COUNT",
+                WarningCode::SuspiciousIncidentCount,
                 format!(
-                    "Incident station-stop total for player column {} is {station_total}, which is high for a 12-turn game.",
+                    "Incident station-stop total for player column {} is {station_total}, which is high for a {GAME_TURNS}-turn game.",
                     player_index.saturating_add(1)
                 ),
                 Some(format!("players[{player_index}].incidents")),
             ));
         }
     }
-    if ginji_total > 2 {
+    if ginji_total > MAXIMUM_PLAUSIBLE_GINJI_TOTAL {
         warnings.push(OcrWarning::warning(
-            "SUSPICIOUS_INCIDENT_COUNT",
-            format!("スリの銀次 total is {ginji_total}, which is high for one 12-turn game."),
-            Some(String::from("players[].incidents['スリの銀次']")),
+            WarningCode::SuspiciousIncidentCount,
+            format!(
+                "{GINJI} total is {ginji_total}, which is high for one {GAME_TURNS}-turn game."
+            ),
+            Some(ginji_total_path()),
         ));
     }
     warnings
 }
 
-fn selected_profiles(layout_family_hint: Option<LayoutFamily>) -> Vec<IncidentProfile> {
+pub(crate) fn ginji_total_path() -> String {
+    format!("players[].incidents['{GINJI}']")
+}
+
+pub(crate) fn accepts_profile(layout_family_hint: Option<LayoutFamily>, id: &str) -> bool {
+    selected_profiles(layout_family_hint)
+        .iter()
+        .any(|profile| profile.id == id)
+}
+
+const fn selected_profiles(layout_family_hint: Option<LayoutFamily>) -> &'static [IncidentProfile] {
     match layout_family_hint {
-        Some(LayoutFamily::World) => vec![DEFAULT_PROFILE],
-        Some(LayoutFamily::Momotetsu2 | LayoutFamily::Reiwa) => vec![COMPACT_PROFILE],
-        None => vec![DEFAULT_PROFILE, COMPACT_PROFILE],
+        Some(LayoutFamily::World) => &[DEFAULT_PROFILE],
+        Some(LayoutFamily::Momotetsu2 | LayoutFamily::Reiwa) => &[COMPACT_PROFILE],
+        None => &[DEFAULT_PROFILE, COMPACT_PROFILE],
     }
 }

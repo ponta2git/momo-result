@@ -4,6 +4,8 @@
 use std::io::Write;
 use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
 
+#[cfg(target_os = "linux")]
+use super::config::READ_DATABASE_URL_ENV;
 use crate::cgroup::ChildCgroup;
 use crate::process::{
     CHILD_DEPENDENCY_FAILED_EXIT_CODE, CHILD_PARENT_LIVENESS_LOST_EXIT_CODE,
@@ -141,7 +143,7 @@ impl ManagedAnalysisChild {
             .arg("--parent-liveness-timeout-ms")
             .arg(liveness_timeout_millis.to_string())
             .env_clear()
-            .env("MOMO_ANALYSIS_READ_DATABASE_URL", &spec.read_database_url)
+            .env(READ_DATABASE_URL_ENV, &spec.read_database_url)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

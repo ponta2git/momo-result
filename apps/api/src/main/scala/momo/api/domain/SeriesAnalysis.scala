@@ -302,8 +302,13 @@ final case class SeriesAnalysisSelectedTitle(
     status: SeriesAnalysisStatus,
     pendingManualRun: Option[SeriesAnalysisPendingManualRun],
 )
+final case class SeriesAnalysisAdminTitleOption(
+    gameTitleId: GameTitleId,
+    displayName: String,
+    confirmedMatchCount: Long,
+)
 final case class SeriesAnalysisAdminOverview(
-    titleOptions: List[SeriesAnalysisTitleOption],
+    titleOptions: List[SeriesAnalysisAdminTitleOption],
     selectedTitle: Option[SeriesAnalysisSelectedTitle],
     globalExecution: SeriesAnalysisGlobalExecution,
     recentJobs: List[SeriesAnalysisJobSummary],

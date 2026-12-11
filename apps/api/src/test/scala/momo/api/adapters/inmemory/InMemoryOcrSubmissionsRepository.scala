@@ -61,10 +61,13 @@ final class InMemoryOcrSubmissionsRepository[F[_]: Async] private (
         id ->
           (if submission.ownerAccountId == owner && submission.status == "open" then
              submission.copy(members = submission.members.map { member =>
-               if member.status == "pending" && member.uploadIdempotencyKeyHash == keyHash &&
-                 member.imageSha256 == sha256 && member.imageByteLength == byteLength
+               if member.outcome == OcrSubmissionMember.Outcome.Pending &&
+                 member.input.uploadIdempotencyKeyHash == keyHash &&
+                 member.input.imageSha256 == sha256 && member.input.imageByteLength == byteLength
                then
-                 member.copy(status = "failed", failureCode = Some("admission_failed"))
+                 member.copy(outcome =
+                   OcrSubmissionMember.Outcome.Failed(OcrSubmissionMember.Failure.AdmissionFailed)
+                 )
                else member
              })
            else submission)
@@ -76,7 +79,9 @@ final class InMemoryOcrSubmissionsRepository[F[_]: Async] private (
   private[inmemory] def register(id: String, screen: ScreenType, job: OcrJobId): F[Unit] =
     state.update(_.updatedWith(id)(_.map(s =>
       s.copy(members = s.members.map { m =>
-        if m.screenType == screen then m.copy(status = "registered", jobId = Some(job)) else m
+        if m.input.screenType == screen then
+          m.copy(outcome = OcrSubmissionMember.Outcome.Registered(job))
+        else m
       })
     )))
 

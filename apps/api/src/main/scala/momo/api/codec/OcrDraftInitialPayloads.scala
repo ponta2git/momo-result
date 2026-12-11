@@ -1,4 +1,4 @@
-package momo.api.usecases.ocr
+package momo.api.codec
 
 import io.circe.Json
 

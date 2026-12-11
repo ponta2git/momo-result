@@ -1,10 +1,10 @@
-SELECT left(artifact.id, 201), artifact.input_revision::text,
-  left(artifact.algorithm_version, 201), artifact.artifact_schema_version,
-  left(artifact.validation_contract_id, 201), artifact.status,
+SELECT left(artifact.id, $4), artifact.input_revision::text,
+  left(artifact.algorithm_version, $4), artifact.artifact_schema_version,
+  left(artifact.validation_contract_id, $4), artifact.status,
   artifact.match_context_chunk_count, size.scope_count, size.payload_bytes,
   (SELECT count(*) FROM series_analysis_match_context_artifacts
    WHERE artifact_id = artifact.id) AS actual_match_context_count,
-  (SELECT COALESCE(json_agg(json_build_array(left(season_master_id, 201), item_count)
+  (SELECT COALESCE(json_agg(json_build_array(left(season_master_id, $4), item_count)
     ORDER BY scope_key), '[]'::json)
    FROM (
      SELECT season_master_id, item_count, scope_key

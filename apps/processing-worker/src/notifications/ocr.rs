@@ -1,5 +1,6 @@
 //! Freeze the submission result after all business writes and before COMMIT.
 
+use momo_notifications::{OCR_SUBMISSION_PREFIX, payload_limits::OCR_TITLE_PREFIX_CODE_POINTS};
 use serde::Serialize;
 use tokio::time::Instant;
 use tokio_postgres::{Transaction, types::Type};
@@ -43,10 +44,19 @@ pub(crate) async fn prepare(
     failures: Vec<Failure>,
     deadline: Instant,
 ) -> Result<Option<PreparedNotification>, tokio_postgres::Error> {
-    let source = format!("submission:{submission_id}");
-    super::preparation::recoverable(transaction, "ocr_completed", &source, deadline, async {
+    let source = format!("{OCR_SUBMISSION_PREFIX}{submission_id}");
+    let kind = NotificationKind::OcrCompleted;
+    super::preparation::recoverable(transaction, kind.as_str(), &source, deadline, async {
         let row = transaction
-            .query_typed_opt(SNAPSHOT_SQL, &[(&submission_id, Type::TEXT)])
+            .query_typed_opt(
+                SNAPSHOT_SQL,
+                &[
+                    (&submission_id, Type::TEXT),
+                    (&i32::from(OCR_TITLE_PREFIX_CODE_POINTS), Type::INT4),
+                    (&kind.as_str(), Type::TEXT),
+                    (&momo_notifications::render::OCR_TITLE_ELLIPSIS, Type::TEXT),
+                ],
+            )
             .await?;
         let Some(row) = row else {
             return Ok(Err(SkipReason::InvalidSnapshot));
@@ -65,7 +75,7 @@ pub(crate) async fn prepare(
             failures,
         };
         let envelope = NotificationEnvelope::new(
-            NotificationKind::OcrCompleted,
+            kind,
             &source,
             row.try_get("occurred_at")?,
             row.try_get("generation")?,
@@ -81,10 +91,10 @@ pub(crate) async fn prepare(
 
 const SNAPSHOT_SQL: &str = "SELECT settings.enabled, settings.generation::text AS generation, \
     s.legacy_match_draft_id AS match_draft_id, to_char(s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS occurred_at, \
-    CASE WHEN length(gt.name) > 200 THEN left(gt.name, 200) || '…' ELSE gt.name END AS game_title_name, \
+    CASE WHEN length(gt.name) > $2 THEN left(gt.name, $2) || $4 ELSE gt.name END AS game_title_name, \
     to_char(he.held_date_iso, 'YYYY-MM-DD') AS held_date_iso, md.match_no_in_event \
     FROM ocr_submissions s JOIN match_drafts md ON md.id = s.match_draft_id \
-    JOIN discord_notification_settings settings ON settings.kind = 'ocr_completed' \
+    JOIN discord_notification_settings settings ON settings.kind = $3 \
     LEFT JOIN game_titles gt ON gt.id = md.game_title_id \
     LEFT JOIN held_events he ON he.id = md.held_event_id \
     WHERE s.legacy_id = $1 AND s.status = 'settled' AND md.status NOT IN ('confirmed', 'cancelled')";

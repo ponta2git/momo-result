@@ -9,13 +9,9 @@ import doobie.postgres.implicits.*
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.{PostgresHeldEvents, PostgresMatchDraftsRepository}
 import momo.api.domain.ids.{AccountId, HeldEventId, ImageId, MatchDraftId, MemberId, OcrDraftId}
-import momo.api.domain.{HeldEvent, MatchDraft, MatchDraftStatus, ScreenType}
+import momo.api.domain.{HeldEvent, MatchDraft, MatchDraftEdit, MatchDraftStatus, ScreenType}
 import momo.api.errors.AppError
-import momo.api.repositories.{
-  MatchDraftAttachmentResult,
-  MatchDraftOcrFailureResult,
-  MatchDraftUpdateResult
-}
+import momo.api.repositories.{MatchDraftAttachmentResult, MatchDraftUpdateResult}
 
 final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 
@@ -39,7 +35,7 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
     val draftId = MatchDraftId.unsafeFromString("match-draft-terminal-update")
     for
       _ <- insertDraft(draftId.value, "cancelled")
-      updated <- repo.update(editableDraft(draftId, MatchDraftStatus.DraftReady), updatedAt)
+      updated <- repo.update(manualEdit(draftId))
       status <- draftStatus(draftId.value)
     yield
       assertEquals(updated, MatchDraftUpdateResult.NotEditableOrChanged)
@@ -50,8 +46,7 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
     for
       _ <- insertDraft(draftId.value, "draft_ready")
       _ <- setUpdatedAt(draftId.value, updatedAt)
-      updated <- repo
-        .update(editableDraft(draftId, MatchDraftStatus.DraftReady), updatedAt.plusSeconds(1))
+      updated <- repo.update(manualEdit(draftId).copy(updatedAt = updatedAt.plusSeconds(1)))
       status <- draftStatus(draftId.value)
       rowUpdatedAt <- draftUpdatedAt(draftId.value)
     yield
@@ -59,11 +54,29 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
       assertEquals(status, "draft_ready")
       assertEquals(rowUpdatedAt, updatedAt)
 
+  test("a matching edit snapshot cannot overwrite an independently retained OCR slot"):
+    val draftId = MatchDraftId.unsafeFromString("match-draft-retained-slot")
+    val retainedOcrId = OcrDraftId.unsafeFromString("retained-after-snapshot")
+    val edit = manualEdit(draftId)
+    for
+      _ <- insertDraft(draftId.value, "draft_ready")
+      _ <- sql"""
+        UPDATE match_drafts SET revenue_draft_id = $retainedOcrId, source_images_deleted_at = $updatedAt
+        WHERE id = $draftId
+      """.update.run.transact(transactor)
+      result <- repo.update(edit)
+      row <- repo.find(draftId)
+    yield
+      assertEquals(result, MatchDraftUpdateResult.Updated)
+      assertEquals(row.map(_.status), Some(MatchDraftStatus.NeedsReview))
+      assertEquals(row.flatMap(_.revenueDraftId), Some(retainedOcrId))
+      assertEquals(row.flatMap(_.sourceImagesDeletedAt), Some(updatedAt))
+
   test("update refuses to overwrite an OCR-running draft"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-ocr-running-update")
     for
       _ <- insertDraft(draftId.value, "ocr_running")
-      updated <- repo.update(editableDraft(draftId, MatchDraftStatus.DraftReady), updatedAt)
+      updated <- repo.update(manualEdit(draftId))
       status <- draftStatus(draftId.value)
     yield
       assertEquals(updated, MatchDraftUpdateResult.NotEditableOrChanged)
@@ -71,11 +84,10 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 
   test("update checks the creator in the same guarded write as the draft snapshot"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-foreign-owner")
-    val forged = editableDraft(draftId, MatchDraftStatus.NeedsReview)
-      .withCommon(_.copy(createdByAccountId = AccountId.unsafeFromString("account_eu")))
+    val forged = manualEdit(draftId).copy(actorAccountId = AccountId.unsafeFromString("account_eu"))
     for
       _ <- insertDraft(draftId.value, "draft_ready")
-      result <- repo.update(forged, updatedAt)
+      result <- repo.update(forged)
       row <- repo.find(draftId)
     yield
       assertEquals(result, MatchDraftUpdateResult.NotEditableOrChanged)
@@ -86,28 +98,17 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
   test("update rolls back a disappearing prerequisite and returns a typed conflict"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-missing-reference")
     val eventId = HeldEventId.unsafeFromString("held-disappearing-draft-update")
-    val updated = editableDraft(draftId, MatchDraftStatus.NeedsReview)
-      .withCommon(_.copy(heldEventId = Some(eventId)))
+    val updated = manualEdit(draftId).copy(heldEventId = Some(eventId))
     for
       _ <- insertDraft(draftId.value, "draft_ready")
       _ <- PostgresHeldEvents.alg.create(HeldEvent(eventId, createdAt)).transact(transactor)
       before <- repo.find(draftId)
       _ <- sql"DELETE FROM held_events WHERE id = $eventId".update.run.transact(transactor)
-      result <- repo.update(updated, updatedAt)
+      result <- repo.update(updated)
       after <- repo.find(draftId)
     yield
       assertEquals(result, MatchDraftUpdateResult.PrerequisitesChanged)
       assertEquals(after, before)
-
-  test("markOcrFailed refuses terminal drafts"):
-    val draftId = MatchDraftId.unsafeFromString("match-draft-terminal-transition")
-    for
-      _ <- insertDraft(draftId.value, "cancelled")
-      failed <- repo.markOcrFailed(draftId, updatedAt)
-      status <- draftStatus(draftId.value)
-    yield
-      assertEquals(failed, MatchDraftOcrFailureResult.NotRunning)
-      assertEquals(status, "cancelled")
 
   test("attachOcrArtifacts refuses auto screen type for existing match drafts"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-auto-attach")
@@ -233,6 +234,22 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
   private def totalAssetsDraftId(id: String): IO[Option[String]] = sql"""
     SELECT total_assets_draft_id FROM match_drafts WHERE id = $id
   """.query[Option[String]].unique.transact(transactor)
+
+  private def manualEdit(id: MatchDraftId): MatchDraftEdit = MatchDraftEdit(
+    draftId = id,
+    actorAccountId = AccountId.unsafeFromString("account_ponta"),
+    expectedUpdatedAt = createdAt,
+    updatedAt = updatedAt,
+    status = MatchDraftStatus.NeedsReview,
+    heldEventId = None,
+    matchNoInEvent = None,
+    gameTitleId = None,
+    layoutFamily = None,
+    seasonMasterId = None,
+    ownerMemberId = None,
+    mapMasterId = None,
+    playedAt = None,
+  )
 
   private def editableDraft(id: MatchDraftId, status: MatchDraftStatus): MatchDraft = MatchDraft
     .fromInputs(

@@ -15,6 +15,13 @@ pub const ARTIFACT_SCHEMA_VERSION: u32 = 11;
 /// must not be treated as having passed the current validator.
 pub const ARTIFACT_VALIDATION_CONTRACT_ID: &str = "series-analysis-artifact-v11-full-validation-v2";
 pub const MANIFEST_VERSION: u32 = 1;
+pub const MAXIMUM_IDENTIFIER_BYTES: usize = 128;
+
+pub(crate) const AGGREGATE_SCHEMA_VERSION: u32 = 7;
+pub(crate) const REVIEW_SCHEMA_VERSION: u32 = 4;
+pub(crate) const DRILLDOWN_SCHEMA_VERSION: u32 = 4;
+pub(crate) const MATCH_CONTEXT_SCHEMA_VERSION: u32 = 1;
+
 const MAXIMUM_SCHEMA_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_SCHEMA_CHUNK_COUNT: u64 = 1_000_000;
 const MAXIMUM_SCHEMA_ITEM_COUNT: u64 = 1_000_000;
@@ -90,6 +97,46 @@ impl<'de> Deserialize<'de> for ScopeRef {
                 map_master_id,
             },
         })
+    }
+}
+
+/// The finite set of drilldown identities emitted by the analysis contract.
+///
+/// Keeping this vocabulary typed prevents a new resource from silently becoming a generic
+/// string that is accepted by one layer and rejected by another.  `wire` remains the sole
+/// boundary conversion for the persisted/API metric id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DrilldownMetric {
+    RankAverageHistory,
+    PlayOrderRankHistory,
+    ExpectedRankGapEvidence,
+}
+
+impl DrilldownMetric {
+    pub(crate) const ALL: [Self; 3] = [
+        Self::RankAverageHistory,
+        Self::PlayOrderRankHistory,
+        Self::ExpectedRankGapEvidence,
+    ];
+
+    pub(crate) fn from_wire(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|metric| metric.wire() == id)
+    }
+
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::RankAverageHistory => "rank.averageHistory",
+            Self::PlayOrderRankHistory => "playOrder.rankHistory",
+            Self::ExpectedRankGapEvidence => "expectedRankGap.evidence",
+        }
+    }
+    pub(crate) const fn payload_kind(self) -> &'static str {
+        match self {
+            Self::RankAverageHistory => "rank_average_history",
+            Self::PlayOrderRankHistory => "play_order_rank_history",
+            Self::ExpectedRankGapEvidence => "expected_rank_gap_evidence",
+        }
     }
 }
 
@@ -448,16 +495,18 @@ struct RootEntry<'a> {
     scope_key: String,
 }
 
-fn validate_id(value: &str) -> Result<(), ContractError> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value.bytes().enumerate().all(|(index, byte)| {
+pub(crate) fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAXIMUM_IDENTIFIER_BYTES
+        && value.bytes().enumerate().all(|(index, byte)| {
             byte.is_ascii_alphanumeric() || (index > 0 && b"._:-".contains(&byte))
         })
-    {
-        return Err(ContractError::InvalidIdentifier(String::from(value)));
-    }
-    Ok(())
+}
+
+fn validate_id(value: &str) -> Result<(), ContractError> {
+    valid_identifier(value)
+        .then_some(())
+        .ok_or_else(|| ContractError::InvalidIdentifier(String::from(value)))
 }
 
 fn validate_version(value: &str) -> Result<(), ContractError> {

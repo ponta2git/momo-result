@@ -20,58 +20,72 @@ private[postgres] final case class AchievementDisplayMetadata(
 )
 
 private[postgres] object PostgresAchievementDisplayOps:
-  private def identifiers(value: Json, field: String): List[String] = value.arrayOrObject(
-    Nil,
-    _.toList.flatMap(identifiers(_, field)),
-    fields =>
-      fields(field).flatMap(_.asString).toList ++
-        fields.values.toList.flatMap(identifiers(_, field)),
-  ).distinct
+  final case class References(
+      itemIds: List[UUID],
+      mapIds: List[String],
+      matchIds: List[String],
+      eventIds: List[String],
+  )
 
-  def read(title: GameTitleId, payload: Json)(using ids: PostgresIdentities)
+  def references(payload: Json): Either[AppError, References] =
+    def rows(value: Json, field: String): Vector[Json] =
+      value.asObject.flatMap(_(field)).flatMap(_.asArray).getOrElse(Vector.empty)
+    def text(value: Json, field: String): Option[String] =
+      value.asObject.flatMap(_(field)).flatMap(_.asString)
+
+    val items = rows(payload, "items")
+    items.iterator.flatMap(text(_, "achievementId")).distinct.toList.traverse(value =>
+      Either.catchNonFatal(UUID.fromString(value))
+        .leftMap(_ => AppError.Internal("Invalid achievement identifier in artifact."))
+    ).map { itemIds =>
+      val matches = Set.newBuilder[String]
+      val events = Set.newBuilder[String]
+      for
+        item <- items
+        player <- rows(item, "players")
+        proof <- rows(player, "proofs")
+      do
+        text(proof, "matchId").foreach(matches += _)
+        text(proof, "heldEventId").foreach(events += _)
+      val mapIds =
+        rows(payload, "summaries").iterator.flatMap(text(_, "mapMasterId")).distinct.toList
+      References(itemIds, mapIds, matches.result().toList, events.result().toList)
+    }
+
+  def read(title: GameTitleId, refs: References)(using ids: PostgresIdentities)
       : ConnectionIO[AchievementDisplayMetadata] =
-    val itemIds = identifiers(payload, "achievementId")
-    val mapIds = payload.hcursor.downField("summaries").focus.toList
-      .flatMap(identifiers(_, "mapMasterId")).distinct
-    val matchIds = identifiers(payload, "matchId")
-    val eventIds = identifiers(payload, "heldEventId")
     for
-      parsed <- itemIds.traverse(value =>
-        Either.catchNonFatal(UUID.fromString(value)).leftMap(_ =>
-          new AppException(AppError.Internal("Invalid achievement identifier in artifact."))
-        ).liftTo[ConnectionIO]
-      )
       items <- sql"""SELECT i.id::text,
         CASE WHEN s.item_id IS NULL THEN i.name ELSE s.snapshot->'definition'->>'name' END,
         CASE WHEN s.item_id IS NULL THEN i.notes ELSE s.snapshot->'definition'->>'notes' END,
         i.sort_order
         FROM achievement_items i LEFT JOIN achievement_retired_snapshots s ON s.item_id = i.id
-        WHERE i.id = ANY(${parsed.toArray}) AND i.game_title_id = ${ids.lookup(
+        WHERE i.id = ANY(${refs.itemIds.toArray}) AND i.game_title_id = ${ids.lookup(
           Entity.GameTitles,
           title.value
         )}
       """.query[(String, String, String, Int)].to[List]
-      _ <- if items.size == itemIds.size then ().pure[ConnectionIO]
+      _ <- if items.size == refs.itemIds.size then ().pure[ConnectionIO]
       else
         new AppException(AppError.Internal("Achievement display metadata is unavailable."))
           .raiseError[ConnectionIO, Unit]
-      maps <- if mapIds.isEmpty then List.empty[(String, String)].pure[ConnectionIO]
+      maps <- if refs.mapIds.isEmpty then List.empty[(String, String)].pure[ConnectionIO]
       else sql"""SELECT ${ids.wireId("m")}, m.name FROM map_masters m
-        WHERE ${ids.retainedIn("m", "id", mapIds)}
+        WHERE ${ids.retainedIn("m", "id", refs.mapIds)}
           AND m.game_title_id = ${ids.lookup(Entity.GameTitles, title.value)}
       """.query[(String, String)].to[List]
-      matches <- if matchIds.isEmpty then List.empty[String].pure[ConnectionIO]
+      matches <- if refs.matchIds.isEmpty then List.empty[String].pure[ConnectionIO]
       else
-        sql"SELECT ${ids.wireId("m")} FROM matches m WHERE ${ids.retainedIn("m", "id", matchIds)}"
+        sql"SELECT ${ids.wireId("m")} FROM matches m WHERE ${ids.retainedIn("m", "id", refs.matchIds)}"
           .query[String].to[List]
-      events <- if eventIds.isEmpty then List.empty[String].pure[ConnectionIO]
+      events <- if refs.eventIds.isEmpty then List.empty[String].pure[ConnectionIO]
       else
-        sql"SELECT ${ids.wireId("e")} FROM held_events e WHERE ${ids.retainedIn("e", "id", eventIds)}"
+        sql"SELECT ${ids.wireId("e")} FROM held_events e WHERE ${ids.retainedIn("e", "id", refs.eventIds)}"
           .query[String].to[List]
       mapNames = maps.toMap
     yield AchievementDisplayMetadata(
       items.map((id, name, notes, order) => id -> (name, notes, order)).toMap,
-      mapIds.map(id => id -> mapNames.getOrElse(id, "削除済みマップ")),
+      refs.mapIds.map(id => id -> mapNames.getOrElse(id, "削除済みマップ")),
       matches.toSet,
       events.toSet,
     )

@@ -5,9 +5,55 @@ import java.nio.{ByteBuffer, ByteOrder}
 
 import munit.FunSuite
 
+import momo.api.ports.storage.ImageValidation
 import momo.api.testing.TestImages
 
 final class ImageValidationSpec extends FunSuite:
+  test("accepts PNG, JPEG and WebP with matching media types and bounded dimensions") {
+    val width = 1920
+    val height = 1080
+    List(
+      ("image/png", TestImages.png(width, height)),
+      ("image/jpeg", TestImages.jpeg(width, height)),
+      ("image/webp", TestImages.webp(width, height)),
+    ).foreach { (mediaType, bytes) =>
+      val result = ImageValidation.validate(bytes, Some(mediaType))
+      assertEquals(
+        result.map(image =>
+          (image.imageType.mediaType, image.dimensions.width, image.dimensions.height)
+        ),
+        Right((mediaType, width.toLong, height.toLong))
+      )
+    }
+  }
+
+  test("rejects unsupported bytes, mismatched media types and containers without image dimensions") {
+    List(
+      (Array[Byte](1, 2, 3), "image/png"),
+      (TestImages.png1x1, "image/jpeg"),
+      (TestImages.png1x1.take(8), "image/png"),
+      (extendedWebp(1, 1, Array.emptyByteArray), "image/webp"),
+    ).foreach { (bytes, contentType) =>
+      assertEquals(
+        ImageValidation.validate(bytes, Some(contentType)).swap.toOption.map(_.code),
+        Some("UNSUPPORTED_MEDIA_TYPE")
+      )
+    }
+  }
+
+  test("rejects images above the byte, width or height limit") {
+    List(
+      new Array[Byte](ImageValidation.MaxBytes + 1),
+      TestImages.png(1921, 1),
+      TestImages.webp(1, 1081),
+    ).foreach { bytes =>
+      assertEquals(
+        ImageValidation.validate(bytes, None).swap.toOption.map(_.code),
+        Some("PAYLOAD_TOO_LARGE")
+      )
+    }
+  }
+
   test("a WebP canvas cannot conceal an oversized raster") {
     val bytes = extendedWebp(1, 1, TestImages.webp(ImageValidation.MaxWidth + 1, 1).drop(12))
     assert(ImageValidation.validate(bytes, Some("image/webp")).isLeft)

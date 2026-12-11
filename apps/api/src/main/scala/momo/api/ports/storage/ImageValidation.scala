@@ -1,9 +1,9 @@
-package momo.api.adapters.storage
+package momo.api.ports.storage
 
 import momo.api.errors.AppError
 
-private[storage] object ImageValidation:
-  val MaxBytes = momo.api.ports.storage.SourceImageObjectStorage.MaxUploadBytes
+private[api] object ImageValidation:
+  val MaxBytes = SourceImageObjectStorage.MaxUploadBytes
   val MaxWidth = 1920
   val MaxHeight = 1080
   val MaxDimensionsLabel = s"${MaxWidth.toString}x${MaxHeight.toString}"
@@ -18,7 +18,6 @@ private[storage] object ImageValidation:
   val Png: ImageType = ImageType("image/png", "png")
   val Jpeg: ImageType = ImageType("image/jpeg", "jpg")
   val Webp: ImageType = ImageType("image/webp", "webp")
-  val SupportedImageTypes: List[ImageType] = List(Png, Jpeg, Webp)
 
   def validate(
       bytes: Array[Byte],

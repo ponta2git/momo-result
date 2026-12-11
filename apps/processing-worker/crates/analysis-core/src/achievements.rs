@@ -191,6 +191,10 @@ pub struct AchievementPayload {
     pub summaries: Vec<PointSummary>,
 }
 
+impl AchievementPayload {
+    pub(crate) const SCHEMA_VERSION: u32 = 2;
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AchievementPreview {

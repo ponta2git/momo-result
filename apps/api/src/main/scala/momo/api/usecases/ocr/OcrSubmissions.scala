@@ -18,7 +18,7 @@ final case class PutOcrSubmissionCommand(
     id: String,
     matchDraftId: MatchDraftId,
     hints: OcrJobHints,
-    members: List[OcrSubmissionMember],
+    members: List[OcrSubmissionMember.Input],
 )
 
 final class OcrSubmissions[F[_]: Monad](
@@ -53,7 +53,7 @@ final class OcrSubmissions[F[_]: Monad](
             timestamp.plusSeconds(OcrSubmissions.AdmissionSeconds),
             timestamp,
             None,
-            command.members,
+            command.members.map(_.pending),
           )
           repository.find(command.id, owner).flatMap {
             case Some(saved) =>

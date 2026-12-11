@@ -1,0 +1,204 @@
+{
+  "payload": {
+    "notificationId": "result:analysis_completed:analysis-job-1",
+    "kind": "analysis_completed",
+    "schemaVersion": 1,
+    "sourceJobId": "analysis-job-1",
+    "occurredAt": "2026-09-09T12:00:00.000Z",
+    "settingsGeneration": "0",
+    "data": {
+      "gameTitleId": "title-1",
+      "gameTitleName": "テスト作品",
+      "disposition": "published",
+      "previousAnalysis": {
+        "artifactId": "previous-artifact",
+        "inputRevision": "9007199254740993",
+        "algorithmVersion": "test-v4",
+        "artifactSchemaVersion": 4,
+        "validationContractId": null
+      },
+      "currentAnalysis": {
+        "artifactId": "current-artifact",
+        "inputRevision": "9007199254740993",
+        "algorithmVersion": "test-v4",
+        "artifactSchemaVersion": 4,
+        "validationContractId": null
+      },
+      "overall": [
+        {
+          "memberId": "m1",
+          "displayName": "葵",
+          "before": {
+            "matchCount": 4,
+            "averageRank": 2.5
+          },
+          "after": {
+            "matchCount": 5,
+            "averageRank": 2.2
+          },
+          "delta": -0.3,
+          "comparison": "comparable"
+        },
+        {
+          "memberId": "m2",
+          "displayName": "楓",
+          "before": {
+            "matchCount": 4,
+            "averageRank": 2.5
+          },
+          "after": {
+            "matchCount": 5,
+            "averageRank": 2.6
+          },
+          "delta": 0.1,
+          "comparison": "comparable"
+        },
+        {
+          "memberId": "m3",
+          "displayName": "凪",
+          "before": {
+            "matchCount": 4,
+            "averageRank": 2.5
+          },
+          "after": {
+            "matchCount": 5,
+            "averageRank": 2.5
+          },
+          "delta": 0,
+          "comparison": "comparable"
+        },
+        {
+          "memberId": "m4",
+          "displayName": "蓮",
+          "before": {
+            "matchCount": 4,
+            "averageRank": 2.5
+          },
+          "after": {
+            "matchCount": 5,
+            "averageRank": 2.5001
+          },
+          "delta": 0.0001,
+          "comparison": "comparable"
+        }
+      ],
+      "seasons": [
+        {
+          "seasonId": "season-1",
+          "seasonName": "2026年度",
+          "ranks": [
+            {
+              "memberId": "m1",
+              "displayName": "葵",
+              "before": {
+                "matchCount": 4,
+                "averageRank": 2.5
+              },
+              "after": {
+                "matchCount": 5,
+                "averageRank": 2.2
+              },
+              "delta": -0.3,
+              "comparison": "comparable"
+            },
+            {
+              "memberId": "m2",
+              "displayName": "楓",
+              "before": {
+                "matchCount": 4,
+                "averageRank": 2.5
+              },
+              "after": {
+                "matchCount": 5,
+                "averageRank": 2.6
+              },
+              "delta": 0.1,
+              "comparison": "comparable"
+            },
+            {
+              "memberId": "m3",
+              "displayName": "凪",
+              "before": {
+                "matchCount": 4,
+                "averageRank": 2.5
+              },
+              "after": {
+                "matchCount": 5,
+                "averageRank": 2.5
+              },
+              "delta": 0,
+              "comparison": "comparable"
+            },
+            {
+              "memberId": "m4",
+              "displayName": "蓮",
+              "before": {
+                "matchCount": 4,
+                "averageRank": 2.5
+              },
+              "after": {
+                "matchCount": 5,
+                "averageRank": 2.5001
+              },
+              "delta": 0.0001,
+              "comparison": "comparable"
+            }
+          ]
+        }
+      ],
+      "matches": [
+        {
+          "matchId": "match-1",
+          "sourceRevision": "2",
+          "heldEventId": "held-1",
+          "heldDateIso": "2026-09-08",
+          "matchNoInEvent": 2,
+          "playedAt": "2026-09-08T15:30:00.000Z",
+          "mapName": "東日本",
+          "seasonId": "season-1",
+          "seasonName": "2026年度",
+          "ownerName": "葵",
+          "players": [
+            {
+              "memberId": "m1",
+              "displayName": "葵",
+              "rank": 1,
+              "ginjiCount": 0
+            },
+            {
+              "memberId": "m2",
+              "displayName": "楓",
+              "rank": 2,
+              "ginjiCount": 2
+            },
+            {
+              "memberId": "m3",
+              "displayName": "凪",
+              "rank": 3,
+              "ginjiCount": 1
+            },
+            {
+              "memberId": "m4",
+              "displayName": "蓮",
+              "rank": 4,
+              "ginjiCount": 0
+            }
+          ],
+          "ginjiTotal": 3,
+          "note": "最終年に逆転。\n楽しい試合でした。"
+        }
+      ]
+    }
+  },
+  "context": {
+    "webOrigin": "https://results.example.com",
+    "channelId": "222222222222222222"
+  },
+  "rendererVersion": 1,
+  "parts": [
+    {
+      "content": "分析完了 1/1\n分析完了\n作品: テスト作品\n通知の基準日時: 2026-09-09 21:00:00 JST\n本文はこの時点の結果です。分析のリンク先には最新の結果を表示します。\n\n作品通算（全マップ）: 前回成功分析 → 今回\n葵: 2.50位（4試合） → 2.20位（5試合） / 差分 -0.30（改善）\n楓: 2.50位（4試合） → 2.60位（5試合） / 差分 +0.10（後退）\n凪: 2.50位（4試合） → 2.50位（5試合） / 差分 0.00（維持）\n蓮: 2.50位（4試合） → 2.50位（5試合） / 差分 +0.01未満（後退）\n\nシーズン通算（全マップ）: 2026年度\n葵: 2.50位（4試合） → 2.20位（5試合） / 差分 -0.30（改善）\n楓: 2.50位（4試合） → 2.60位（5試合） / 差分 +0.10（後退）\n凪: 2.50位（4試合） → 2.50位（5試合） / 差分 0.00（維持）\n蓮: 2.50位（4試合） → 2.50位（5試合） / 差分 +0.01未満（後退）\n\n追加・変更試合: 1試合\n\n掲載試合 1/1\n開催日: 2026-09-08 / 第2試合\nプレイ日時: 2026-09-09 00:30:00 JST\nマップ: 東日本 / シーズン: 2026年度\nオーナー: 葵\n1位 葵 / 銀次 0回\n2位 楓 / 銀次 2回\n3位 凪 / 銀次 1回\n4位 蓮 / 銀次 0回\nこの試合の銀次合計: 3回\nメモ:\n最終年に逆転。\n楽しい試合でした。\n試合を確認: <https://results.example.com/matches/match-1>\n\n最新の分析を確認: <https://results.example.com/analytics/series?gameTitleId=title-1>",
+      "nonce": "6zqXzijxAr8vhyPqTILu-GTip"
+    }
+  ]
+}

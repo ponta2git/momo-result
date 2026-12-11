@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::{
     compute::{ComputedResource, ComputedResourceKind},
-    contract::{ResourceManifest, ScopeRef},
+    contract::{DrilldownMetric, ResourceManifest, ScopeRef},
 };
 
 mod expected_rank_gap;
@@ -205,9 +205,9 @@ impl PayloadSetValidator {
                 .member_ids
                 .iter()
                 .flat_map(|member_id| {
-                    DRILLDOWN_METRIC_IDS
-                        .iter()
-                        .map(move |metric_id| (member_id.clone(), String::from(*metric_id)))
+                    DrilldownMetric::ALL
+                        .into_iter()
+                        .map(move |metric| (member_id.clone(), String::from(metric.wire())))
                 })
                 .collect::<BTreeSet<_>>();
             if resources.drilldowns != expected_drilldowns
@@ -339,12 +339,6 @@ impl PayloadSetValidator {
             .ok_or(PayloadError::ResourceSetMismatch)
     }
 }
-
-const DRILLDOWN_METRIC_IDS: &[&str] = &[
-    "rank.averageHistory",
-    "playOrder.rankHistory",
-    "expectedRankGap.evidence",
-];
 
 #[cfg(test)]
 pub(crate) fn validate_computed(resource: &ComputedResource) -> Result<(), PayloadError> {
@@ -632,7 +626,7 @@ fn validate_drilldown<'a>(
     member_id: &str,
     metric_id: &str,
 ) -> Result<ResourceReferences<'a>, PayloadError> {
-    schema::validate_drilldown(payload, metric_id)?;
+    let metric = schema::validate_drilldown(payload, metric_id)?;
     let object = payload.as_object().ok_or(PayloadError::InvalidSchema)?;
     validate_scope(object.get("scope"), scope)?;
     let player_value = object.get("player").ok_or(PayloadError::InvalidSchema)?;
@@ -646,18 +640,12 @@ fn validate_drilldown<'a>(
     let detail = detail_value
         .as_object()
         .ok_or(PayloadError::InvalidSchema)?;
-    let expected_kind = match metric_id {
-        "rank.averageHistory" => "rank_average_history",
-        "playOrder.rankHistory" => "play_order_rank_history",
-        "expectedRankGap.evidence" => "expected_rank_gap_evidence",
-        _ => return Err(PayloadError::IdentityMismatch),
-    };
-    if detail.get("kind").and_then(Value::as_str) != Some(expected_kind) {
+    if detail.get("kind").and_then(Value::as_str) != Some(metric.payload_kind()) {
         return Err(PayloadError::IdentityMismatch);
     }
     if matches!(
-        expected_kind,
-        "rank_average_history" | "play_order_rank_history"
+        metric,
+        DrilldownMetric::RankAverageHistory | DrilldownMetric::PlayOrderRankHistory
     ) {
         let target_count = detail
             .get("summary")
@@ -669,14 +657,14 @@ fn validate_drilldown<'a>(
             return Err(PayloadError::ItemCountMismatch);
         }
     }
-    validate_drilldown_semantics(detail, expected_kind, item_count)?;
+    validate_drilldown_semantics(detail, metric, item_count)?;
     let allowed = BTreeSet::from([member_id]);
     validate_member_references(payload, &allowed)?;
     collect_unique_item_ids(payload)?;
     Ok(ResourceReferences::Drilldown {
         member_id: String::from(member_id),
         metric_id: String::from(metric_id),
-        gap_evidence: if expected_kind == "expected_rank_gap_evidence" {
+        gap_evidence: if metric == DrilldownMetric::ExpectedRankGapEvidence {
             Some(expected_rank_gap::evidence_references(detail)?)
         } else {
             None
@@ -777,7 +765,8 @@ fn validate_aggregate_semantics(
     for recent in array(object.get("recentRanks"))? {
         let recent = recent.as_object().ok_or(PayloadError::InvalidSchema)?;
         let rows = array(recent.get("rows"))?;
-        if required_u64(recent.get("windowSize"))? != 20
+        if required_u64(recent.get("windowSize"))?
+            != u64::try_from(crate::compute::RECENT_RANK_WINDOW)?
             || required_u64(recent.get("targetCount"))? != u64::try_from(rows.len())?
         {
             return Err(PayloadError::ItemCountMismatch);
@@ -1179,11 +1168,11 @@ fn validate_data_quality(
 
 fn validate_drilldown_semantics(
     detail: &Map<String, Value>,
-    kind: &str,
+    metric: DrilldownMetric,
     item_count: u64,
 ) -> Result<(), PayloadError> {
-    match kind {
-        "rank_average_history" => {
+    match metric {
+        DrilldownMetric::RankAverageHistory => {
             let rows = array(detail.get("matchRows"))?;
             if u64::try_from(rows.len())? != item_count {
                 return Err(PayloadError::ItemCountMismatch);
@@ -1193,7 +1182,7 @@ fn validate_drilldown_semantics(
                 return Err(PayloadError::ItemCountMismatch);
             }
         }
-        "play_order_rank_history" => {
+        DrilldownMetric::PlayOrderRankHistory => {
             let series = array(detail.get("seriesByPlayOrder"))?;
             let rows = array(detail.get("rows"))?;
             if u64::try_from(series.len())? != item_count
@@ -1218,8 +1207,9 @@ fn validate_drilldown_semantics(
                 return Err(PayloadError::ItemCountMismatch);
             }
         }
-        "expected_rank_gap_evidence" => expected_rank_gap::validate_evidence(detail, item_count)?,
-        _ => return Err(PayloadError::IdentityMismatch),
+        DrilldownMetric::ExpectedRankGapEvidence => {
+            expected_rank_gap::validate_evidence(detail, item_count)?;
+        }
     }
     Ok(())
 }

@@ -44,7 +44,7 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       now.plusSeconds(600),
       now,
       None,
-      List(OcrSubmissionMember(ScreenType.TotalAssets, key.value, digest, 128))
+      List(OcrSubmissionMember.Input(ScreenType.TotalAssets, key.value, digest, 128).pending)
     )
 
   private def seedDraft: IO[Unit] = sql"""INSERT INTO match_drafts
@@ -54,8 +54,12 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
   private def seedImage: IO[Unit] = seedImage(image, key)
 
   private def seedImage(id: ImageId, hash: SourceImageIdempotencyHash): IO[Unit] =
-    val now = Instant.now()
-    val reservation = SourceImageReservation(
+    val upload = reservation(id, hash)
+    images.reserveWithinQuota(upload, SourceImageQuota(100, 1024 * 1024)) *>
+      images.markAvailable(id, None, upload.now).void
+
+  private def reservation(id: ImageId, hash: SourceImageIdempotencyHash): SourceImageReservation =
+    SourceImageReservation(
       id,
       owner,
       SourceImageObjectKey.forImage(id, "png").fold(fail(_), identity),
@@ -65,10 +69,34 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       Sha256Hex.fromString(digest).fold(fail(_), identity),
       1,
       1,
-      now
+      Instant.now()
     )
-    images.reserveWithinQuota(reservation, SourceImageQuota(100, 1024 * 1024)) *>
-      images.markAvailable(id, None, now).void
+
+  test("an upload matching a pending OCR member frees the unreferenced quota before job creation") {
+    val next = reservation(
+      ImageId.unsafeFromString("submission-next-image"),
+      SourceImageIdempotencyHash.fromRawKey("submission-next-upload")
+    )
+    val quota = SourceImageQuota(unreferencedCountLimit = 1, unreferencedBytesLimit = 128)
+    for
+      _ <- seedDraft
+      _ <- seedImage
+      refused <- images.reserveWithinQuota(next, quota)
+      accepted <- repository.put(submission())
+      retry <- images.reserveWithinQuota(next, quota)
+    yield
+      assertEquals(
+        refused,
+        SourceImageReservationResult.Rejected(SourceImageQuotaRejection.CountExceeded(2, 1))
+      )
+      assertEquals(
+        accepted.toOption.map(_.members.head.outcome),
+        Some(OcrSubmissionMember.Outcome.Pending)
+      )
+      retry match
+        case SourceImageReservationResult.Reserved(record) => assertEquals(record.id, next.id)
+        case other => fail(s"expected a new reservation after admission, got $other")
+  }
 
   test("only accepted admission moves an empty draft into OCR running") {
     val refusedDraft = MatchDraftId.unsafeFromString("submission-refused-draft")
@@ -98,7 +126,12 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
         submission().copy(ocrHints = OcrJobHints.empty.copy(layoutFamily = Some(layout)))
       val service =
         OcrSubmissions[IO](repository, IO.pure(proposed.admissionDeadline.plusSeconds(1)))
-      val command = PutOcrSubmissionCommand(proposed.id, draft, proposed.ocrHints, proposed.members)
+      val command = PutOcrSubmissionCommand(
+        proposed.id,
+        draft,
+        proposed.ocrHints,
+        proposed.members.map(_.input)
+      )
       val mustNotAdmit = IO.raiseError[Either[momo.api.errors.AppError, Unit]](
         new IllegalStateException("retained replay must not consume new admission")
       )
@@ -162,7 +195,7 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       replay <-
         repository.put(accepted.head.copy(admissionDeadline = Instant.now().plusSeconds(999)))
       mismatch <- repository.put(accepted.head.copy(members =
-        List(accepted.head.members.head.copy(imageSha256 = "b" * 64))
+        List(accepted.head.members.head.input.copy(imageSha256 = "b" * 64).pending)
       ))
       foreign <- repository.find(accepted.head.id, otherOwner)
       count <-
@@ -209,8 +242,11 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       deletable <- images.beginDeleteUnreferenced(image, Instant.now())
     yield
       assertEquals(protectedImage, SourceImageDeleteResult.NotReady(SourceImageStatus.Available))
-      assertEquals(pending.map(_.members.head.status), Some("pending"))
-      assertEquals(failed.map(_.members.head.failureCode), Some(Some("admission_failed")))
+      assertEquals(pending.map(_.members.head.outcome), Some(OcrSubmissionMember.Outcome.Pending))
+      assertEquals(
+        failed.map(_.members.head.outcome),
+        Some(OcrSubmissionMember.Outcome.Failed(OcrSubmissionMember.Failure.AdmissionFailed))
+      )
       deletable match
         case SourceImageDeleteResult.Pending(_) => ()
         case other => fail(s"expected reclaimable image, got $other")
@@ -270,7 +306,7 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
     yield
       assert(result._1.isRight)
       assertEquals(result._2, None)
-      assertEquals(saved.map(_.members.head.status), Some("pending"))
+      assertEquals(saved.map(_.members.head.outcome), Some(OcrSubmissionMember.Outcome.Pending))
       assert(retry, "accepted admission must retain the ability to retry its failed upload")
   }
 
@@ -279,9 +315,9 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
     val laterKey = SourceImageIdempotencyHash.fromRawKey("submission-later-upload")
     val proposed = submission().copy(members =
       List(
-        OcrSubmissionMember(ScreenType.Revenue, laterKey.value, digest, 128),
-        OcrSubmissionMember(ScreenType.TotalAssets, key.value, digest, 128),
-        OcrSubmissionMember(ScreenType.IncidentLog, "c" * 64, digest, 128),
+        OcrSubmissionMember.Input(ScreenType.Revenue, laterKey.value, digest, 128).pending,
+        OcrSubmissionMember.Input(ScreenType.TotalAssets, key.value, digest, 128).pending,
+        OcrSubmissionMember.Input(ScreenType.IncidentLog, "c" * 64, digest, 128).pending,
       )
     )
     for
@@ -328,7 +364,7 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
                   s"SELECT id FROM ocr_submissions WHERE id = '${proposed.id}' FOR UPDATE"
                 ).close()
                 statement.executeUpdate(
-                  s"UPDATE ocr_submission_members SET status = 'failed', failure_code = 'admission_failed' WHERE submission_id = '${proposed.id}'"
+                  s"UPDATE ocr_submission_members SET status = 'failed', failure_code = 'admission_timeout' WHERE submission_id = '${proposed.id}'"
                 )
                 statement.executeUpdate(
                   s"UPDATE ocr_submissions SET status = 'settled', finished_at = GREATEST(created_at, clock_timestamp()) WHERE id = '${proposed.id}'"
@@ -357,7 +393,10 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
         }
     yield
       assertEquals(result.map(_.status), Some("settled"))
-      assertEquals(result.map(_.members.head.status), Some("failed"))
+      assertEquals(
+        result.map(_.members.head.outcome),
+        Some(OcrSubmissionMember.Outcome.Failed(OcrSubmissionMember.Failure.AdmissionTimeout))
+      )
   }
 
   test("physical draft deletion aborts open submissions without erasing their replay identity") {

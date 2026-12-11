@@ -94,6 +94,7 @@ async fn verify_read_volume(
     ];
     // Execute the production SQL against real published artifacts. Counts are structural
     // evidence of transferred/decoded data; this fixture makes no wall-clock speed claim.
+    let id_probe = analysis::id_probe_length();
     let headers = client
         .query_typed(
             include_str!("../../../../../notifications/analysis/artifacts/header.sql"),
@@ -101,6 +102,7 @@ async fn verify_read_volume(
                 (&ids, Type::TEXT_ARRAY),
                 (&TITLE_ID, Type::TEXT),
                 (&129_i64, Type::INT8),
+                (&id_probe, Type::INT4),
             ],
         )
         .await?;
@@ -117,7 +119,14 @@ async fn verify_read_volume(
     let match_sql = include_str!("../../../../../notifications/analysis/artifacts/matches.sql");
     for limit in [25_001_i64, 2] {
         let matches = client
-            .query_typed(match_sql, &[(&ids, Type::TEXT_ARRAY), (&limit, Type::INT8)])
+            .query_typed(
+                match_sql,
+                &[
+                    (&ids, Type::TEXT_ARRAY),
+                    (&limit, Type::INT8),
+                    (&id_probe, Type::INT4),
+                ],
+            )
             .await?;
         for id in &ids {
             assert_eq!(
@@ -135,7 +144,11 @@ async fn verify_read_volume(
     let historical = client
         .query_typed(
             rank_sql,
-            &[(&ids, Type::TEXT_ARRAY), (&all_seasons, Type::TEXT_ARRAY)],
+            &[
+                (&ids, Type::TEXT_ARRAY),
+                (&all_seasons, Type::TEXT_ARRAY),
+                (&id_probe, Type::INT4),
+            ],
         )
         .await?;
     let selected = client
@@ -144,6 +157,7 @@ async fn verify_read_volume(
             &[
                 (&ids, Type::TEXT_ARRAY),
                 (&vec![SEASON_ID], Type::TEXT_ARRAY),
+                (&id_probe, Type::INT4),
             ],
         )
         .await?;

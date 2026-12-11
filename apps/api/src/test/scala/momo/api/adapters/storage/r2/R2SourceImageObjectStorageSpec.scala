@@ -32,7 +32,7 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
     val storage = R2SourceImageObjectStorage.fromClient[IO](client, bucket)
 
     for
-      put <- storage.put(key, "image/png", bytes, sha256)
+      put <- storage.put(key, TestImages.validatedUpload(bytes))
       head <- storage.head(key)
       get <- storage.get(key)
       deleted <- storage.delete(key)
@@ -42,19 +42,22 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
       assertEquals(put.map(_.sha256), Right(sha256))
       assertEquals(head.map(_.sizeBytes), Right(bytes.length.toLong))
       assertEquals(get.map(_.metadata.mediaType), Right("image/png"))
-      assertEquals(get.map(_.bytes.toList), Right(bytes.toList))
+      val stored = get.fold(error => fail(s"expected readable image, got $error"), identity)
+      val consumerArray = stored.bytes.toArraySlice[Byte]
+      consumerArray.values(consumerArray.offset) = 0
+      assertEquals(stored.bytes.toList, bytes.toList)
       assertEquals(deleted, Right(()))
       assertEquals(deletedAgain, Right(()))
       assertEquals(missing, Left(SourceImageObjectFailure.NotFound))
 
-  test("put fails before I/O when the expected checksum does not match"):
+  test("put verifies the checksum supplied by the storage service"):
     val client = StubS3Client()
     val storage = R2SourceImageObjectStorage.fromClient[IO](client, bucket)
-    val wrongSha256 = Sha256Hex.digest(Array[Byte](1, 2, 3))
+    client.returnWrongChecksum()
 
-    storage.put(key, "image/png", bytes, wrongSha256).map { result =>
+    storage.put(key, TestImages.validatedUpload(bytes)).map { result =>
       assertEquals(result, Left(SourceImageObjectFailure.IntegrityViolation))
-      assertEquals(client.putCalls, 0)
+      assertEquals(client.putCalls, 1)
     }
 
   test("repeated PUT verifies existing content and never replaces a different image"):
@@ -63,9 +66,9 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
     val replacement = TestImages.png(2, 1)
 
     for
-      original <- storage.put(key, "image/png", bytes, sha256)
-      replayed <- storage.put(key, "image/png", bytes, sha256)
-      replaced <- storage.put(key, "image/png", replacement, Sha256Hex.digest(replacement))
+      original <- storage.put(key, TestImages.validatedUpload(bytes))
+      replayed <- storage.put(key, TestImages.validatedUpload(bytes))
+      replaced <- storage.put(key, TestImages.validatedUpload(replacement))
       retained <- storage.get(key)
     yield
       assert(original.isRight)
@@ -80,8 +83,8 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
 
     for
       results <- (
-        storage.put(key, "image/png", bytes, sha256),
-        storage.put(key, "image/png", replacement, Sha256Hex.digest(replacement)),
+        storage.put(key, TestImages.validatedUpload(bytes)),
+        storage.put(key, TestImages.validatedUpload(replacement)),
       ).parTupled
       retained <- storage.get(key)
     yield
@@ -93,14 +96,15 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
         writes.flatMap(_.toOption).headOption.map(_.sha256)
       )
 
-  test("get rejects content modified after upload"):
+  test("get rejects a different, same-size image under the uploaded checksum"):
+    val original = TestImages.blackPixelPng
     val client = StubS3Client()
     val storage = R2SourceImageObjectStorage.fromClient[IO](client, bucket)
 
     for
-      stored <- storage.put(key, "image/png", bytes, sha256)
+      stored <- storage.put(key, TestImages.validatedUpload(original))
       _ = assert(stored.isRight)
-      _ = client.tamperBody(Array[Byte](1, 2, 3))
+      _ = client.tamperBody(TestImages.whitePixelPng)
       result <- storage.get(key)
     yield assertEquals(result, Left(SourceImageObjectFailure.IntegrityViolation))
 
@@ -190,6 +194,8 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
     private val nextStatus = AtomicReference[Option[Int]](None)
     private val putCallCount = AtomicInteger(0)
 
+    private val returnedChecksum = AtomicReference[Option[String]](None)
+    def returnWrongChecksum(): Unit = returnedChecksum.set(Some("different"))
     def putCalls: Int = putCallCount.get()
 
     def tamperBody(tampered: Array[Byte]): Unit =
@@ -217,7 +223,9 @@ final class R2SourceImageObjectStorageSpec extends MomoCatsEffectSuite:
         if !maybeStored.compareAndSet(None, stored) then
           val _ = Failure[Unit](S3Exception.builder().statusCode(412).build()).get
       else maybeStored.set(stored)
-      PutObjectResponse.builder().checksumSHA256(request.checksumSHA256()).eTag("etag-1").build()
+      PutObjectResponse.builder().checksumSHA256(
+        returnedChecksum.get().getOrElse(request.checksumSHA256())
+      ).eTag("etag-1").build()
 
     override def headObject(_request: HeadObjectRequest): HeadObjectResponse =
       raisePendingFailure()

@@ -8,10 +8,10 @@ import java.util.UUID
 
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
-import doobie.Transactor
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import doobie.util.log.{LogEvent, LogHandler}
+import doobie.{ConnectionIO, Transactor}
 import io.circe.{parser, Json, Printer}
 import org.http4s.circe.*
 import org.http4s.{Header, Method, Request, Status, Uri}
@@ -47,6 +47,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   private def fresh: String = UUID.randomUUID().toString
   private def canonical(entity: Entity, legacy: String): UUID =
     CanonicalIdentity.structured(entity, legacy).fold(error => fail(error.toString), identity)
+
+  private def radarDocument(value: Either[AppError, SeriesPlayerRadarDocument]): Json =
+    val document = value.fold(error => fail(error.toString), identity)
+    parser.parse(new String(document.payload, StandardCharsets.UTF_8))
+      .fold(error => fail(error.toString), identity)
 
   override protected def runtimeResource(config: AppConfig): Resource[IO, ApiApp.WiredRuntime[IO]] =
     ApiApp.wiredWithHandles[IO](config.copy(database = Some(dbFixture().databaseConfig)))
@@ -252,6 +257,38 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       yield ()
     }
 
+  test("member alias writes and replays return the public member ID used by the catalog"):
+    httpAppResource("canonical-member-alias").use { app =>
+      val path = "/api/member-aliases"
+      def body(member: String): Json = Json.obj(
+        "memberId" -> Json.fromString(canonical(Entity.Members, member).toString),
+        "alias" -> Json.fromString("別名")
+      )
+      def listed(id: String): IO[Json] = get(app, path).map(result =>
+        jsonField[List[Json]](result, "items").find(jsonField[String](_, "id") == id)
+          .getOrElse(fail("saved member alias is missing from the catalog"))
+      )
+      val createKey = fresh
+      val original = body("member_ponta")
+      for
+        created <- post(app, path, original, createKey)
+        id = jsonField[String](created, "id")
+        first <- listed(id)
+        patch = writeRequest(Method.PATCH, Uri.unsafeFromString(s"$path/$id"), Some(fresh))
+          .withEntity(body("member_otaka"))
+        updated <- json(app, patch)
+        second <- listed(id)
+        replayedCreate <- post(app, path, original, createKey)
+        replayedUpdate <- json(app, patch)
+      yield
+        assertEquals(jsonField[String](created, "memberId"), "member_ponta")
+        assertEquals(jsonField[String](updated, "memberId"), "member_otaka")
+        assertEquals(jsonField[String](first, "memberId"), jsonField[String](created, "memberId"))
+        assertEquals(jsonField[String](second, "memberId"), jsonField[String](updated, "memberId"))
+        assertEquals(replayedCreate, created)
+        assertEquals(replayedUpdate, updated)
+    }
+
   test("fresh master UUIDs and both reference forms work; unknown nullable parents are rejected"):
     seedMasters *> httpAppResource("canonical-masters").use { app =>
       val mapId = fresh
@@ -398,6 +435,22 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     None,
   ).copy(createdByAccountId = account, createdByMemberId = None)
 
+  test("confirming through either held-event ID enforces the same match number"):
+    val repo = new PostgresMatchConfirmationRepository[IO](transactor, identities)
+    val alias = HeldEventId.unsafeFromString(canonical(Entity.HeldEvents, held).toString)
+    for
+      _ <- seedMasters
+      first <- repo.confirm(headerRecord(1), None, now)
+      duplicate <- repo.confirm(headerRecord(1).copy(heldEventId = alias), None, now)
+    yield
+      assertEquals(first, Right(MatchConfirmationResult.Confirmed))
+      assertEquals(
+        duplicate,
+        Left(AppError.Conflict(
+          s"matchNoInEvent 1 already exists for held event ${alias.value}."
+        ))
+      )
+
   test(
     "one header read resolves exact legacy and native aliases, retaining absent and opaque OCR references"
   ):
@@ -422,8 +475,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       ),
     )
 
-    // Count the real JDBC statements before the header INSERT, without recording their parameters.
-    def insert(record: MatchRecord): IO[List[String]] =
+    def statementsThrough(verb: String, action: ConnectionIO[Unit]): IO[List[String]] =
       Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
         for
           statements <- Ref.of[IO, List[String]](Nil)
@@ -431,10 +483,14 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             def run(event: LogEvent): IO[Unit] =
               statements.update(event.sql.stripLeading.takeWhile(_.isLetter) :: _)
           xa = Transactor.fromConnection[IO](connection, Some(logger))
-          _ <- PostgresMatchInsertOps.insertMatchCascade(record, now).transact(xa)
+          _ <- action.transact(xa)
           verbs <- statements.get.map(_.reverse)
-        yield verbs.take(verbs.indexOf("INSERT") + 1)
+        yield verbs.take(verbs.indexOf(verb) + 1)
       }
+    def insert(record: MatchRecord) =
+      statementsThrough("INSERT", PostgresMatchWriteOps.insertMatchCascade(record, now))
+    def update(record: MatchRecord) =
+      statementsThrough("UPDATE", PostgresMatchWriteOps.updateHeader(record, now).void)
     for
       _ <- seedMasters
       _ <- sql"""INSERT INTO held_events(id, legacy_id, held_date_iso, start_at)
@@ -445,6 +501,8 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       )
       minimumReads <- insert(minimum)
       fullReads <- insert(full)
+      minimumUpdate <- update(minimum)
+      fullUpdate <- update(full.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(3)))
       stored <-
         sql"""SELECT held_event_id, legacy_held_event_id, owner_member_id, total_assets_draft_id,
         revenue_draft_id, incident_log_draft_id, created_by_member_id, note_updated_by_account_id
@@ -470,6 +528,8 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     yield
       assertEquals(minimumReads, List("SELECT", "INSERT"))
       assertEquals(fullReads, List("SELECT", "INSERT"))
+      assertEquals(minimumUpdate, List("SELECT", "UPDATE"))
+      assertEquals(fullUpdate, List("SELECT", "UPDATE"))
       assertEquals(
         stored,
         (
@@ -510,7 +570,20 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         creatorMember -> Entity.Members,
         author -> Entity.Accounts
       ).traverse_ { case (invalid, entity) =>
-        RepositoryResult.capture(PostgresMatchInsertOps.insertMatchCascade(
+        RepositoryResult.capture(PostgresMatchWriteOps.insertMatchCascade(
+          invalid,
+          now
+        ).transact(transactor))
+          .map(result => assertEquals(result, Left(AppError.NotFound(entity.table, raw))))
+      }
+      _ <- List(
+        event -> Entity.HeldEvents,
+        game -> Entity.GameTitles,
+        gameSeason -> Entity.SeasonMasters,
+        owner -> Entity.Members,
+        gameMap -> Entity.MapMasters
+      ).traverse_ { case (invalid, entity) =>
+        RepositoryResult.capture(PostgresMatchWriteOps.updateHeader(
           invalid,
           now
         ).transact(transactor))
@@ -525,7 +598,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     val firstMatch = "legacy-a"
     val secondMatch = "legacy-b"
     val opaqueDraft = "historical-deleted-ocr-draft"
-    def seedRecord(event: String, record: String): IO[Unit] =
+    def seedRecord(event: String, record: String, destinations: Int): IO[Unit] =
       val eventId = canonical(Entity.HeldEvents, event)
       val matchId = canonical(Entity.Matches, record)
       (sql"""INSERT INTO held_events(id, legacy_id, held_date_iso, start_at)
@@ -548,11 +621,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         SELECT $matchId, member.id, player.position, player.position, 500 - player.position * 100, 0
         FROM unnest(ARRAY['member_ponta', 'member_akane_mami', 'member_otaka', 'member_eu'])
           WITH ORDINALITY player(legacy_id, position)
-        JOIN members member ON member.legacy_id = player.legacy_id""".update.run).transact(
-        transactor
-      ).void
+        JOIN members member ON member.legacy_id = player.legacy_id""".update.run *>
+        sql"""INSERT INTO match_incidents(match_id, member_id, incident_master_id, count)
+        SELECT $matchId, ${canonical(Entity.Members, "member_ponta")}, id, $destinations
+        FROM incident_masters WHERE key = 'destination'""".update.run).transact(transactor).void
     for
-      _ <- seedMasters *> seedRecord(firstEvent, firstMatch) *> seedRecord(secondEvent, secondMatch)
+      _ <- seedMasters *> seedRecord(firstEvent, firstMatch, 2) *>
+        seedRecord(secondEvent, secondMatch, 5)
       _ <- new PostgresMatchNotesRepository[IO](transactor, identities).replace(
         MatchId.unsafeFromString(firstMatch),
         MatchNoteVersion.Initial,
@@ -603,7 +678,9 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
               .withQueryParam("metric", "rank1_count").withQueryParam("metricValue", "1")
               .withQueryParam("from", "2026-10-18").withQueryParam("to", "2026-10-18"))
           )
-          exported <- new PostgresMatchExportsRepository[IO](transactor, identities).project(
+          exports = new PostgresMatchExportsRepository[IO](transactor, identities)
+          exported <- exports.project(MatchExportsRepository.Selection(limit = 20))
+          single <- exports.project(
             MatchExportsRepository.Selection(
               matchId = Some(MatchId.unsafeFromString(secondUuid)),
               limit = 20
@@ -664,8 +741,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
                 ).toMap.get("member_ponta"),
               Some(List(1, 0, 0, 0)),
             )
-            assertEquals(exported.size, 4)
-            assert(exported.forall(row => row.seasonNo == 2 && row.gameTitleMatchNo == 2))
+            assertEquals(exported.map(_.seasonNo), List.fill(4)(1) ++ List.fill(4)(2))
+            assertEquals(exported.map(_.gameTitleMatchNo), List.fill(4)(1) ++ List.fill(4)(2))
+            assertEquals(exported.map(_.playOrder), List(1, 2, 3, 4, 1, 2, 3, 4))
+            assertEquals(exported.map(_.incidents.destination.value), List(2, 0, 0, 0, 5, 0, 0, 0))
+            assertEquals(single, exported.takeRight(4))
             assertEquals(csv._1, Status.Ok)
             assertEquals(csv._2.linesIterator.size, 5)
           update = HttpRequestBodies.Matches.confirmMatchWithNo(
@@ -699,8 +779,23 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             ).withMethod(Method.PUT)
           )
           refreshed <- get(app, s"/api/matches/$firstMatch")
+          equivalent <- json(
+            app,
+            writePost(
+              Uri.unsafeFromString(s"/api/matches/$firstMatch"),
+              update.mapObject(_.add("heldEventId", Json.fromString(firstEvent))
+                .add("expectedVersion", Json.fromString(jsonField[String](refreshed, "version")))),
+              Some(fresh)
+            ).withMethod(Method.PUT)
+          )
+          afterEquivalent <- get(app, s"/api/matches/$firstMatch")
         yield
           assertEquals(updated, replay)
+          assertEquals(equivalent, updated)
+          assertEquals(
+            jsonField[String](afterEquivalent, "version"),
+            jsonField[String](refreshed, "version")
+          )
           assertEquals(jsonField[String](updated, "matchId"), firstMatch)
           assertEquals(jsonField[String](updated, "heldEventId"), firstEvent)
           assertEquals(jsonField[String](refreshed, "totalAssetsDraftId"), opaqueDraft)
@@ -771,11 +866,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   ):
     for
       _ <- seedMasters
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
+      analysis = readers.analysis
       empty <-
         analysis.status(GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString))
       options <- analysis.options
@@ -801,20 +897,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         None,
         SeriesAnalysisScope.Overall
       ))
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
-      command = SeriesPlayerRadarCommand(
-        GameTitleId.unsafeFromString(canonical(Entity.GameTitles, title).toString),
-        SeriesPlayerRadarOperationKind.Candidate,
-        None,
-        None,
-        None,
-        None,
-        None
-      )
+      radar = readers.radar
+      command = SeriesPlayerRadarCommand.Candidate(GameTitleId.unsafeFromString(canonical(
+        Entity.GameTitles,
+        title
+      ).toString))
       candidate <-
         RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "canonical-candidate")
       candidateReplay <-
@@ -825,29 +912,49 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         20,
         None
       ))
-      pair <- sql"""SELECT r.legacy_game_title_id, gt.legacy_id
-        FROM series_analysis_job_requests r JOIN game_titles gt ON gt.id = r.game_title_id
-        ORDER BY r.accepted_at, r.legacy_id LIMIT 1""".query[(
-          String,
-          String
-      )].unique.transact(transactor)
+      storedTargets <- sql"""
+        SELECT r.legacy_game_title_id, t.legacy_game_title_id, gt.legacy_id, c.legacy_id
+        FROM series_analysis_job_requests r
+        JOIN game_titles gt ON gt.id = r.game_title_id
+        JOIN series_analysis_campaign_targets t ON t.game_title_id = gt.id
+        JOIN series_analysis_campaigns c ON c.id = t.campaign_id
+      """.query[(String, String, String, String)].to[List].transact(transactor)
     yield
-      assert(empty.isRight, empty.toString)
+      assertEquals(
+        empty.map(s => (s.gameTitleId.value, s.artifactFreshness)),
+        Right((title, "unavailable"))
+      )
       assertEquals(options.map(_.defaultGameTitleId.map(_.value)), Right(Some(title)))
-      assert(requested.isRight, requested.toString)
-      assertEquals(replay.map(_.requestId), requested.map(_.requestId))
-      assertEquals(replay.map(_.target.flatMap(_.jobId)), requested.map(_.target.flatMap(_.jobId)))
-      assert(all.isRight, all.toString)
+      val accepted = requested.fold(error => fail(error.toString), identity)
+      val target = accepted.target.getOrElse(fail("single-title request has no target"))
+      val job = target.jobId.getOrElse(fail("single-title request has no job"))
+      assertEquals((target.gameTitleId.value, target.requestDisposition), (title, "created_job"))
+      assertEquals(replay.map(_.requestId), Right(accepted.requestId))
+      assertEquals(replay.map(_.target.flatMap(_.jobId)), Right(Some(job)))
+      val campaign = all.fold(error => fail(error.toString), identity)
+      val campaignId =
+        campaign.campaign.getOrElse(fail("all-title request has no campaign")).campaignId
+      assertEquals(campaign.targetCount, 1)
+      assertEquals(storedTargets, List((title, title, title, campaignId)))
       assertEquals(allReplay, all)
-      assert(overview.isRight, overview.toString)
-      assert(status.isRight, status.toString)
-      assert(scope.isRight, scope.toString)
-      assert(candidate.isRight, candidate.toString)
+      assertEquals(overview.map(_.selectedTitle.map(_.gameTitleId.value)), Right(Some(title)))
+      assertEquals(
+        status.map(s => (s.gameTitleId.value, s.calculation.map(_.status))),
+        Right((title, Some("queued")))
+      )
+      assertEquals(scope.map(s => (s.gameTitleId.value, s.state)), Right((title, "empty")))
+      val operation = candidate.fold(error => fail(error.toString), identity)
+      val candidateId =
+        operation.candidateId.getOrElse(fail("candidate operation has no candidate"))
+      assertEquals((operation.gameTitleId.value, operation.status), (title, "pending"))
       assertEquals(candidateReplay, candidate)
-      assertEquals(candidate.map(_.gameTitleId.value), Right(title))
-      assert(state.isRight, state.toString)
-      assert(history.isRight, history.toString)
-      assertEquals(pair, title -> title)
+      val savedState = radarDocument(state)
+      assertEquals(jsonField[String](savedState, "gameTitleId"), title)
+      assertEquals(
+        savedState.hcursor.downField("candidate").get[String]("candidateId"),
+        Right(candidateId)
+      )
+      assertEquals(jsonField[List[Json]](radarDocument(history), "items"), Nil)
 
   test(
     "existing immutable radar basis, preview and history retain bytes across canonical apply and withdrawal"
@@ -934,16 +1041,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"SELECT payload::text, source_snapshot::text FROM series_radar_bases WHERE id = $basisId".query[
           (String, String)
         ].unique.transact(transactor)
-      radar <- PostgresSeriesPlayerRadarRepository.create[IO](
+      readers <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
       )
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
-        transactor,
-        SeriesAnalysisReadConfig.defaults,
-        identities
-      )
+      radar = readers.radar
+      analysis = readers.analysis
       requested <- analysis.requestTitleRecalculation(
         GameTitleId.unsafeFromString(titleId.toString),
         account,
@@ -954,20 +1058,17 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         previewUuid.toString,
         SeriesAnalysisScope.Overall
       ))
-      command = SeriesPlayerRadarCommand(
+      command = SeriesPlayerRadarCommand.Apply(
         GameTitleId.unsafeFromString(titleId.toString),
-        SeriesPlayerRadarOperationKind.Apply,
-        Some(candidateUuid.toString),
-        Some(previewUuid.toString),
-        None,
-        None,
+        candidateUuid.toString,
+        previewUuid.toString,
         None
       )
       applied <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       replay <- RequestSeriesPlayerRadarOperation[IO](radar).run(command, account, "radar-apply")
       state <- radar.radarState(GameTitleId.unsafeFromString(radarTitle))
       withdrawn <- RequestSeriesPlayerRadarOperation[IO](radar).run(
-        command.copy(kind = SeriesPlayerRadarOperationKind.Withdraw, previewId = None),
+        SeriesPlayerRadarCommand.Withdraw(command.gameTitleId, candidateUuid.toString),
         account,
         "radar-withdraw"
       )
@@ -991,31 +1092,35 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       ))
       detail <- radar.radarRevision(canonical(Entity.RadarOperations, "history-c").toString)
     yield
-      assert(requested.isRight, requested.toString)
-      assert(preview.isRight, preview.toString)
-      assert(applied.isRight, applied.toString)
+      assertEquals(requested.map(_.target.map(_.gameTitleId.value)), Right(Some(radarTitle)))
+      val savedPreview = radarDocument(preview)
+      assertEquals(jsonField[String](savedPreview, "gameTitleId"), radarTitle)
+      assertEquals(jsonField[String](savedPreview, "previewId"), previewId)
+      assertEquals(jsonField[String](savedPreview, "candidateId"), candidateId)
+      assertEquals(
+        applied.map(op => (op.gameTitleId.value, op.candidateId, op.previewId, op.basisId)),
+        Right((radarTitle, Some(candidateId), Some(previewId), Some(basisId)))
+      )
       assertEquals(replay, applied)
-      assertEquals(applied.map(_.candidateId), Right(Some(candidateId)))
-      assert(state.isRight, state.toString)
+      assertEquals(
+        radarDocument(state).hcursor.downField("candidate").get[String]("candidateId"),
+        Right(candidateId)
+      )
       assertEquals(withdrawn.map(_.status), Right("succeeded"))
       assertEquals(desired, None -> None)
       assertEquals(after, before)
-      def document(value: Either[momo.api.errors.AppError, SeriesPlayerRadarDocument]): Json =
-        value.toOption.map(doc =>
-          parser.parse(new String(doc.payload, StandardCharsets.UTF_8)).fold(
-            error => fail(error.toString),
-            identity
-          )
-        ).getOrElse(fail(value.toString))
-      assertEquals(document(history).hcursor.get[String]("nextCursor"), Right("history-b"))
-      assertEquals(document(next).hcursor.get[List[Json]]("items").map(_.size), Right(1))
+      val firstPage = radarDocument(history)
+      assertEquals(jsonField[String](firstPage, "nextCursor"), "history-b")
+      def revisionIds(page: Json): List[String] =
+        jsonField[List[Json]](page, "items").map(jsonField[String](_, "revisionId"))
+      assertEquals(revisionIds(firstPage), List("history-c", "history-b"))
+      assertEquals(revisionIds(radarDocument(next)), List("history-a"))
+      val revision = radarDocument(detail).hcursor
       assertEquals(
-        document(
-          detail
-        ).hcursor.downField("revision").downField("appliedBy").get[String]("displayName"),
+        revision.downField("revision").downField("appliedBy").get[String]("displayName"),
         Right("Historical actor")
       )
-      assertEquals(document(detail).hcursor.downField("afterBasis").focus, Some(fixture("basis")))
+      assertEquals(revision.downField("afterBasis").focus, Some(fixture("basis")))
 
   test("canonical source-image scans page by wire aliases within a fixed cutoff"):
     val updatedAt = now.minusSeconds(60)
@@ -1065,6 +1170,110 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       }
       _ <- assertPages(after => repository.orphanCandidates(now, 1, after))
     yield ()
+
+  test("draft creation and partial edits resolve UUID and legacy references to the same fields"):
+    seedMasters *> httpAppResource("canonical-draft-input").use { app =>
+      val member = "member_eu"
+      val refs = List(
+        ("heldEventId", Entity.HeldEvents, held),
+        ("gameTitleId", Entity.GameTitles, title),
+        ("seasonMasterId", Entity.SeasonMasters, season),
+        ("ownerMemberId", Entity.Members, member),
+        ("mapMasterId", Entity.MapMasters, map)
+      )
+      val create = Json.obj(refs.map((field, kind, id) =>
+        field -> Json.fromString(canonical(kind, id).toString)
+      )*)
+      val edit = Json.obj(
+        "gameTitleId" -> Json.fromString(canonical(Entity.GameTitles, title).toString),
+        "mapMasterId" -> Json.fromString(map),
+        "matchNoInEvent" -> Json.fromInt(2)
+      )
+      for
+        created <- post(app, "/api/match-drafts", create)
+        path = s"/api/match-drafts/${jsonField[String](created, "matchDraftId")}"
+        before <- get(app, path)
+        _ <- json(app, writePatch(Uri.unsafeFromString(path), edit))
+        after <- get(app, path)
+      yield
+        refs.foreach { (field, _, id) =>
+          assertEquals(jsonField[String](before, field), id)
+          assertEquals(jsonField[String](after, field), id)
+        }
+        assertEquals(jsonField[String](after, "status"), "draft_ready")
+        assertEquals(jsonField[Int](after, "matchNoInEvent"), 2)
+    }
+
+  test("a manual draft PATCH preserves retained OCR identities, source images and retention dates"):
+    import doobie.postgres.circe.jsonb.implicits.*
+
+    val draftId = UUID.randomUUID()
+    val alias = "existing-manual-draft"
+    val actor = canonical(Entity.Accounts, account.value)
+    val creatorMember = canonical(Entity.Members, "member_ponta")
+    val nextOwner = canonical(Entity.Members, "member_eu")
+    val legacyOcrDraft = "historical-revenue-draft"
+    val assets = UUID.randomUUID()
+    val incidents = UUID.randomUUID()
+    val path = Uri.unsafeFromString(s"/api/match-drafts/$draftId")
+    val patch = writeRequest(Method.PATCH, path, Some(fresh)).withEntity(Json.obj(
+      "matchNoInEvent" -> Json.fromInt(7),
+      "ownerMemberId" -> Json.fromString(nextOwner.toString),
+      "status" -> Json.fromString("needs_review"),
+    ))
+    def preserved = sql"""
+      SELECT to_jsonb(d) - ARRAY['match_no_in_event', 'owner_member_id', 'status', 'updated_at']
+      FROM match_drafts d WHERE id = $draftId
+    """.query[Json].unique.transact(transactor)
+
+    seedMasters *> httpAppResource("canonical-draft-edit").use { app =>
+      for
+        _ <-
+          sql"""
+          INSERT INTO match_drafts (
+            id, legacy_id, created_by_account_id, created_by_member_id, status, held_event_id,
+            match_no_in_event, owner_member_id, played_at,
+            total_assets_image_id, revenue_image_id, incident_log_image_id,
+            total_assets_draft_id, legacy_total_assets_draft_id, revenue_draft_id, legacy_revenue_draft_id,
+            incident_log_draft_id, legacy_incident_log_draft_id,
+            source_images_retained_until, source_images_deleted_at, created_at, updated_at
+          ) VALUES (
+            $draftId, $alias, $actor, $creatorMember, 'ocr_failed', ${canonical(
+              Entity.HeldEvents,
+              held
+            )},
+            1, $creatorMember, $now, 'historical-assets-image', 'historical-revenue-image', 'historical-incidents-image',
+            $assets, ${assets.toString}, ${canonical(
+              Entity.OcrDrafts,
+              legacyOcrDraft
+            )}, $legacyOcrDraft,
+            $incidents, ${incidents.toString}, $now, $now, $now, $now
+          )
+        """.update.run.transact(transactor)
+        before <- preserved
+        edited <- json(app, patch)
+        at = Instant.parse(jsonField[String](edited, "updatedAt"))
+        saved <- sql"""
+          SELECT match_no_in_event, owner_member_id, status
+          FROM match_drafts WHERE id = $draftId AND updated_at = $at
+        """.query[(Int, UUID, String)].unique.transact(transactor)
+        replay <- json(app, patch)
+        after <- preserved
+      yield
+        assertEquals(
+          edited,
+          Json.obj(
+            "matchDraftId" -> Json.fromString(alias),
+            "status" -> Json.fromString("needs_review"),
+            "createdAt" -> Json.fromString(now.toString),
+            "updatedAt" -> Json.fromString(at.toString),
+          )
+        )
+        assert(at.isAfter(now))
+        assertEquals(saved, (7, nextOwner, "needs_review"))
+        assertEquals(replay, edited)
+        assertEquals(after, before)
+    }
 
   test(
     "canonical OCR admission preserves opaque image IDs and retained draft-job pairs through cancellation"
@@ -1131,6 +1340,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         )
         _ = assertEquals(replay, accepted)
         jobId = jsonField[String](accepted, "jobId")
+        registered <- get(app, s"/api/ocr-submissions/$submissionId")
+        _ =
+          val member = jsonField[List[Json]](registered, "members").head
+          assertEquals(jsonField[String](member, "status"), "registered")
+          assertEquals(jsonField[String](member, "jobId"), jobId)
+          assertEquals(jsonField[Option[String]](member, "failureCode"), None)
         stored <-
           sql"SELECT image_id, image_path, legacy_draft_id FROM ocr_jobs WHERE legacy_id = $jobId".query[(
               String,
@@ -1265,11 +1480,11 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"""UPDATE series_analysis_title_states SET current_artifact_id = $artifactUuid, pending_work = false
           WHERE game_title_id = $titleId""".update.run).transact(transactor)
       _ <- assertPublishedChunkInsertsRejected(artifactId)
-      analysis <- PostgresSeriesAnalysisRepository.create[IO](
+      analysis <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
         SeriesAnalysisReadConfig.defaults,
         identities
-      )
+      ).map(_.analysis)
       status <- analysis.status(GameTitleId.unsafeFromString(titleId.toString))
       chunk <- analysis.chunk(SeriesAnalysisChunkRequest(
         SeriesAnalysisChunkKind.Aggregate,
@@ -1287,8 +1502,14 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           Array[Byte]
         ].unique.transact(transactor)
     yield
-      assert(status.isRight, status.toString)
-      assert(scope.isRight, scope.toString)
+      assertEquals(
+        status.map(_.currentArtifact.map(a => (a.gameTitleId.value, a.artifactId))),
+        Right(Some((title, artifactId)))
+      )
+      assertEquals(
+        scope.map(s => (s.gameTitleId.value, s.artifactId, s.scope)),
+        Right((title, Some(artifactId), SeriesAnalysisScope.Overall))
+      )
       val hydrated = chunk.toOption.map(value =>
         parser.parse(new String(value.payload, StandardCharsets.UTF_8)).fold(
           error => fail(error.toString),

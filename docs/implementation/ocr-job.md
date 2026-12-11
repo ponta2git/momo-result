@@ -1,83 +1,53 @@
-# OCR Job Contract
+# OCR ジョブ契約
 
-目的: API が保存する OCR 入力、Worker の直接取得、実行・再試行・回復の意味を定義する。入力の shape / limit は JSON Schema、DB shape は対象 `momo-db` checkout（[DB 規約](database.md#ownership)）、時間と回数の現在値は runtime 設定を正本とする。
+API が保存する OCR 入力、Worker による DB からの直接取得、および実行・再試行・期限回復の契約を定める。入力の構造と上限は JSON Schema（`docs/schemas/ocr-job-input-v2.schema.json`、`ocr-hints-v1.schema.json`）、テーブル構造は `momo-db`（[DB 利用規約](database.md#所有権と-checkout-の特定)）、時間・回数上限の現在値はランタイム設定を正とする。状態遷移と送出の意味は [ドメイン規約](../domain-rule.md#ocr-ジョブと送出)、親子プロセスと送出調停は [Worker 規約](worker.md#ocr-実行と送出調停)、利用者向けの挙動は [基本要求](../requirements/base.md#6-ocr下書き) を参照する。
 
-関連正本:
+## 責務の所有
 
-- 入力: `docs/schemas/ocr-job-input-v2.schema.json`
-- hints: `docs/schemas/ocr-hints-v1.schema.json`
-- 状態遷移と送出: [ドメイン規約](../domain-rule.md#ocr-job)
-- transaction・保持・通知: [DB 規約](database.md#durable-state-rules)
-- parent / child と受付調停: [Worker 規約](worker.md#ocr-capability)
-- 利用者から見た受付・再試行・通知: [基本要求の OCR・下書き](../requirements/base.md#6-ocr下書き)
+- **DB 正本・outbox 不使用**: API はジョブ・受付時の入力スナップショット・下書きとの紐づけを同一 DB トランザクションで `ocr_jobs` 等に保存する。ジョブ配送専用の別キューや outbox は設けず、メモリ上の起床通知（wake）は「DB を再確認するヒント」としてのみ扱う。
+- **Worker 親子分担**: Worker 親プロセスが DB からの直接取得、共有実行枠の予約、lease・fence 管理、子プロセス起動、結果確定、再試行、期限回復をすべて所有し、子プロセスは1試行分の計算候補のみを返す。戦績分析も同じ DB と共有実行枠を使うが、入力検証と状態遷移は種類ごとに独立して管理する。
 
-## Ownership
+## 不変入力スナップショット
 
-API は job、受付時の入力 snapshot、下書きとの関連を同じ DB transaction で保存する。Worker 親プロセスは DB の job を直接取得し、共有実行枠、lease、子プロセス、結果確定、再試行、期限回復を所有する。子プロセスは1回の計算結果だけを返す。ジョブ配送専用の outbox は使わない。
+- **受付時点での固定**: `input_snapshot` には受付時に補完済みのヒント、画像識別情報、任意の `requestId` を格納し、再試行時も最新マスタや下書きを読み直さず受付時点のスナップショットを使用する。試行回数と受付時刻は DB 列（`attempt_count` / `created_at`）で管理し、実行対象はスナップショットを持つジョブに限定する（スナップショットなしの旧終端履歴は保持のみ可）。
+- **画像参照と事前再検証**: 画像参照には非公開オブジェクトの opaque キーと検証メタデータのみを保存し、ローカルパス・URL・バケット名・認証情報を含めずファイルパス結合にも使わない。Worker は OCR 実行前にジョブ・スナップショット・元画像の識別子を照合し、取得バイト列の長さ・メディア種別・チェックサムを再検証する。
+- **ヒントの役割と補完**: `ocrHintsJson` は認識補助情報であり、画面種別・プレーヤー・結果の正本にはしない。API は受付時に既定別名と登録済み別名を統合してサイズ上限を検証し、Worker は CPU 名が未指定・空の場合のみ作品方式ごとの既定 CPU 名を補う。
+- **`layoutFamily` の正規化**: 正規値は `momotetsu_2`・`world`・`reiwa` の3種とする。API の保存値と Web の新規ヒントは正規値で書き込み、新規受付ではヒント省略のみを方式自動選択として扱い、文字列 `"auto"`・空文字・未知値は拒否する。一方、受付済み送出の冪等再生と既存ジョブの不変スナップショットでは旧表記を保持し、Worker が実行時に ASCII 大小文字・前後空白を正規化したうえで旧表記（`momotetsu2` / `2` → `momotetsu_2`、`momotetsu_world` / `default` → `world`、`momotetsu_reiwa` → `reiwa`）を解決する（共通テストフィクスチャは `docs/schemas/fixtures/ocr-worker/layout-families-v1.json`）。
 
-永続状態は既存の `ocr_jobs` に置く。メモリが保持するのは「DB を再確認する」という起床通知だけであり、job の一覧と実行順序の正本は DB とする。分析も同じ DB と共有実行枠を使うが、入力検証と状態遷移は種類ごとに所有する。
+## 受付と起床通知
 
-## Immutable Input
+- **HTTP 成功の保証境界**: 受付 API の成功応答が保証するのは「入力と業務状態の DB commit 完了」までであり、Worker の処理開始や外部通知の完了とは分離する。
+- **上限検査とバックログ判定**: ジョブ・スナップショット・下書き・送出画像枠（submission member）は同一トランザクションで保存し、アクティブジョブ上限はトランザクションロック取得後のステートメントで最新件数を検査する（同一 CTE 内でロック待機前のスナップショットを参照しない）。受付可否は `queued / running` 件数と実行可能時刻（`available_at`）に達した待機ジョブの滞留時間で判定し、未来の再試行予約や過去の失敗履歴はバックログに含めない。
+- **起床通知と補完走査**: API は commit 後に通知番号を進め、long poll 待機中の Worker が空き枠に応じて即座に claim を試みる。通知が欠落しても受付自体は有効に保たれ、Worker の起動・再接続・期限到来・定期補完走査によって回収される（[Worker 規約](worker.md#ランタイムリスナー停止制御)）。
 
-- `input_snapshot` は受付時に補完済みの hints、画像識別情報と、指定された場合の `requestId` を含む。再試行時も、最新の別名や下書きではなく受付時の内容をそのまま使う。
-- 入力 v2 の field、型、上限、列挙値は schema を正本とする。実行回数と受付時刻は DB の `attempt_count` / `created_at` を正本とし、入力 snapshot から分離する。
-- 非公開 object の opaque key と取得後の検証 metadata を保存する。object key に local path、URL、bucket、endpoint、credential を含めず、filesystem path として連結しない。
-- Worker は job / snapshot / source image の識別情報を照合し、取得 bytes の length、media type、checksum を OCR 前に再検証する。
-- `ocrHintsJson` は補助情報であり、画面種別、player、OCR 結果の正本にしない。API は受付時に不足する既定別名を補い、登録済み別名を統合してから上限を検証する。CPU 名が未指定または空の場合の作品方式ごとの既定値は Worker が補い、明示値はそのまま使う。
-- 実行対象の job には snapshot を必須とする。旧終端履歴は snapshot なしでも保持できるが、実行入力になるのは snapshot を持つ job だけとする。
+## 実行権取得と処理順序
 
-`layoutFamily` は `momotetsu_2`、`world`、`reiwa` の3値を正規値とする。既知の旧表記は ASCII の大小文字と前後空白を解決し、`momotetsu2` / `2` を `momotetsu_2`、`momotetsu_world` / `default` を `world`、`momotetsu_reiwa` を `reiwa` として読む。hint の省略だけが方式の自動選択を表し、文字列 `auto`、空文字、未知値は新規受付で拒否する。
+- **claim と単調増加 fence**: スケジューラは DB 時刻と `available_at` に基づき候補を上限付きで選び、新規 `queued` がなくても期限切れ lease を回復する。実行権は候補選択ではなく claim トランザクションで確定し、`下書き → ジョブ` の順にロックを取得して状態・入力・実行可能時刻を再確認する。`lease_fencing_token` は再キューや終端後も戻さず、新規 claim 時にオーバーフロー検査付きで `+1` する（上限到達時は claim を拒否する）。
+- **子プロセス起動と優先度**: 子プロセスは claim の commit 成功確認後にのみ起動する（旧 owner の遅延書き込みは fence で拒否し、物理停止は親プロセスが担う）。実行可能な待機候補では **OCR を戦績分析より優先** して選択し、既に実行中の分析は中断せず完了・回収後に次候補を取得する（優先選択であり待機時間上限の保証ではない）。非対応の分析ジョブやロック中の先頭候補があっても後続ジョブの走査を継続する。
+- **結果確定と lease 維持**: 子プロセス待機中もリスナーと lease heartbeat を継続し、結果検証・OCR ドラフト保存・ジョブ終端遷移・下書き表示状態更新を同一トランザクションで確定した時点をもって成功とする。
 
-API の作品・試合・下書き scalar と Web の新規 hint は正規値で保存する。受付済み submission の完全一致 replay と job の immutable snapshot は旧表記を保持し、Worker は実行時に解決する。正規化の際も、保存済み hint、OCR profile ID、画像識別情報はそのまま保つ。共通の受理・拒否例は `docs/schemas/fixtures/ocr-worker/layout-families-v1.json` を Scala・TypeScript・Rust で検証する。
+## 再試行・回復・保守
 
-## Acceptance and Wake
-
-HTTP success が保証するのは入力と業務状態の DB commit までとし、Worker の開始や外部通知の完了はそれぞれ別の状態として扱う。
-
-- job / snapshot / 下書き / submission member を同じ transaction で保存する。active job 上限は transaction lock 取得後の statement で最新件数を検査する。lock 待機前の snapshot を同じ CTE 内で使わない。
-- 受付判定は queued / running 件数と、実行可能になった queued job の待ち時間を使う。将来の再試行と現在の滞留を区別し、過去の failed 履歴を backlog に含めない。
-- API は commit 後に通知番号を進める。その API へ long poll 中の Worker は応答を受け取り、空き枠があれば直ちに永続 job の claim を試みる。
-- 通知は低遅延化の hint とする。通知が失敗・欠落しても受付は有効のまま保ち、Worker の起動時・再接続時・期限到来時・低頻度走査で回収する。listener の接続と起動確認は [Worker 規約](worker.md#runtime--listener--shutdown) に従う。
-
-## Claim and Execution
-
-- scheduler は各 job lease の期限切れを、新しい queued job がなくても回復する。候補は DB 時刻と `available_at` を使って上限付きで選ぶ。
-- 実行権は候補選択ではなく claim で得る。claim は下書き → job の順で lock を取り、状態・入力・実行可能時刻を再検証する。OCR の `lease_fencing_token` は終端・再 queue でも保持し、新しい claim と同じ transaction で checked +1 する。上限では claim を拒否する。
-- child は claim の commit 成功を確認してから起動する。旧 owner の更新を fence で拒否する一方、物理的な child 停止は parent の実行管理と process adapter が担う。
-- 使用中の枠、重複 wake、未到来の期限は正常な待機として扱う。非対応の分析 job や lock 中の先頭候補があっても、対応する後続 job の走査を続ける。
-- 実行可能な待機候補では OCR を分析より先に選ぶ。実行中の分析は完了させ、child の回収後に次の候補を取得する。この優先順は OCR・分析の待ち時間上限を保証するものではない。
-- 結果の検証、OCR draft 保存、job 終端、下書き表示状態の更新を同じ整合性境界で確定する。成功とするのは DB write を含む確定処理の成功を確認した場合に限る。
-- listener と job lease heartbeat は child の完了待ちの間も動かし続ける。実行中の job が占有するのは自 Worker の実行資源だけとする。
-
-## Retry, Recovery and Maintenance
-
-| 状況 | 永続状態と処理 |
+| 発生事象 | 永続状態の遷移と予算の扱い |
 | --- | --- |
-| 一時的な実行失敗 | `failure_retry_count` の予算内で将来時刻の queued へ戻す。予算を使い切れば終端化する |
-| owner の lease 切れ | `lease_recovery_count` の別予算で回復し、実行失敗とは別に数える |
-| 正常停止 | child を回収し、job を queued へ戻す。失敗・lease 回復の予算はそのまま保つ |
-| 不正入力・再試行しない実行失敗 | 安全な理由を保存して終端化し、後続 job を処理する |
-| stale queued / owner を失った実行 | Worker の期限処理で収束する。この期限回復の対象は実行権を失った job に限り、有効な lease を持つ実行を別 timer で失敗にしない |
-| 全 job が終端でも下書きが実行中 | Worker が下書き状態を修復する |
+| 一時的な実行失敗 | `failure_retry_count` の予算内で次回実行時刻を設定し `queued` へ戻す。上限到達で `failed` 終端とする |
+| owner の lease 期限切れ | 実行失敗とは独立した `lease_recovery_count` の予算で回復する（有効な lease を持つ実行を別タイマーで失敗化しない） |
+| Worker の正常停止 | 子プロセスを回収して `queued` へ戻し、失敗・lease 回復の両予算は消費せず維持する |
+| 不正入力・再試行不可の失敗 | 安全な分類理由のみを保存して即座に `failed` 終端とし、後続ジョブへ進む |
+| 全ジョブ終端後の下書き状態不整合 | 全スロットのジョブが終端にもかかわらず下書きが `ocr_running` のまま残っている場合、Worker が下書き状態を修復する |
 
-`attempt_count` は実際の実行権取得回数だけを数える。再試行・lease 回復はそれぞれの予算で管理する。Worker 停止中の job は DB に保持され、復旧後に期限処理する。受付側の backlog 制限はその間も有効とする。
+- `attempt_count` は実際に claim で実行権を取得した回数のみを計数する。Worker 停止中も受付側のバックログ制限を維持し、枠使用中は次回期限（次回 `available_at`・lease 回復・保守・補完走査）まで待機して過去時刻ジョブの空回り（hot loop）を防ぐ。
 
-待機期限は次の実行可能時刻、lease 回復、保守、補完走査から決める。枠が使用中の間は次の期限まで待ち、過去の `available_at` を繰り返し選ぶ hot loop を避ける。hint があっても backoff と既存の期限に従う。
+## 互換性と検証境界
 
-## Compatibility and Verification
+入力形式・状態遷移・必須保存条件の非互換変更は、対応する API・Worker・DB を1つの移行計画で一括切替する。本契約を変更した際は、[テスト・品質規約](../development/test-policy.md#processing-worker-検証カタログ) に従い変更箇所に該当する以下の本番境界を直接検証する（未実行の境界は未検証として報告する）。ログ・診断の制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証) に従う。
 
-入力形式、状態遷移、保存必須条件の非互換変更では、対応する API・Worker・DB を一つの移行計画で切り替える。過去の失敗コードの読み取りと、旧 consumer の並行稼働は別の契約とする。
-
-品質証拠は [テスト・品質規約](../development/test-policy.md#processing-worker-evidence-catalog) の採用基準で選ぶ。本契約を変更した場合に直接通す production boundary は次のとおりで、変更に該当する行だけを選び、未実行の境界は未検証として扱う。
-
-| 変更 | 直接通す境界 |
+| 変更箇所 | 直接検証する境界 |
 | --- | --- |
-| 入力 schema、hints（input snapshot の受理・拒否） | 共有入力 fixture を schema、Scala、Rust の各 validator に通す |
-| layoutFamily の正規値・旧表記の解決 | `layout-families-v1.json` を Scala、TypeScript、Rust の各 resolver に通す。Web の新規 hint の正規化を含む |
-| 受付 transaction、backlog 判定 | 実 PostgreSQL で受付の原子性、上限判定、rollback 時の wake 抑止 |
-| claim、fence、lease、再試行予算 | 実 PostgreSQL で claim 競合、古い fence の拒否、retry と lease 回復の別予算、期限切れ実行だけが残る場合の回復 |
-| long poll、wake | 内部 HTTP の通知・世代交替と、実 PostgreSQL での通知欠落後の回収 |
-| 優先順、child の停止・回収 | Linux の実 process で待機 OCR の優先、実行中の分析の継続、child の停止・回収 |
-| 画面への反映、再操作 | 主要 E2E（[開発作業規約の E2E Suites](../development/workflow.md#e2e-suites)） |
-
-診断とログの制約は [アーキテクチャの Runtime / Security](../architecture.md#runtime--security) に従う。
+| 入力スキーマ・ヒント（`input_snapshot`） | 共有入力フィクスチャを JSON Schema・Scala・Rust の全バリデータに通す |
+| `layoutFamily` の正規化と旧表記解決 | `layout-families-v1.json` を Scala・TypeScript・Rust の全リゾルバに通す（Web の新規ヒント正規化を含む） |
+| 受付トランザクション・バックログ判定 | 実 PostgreSQL で受付の原子性、上限検査、ロールバック時の起床通知抑止を確認する |
+| claim・fence・lease・再試行予算 | 実 PostgreSQL で claim 競合、旧 fence 拒否、失敗／lease 回復の独立予算、期限切れ単独残存時の回復を確認する |
+| long poll と起床通知 | 内部 HTTP の通知・世代交代と、実 PostgreSQL での通知欠落後の回収を確認する |
+| 優先順と子プロセス停止・回収 | Linux 実プロセスで待機 OCR 優先、実行中分析の継続、子プロセス回収を確認する |
+| 画面反映と再操作 | 主要 E2E スイート（[開発作業規約](../development/workflow.md#e2e-スイート)） |

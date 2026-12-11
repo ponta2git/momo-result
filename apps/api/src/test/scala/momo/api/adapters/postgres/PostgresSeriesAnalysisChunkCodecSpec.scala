@@ -32,6 +32,25 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     scope,
   )
 
+  test(
+    "achievement display references deduplicate proof links and reject an invalid item identifier"
+  ):
+    val payload = parse("""{
+      "items": [{"achievementId": "20000000-0000-0000-0000-000000000001", "players": [
+        {"proofs": [{"matchId":"match","heldEventId":null}]},
+        {"proofs": [{"matchId":"match","heldEventId":"event"},{"heldEventId":"event"}]}
+      ]}]
+    }""").toOption.get
+    val refs = PostgresAchievementDisplayOps.references(payload).toOption.get
+    assertEquals(refs.matchIds, List("match"))
+    assertEquals(refs.eventIds, List("event"))
+    val invalid = payload.hcursor.downField("items").downArray.downField("achievementId")
+      .withFocus(_ => Json.fromString("invalid")).top.get
+    assertEquals(
+      PostgresAchievementDisplayOps.references(invalid).left.toOption,
+      Some(AppError.Internal("Invalid achievement identifier in artifact.")),
+    )
+
   test("rejects malformed UTF-8 instead of decoding replacement characters"):
     val payload = aggregateFixture.replace("title-fixture", "~").getBytes(StandardCharsets.UTF_8)
     val markerIndex = payload.indexOf('~'.toByte)

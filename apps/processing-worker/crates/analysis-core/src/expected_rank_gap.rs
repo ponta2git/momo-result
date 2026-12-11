@@ -23,6 +23,7 @@ mod presentation;
 )]
 mod tests;
 
+pub(crate) use background::Variable;
 pub(crate) use levels::CountLevels;
 
 use background::{Background, Target};
@@ -30,22 +31,22 @@ use judgement::{Entry, Judged};
 use layers::Layer;
 use levels::LevelBound;
 
-const PLAYER_COUNT: usize = 4;
+pub(crate) const PLAYER_COUNT: usize = 4;
 const ITEM_COUNT: usize = 5;
-const MAXIMUM_LEVEL_COUNT: usize = 3;
+pub(crate) const MAXIMUM_LEVEL_COUNT: usize = 3;
 const DESTINATION_LEVEL_COUNT: usize = 3;
-const MINIMUM_MATCH_COUNT: usize = 3;
-const JUDGED_MATCH_COUNT: usize = 20;
-const MINIMUM_CELL_COUNT: usize = 3;
-const PERMUTATION_COUNT: usize = 2_000;
+pub(crate) const MINIMUM_MATCH_COUNT: usize = 3;
+pub(crate) const JUDGED_MATCH_COUNT: usize = 20;
+pub(crate) const MINIMUM_CELL_COUNT: usize = 3;
+pub(crate) const PERMUTATION_COUNT: usize = 2_000;
 const TREND_BELOW: f64 = 0.05;
 const HINT_BELOW: f64 = 0.10;
-const EVIDENCE_LIMIT: usize = 5;
+pub(crate) const EVIDENCE_LIMIT: usize = 5;
 const TIE_TOLERANCE: f64 = 1e-10;
 
 /// Incident items whose count levels explain the remaining gap, in display order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Item {
+pub(crate) enum Item {
     CardShop,
     PlusStation,
     CardStation,
@@ -54,7 +55,7 @@ enum Item {
 }
 
 impl Item {
-    const ALL: [Self; ITEM_COUNT] = [
+    pub(crate) const ALL: [Self; ITEM_COUNT] = [
         Self::CardShop,
         Self::PlusStation,
         Self::CardStation,
@@ -72,7 +73,7 @@ impl Item {
         }
     }
 
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::CardShop => "card_shop",
             Self::PlusStation => "plus_station",
@@ -103,7 +104,7 @@ impl Item {
     }
 
     /// Minus stations and the pickpocket are zero in most results and use `0` / `1+`.
-    const fn has_three_levels(self) -> bool {
+    pub(crate) const fn has_three_levels(self) -> bool {
         matches!(self, Self::CardShop | Self::PlusStation | Self::CardStation)
     }
 }

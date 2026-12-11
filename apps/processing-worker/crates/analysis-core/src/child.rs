@@ -5,8 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-const REPORT_SCHEMA_VERSION: u32 = 3;
-
 /// Logical identity of one Analysis child computation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalysisAttemptIdentity {
@@ -66,6 +64,8 @@ pub struct ChildReport {
 }
 
 impl ChildReport {
+    pub const SCHEMA_VERSION: u32 = 3;
+
     #[must_use]
     pub const fn new(
         outcome: ChildReportOutcome,
@@ -73,7 +73,7 @@ impl ChildReport {
         metrics: ChildReportMetrics,
     ) -> Self {
         Self {
-            schema_version: REPORT_SCHEMA_VERSION,
+            schema_version: Self::SCHEMA_VERSION,
             outcome,
             terminal_phase,
             total_milliseconds: metrics.total_milliseconds,
@@ -100,7 +100,7 @@ impl ChildReport {
             .checked_add(self.calculation_milliseconds)
             .and_then(|value| value.checked_add(self.encoding_milliseconds))
             .ok_or(ChildReportError::Invalid)?;
-        if self.schema_version != REPORT_SCHEMA_VERSION
+        if self.schema_version != Self::SCHEMA_VERSION
             || phases > self.total_milliseconds
             || self.artifact_temporary_bytes < self.artifact_payload_bytes
             || self.peak_resident_bytes == Some(0)

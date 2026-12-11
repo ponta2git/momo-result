@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -20,15 +20,14 @@ import {
 } from "../../apps/web/scripts/e2e/ocr-fixtures.mts";
 import {
   applyMigrations,
-  childEnvironment,
   configureDockerHost,
   findFreePort,
   startPostgres,
-  stopProcessGroup,
 } from "../../apps/web/scripts/e2e/runtime.mts";
 import { settle } from "../../apps/web/scripts/e2e/settle.mts";
 import { sessionFixtureJar, verifiedSessionFixture } from "./session-fixture.mts";
-import { summitNode } from "./summit-node.mts";
+import { startDiscordRecorder } from "./discord-recorder.mts";
+import { seedRetainedNotifications } from "./retained-notifications.mts";
 import { analysisEnvironment } from "./worker-smoke-support.mts";
 
 const execute = promisify(execFile);
@@ -65,7 +64,6 @@ export type SystemMetadata = {
   minioContainer: string;
   sourceCommit: string;
   sourceDirty: boolean;
-  recorderPid: number;
   workerMode: "native" | "controlled";
 };
 
@@ -74,7 +72,6 @@ export async function withSystemEnvironment(
   { controlled = false, signal }: { controlled?: boolean; signal: AbortSignal },
   run: (metadata: SystemMetadata, metadataFile: string) => Promise<void>,
 ) {
-  const receiverNode = await summitNode();
   configureDockerHost();
   const runtimeImageId = await imageIdentity("MOMO_E2E_RUNTIME_IMAGE");
   const edgeDirectory = process.env["MOMO_E2E_EDGE_DIR"];
@@ -89,11 +86,6 @@ export async function withSystemEnvironment(
     throw new Error("MOMO_E2E_SESSION_FIXTURE_DIR must name a prepared session fixture.");
   // Reject a missing, corrupt, or other-Runtime fixture before owning any resource.
   const sessionFixture = await verifiedSessionFixture(resolve(fixtureDirectory), runtimeImageId);
-  const summitDir = resolve(process.env["MOMO_E2E_SUMMIT_DIR"] ?? join(repoRoot, "_deps/summit"));
-  const pinned = (await readFile(join(repoRoot, ".summit-ref"), "utf8")).trim();
-  const revision = (await execute("git", ["-C", summitDir, "rev-parse", "HEAD"])).stdout.trim();
-  if (!/^[0-9a-f]{40}$/u.test(pinned) || revision !== pinned)
-    throw new Error("System E2E requires the pinned Summit checkout.");
   const sourceCommit = (
     await execute("git", ["rev-parse", "HEAD"], { cwd: repoRoot })
   ).stdout.trim();
@@ -102,7 +94,6 @@ export async function withSystemEnvironment(
   );
   const runDir = await mkdtemp(join(tmpdir(), "mom24_e2e_"));
   const controlDir = join(runDir, "control");
-  const recorderDir = join(runDir, "recorder");
   const resources: Cleanup[] = [];
   const ownership: {
     processIds: number[];
@@ -235,55 +226,13 @@ export async function withSystemEnvironment(
       `/opt/momo-result/api/lib/*:/momo-e2e/${sessionFixtureJar}`,
       "momo.api.e2e.SessionFixture",
     ]);
-    phase = "start notification receiver";
-    const token = randomBytes(32).toString("hex");
-    const recorder = Object.assign(
-      spawn(receiverNode, ["scripts/dev/resultNotificationRecorder.ts"], {
-        cwd: summitDir,
-        detached: true,
-        stdio: ["ignore", "ignore", "ignore"],
-        env: childEnvironment({
-          TEST_DATABASE_URL: databaseUrl,
-          MOM24_RUN_DIR: recorderDir,
-          RESULT_NOTIFICATION_TOKEN: token,
-          RESULT_NOTIFICATION_OPERATIONS_TOKEN: randomBytes(32).toString("hex"),
-          RESULT_NOTIFICATION_WEB_ORIGIN: webOrigin,
-        }),
-      }),
-      { failed: false },
-    );
-    recorder.once("error", () => {
-      recorder.failed = true;
-    });
-    if (recorder.pid) ownership.processIds.push(recorder.pid);
-    resources.push({ label: "notification receiver", close: () => stopProcessGroup(recorder) });
-    remember();
-    let recorderOrigin = "";
-    await until(
-      async () => {
-        if (recorder.failed || recorder.exitCode !== null || recorder.signalCode !== null)
-          throw new Error("Notification receiver exited.");
-        const parsed: unknown = JSON.parse(
-          await readFile(join(recorderDir, "summit-ready.json"), "utf8"),
-        );
-        if (
-          !parsed ||
-          typeof parsed !== "object" ||
-          !("origin" in parsed) ||
-          typeof parsed.origin !== "string"
-        )
-          return false;
-        const origin = new URL(parsed.origin);
-        if (origin.hostname !== "127.0.0.1") return false;
-        recorderOrigin = origin.origin;
-        return true;
-      },
-      "notification receiver",
-      signal,
-      () => recorder.failed || recorder.exitCode !== null || recorder.signalCode !== null,
-    );
-    const recorderPid = recorder.pid;
-    if (!recorderPid) throw new Error("Notification receiver has no owned process identity.");
+    phase = "seed retained result notifications";
+    const retained = controlled
+      ? undefined
+      : await seedRetainedNotifications(postgres.getId(), controlDir, signal);
+    phase = "start Discord fixture";
+    const discord = await startDiscordRecorder(runDir, retained?.channel);
+    resources.push({ label: "Discord fixture", close: discord.close });
     phase = "start candidate Runtime";
     const runtimeEnv = join(runDir, "runtime.env");
     await writeEnvironment(runtimeEnv, {
@@ -338,8 +287,6 @@ export async function withSystemEnvironment(
     );
     phase = "start candidate Worker";
     const workerHost = process.platform === "linux" ? "127.0.0.1" : "host.docker.internal";
-    const notificationUrl = new URL("/internal/discord-notifications", recorderOrigin);
-    notificationUrl.hostname = workerHost;
     const workerEnv = join(runDir, "worker.env");
     await writeEnvironment(workerEnv, {
       ...analysisEnvironment(containerURL(databaseUrl, workerHost), `system-${basename(runDir)}`),
@@ -361,12 +308,14 @@ export async function withSystemEnvironment(
       MOMO_ANALYSIS_PARENT_HEADROOM_BYTES: "268435456",
       MOMO_ANALYSIS_CONFIG_VERSION: "system-e2e-v1",
       MOMO_OCR_V2_CONSUMER_MODE: "enabled",
-      RESULT_NOTIFICATIONS_MODE: "http",
-      RESULT_NOTIFICATIONS_URL: notificationUrl.toString(),
-      RESULT_NOTIFICATIONS_BEARER_TOKEN: token,
+      ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true",
+      RESULT_NOTIFICATIONS_MODE: "discord",
+      RESULT_NOTIFICATIONS_DISCORD_API_BASE: `http://${workerHost}:${discord.port}/api/v10`,
+      RESULT_NOTIFICATIONS_WEB_ORIGIN: webOrigin,
+      DISCORD_CHANNEL_ID: discord.channel,
+      DISCORD_BOT_TOKEN: discord.token,
       ...(controlled
         ? {
-            ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true",
             MOM24_E2E_CONTROL_DIR: "/mom24-control",
             OCR_CONTROL_SMOKE_DATABASE_URL: containerURL(databaseUrl, workerHost),
           }
@@ -415,7 +364,14 @@ export async function withSystemEnvironment(
       signal,
       () => containerExited(workerContainer),
     );
-    if (!controlled) {
+    if (retained) {
+      phase = "resume retained result notifications";
+      await until(
+        () => retained.reached("FAILED", 0),
+        "retained final part rejection",
+        signal,
+        () => containerExited(workerContainer),
+      );
       phase = "initialize current analysis release";
       // Migrations intentionally preserve their historical algorithm baseline.
       // Exercise the candidate's release controller once live reader/worker
@@ -488,6 +444,27 @@ export async function withSystemEnvironment(
         () => containerExited(workerContainer),
       );
       await attest(true);
+      // A retry from a separate CLI process must wake the resident Worker after boot,
+      // while the isolated stack is idle and before any browser mutation can wake it.
+      phase = "retry retained result with the worker CLI";
+      await docker(
+        [
+          "exec",
+          workerContainer,
+          "/usr/local/bin/momo-processing-worker",
+          "notifications",
+          "retry",
+          retained.id,
+        ],
+        signal,
+      );
+      await until(
+        () => retained.reached("DELIVERED", 1),
+        "retried result delivery",
+        signal,
+        () => containerExited(workerContainer),
+      );
+      await retained.verify(discord.messagesFile);
     }
     phase = "check candidate API through edge";
     await until(
@@ -514,7 +491,7 @@ export async function withSystemEnvironment(
       images,
       webOrigin,
       sessionsFile,
-      messagesFile: join(recorderDir, "summit-messages.jsonl"),
+      messagesFile: discord.messagesFile,
       postgresContainer: postgres.getId(),
       databaseName,
       workerContainer,
@@ -523,7 +500,6 @@ export async function withSystemEnvironment(
       minioContainer: storage.minio.getId(),
       sourceCommit,
       sourceDirty,
-      recorderPid,
       workerMode: controlled ? "controlled" : "native",
     };
     const metadataFile = join(runDir, "ready.json");

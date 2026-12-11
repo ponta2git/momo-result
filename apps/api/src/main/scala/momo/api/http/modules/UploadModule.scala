@@ -12,7 +12,6 @@ import momo.api.errors.AppError
 import momo.api.http.{HttpOperation, HttpRouteContext, MultipartUpload, SecuredEndpoint}
 import momo.api.ports.storage.SourceImageIdempotencyHash
 import momo.api.usecases.images.UploadImage
-import momo.api.util.Sha256
 
 object UploadModule:
   final case class UseCases[F[_]](
@@ -45,9 +44,9 @@ object UploadModule:
             case Right(upload) =>
               val fingerprint = UploadFingerprint(
                 fileName = upload.fileName,
-                contentType = upload.contentType.map(_.trim.toLowerCase),
-                sizeBytes = upload.bytes.length.toLong,
-                sha256 = Sha256.hex(upload.bytes),
+                contentType = upload.image.contentType.map(_.trim.toLowerCase),
+                sizeBytes = upload.image.length.toLong,
+                sha256 = upload.image.sha256.value,
               )
               execution.replay(
                 HttpOperation.UploadImage,
@@ -58,17 +57,8 @@ object UploadModule:
                 rateLimiter.allow(s"upload:${member.accountId.value}").flatMap {
                   case false => uploadRateLimited(member.accountId.value)
                   case true =>
-                    val store = idempotencyKey match
-                      case Some(key) => uploadImage.runIdempotent(
-                          member.accountId,
-                          upload.fileName,
-                          upload.contentType,
-                          upload.bytes,
-                          SourceImageIdempotencyHash.fromRawKey(key),
-                        )
-                      case None => uploadImage
-                          .run(member.accountId, upload.fileName, upload.contentType, upload.bytes)
-                    store
+                    val keyHash = idempotencyKey.map(SourceImageIdempotencyHash.fromRawKey)
+                    uploadImage.run(member.accountId, upload.image, keyHash)
                       .flatMap {
                         case Left(error) =>
                           val finalRejection = error match
@@ -76,12 +66,12 @@ object UploadModule:
                               true
                             case _ => false
                           val close =
-                            idempotencyKey.filter(_ => finalRejection).fold(Async[F].unit)(key =>
+                            keyHash.filter(_ => finalRejection).fold(Async[F].unit)(hash =>
                               submissions.failAdmission(
                                 member.accountId,
-                                SourceImageIdempotencyHash.fromRawKey(key).value,
+                                hash.value,
                                 fingerprint.sha256,
-                                upload.bytes.length
+                                upload.image.length
                               ).attempt.void
                             )
                           close *> security.toProblemF(error).map(Left(_))

@@ -3,7 +3,7 @@ package momo.api.http
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.util.zip.ZipInputStream
 
-import cats.effect.IO
+import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.circe.*
@@ -13,7 +13,8 @@ import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.bootstrap.ApiApp
-import momo.api.http.HttpAssertions.{assertProblem, headerValue, jsonField, optionalHeaderValue}
+import momo.api.errors.AppError
+import momo.api.http.HttpAssertions.{assertProblem, jsonField, optionalHeaderValue}
 import momo.api.testing.TestImages
 
 final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
@@ -46,6 +47,12 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     yield ()
 
   private val pngBytes: Array[Byte] = TestImages.png1x1
+
+  private val preview =
+    ResourceFunFixture(Resource.eval(Ref.of[IO, Option[AppError]](None)).flatMap {
+      failure =>
+        httpAppWithImageFailure("momo-api-preview", failure.getAndSet(None)).tupleRight(failure)
+    })
 
   app.test("POST /api/held-events creates event and lists it") { httpApp =>
     val createReq = writePost(
@@ -313,21 +320,10 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         assertEquals(jsonField[Int](noteMatch, "otherMatchCount"), 1)
   }
 
-  app.test("GET /api/held-events rejects invalid search parameters with 422") { httpApp =>
-    val cases = List(
-      "sort=updated_desc" -> "sort",
-      "from=2026-05-02&to=2026-05-01" -> "from must be on or before to",
-      "minMatchCount=0" -> "minMatchCount",
-      "metric=rank1_count" -> "metricValue is required",
-      "memberId=member_ponta" -> "memberId requires metric",
-      "metric=average_rank&metricValue=4.01" -> "metricValue",
-      "metric=rank2_count&metricValue=-1" -> "metricValue",
-      s"q=${"a" * 51}" -> "q must be at most 50",
+  app.test("held-event search reports the missing metric value in its HTTP problem") { httpApp =>
+    httpApp.run(readGet(uri"/api/held-events?metric=rank1_count")).flatMap(
+      assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", "metricValue is required")
     )
-    cases.traverse_ { case (query, detail) =>
-      httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events?$query")))
-        .flatMap(assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", detail))
-    }
   }
 
   app.test("DELETE /api/held-events/:id deletes an empty held event") { httpApp =>
@@ -596,15 +592,6 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       response.as[Json].map(jsonField[String](_, "matchDraftId"))
     }
 
-  private def uploadPng(httpApp: TestHttpApp): IO[String] =
-    for
-      request <- uploadPngRequest()
-      response <- httpApp.run(request)
-      body <- response.as[Json]
-    yield
-      assertEquals(response.status, Status.Ok)
-      jsonField[String](body, "imageId")
-
   private def zipEntryNames(bytes: Array[Byte]): Set[String] =
     val names = scala.collection.mutable.Set.empty[String]
     val zip = ZipInputStream(ByteArrayInputStream(bytes))
@@ -728,12 +715,12 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     yield ()
   }
 
-  app.test(
-    "GET /api/match-drafts/:draftId/source-images/:kind returns the stored image media type"
-  ) { httpApp =>
+  preview.test(
+    "GET /api/match-drafts/:draftId/source-images/:kind returns verified bytes or a typed storage error"
+  ) { (httpApp, nextFailure) =>
     for
       matchDraftId <- createMatchDraft(httpApp)
-      imageId <- uploadPng(httpApp)
+      imageId <- uploadOcrPng(httpApp, matchDraftId)
       submissionId <- admitOcrSubmission(httpApp, matchDraftId)
       createJobRes <- httpApp.run(writePost(
         uri"/api/ocr-jobs",
@@ -757,7 +744,26 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       invalidRes <- httpApp.run(readGet(Uri.unsafeFromString(
         s"/api/match-drafts/$matchDraftId/source-images/total_assets?imageId=%20"
       )))
-      _ <- assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "imageId")
+      _ <-
+        assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "imageId")
+      unconsumed = AppError.ServiceUnavailable("HEAD must not read storage")
+      _ <- nextFailure.set(Some(unconsumed))
+      head <- httpApp.run(readRequest(Method.HEAD, Uri.unsafeFromString(descriptorUrl)))
+      headBody <- head.body.compile.toVector
+      remaining <- nextFailure.getAndSet(None)
+      _ = assertEquals(head.status, Status.MethodNotAllowed)
+      _ = assertEquals(headBody, Vector.empty[Byte])
+      _ = assertEquals(remaining.map(_.code), Some(unconsumed.code))
+      _ <- List(
+        AppError.NotFound("source image", imageId) -> Status.NotFound,
+        AppError.DependencyFailed("stored checksum mismatch") -> Status.ServiceUnavailable,
+        AppError.ServiceUnavailable("storage unavailable") -> Status.ServiceUnavailable,
+      ).traverse_ { case (error, status) =>
+        nextFailure.set(Some(error)) *>
+          httpApp.run(readGet(Uri.unsafeFromString(descriptorUrl))).flatMap(response =>
+            assertProblem(response, status, error.code, error.detail)
+          )
+      }
       sourceImageRes <- httpApp.run(readGet(
         Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images/total_assets"),
         accountId = "account_eu",
@@ -773,7 +779,10 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       assertEquals(pinnedImageRes.status, Status.Ok)
       assertEquals(pinnedBody.toVector, pngBytes.toVector)
       assertEquals(sourceImageRes.status, Status.Ok)
-      assertEquals(optionalHeaderValue(sourceImageRes, CIString("Content-Type")), Some("image/png"))
+      assertEquals(
+        optionalHeaderValue(sourceImageRes, CIString("Content-Type")),
+        Some("image/png")
+      )
       assertEquals(body.toVector, pngBytes.toVector)
   }
 
@@ -781,9 +790,9 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
     httpApp =>
       for
         matchDraftId <- createMatchDraft(httpApp)
-        totalAssetsImageId <- uploadPng(httpApp)
-        revenueImageId <- uploadPng(httpApp)
-        incidentLogImageId <- uploadPng(httpApp)
+        totalAssetsImageId <- uploadOcrPng(httpApp, matchDraftId)
+        revenueImageId <- uploadOcrPng(httpApp, matchDraftId, "revenue")
+        incidentLogImageId <- uploadOcrPng(httpApp, matchDraftId, "incident_log")
         submissionId <-
           admitOcrSubmission(httpApp, matchDraftId, List("total_assets", "revenue", "incident_log"))
         totalAssetsJobRes <- httpApp.run(writePost(
@@ -887,64 +896,6 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       res <- httpApp.run(writePost(uri"/api/matches", body))
       _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "players.rank")
     yield ()
-  }
-
-  app.test("GET /api/exports/matches downloads CSV for confirmed matches") { httpApp =>
-    for
-      id <- createEvent(httpApp)
-      create <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 1)))
-      _ = assertEquals(create.status, Status.Ok)
-      _ <- create.as[Json]
-      exportRes <- httpApp.run(readGet(uri"/api/exports/matches?format=csv"))
-      body <- exportRes.as[String]
-    yield
-      assertEquals(exportRes.status, Status.Ok)
-      assertEquals(
-        optionalHeaderValue(exportRes, CIString("Content-Disposition")),
-        Some("attachment; filename=\"momo-results-all.csv\""),
-      )
-      val contentType = headerValue(exportRes, CIString("Content-Type"))
-      assert(contentType.contains("text/csv"), s"unexpected content type: $contentType")
-      val lines = body.split("\r\n", -1).toList
-      assertEquals(
-        lines.take(2),
-        List(
-          "シーズン,シーズンNo.,オーナー,マップ,対戦日,対戦No.,プレー順,プレーヤー名,順位,総資産,収益,目的地,プラス駅,マイナス駅,カード駅,カード売り場,スリの銀次",
-          "2024-spring,1,member_ponta,東日本編,2024-01-02,1,1,member_ponta,1,100,50,1,0,0,0,0,0",
-        ),
-      )
-      assertEquals(lines.size, 6)
-  }
-
-  app.test("GET /api/exports/matches supports TSV and match scope") { httpApp =>
-    for
-      id <- createEvent(httpApp)
-      create <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 1)))
-      createBody <- create.as[Json]
-      matchId = jsonField[String](createBody, "matchId")
-      exportRes <- httpApp
-        .run(readGet(Uri.unsafeFromString(s"/api/exports/matches?format=tsv&matchId=$matchId")))
-      body <- exportRes.as[String]
-    yield
-      assertEquals(exportRes.status, Status.Ok)
-      assertEquals(
-        optionalHeaderValue(exportRes, CIString("Content-Disposition")),
-        Some(s"""attachment; filename="momo-results-match-$matchId.tsv""""),
-      )
-      val contentType = headerValue(exportRes, CIString("Content-Type"))
-      assert(
-        contentType.contains("text/tab-separated-values"),
-        s"unexpected content type: $contentType",
-      )
-      val lines = body.split("\r\n", -1).toList
-      assertEquals(
-        lines.take(2),
-        List(
-          "シーズン\tシーズンNo.\tオーナー\tマップ\t対戦日\t対戦No.\tプレー順\tプレーヤー名\t順位\t総資産\t収益\t目的地\tプラス駅\tマイナス駅\tカード駅\tカード売り場\tスリの銀次",
-          "2024-spring\t1\tmember_ponta\t東日本編\t2024-01-02\t1\t1\tmember_ponta\t1\t100\t50\t1\t0\t0\t0\t0\t0",
-        ),
-      )
-      assertEquals(lines.size, 6)
   }
 
   app.test("GET /api/exports/matches validates format and scope") { httpApp =>

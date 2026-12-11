@@ -1,13 +1,11 @@
 package momo.api.adapters.postgres
 
-import java.time.Instant
-
 import cats.effect.MonadCancelThrow
 import cats.syntax.applicative.*
 import doobie.Transactor
 import doobie.implicits.*
 
-import momo.api.domain.MatchDraft
+import momo.api.domain.MatchDraftEdit
 import momo.api.repositories.{MatchDraftUpdateResult, MatchDraftsRepository}
 
 final class PostgresMatchDraftsRepository[F[_]: MonadCancelThrow](
@@ -18,11 +16,11 @@ final class PostgresMatchDraftsRepository[F[_]: MonadCancelThrow](
   private val delegate: MatchDraftsRepository[F] = MatchDraftsRepository
     .fromAlg(PostgresMatchDrafts.alg, transactor.trans)
 
-  export delegate.{create, find, markOcrFailed, attachOcrArtifacts}
+  export delegate.{create, find, attachOcrArtifacts}
 
-  override def update(draft: MatchDraft, updatedAt: Instant): F[MatchDraftUpdateResult] =
+  override def update(edit: MatchDraftEdit): F[MatchDraftUpdateResult] =
     // Translate expected constraint races only after the complete transaction rolled back.
-    delegate.update(draft, updatedAt).exceptSomeSqlState {
+    delegate.update(edit).exceptSomeSqlState {
       case state if isForeignKeyViolation(state) =>
         MatchDraftUpdateResult.PrerequisitesChanged.pure[F]
     }

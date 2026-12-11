@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    contract::{OcrJobInput, SourceImageClaims, parse_persisted_payload},
+    contract::{INPUT_SCHEMA_VERSION, OcrJobInput, SourceImageClaims, parse_persisted_payload},
     object_store::R2ObjectStoreConfig,
 };
 
@@ -20,9 +20,8 @@ pub(crate) use local::{
 };
 
 const MAXIMUM_MANIFEST_BYTES: u64 = 64 * 1024;
-const MAXIMUM_OBJECTS: usize = 24;
+const MAXIMUM_IMAGES: usize = 24;
 const MAXIMUM_RUNS: u32 = 1_000;
-#[cfg(any(target_os = "linux", test))]
 const BASIS_POINTS: u128 = 10_000;
 
 pub(crate) struct R2OcrEnduranceRequest {
@@ -222,7 +221,7 @@ pub(crate) async fn run_r2_endurance(
     request: &R2OcrEnduranceRequest,
 ) -> Result<R2OcrEnduranceReport, OcrEnduranceError> {
     validate_request(request)?;
-    let manifest = read_manifest(&request.manifest_path).await?;
+    let manifest = decode_manifest(&read_manifest_bytes(&request.manifest_path).await?)?;
     let objects = prepare_objects(manifest)?;
     run_linux(request, objects).await
 }
@@ -235,8 +234,8 @@ fn validate_request(request: &R2OcrEnduranceRequest) -> Result<(), OcrEnduranceE
         || request.expected_runtime_memory_limit_bytes == 0
         || request.ocr_timeout.is_zero()
         || request.stop_grace.is_zero()
-        || !(1..10_000).contains(&thresholds.child_peak_basis_points)
-        || !(1..10_000).contains(&thresholds.runtime_peak_basis_points)
+        || !valid_peak_threshold(thresholds.child_peak_basis_points)
+        || !valid_peak_threshold(thresholds.runtime_peak_basis_points)
         || thresholds.download_p99_milliseconds == 0
         || thresholds.download_p99_milliseconds > thresholds.download_milliseconds
         || thresholds.ocr_p99_milliseconds == 0
@@ -248,17 +247,20 @@ fn validate_request(request: &R2OcrEnduranceRequest) -> Result<(), OcrEnduranceE
     Ok(())
 }
 
-async fn read_manifest(path: &PathBuf) -> Result<EnduranceManifest, OcrEnduranceError> {
+fn valid_peak_threshold(basis_points: u16) -> bool {
+    (1..BASIS_POINTS).contains(&u128::from(basis_points))
+}
+
+async fn read_manifest_bytes(path: &Path) -> Result<Vec<u8>, OcrEnduranceError> {
     let metadata = tokio::fs::metadata(path)
         .await
         .map_err(|_error| OcrEnduranceError::ManifestRead)?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM_MANIFEST_BYTES {
         return Err(OcrEnduranceError::Manifest);
     }
-    let bytes = tokio::fs::read(path)
+    tokio::fs::read(path)
         .await
-        .map_err(|_error| OcrEnduranceError::ManifestRead)?;
-    decode_manifest(&bytes)
+        .map_err(|_error| OcrEnduranceError::ManifestRead)
 }
 
 fn decode_manifest(bytes: &[u8]) -> Result<EnduranceManifest, OcrEnduranceError> {
@@ -266,7 +268,7 @@ fn decode_manifest(bytes: &[u8]) -> Result<EnduranceManifest, OcrEnduranceError>
         serde_json::from_slice(bytes).map_err(|_error| OcrEnduranceError::Manifest)?;
     if manifest.schema_version != 1
         || manifest.objects.is_empty()
-        || manifest.objects.len() > MAXIMUM_OBJECTS
+        || manifest.objects.len() > MAXIMUM_IMAGES
     {
         return Err(OcrEnduranceError::Manifest);
     }
@@ -285,7 +287,7 @@ fn prepare_objects(manifest: EnduranceManifest) -> Result<Vec<PreparedObject>, O
             }
             let hints = serde_json::json!({ "layoutFamily": object.layout_family }).to_string();
             let fields = [
-                ("schemaVersion", String::from("2")),
+                ("schemaVersion", String::from(INPUT_SCHEMA_VERSION)),
                 ("jobId", format!("preflight-job-{index}")),
                 ("draftId", format!("preflight-draft-{index}")),
                 ("sourceImageId", format!("preflight-image-{index}")),
@@ -424,11 +426,7 @@ async fn run_linux(
         };
         let download = elapsed_microseconds(download_started);
         download_durations.push(download);
-        let dimension_class = if image.width() == 1_920 && image.height() == 1_080 {
-            "full_hd"
-        } else {
-            "sub_full_hd"
-        };
+        let dimension_class = dimension_class(image.width(), image.height());
         let dimension_class_run_count = dimension_class_runs
             .entry(String::from(dimension_class))
             .or_default();
@@ -478,17 +476,17 @@ async fn run_linux(
             });
         }
         match outcome {
-            Err(kind) => {
+            Err(failure) => {
                 child
                     .terminate()
                     .await
                     .map_err(|_error| OcrEnduranceError::Cleanup)?;
                 failures.child_wait = failures.child_wait.saturating_add(1);
-                failures.category(process_failure_kind(kind));
+                failures.category(failure.kind());
             }
             Ok(Err(failure)) => {
                 failures.domain = failures.domain.saturating_add(1);
-                failures.category(domain_failure_kind(failure));
+                failures.category(failure.wire());
             }
             Ok(Ok(output))
                 if output.detected_screen_type != object.payload.requested_screen_type() =>
@@ -538,18 +536,11 @@ async fn run_linux(
         && objects
             .iter()
             .all(|object| object_runs.get(&object.label).copied().unwrap_or_default() > 0)
-        && (!request.require_full_hd
-            || dimension_class_runs
-                .get("full_hd")
-                .copied()
-                .unwrap_or_default()
-                > 0)
-        && (!request.require_sub_full_hd
-            || dimension_class_runs
-                .get("sub_full_hd")
-                .copied()
-                .unwrap_or_default()
-                > 0);
+        && covered_dimensions(
+            &dimension_class_runs,
+            request.require_full_hd,
+            request.require_sub_full_hd,
+        );
 
     Ok(R2OcrEnduranceReport {
         schema_version: 2,
@@ -577,26 +568,22 @@ async fn run_linux(
 }
 
 #[cfg(target_os = "linux")]
-const fn domain_failure_kind(failure: momo_ocr::OcrFailure) -> &'static str {
-    match failure {
-        momo_ocr::OcrFailure::InvalidImage => "invalid_image",
-        momo_ocr::OcrFailure::UnsupportedImageFormat => "unsupported_image_format",
-        momo_ocr::OcrFailure::DecodeFailed => "decode_failed",
-        momo_ocr::OcrFailure::CategoryUndetected => "category_undetected",
-        momo_ocr::OcrFailure::LayoutUnsupported => "layout_unsupported",
-        momo_ocr::OcrFailure::EngineUnavailable => "engine_unavailable",
-        momo_ocr::OcrFailure::ParserFailed => "parser_failed",
+const fn dimension_class(width: u32, height: u32) -> &'static str {
+    if width == 1_920 && height == 1_080 {
+        "full_hd"
+    } else {
+        "sub_full_hd"
     }
 }
 
 #[cfg(target_os = "linux")]
-const fn process_failure_kind(failure: super::consumer::OcrChildProcessFailure) -> &'static str {
-    match failure {
-        super::consumer::OcrChildProcessFailure::ProcessBoundary(kind) => kind,
-        super::consumer::OcrChildProcessFailure::ResourceExhausted => {
-            "ocr_child_resource_exhausted"
-        }
-    }
+fn covered_dimensions(
+    runs: &BTreeMap<String, u32>,
+    require_full_hd: bool,
+    require_sub_full_hd: bool,
+) -> bool {
+    let has_runs = |class: &str| runs.get(class).is_some_and(|count| *count > 0);
+    (!require_full_hd || has_runs("full_hd")) && (!require_sub_full_hd || has_runs("sub_full_hd"))
 }
 
 #[cfg(not(target_os = "linux"))]

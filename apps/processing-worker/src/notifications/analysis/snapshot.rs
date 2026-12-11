@@ -12,10 +12,9 @@ use super::{
     types::{AnalysisData, NotificationMatch, SeasonRanks},
 };
 use crate::notifications::{NotificationEnvelope, NotificationKind};
-
-const MAXIMUM_NAME_CODE_POINTS: i32 = 256;
-const MAXIMUM_DISPLAY_NAME_CODE_POINTS: i32 = 32;
-const MAXIMUM_NOTE_CODE_POINTS: i32 = 150;
+use momo_notifications::payload_limits::analysis::{
+    MAXIMUM_DISPLAY_NAME_CODE_POINTS, MAXIMUM_NAME_CODE_POINTS, MAXIMUM_NOTE_CODE_POINTS,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,10 +46,13 @@ pub(super) async fn prepare(
                 (&source.input_revision, Type::INT8),
                 (&season_ids, Type::TEXT_ARRAY),
                 (&MAXIMUM_SNAPSHOT_BYTES, Type::INT4),
-                (&MAXIMUM_NAME_CODE_POINTS, Type::INT4),
-                (&MAXIMUM_DISPLAY_NAME_CODE_POINTS, Type::INT4),
-                (&MAXIMUM_NOTE_CODE_POINTS, Type::INT4),
+                (&i32::from(MAXIMUM_NAME_CODE_POINTS), Type::INT4),
+                (&i32::from(MAXIMUM_DISPLAY_NAME_CODE_POINTS), Type::INT4),
+                (&i32::from(MAXIMUM_NOTE_CODE_POINTS), Type::INT4),
                 (&source.attempt_id, Type::TEXT),
+                (&super::KIND, Type::TEXT),
+                (&i32::from(super::MAXIMUM_ID_BYTES), Type::INT4),
+                (&momo_notifications::render::DELETED_SEASON_NAME, Type::TEXT),
             ],
         )
         .await?;
@@ -143,10 +145,7 @@ fn validate(snapshot: &Snapshot, changes: &comparison::Changes) -> Result<(), Sk
         return Err(SkipReason::PayloadBound);
     }
     if snapshot.members.len() != 4
-        || snapshot
-            .members
-            .keys()
-            .any(|id| id.is_empty() || id.len() > 200)
+        || snapshot.members.keys().any(|id| !super::valid_id(id))
         || snapshot.seasons.keys().ne(changes.seasons.iter())
         || snapshot.matches.len() != changes.matches.len()
     {
@@ -196,8 +195,8 @@ fn validate(snapshot: &Snapshot, changes: &comparison::Changes) -> Result<(), Sk
     Ok(())
 }
 
-fn within_code_point_bound(value: &str, maximum: i32) -> bool {
-    i32::try_from(value.chars().count()).is_ok_and(|count| count <= maximum)
+fn within_code_point_bound(value: &str, maximum: u16) -> bool {
+    value.chars().nth(usize::from(maximum)).is_none()
 }
 
 #[cfg(test)]

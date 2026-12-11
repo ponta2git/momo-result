@@ -248,6 +248,73 @@ pub(super) async fn unknown_commits(db: &mut Client, url: &str, settings: &str) 
     Ok(())
 }
 
+pub(super) async fn failed_after_begin(db: &mut Client, settings: &str) -> TestResult {
+    let raw = body("notification-store-contract-failed-post", settings);
+    assert_eq!(receive(db, raw.as_bytes(), true).await?, Receipt::Accepted);
+    let first = take(db).await?;
+    assert_eq!(first.id, FAILED_POST);
+    assert!(plan(db, &first, 3, 1, &context()).await?);
+    let stale = begin(db, &first, 0).await?.ok_or("first post")?;
+    assert!(!fail(db, &first, Failure::Rejected, None).await?);
+    // Even evidence with the right parent token cannot finish a different part.
+    let wrong_part = StartedPart {
+        id: first.id.clone(),
+        token: first.token,
+        part: 1,
+        lease_until: first.lease_until,
+    };
+    assert!(!fail_started(db, wrong_part, Failure::Uncertain, None).await?);
+    assert_eq!(status(db, FAILED_POST).await?, "IN_FLIGHT");
+    db.execute(
+        "UPDATE discord_notifications SET claim_expires_at = clock_timestamp() WHERE id = $1",
+        &[&FAILED_POST],
+    )
+    .await?;
+    let replacement = take(db).await?;
+    let resumed = begin(db, &replacement, 0)
+        .await?
+        .ok_or("replacement post")?;
+    assert!(!fail_started(db, stale, Failure::Rejected, None).await?);
+    assert!(complete(db, resumed, "first-receipt").await?);
+    let pending = begin(db, &replacement, 1).await?.ok_or("second post")?;
+    let tx = transaction(db).await?;
+    cancel(&tx, FAILED_POST, "setting_off").await?;
+    tx.commit().await?;
+    assert!(!fail(db, &replacement, Failure::Rejected, None).await?);
+    assert!(
+        fail_started(
+            db,
+            pending,
+            Failure::Uncertain,
+            Some(Duration::from_secs(2))
+        )
+        .await?
+    );
+    let observed = inspect(db, FAILED_POST)
+        .await?
+        .ok_or("cancelled notification")?;
+    for (path, expected) in [
+        ("/status", "CANCELLED"),
+        ("/lastError", "delivery_uncertain"),
+        ("/parts/0/status", "DELIVERED"),
+        ("/parts/0/deliveredMessageId", "first-receipt"),
+        ("/parts/1/status", "CANCELLED"),
+        ("/parts/2/status", "CANCELLED"),
+    ] {
+        assert_eq!(
+            observed.pointer(path).and_then(serde_json::Value::as_str),
+            Some(expected)
+        );
+    }
+    assert!(
+        observed
+            .get("claimExpiresAt")
+            .is_some_and(serde_json::Value::is_null)
+    );
+    assert!(!retry(db, FAILED_POST).await?);
+    Ok(())
+}
+
 pub(super) async fn setting_change(
     db: &mut Client,
     peer: &mut Client,

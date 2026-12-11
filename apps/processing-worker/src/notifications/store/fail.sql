@@ -14,3 +14,6 @@ SET status = CASE
         WHEN $4 IS NULL OR attempt_count >= max_attempts THEN clock_timestamp()
     END
 WHERE id = $1 AND family = 'result' AND claim_token = $2 AND claim_expires_at > clock_timestamp()
+  AND NOT EXISTS (
+      SELECT FROM discord_notification_parts WHERE notification_id = $1 AND status = 'IN_FLIGHT'
+  )

@@ -208,38 +208,76 @@ pub(crate) async fn fail(
     reason: Failure,
     retry_after: Option<Duration>,
 ) -> Result<bool, StoreError> {
+    before(
+        hold.lease_until,
+        record_failure(db, &hold.id, hold.token, None, reason, retry_after),
+    )
+    .await
+}
+
+pub(crate) async fn fail_started(
+    db: &mut Client,
+    started: StartedPart,
+    reason: Failure,
+    retry_after: Option<Duration>,
+) -> Result<bool, StoreError> {
+    before(
+        started.lease_until,
+        record_failure(
+            db,
+            &started.id,
+            started.token,
+            Some(started.part),
+            reason,
+            retry_after,
+        ),
+    )
+    .await
+}
+
+async fn record_failure(
+    db: &mut Client,
+    id: &str,
+    token: Uuid,
+    part: Option<i32>,
+    reason: Failure,
+    retry_after: Option<Duration>,
+) -> Result<bool, StoreError> {
     let retry_ms = retry_after
         .map(|duration| i64::try_from(duration.as_millis()))
         .transpose()
         .map_err(|_error| StoreError::InvalidState)?;
-    before(hold.lease_until, async {
-        let tx = transaction(db).await?;
-        if !owned(&tx, &hold.id, hold.token, true).await? {
-            return Ok(false);
-        }
-        tx.execute(
-            "UPDATE discord_notification_parts p
-             SET status = CASE WHEN n.status = 'CANCELLED' THEN 'CANCELLED' ELSE 'PENDING' END,
-                 claim_token = NULL
-             FROM discord_notifications n
-             WHERE n.family = 'result' AND n.id = $1 AND p.notification_id = n.id
-               AND p.status = 'IN_FLIGHT' AND p.claim_token = $2",
-            &[&hold.id, &hold.token],
-        )
-        .await?;
+    let tx = transaction(db).await?;
+    if !owned(&tx, id, token, part.is_some()).await? {
+        return Ok(false);
+    }
+    if let Some(number) = part {
         let changed = tx
             .execute(
-                include_str!("fail.sql"),
-                &[&hold.id, &hold.token, &reason.as_str(), &retry_ms],
+                "UPDATE discord_notification_parts p
+                 SET status = CASE WHEN n.status = 'CANCELLED' THEN 'CANCELLED' ELSE 'PENDING' END,
+                     claim_token = NULL
+                 FROM discord_notifications n
+                 WHERE n.family = 'result' AND n.id = $1 AND p.notification_id = n.id
+                   AND p.part_no = $3 AND p.status = 'IN_FLIGHT' AND p.claim_token = $2",
+                &[&id, &token, &number],
             )
             .await?;
         if changed != 1 {
             return Ok(false);
         }
-        tx.commit().await?;
-        Ok(true)
-    })
-    .await
+    }
+    let parent = tx
+        .execute(
+            include_str!("fail.sql"),
+            &[&id, &token, &reason.as_str(), &retry_ms],
+        )
+        .await?;
+    if parent != 1 {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Return an unstarted or between-parts claim without charging a delivery failure.

@@ -13,7 +13,9 @@ mod history;
 mod receipt;
 
 pub(crate) use claims::{claim, next_due, renew};
-pub(crate) use delivery::{Failure, begin, complete, defer_unstarted, fail, plan, yield_claim};
+pub(crate) use delivery::{
+    Failure, begin, complete, defer_unstarted, fail, fail_started, plan, yield_claim,
+};
 pub(crate) use history::{inspect, maintenance, retry};
 pub(crate) use receipt::{Receipt, receive};
 

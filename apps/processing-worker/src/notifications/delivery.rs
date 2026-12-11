@@ -298,9 +298,9 @@ async fn deliver_claim(
         let post_until = claim.lease_until - ACK_BUDGET;
         if Instant::now() >= post_until {
             // No request has been issued. Leave enough time to persist a retry under our fence.
-            store::fail(
+            store::fail_started(
                 &mut client,
-                claim,
+                started,
                 Failure::Unavailable,
                 Some(retry_delay(claim.attempt_count)),
             )
@@ -345,7 +345,7 @@ async fn deliver_claim(
             PostOutcome::Rejected => (Failure::Rejected, None),
             PostOutcome::InvalidPayload => (Failure::InvalidPayload, None),
         };
-        store::fail(&mut client, claim, failure, delay).await?;
+        store::fail_started(&mut client, started, failure, delay).await?;
         return Ok(());
     }
     Ok(())

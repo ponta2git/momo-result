@@ -21,6 +21,7 @@ const FIXTURE: &str = "notification-store-contract-context";
 const ACTIVE: &str = "result:analysis_completed:notification-store-contract-active";
 const SMALL: &str = "result:ocr_completed:submission:00000000-0000-4000-8000-000000000026";
 const SECOND_SMALL: &str = "result:ocr_completed:submission:00000000-0000-4000-8000-000000000027";
+const FAILED_POST: &str = "result:analysis_completed:notification-store-contract-failed-post";
 
 // New data validation and rendering have their own producer/renderer contract tests. These
 // cases exercise the immutable raw bytes and the target projection passed to the DB adapter.
@@ -58,6 +59,7 @@ async fn cleanup(db: &Client) -> TestResult {
             ACTIVE,
             SMALL,
             SECOND_SMALL,
+            FAILED_POST,
         ]
         .as_slice()],
     )
@@ -169,6 +171,7 @@ async fn contracts(db: &mut Client, peer: &mut Client, url: &str) -> TestResult 
     multipart(db).await?;
     purge(db, &raw).await?;
     cancelled_after_begin(db, peer, &generation).await?;
+    recovery::failed_after_begin(db, &generation).await?;
     recovery::retained_payload(db, peer, &generation).await?;
     scheduling::invalid_saved_context(db).await?;
     recovery::unknown_commits(db, url, &generation).await?;
@@ -228,11 +231,13 @@ async fn multipart(db: &mut Client) -> TestResult {
     assert!(!renew(db, &mut first).await?);
     let resumed = begin(db, &replacement, 1).await?.ok_or("part 1 restart")?;
     assert!(complete(db, resumed, "receipt-part-1").await?);
-    assert!(begin(db, &replacement, 2).await?.is_some());
+    let limited = begin(db, &replacement, 2)
+        .await?
+        .ok_or("start rate-limited part")?;
     assert!(
-        fail(
+        fail_started(
             db,
-            &replacement,
+            limited,
             Failure::RateLimited,
             Some(Duration::from_secs(11))
         )

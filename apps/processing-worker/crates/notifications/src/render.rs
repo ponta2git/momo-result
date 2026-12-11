@@ -1,10 +1,15 @@
 //! The retained Discord renderers. Their exact text and part boundaries are persistent data.
+//! The OCR and analysis message templates live in `ocr/message.rs` and `analysis/message.rs`.
 
 mod analysis;
 mod chunks;
 mod ocr;
 mod wire;
 
+pub use analysis::message::DELETED_SEASON_NAME;
+pub use ocr::message::OCR_TITLE_ELLIPSIS;
+
+use crate::NotificationKind;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
@@ -67,8 +72,8 @@ impl RenderPlan<'_> {
     #[must_use]
     pub const fn renderer_version(&self) -> i32 {
         match self.0 {
-            Body::Ocr(_) => 2,
-            Body::Analysis(_) => 1,
+            Body::Ocr(_) => ocr::RENDERER_VERSION,
+            Body::Analysis(_) => analysis::RENDERER_VERSION,
         }
     }
 
@@ -101,17 +106,14 @@ pub fn plan<'a>(
     mode: RenderMode,
 ) -> Result<RenderPlan<'a>, RenderError> {
     use RenderError::{InvalidPayload, UnsupportedVersion};
-    let kind = payload
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or(UnsupportedVersion)?;
-    let version = payload.get("schemaVersion").and_then(Value::as_f64);
-    if !matches!(
-        (kind, version),
-        ("ocr_completed", Some(2.0)) | ("analysis_completed", Some(1.0))
-    ) {
-        return Err(UnsupportedVersion);
-    }
+    let kind = NotificationKind::from_wire(
+        payload
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or(UnsupportedVersion)?,
+        payload.get("schemaVersion").and_then(Value::as_f64),
+    )
+    .ok_or(UnsupportedVersion)?;
     let source = payload
         .get("sourceJobId")
         .and_then(Value::as_str)
@@ -119,7 +121,7 @@ pub fn plan<'a>(
     if payload.as_object().is_none_or(|object| object.len() != 7)
         || !crate::valid_source_id(source)
         || payload.get("notificationId").and_then(Value::as_str)
-            != Some(format!("result:{kind}:{source}").as_str())
+            != Some(kind.notification_id(source).as_str())
         || !payload
             .get("settingsGeneration")
             .and_then(Value::as_str)
@@ -135,15 +137,12 @@ pub fn plan<'a>(
     )?;
     let data = payload.get("data").ok_or(InvalidPayload)?;
     let links = Links(application_origin(web_origin)?);
-    if kind == "ocr_completed" {
-        Ok(RenderPlan(Body::Ocr(ocr::render(
-            data, source, &occurred, &links,
-        )?)))
-    } else {
-        Ok(RenderPlan(Body::Analysis(analysis::render(
-            data, &occurred, &links, mode,
-        )?)))
-    }
+    Ok(RenderPlan(match kind {
+        NotificationKind::OcrCompleted => Body::Ocr(ocr::render(data, source, &occurred, &links)?),
+        NotificationKind::AnalysisCompleted => {
+            Body::Analysis(analysis::render(data, &occurred, &links, mode)?)
+        }
+    }))
 }
 
 /// The legacy nonce is the first 25 base64url characters of SHA-256(JSON([id, partNo])).

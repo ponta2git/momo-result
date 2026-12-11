@@ -73,9 +73,9 @@ async fn cleanup(db: &Client) -> TestResult {
 async fn take(db: &mut Client) -> TestResult<Claim> {
     claim(
         db,
-        "analysis_completed",
+        NotificationKind::AnalysisCompleted,
         &[],
-        usize::try_from(CLAIM_BUDGET)?,
+        CLAIM_BUDGET,
         true,
     )
     .await?
@@ -120,6 +120,7 @@ async fn contracts(db: &mut Client, peer: &mut Client, url: &str) -> TestResult 
         ),
         "concurrent receipts converge on one identity"
     );
+    scheduling::unsupported_version(db).await?;
     assert_eq!(
         receive(
             db,

@@ -1,8 +1,7 @@
 WITH pending AS NOT MATERIALIZED (
     SELECT id, kind, next_attempt_at, payload FROM discord_notifications
     WHERE family = 'result' AND status = 'PENDING' AND purged_at IS NULL
-      AND ((kind = 'ocr_completed' AND schema_version = 2)
-        OR (kind = 'analysis_completed' AND schema_version = 1))
+      AND schema_version = ($4::jsonb ->> kind)::integer
       AND NOT (id = ANY($1::text[]))
 ), oldest_due AS (
     SELECT kind, octet_length(payload::text) AS bytes FROM pending
@@ -24,8 +23,7 @@ WITH pending AS NOT MATERIALIZED (
     UNION ALL
     SELECT min(claim_expires_at) FROM discord_notifications
     WHERE family = 'result' AND status IN ('IN_FLIGHT', 'CANCELLED') AND claim_token IS NOT NULL
-      AND ((kind = 'ocr_completed' AND schema_version = 2)
-        OR (kind = 'analysis_completed' AND schema_version = 1))
+      AND schema_version = ($4::jsonb ->> kind)::integer
       AND NOT (id = ANY($1::text[]))
 )
 SELECT ceil(extract(epoch FROM (min(at) - clock_timestamp())) * 1000)::bigint FROM due

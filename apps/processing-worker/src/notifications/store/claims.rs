@@ -1,7 +1,8 @@
 use super::{
-    CLAIM_DURATION, COMPATIBILITY_BYTES, Claim, DeliveryContext, Failure, StoreError, before,
-    cancel, cancellation, transaction,
+    CLAIM_DURATION, COMPATIBILITY_BYTES, Claim, DeliveryContext, Failure, ROW_BATCH_SIZE,
+    SUPPORTED_SCHEMAS, StoreError, alternate, before, cancel, cancellation, transaction,
 };
+use momo_notifications::NotificationKind;
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_postgres::{Client, Row, Transaction};
@@ -10,8 +11,7 @@ const CANDIDATE: &str = "
     SELECT id, kind, octet_length(payload::text) AS bytes, attempt_count, max_attempts
     FROM discord_notifications
     WHERE family = 'result' AND status = 'PENDING' AND purged_at IS NULL
-      AND ((kind = 'ocr_completed' AND schema_version = 2)
-        OR (kind = 'analysis_completed' AND schema_version = 1))
+      AND schema_version = ($4::jsonb ->> kind)::integer
       AND next_attempt_at <= clock_timestamp() AND NOT (id = ANY($1::text[]))
       AND ($2::text IS NULL OR kind = $2)
       AND ($3::integer IS NULL OR octet_length(payload::text) <= $3)
@@ -20,16 +20,20 @@ const CANDIDATE: &str = "
 
 async fn candidate(
     tx: &Transaction<'_>,
-    preferred_kind: &str,
+    preferred_kind: NotificationKind,
     excluded: &[String],
     available_bytes: i32,
     allow_oversized: bool,
 ) -> Result<Option<Row>, StoreError> {
     let first = tx
-        .query_opt(CANDIDATE, &[&excluded, &None::<&str>, &None::<i32>])
+        .query_opt(
+            CANDIDATE,
+            &[&excluded, &None::<&str>, &None::<i32>, &*SUPPORTED_SCHEMAS],
+        )
         .await?;
     let Some(oldest) = first else { return Ok(None) };
-    let kind: &str = oldest.try_get("kind")?;
+    let kind =
+        NotificationKind::from_name(oldest.try_get("kind")?).ok_or(StoreError::InvalidState)?;
     let bytes: i32 = oldest.try_get("bytes")?;
     if bytes > available_bytes {
         if allow_oversized || excluded.is_empty() {
@@ -41,19 +45,19 @@ async fn candidate(
             .query_one(
                 "SELECT COALESCE(bool_and(kind = $2), false)
                  FROM discord_notifications WHERE family = 'result' AND id = ANY($1::text[])",
-                &[&excluded, &kind],
+                &[&excluded, &kind.as_str()],
             )
             .await?;
         if running.try_get::<_, bool>(0)? {
-            let alternate = if kind == "analysis_completed" {
-                "ocr_completed"
-            } else {
-                "analysis_completed"
-            };
             let small = tx
                 .query_opt(
                     CANDIDATE,
-                    &[&excluded, &Some(alternate), &Some(available_bytes)],
+                    &[
+                        &excluded,
+                        &Some(alternate(kind).as_str()),
+                        &Some(available_bytes),
+                        &*SUPPORTED_SCHEMAS,
+                    ],
                 )
                 .await?;
             if small.is_some() {
@@ -62,7 +66,15 @@ async fn candidate(
         }
     } else if kind != preferred_kind {
         let preferred = tx
-            .query_opt(CANDIDATE, &[&excluded, &Some(preferred_kind), &None::<i32>])
+            .query_opt(
+                CANDIDATE,
+                &[
+                    &excluded,
+                    &Some(preferred_kind.as_str()),
+                    &None::<i32>,
+                    &*SUPPORTED_SCHEMAS,
+                ],
+            )
             .await?;
         if let Some(other) = preferred
             && other.try_get::<_, i32>("bytes")? <= available_bytes
@@ -75,7 +87,7 @@ async fn candidate(
 
 pub(crate) async fn claim(
     db: &mut Client,
-    preferred_kind: &str,
+    preferred_kind: NotificationKind,
     excluded: &[String],
     available_bytes: usize,
     allow_oversized: bool,
@@ -83,7 +95,7 @@ pub(crate) async fn claim(
     let tx = transaction(db).await?;
     expire(&tx).await?;
     let available = i32::try_from(available_bytes).unwrap_or(i32::MAX);
-    for _ in 0..256 {
+    for _ in 0..ROW_BATCH_SIZE {
         let row = candidate(&tx, preferred_kind, excluded, available, allow_oversized).await?;
         let Some(row) = row else { break };
         let id: String = row.try_get("id")?;
@@ -141,7 +153,8 @@ pub(crate) async fn claim(
         };
         let claim = Claim {
             id,
-            kind: held.try_get("kind")?,
+            kind: NotificationKind::from_name(held.try_get("kind")?)
+                .ok_or(StoreError::InvalidState)?,
             payload: held.try_get("payload")?,
             payload_bytes: usize::try_from(bytes).map_err(|_error| StoreError::InvalidState)?,
             token: held.try_get("claim_token")?,
@@ -206,8 +219,8 @@ pub(super) async fn expire(tx: &Transaction<'_>) -> Result<u64, StoreError> {
             "SELECT id FROM discord_notifications
              WHERE family = 'result' AND status IN ('IN_FLIGHT', 'CANCELLED')
                AND claim_expires_at <= clock_timestamp()
-             ORDER BY id LIMIT 256 FOR UPDATE SKIP LOCKED",
-            &[],
+             ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED",
+            &[&i64::from(ROW_BATCH_SIZE)],
         )
         .await?;
     if rows.is_empty() {
@@ -253,7 +266,7 @@ pub(crate) async fn next_due(
 ) -> Result<Option<Duration>, StoreError> {
     let available = i32::try_from(available_bytes).unwrap_or(i32::MAX);
     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-        &[&excluded, &available, &allow_oversized];
+        &[&excluded, &available, &allow_oversized, &*SUPPORTED_SCHEMAS];
     let row = tokio::time::timeout(
         Duration::from_secs(10),
         db.query_one(include_str!("next_due.sql"), params),

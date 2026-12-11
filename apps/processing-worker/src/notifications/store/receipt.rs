@@ -1,6 +1,11 @@
 use super::{
     COMPATIBILITY_BYTES, StoreError, cancel, cancellation, lock_results, start_transaction,
 };
+use momo_notifications::{
+    NotificationKind, OCR_SUBMISSION_PREFIX,
+    payload_limits::{MAXIMUM_SOURCE_ID_BYTES, MAXIMUM_WIRE_BYTES},
+    valid_source_id,
+};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::{Client, Transaction};
@@ -144,7 +149,7 @@ pub(crate) async fn receive(
     raw: &[u8],
     admissible: bool,
 ) -> Result<Receipt, StoreError> {
-    if raw.len() > 512 * 1024 {
+    if raw.len() > MAXIMUM_WIRE_BYTES {
         return Ok(Receipt::TooLarge);
     }
     let Ok(text) = std::str::from_utf8(raw) else {
@@ -153,20 +158,13 @@ pub(crate) async fn receive(
     let Ok(identity) = serde_json::from_str::<Identity>(text) else {
         return Ok(Receipt::Invalid);
     };
-    let (schema_version, kind_limit) =
-        match (identity.kind.as_str(), identity.schema_version.as_f64()) {
-            ("ocr_completed", Some(2.0)) => (2, 16 * 1024),
-            ("analysis_completed", Some(1.0)) => (1, 256 * 1024),
-            _ => return Ok(Receipt::Unsupported),
-        };
-    let source = identity.source_job_id.as_bytes();
-    if !source.first().is_some_and(u8::is_ascii_alphanumeric)
-        || source.len() > 200
-        || !source
-            .iter()
-            .all(|ch| ch.is_ascii_alphanumeric() || b"._:-".contains(ch))
-        || identity.notification_id.len() > 512
-    {
+    let Some(kind) = NotificationKind::from_wire(&identity.kind, identity.schema_version.as_f64())
+    else {
+        return Ok(Receipt::Unsupported);
+    };
+    let kind_limit =
+        i32::try_from(kind.maximum_jsonb_bytes()).map_err(|_error| StoreError::InvalidState)?;
+    if !valid_source_id(&identity.source_job_id) || identity.notification_id.len() > 512 {
         return Ok(Receipt::Invalid);
     }
     let tx = start_transaction(db).await?;
@@ -186,9 +184,7 @@ pub(crate) async fn receive(
     lock_results(&tx).await?;
     let existing = lookup(&tx, &identity).await?;
     if existing.is_none() {
-        if !admissible
-            || identity.notification_id
-                != format!("result:{}:{}", identity.kind, identity.source_job_id)
+        if !admissible || identity.notification_id != kind.notification_id(&identity.source_job_id)
         {
             return Ok(Receipt::Invalid);
         }
@@ -213,12 +209,10 @@ pub(crate) async fn receive(
             Receipt::Conflict
         });
     }
-    if canonical.body.len()
-        > usize::try_from(kind_limit).map_err(|_error| StoreError::InvalidState)?
-    {
+    if canonical.body.len() > kind.maximum_jsonb_bytes() {
         return Ok(Receipt::TooLarge);
     }
-    match insert(&tx, &identity, schema_version, &canonical).await {
+    match insert(&tx, &identity, kind, &canonical).await {
         Ok(true) => {}
         Ok(false) => return Ok(Receipt::Invalid),
         Err(error) if input_error(&error) => return Ok(Receipt::Invalid),
@@ -296,7 +290,7 @@ fn input_error(error: &tokio_postgres::Error) -> bool {
 async fn insert(
     tx: &Transaction<'_>,
     identity: &Identity,
-    schema_version: i32,
+    kind: NotificationKind,
     canonical: &Canonical,
 ) -> Result<bool, tokio_postgres::Error> {
     let id = &identity.notification_id;
@@ -305,10 +299,12 @@ async fn insert(
             include_str!("insert.sql"),
             &[
                 id,
-                &identity.kind,
+                &kind.as_str(),
                 &canonical.hash,
-                &schema_version,
+                &kind.schema_version(),
                 &canonical.body,
+                &(kind == NotificationKind::OcrCompleted).then_some(OCR_SUBMISSION_PREFIX),
+                &i32::from(MAXIMUM_SOURCE_ID_BYTES),
             ],
         )
         .await?;
@@ -325,7 +321,7 @@ async fn insert(
         &[id, &identity.source_job_id],
     )
     .await?;
-    let targets = if identity.kind == "ocr_completed" {
+    let targets = if kind == NotificationKind::OcrCompleted {
         "INSERT INTO discord_notification_targets(notification_id, target_kind, target_id)
          SELECT id, 'match_draft', payload#>>'{data,matchDraftId}'
          FROM discord_notifications WHERE family = 'result' AND id = $1"

@@ -60,7 +60,7 @@ pub(super) async fn alternate_kind(db: &mut Client, original: &Claim) -> TestRes
         !yield_claim(db, original).await?,
         "the prior owner yielded only once"
     );
-    let hold = claim(db, "ocr_completed", &[], 512 * 1024, false)
+    let hold = claim(db, NotificationKind::OcrCompleted, &[], 512 * 1024, false)
         .await?
         .ok_or("missing alternate OCR")?;
     assert_eq!(hold.id, LIVE_OCR);
@@ -108,7 +108,7 @@ pub(super) async fn retained_payload(
         Receipt::Duplicate
     );
     assert!(
-        claim(db, "analysis_completed", &[], 1024, false)
+        claim(db, NotificationKind::AnalysisCompleted, &[], 1024, false)
             .await?
             .is_none()
     );
@@ -134,7 +134,7 @@ pub(super) async fn retained_payload(
     );
     assert_eq!(status(db, RETAINED).await?, "FAILED");
     assert!(
-        claim(db, "analysis_completed", &[], 1024, true)
+        claim(db, NotificationKind::AnalysisCompleted, &[], 1024, true)
             .await?
             .is_none()
     );
@@ -154,7 +154,7 @@ pub(super) async fn retained_payload(
     .await?;
     assert!(next_due(db, &[], 512 * 1024, true).await?.is_none());
     assert!(
-        claim(db, "ocr_completed", &[], 512 * 1024, true)
+        claim(db, NotificationKind::OcrCompleted, &[], 512 * 1024, true)
             .await?
             .is_none()
     );

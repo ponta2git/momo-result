@@ -1,6 +1,6 @@
 use super::{
-    CLAIM_BUDGET, Claim, DeliveryContext, StartedPart, StoreError, before, cancel, cancellation,
-    transaction,
+    CLAIM_BUDGET, Claim, DeliveryContext, SUPPORTED_SCHEMAS, StartedPart, StoreError, before,
+    cancel, cancellation, transaction,
 };
 use std::time::Duration;
 use tokio_postgres::{Client, Transaction};
@@ -69,7 +69,8 @@ pub(crate) async fn plan(
     context: &DeliveryContext,
 ) -> Result<bool, StoreError> {
     // The renderer has validated this origin for the parts being persisted.
-    if !(1..=10_000).contains(&count)
+    if !usize::try_from(count)
+        .is_ok_and(|n| (1..=momo_notifications::render::STORED_PART_LIMIT).contains(&n))
         || version < 1
         || !momo_notifications::valid_snowflake(&context.channel_id)
     {
@@ -319,7 +320,8 @@ async fn defer(
                     &hold.token,
                     &delay_ms,
                     &require_waiting_kind,
-                    &CLAIM_BUDGET,
+                    &i32::try_from(CLAIM_BUDGET).map_err(|_error| StoreError::InvalidState)?,
+                    &*SUPPORTED_SCHEMAS,
                 ],
             )
             .await?;

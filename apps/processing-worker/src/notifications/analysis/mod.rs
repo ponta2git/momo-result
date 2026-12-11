@@ -9,6 +9,9 @@ use super::{
     NotificationKind, NotificationReservation, NotificationSink, PreparedNotification, SkipReason,
     log_skip,
 };
+use momo_notifications::payload_limits::analysis::{
+    MAXIMUM_LISTED_MATCHES, MAXIMUM_LISTED_SEASONS,
+};
 pub(crate) use types::BaselinePointer;
 use types::{Artifact, Baseline};
 
@@ -21,9 +24,14 @@ mod types;
 const KIND: &str = NotificationKind::AnalysisCompleted.as_str();
 // Bound the intermediate database snapshot independently of the final wire envelope.
 const MAXIMUM_SNAPSHOT_BYTES: i32 = 256 * 1024;
-const MAXIMUM_LISTED_MATCHES: usize = 50;
-const MAXIMUM_LISTED_SEASONS: usize = 16;
 const COMPARISON_TIMEOUT: Duration = Duration::from_secs(10);
+// Limit stored identifiers by UTF-8 length. The database fetches at most one extra scalar
+// so the validator can distinguish an oversized identifier from an exactly fitting one.
+const MAXIMUM_ID_BYTES: u16 = 200;
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= usize::from(MAXIMUM_ID_BYTES)
+}
 
 /// Immutable job identity needed to freeze a notification; no lease, fence or runtime settings.
 #[derive(Clone, Copy)]
@@ -55,9 +63,8 @@ pub(crate) async fn load(
 ) -> Option<(crate::postgres::ConnectedClient, Option<Box<Comparison>>)> {
     let started = Instant::now();
     let attempt = async {
-        let reservation = sink.reserve(
-            usize::try_from(MAXIMUM_SNAPSHOT_BYTES).map_err(|_error| SkipReason::PayloadBound)?,
-        )?;
+        let reservation =
+            sink.reserve(NotificationKind::AnalysisCompleted.maximum_jsonb_bytes())?;
         let mut client = crate::postgres::connect(database_url)
             .await
             .map_err(|error| {

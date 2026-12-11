@@ -7,9 +7,10 @@ use momo_analysis_core::contract::{ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_
 use tokio_postgres::{Client, IsolationLevel, Transaction, types::Type};
 
 use super::{
-    AnalysisSource, SkipReason,
+    AnalysisSource, MAXIMUM_ID_BYTES, SkipReason,
     comparison::{self, Changes},
     types::{AnalysisIdentity, Artifact, Baseline, BaselinePointer, RankSample, Ranks},
+    valid_id,
 };
 use inputs::ArtifactInput;
 
@@ -112,9 +113,11 @@ async fn read_ranks(
         .map(|(id, _)| id.clone())
         .collect();
     let selected_seasons: Vec<_> = seasons.iter().map(String::as_str).collect();
-    let parameters: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] = [
+    let probe = i32::from(MAXIMUM_ID_BYTES) + 1;
+    let parameters: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
         (&ids, Type::TEXT_ARRAY),
         (&selected_seasons, Type::TEXT_ARRAY),
+        (&probe, Type::INT4),
     ];
     let rows = transaction
         .query_typed_raw(include_str!("artifacts/scopes.sql"), parameters)
@@ -170,9 +173,6 @@ fn current_publication(identity: &AnalysisIdentity) -> bool {
         && identity.validation_contract_id.as_deref() == Some(ARTIFACT_VALIDATION_CONTRACT_ID)
 }
 
-const fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 200
-}
 #[expect(
     clippy::needless_pass_by_value,
     reason = "map_err owns the driver error before discarding its sensitive detail"

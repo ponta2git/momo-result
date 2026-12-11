@@ -17,7 +17,7 @@ LEFT JOIN series_analysis_title_states state ON state.game_title_id = (SELECT id
 LEFT JOIN game_titles title ON title.legacy_id = $1
 LEFT JOIN LATERAL (
   WITH member_names AS (
-    SELECT left(legacy_id, 201) AS id,
+    SELECT left(legacy_id, $13 + 1) AS id,
       CASE WHEN char_length(display_name) <= $9 THEN display_name END AS display_name
     FROM members ORDER BY legacy_id LIMIT 5
   ), selected_matches AS (
@@ -34,13 +34,13 @@ LEFT JOIN LATERAL (
     JOIN season_masters season ON season.id = m.season_master_id
     JOIN members owner ON owner.id = m.owner_member_id
     WHERE m.legacy_id = ANY($2::text[]) AND m.game_title_id = title.id
-      AND octet_length(m.legacy_held_event_id) <= 200
+      AND octet_length(m.legacy_held_event_id) <= $13
   ), match_data AS (
     SELECT m.*, players.items, players.ginji_total
     FROM selected_matches m
     CROSS JOIN LATERAL (
       SELECT jsonb_agg(jsonb_build_object(
-        'memberId', left(member.legacy_id, 201),
+        'memberId', left(member.legacy_id, $13 + 1),
         'displayName', CASE WHEN char_length(member.display_name) <= $9 THEN member.display_name END,
         'rank', mp.rank, 'ginjiCount', COALESCE(mi.count, 0)
       ) ORDER BY mp.rank) AS items,
@@ -58,7 +58,7 @@ LEFT JOIN LATERAL (
     'gameTitleName', CASE WHEN char_length(title.name) <= $8 THEN title.name END,
     'members', (SELECT jsonb_object_agg(id, display_name) FROM member_names),
     'seasons', COALESCE((SELECT jsonb_object_agg(requested.id,
-        CASE WHEN season.id IS NULL THEN '削除済みシーズン'
+        CASE WHEN season.id IS NULL THEN $14
           WHEN char_length(season.name) <= $8 THEN season.name END)
       FROM unnest($6::text[]) requested(id)
       LEFT JOIN season_masters season ON season.legacy_id = requested.id AND season.game_title_id = title.id), '{}'::jsonb),
@@ -75,4 +75,4 @@ LEFT JOIN LATERAL (
   WHERE intent.has_match_mutation AND setting.enabled AND job.finished_at IS NOT NULL
     AND state.current_artifact_id = (SELECT id FROM series_analysis_artifact_identities WHERE legacy_id=$4) AND state.input_revision = $5
 ) frozen ON true
-WHERE setting.kind = 'analysis_completed'
+WHERE setting.kind = $12

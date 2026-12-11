@@ -134,8 +134,7 @@ impl Chunks<'_> {
     pub(super) fn content(&self, no: usize) -> Option<String> {
         let mut start = *self.boundaries.get(no)?;
         let end = *self.boundaries.get(no.checked_add(1)?)?;
-        let continuation = if no == 0 { "" } else { "（続き）" };
-        let mut content = format!("分析完了 {}/{}{continuation}\n", no + 1, self.len());
+        let mut content = super::analysis::part_heading(no + 1, self.len());
         while start != end {
             content.push(start.next(&self.spans)?);
         }

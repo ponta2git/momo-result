@@ -1,6 +1,5 @@
 SELECT n.status = 'FAILED' AND n.purged_at IS NULL
-       AND ((n.kind = 'ocr_completed' AND n.schema_version = 2)
-         OR (n.kind = 'analysis_completed' AND n.schema_version = 1)) AS eligible,
+       AND COALESCE(n.schema_version = ($2::jsonb ->> n.kind)::integer, false) AS eligible,
        jsonb_build_object(
            'notificationId', n.id, 'sourceJobId', r.source_job_id, 'kind', n.kind, 'status', n.status,
            'attemptCount', n.attempt_count, 'maxAttempts', n.max_attempts, 'retryCycle', n.retry_cycle,

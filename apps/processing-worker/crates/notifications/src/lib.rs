@@ -13,12 +13,19 @@ use tokio_postgres::{Transaction, types::Type};
 mod config;
 mod envelope;
 mod http;
+pub mod payload_limits;
 pub mod render;
 
 pub use config::{DiscordClient, NotificationConfigError, REQUEST_TIMEOUT, valid_snowflake};
-use config::{MAXIMUM_BYTES, MAXIMUM_PENDING, MAXIMUM_WIRE_BYTES};
-pub use envelope::{NotificationEnvelope, NotificationKind};
+pub use envelope::{
+    NotificationEnvelope, NotificationKind, OCR_SUBMISSION_PREFIX, valid_source_id,
+};
 pub use http::PostOutcome;
+use payload_limits::MAXIMUM_WIRE_BYTES;
+
+const MAXIMUM_PENDING: usize = 16;
+const MAXIMUM_BYTES: usize =
+    MAXIMUM_PENDING * NotificationKind::AnalysisCompleted.maximum_jsonb_bytes();
 
 /// A cloneable admission handle; its default value disables notifications.
 #[derive(Clone, Default)]
@@ -229,18 +236,6 @@ impl QueuedNotification {
     pub fn body(&self) -> &[u8] {
         &self.body
     }
-}
-
-fn valid_source_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 200
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
 }
 
 struct BoundedJson {

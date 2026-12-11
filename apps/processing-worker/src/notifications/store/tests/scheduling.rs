@@ -1,5 +1,45 @@
 use super::*;
 
+pub(super) async fn unsupported_version(db: &mut Client) -> TestResult {
+    // Analysis v2 is not part of the saved wire contract even though OCR supports that number.
+    db.execute(
+        "UPDATE discord_notifications SET schema_version = 2 WHERE id = $1",
+        &[&ID],
+    )
+    .await?;
+    assert!(next_due(db, &[], CLAIM_BUDGET, true).await?.is_none());
+    assert!(
+        claim(
+            db,
+            NotificationKind::AnalysisCompleted,
+            &[],
+            CLAIM_BUDGET,
+            true
+        )
+        .await?
+        .is_none()
+    );
+    db.execute(
+        "UPDATE discord_notifications SET status = 'FAILED' WHERE id = $1",
+        &[&ID],
+    )
+    .await?;
+    let state = inspect(db, ID)
+        .await?
+        .ok_or("missing unsupported notification")?;
+    assert_eq!(
+        state.get("retryable"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    assert!(!retry(db, ID).await?);
+    db.execute(
+        "UPDATE discord_notifications SET schema_version = 1, status = 'PENDING' WHERE id = $1",
+        &[&ID],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn reclaim_unstarted(db: &mut Client, first: Claim) -> TestResult<Claim> {
     let fresh = db
         .query_one(
@@ -59,7 +99,7 @@ pub(super) async fn oversized_fairness(db: &mut Client, running: &Claim) -> Test
         &[&SMALL],
     )
     .await?;
-    let oldest_small = claim(db, "analysis_completed", &[], 2048, true)
+    let oldest_small = claim(db, NotificationKind::AnalysisCompleted, &[], 2048, true)
         .await?
         .ok_or("the oldest fitting row should run before a later oversized preferred row")?;
     assert_eq!(oldest_small.id, SMALL);
@@ -70,7 +110,7 @@ pub(super) async fn oversized_fairness(db: &mut Client, running: &Claim) -> Test
         .ok_or("fitting OCR deadline")?;
     assert!(due > Duration::ZERO && due <= Duration::from_secs(8));
     assert!(
-        claim(db, "ocr_completed", active, 2048, false)
+        claim(db, NotificationKind::OcrCompleted, active, 2048, false)
             .await?
             .is_none()
     );
@@ -79,7 +119,7 @@ pub(super) async fn oversized_fairness(db: &mut Client, running: &Claim) -> Test
         &[&SMALL],
     )
     .await?;
-    let ocr = claim(db, "analysis_completed", active, 2048, false)
+    let ocr = claim(db, NotificationKind::AnalysisCompleted, active, 2048, false)
         .await?
         .ok_or("small opposite kind should be admitted")?;
     assert_eq!(ocr.id, SMALL);
@@ -87,13 +127,19 @@ pub(super) async fn oversized_fairness(db: &mut Client, running: &Claim) -> Test
     enqueue_ocr(db, "000000000027").await?;
     let still_running = std::slice::from_ref(&ocr.id);
     assert!(
-        claim(db, "ocr_completed", still_running, 2048, false)
-            .await?
-            .is_none()
+        claim(
+            db,
+            NotificationKind::OcrCompleted,
+            still_running,
+            2048,
+            false
+        )
+        .await?
+        .is_none()
     );
     assert!(next_due(db, still_running, 2048, false).await?.is_none());
     assert!(fail(db, &ocr, Failure::Rejected, None).await?);
-    let oldest = claim(db, "ocr_completed", &[], 2048, true)
+    let oldest = claim(db, NotificationKind::OcrCompleted, &[], 2048, true)
         .await?
         .ok_or("the empty slot belongs to the older large row")?;
     assert_eq!(oldest.id, RETAINED);
@@ -116,9 +162,15 @@ pub(super) async fn invalid_saved_context(db: &mut Client) -> TestResult {
         &[&ACTIVE],
     ).await?;
     assert!(
-        claim(db, "analysis_completed", &[], 512 * 1024, true)
-            .await?
-            .is_none()
+        claim(
+            db,
+            NotificationKind::AnalysisCompleted,
+            &[],
+            512 * 1024,
+            true
+        )
+        .await?
+        .is_none()
     );
     assert_eq!(status(db, ACTIVE).await?, "FAILED");
     assert!(retry(db, ACTIVE).await?);
@@ -128,9 +180,15 @@ pub(super) async fn invalid_saved_context(db: &mut Client) -> TestResult {
     )
     .await?;
     assert!(
-        claim(db, "analysis_completed", &[], 512 * 1024, true)
-            .await?
-            .is_none()
+        claim(
+            db,
+            NotificationKind::AnalysisCompleted,
+            &[],
+            512 * 1024,
+            true
+        )
+        .await?
+        .is_none()
     );
     assert_eq!(status(db, ACTIVE).await?, "FAILED");
     Ok(())

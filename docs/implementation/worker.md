@@ -4,6 +4,16 @@
 
 非同期ジョブ契約は [OCR ジョブ契約](ocr-job.md) と [分析バッチ要求](../requirements/series-analysis-batch.md)、DB のロック順・staging・ゲートは [DB 利用規約](database.md#利用側の実装契約)、機密とログの制約は [アーキテクチャ規約](../architecture.md#実行時セキュリティと画像検証)、テスト境界は [テスト・品質規約](../development/test-policy.md#processing-worker-検証カタログ) を参照する。
 
+## 文言・バージョン・上限の変更先
+
+| 変更したいもの | 定義元 |
+| --- | --- |
+| Discord の本文・見出し・描画版 | [OCR の文面](../../apps/processing-worker/crates/notifications/src/render/ocr/message.rs)・[戦績分析の文面](../../apps/processing-worker/crates/notifications/src/render/analysis/message.rs)。文面や分割規則を変えるときは描画版を追加し、保存済み通知の再送で旧版の本文と分割位置を再現できるようにする。 |
+| 通知 ID・ペイロードの版・掲載上限 | [通知種別とエンベロープ](../../apps/processing-worker/crates/notifications/src/envelope.rs)・[ペイロード上限](../../apps/processing-worker/crates/notifications/src/payload_limits.rs) |
+| OCR の入力画像上限・画面種別・認識プロファイル | [画像の入力条件](../../apps/processing-worker/crates/ocr/src/source_image.rs)・[OCR 入力契約](../../apps/processing-worker/crates/ocr/src/contract.rs) |
+| 戦績分析の成果物・各リソースの版 | [成果物・集計・レビュー等の契約](../../apps/processing-worker/crates/analysis-core/src/contract.rs)・[実績](../../apps/processing-worker/crates/analysis-core/src/achievements.rs)・[展望](../../apps/processing-worker/crates/analysis-core/src/outlook.rs) |
+| Worker と同梱クレートのパッケージ版・共通依存の版 | [Cargo ワークスペース](../../apps/processing-worker/Cargo.toml) |
+
 ## 親子プロセス境界
 
 | 関心事 | 親プロセス（parent） | 試行子プロセス（attempt child） |
@@ -44,7 +54,7 @@
 
 通知対象と条件は [基本要求](../requirements/base.md#34-discord-通知設定) と [分析バッチ要求](../requirements/series-analysis-batch.md#分析完了通知)、DB 排他と SAVEPOINT 順序は [DB 利用規約](database.md#discord-通知の保存と排他) を正本とする。
 
-- **エンベロープ生成とサイズ上限**: `momo-notifications` が種別と元 ID から通知 ID と wire バージョン（OCR は送出単位 v2、分析は論理ジョブ単位 v1）を構築する。新規送出は [通知サイズ上限](../requirements/base.md#通知サイズと送出可否) を厳守し、超過時は切り捨てを行わず通知全体を省略して業務 commit と分析の通知基準更新を維持する。Worker は受付前に分析通知の投稿数も検証する。
+- **エンベロープ生成とサイズ上限**　`momo-notifications` が種別と元 ID から通知 ID と wire バージョンを構築する。OCR は送出単位、分析は論理ジョブ単位で識別する。新規送出は [通知サイズ上限](../requirements/base.md#通知サイズと送出可否) を厳守し、超過時は通知全体を省略して業務 commit と分析の通知基準更新を維持する。Worker は受付前に分析通知の投稿数も検証する。
 - **分析通知の差分準備と時間予算**: 公開ロック前に同一スナップショットで前後の全試合 ID・リビジョン・スコープを照合し、作品通算と影響シーズンの保存済み指標のみを取得する（正常終了した読み取り接続は続く公開トランザクションへ再利用し、失敗時は破棄する）。公開トランザクション内の通知準備は親の絶対期限から「実行中 SQL 終了・`SAVEPOINT` 復旧・業務 commit」の余裕時間を差し引いた残り時間内でのみ実行し、時間不足や準備失敗時は `SAVEPOINT` を戻して通知を省略し業務成功を守る（失敗ログには段階・時間予算・経過時間・SQLSTATE を記録する）。
 - **永続受付**　親は業務 commit 後の通知を有界キューで受け取り、別の短いトランザクションで `family=result` の通知・固定した本文・内容ハッシュ・対象を保存する。同じ ID と内容は既存通知に収束する。永続受付前の欠落は許容し、後から現在の業務データで作り直さない。
 - **Discord への配送**　初回に描画版、投稿先、リンク生成元、分割数を固定する。各投稿の直前に DB で実行権・取消・先行部分の完了を確認し、トランザクションを閉じて送信する。受付・業務処理は Discord 応答から独立して進み、送達記録には Discord のメッセージ ID を保存する。出欠・募集は `momo-summit` が配送する。

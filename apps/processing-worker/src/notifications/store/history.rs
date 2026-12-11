@@ -1,4 +1,7 @@
-use super::{StoreError, cancel, cancellation, claims::expire, transaction};
+use super::{
+    ROW_BATCH_SIZE, SUPPORTED_SCHEMAS, StoreError, cancel, cancellation, claims::expire,
+    transaction,
+};
 use serde_json::Value;
 use tokio_postgres::Client;
 
@@ -19,8 +22,8 @@ pub(crate) async fn maintenance(db: &mut Client) -> Result<u64, StoreError> {
                        SELECT FROM discord_notification_parts
                        WHERE notification_id = n.id AND status = 'IN_FLIGHT'
                    )
-                 ORDER BY n.id LIMIT 256 FOR UPDATE SKIP LOCKED",
-                &[],
+                 ORDER BY n.id LIMIT $1 FOR UPDATE SKIP LOCKED",
+                &[&i64::from(ROW_BATCH_SIZE)],
             )
             .await?;
         let mut ids = Vec::with_capacity(rows.len());
@@ -51,7 +54,7 @@ pub(crate) async fn maintenance(db: &mut Client) -> Result<u64, StoreError> {
         };
         tx.commit().await?;
         total += expired + purged;
-        if expired < 256 && purged < 256 {
+        if expired < u64::from(ROW_BATCH_SIZE) && purged < u64::from(ROW_BATCH_SIZE) {
             break;
         }
     }
@@ -61,7 +64,10 @@ pub(crate) async fn maintenance(db: &mut Client) -> Result<u64, StoreError> {
 /// The CLI receives state and part evidence without the payload, endpoint or claim token.
 pub(crate) async fn inspect(db: &mut Client, id: &str) -> Result<Option<Value>, StoreError> {
     let tx = transaction(db).await?;
-    let Some(row) = tx.query_opt(include_str!("inspect.sql"), &[&id]).await? else {
+    let Some(row) = tx
+        .query_opt(include_str!("inspect.sql"), &[&id, &*SUPPORTED_SCHEMAS])
+        .await?
+    else {
         return Ok(None);
     };
     let eligible: bool = row.try_get("eligible")?;
@@ -81,10 +87,9 @@ pub(crate) async fn retry(db: &mut Client, id: &str) -> Result<bool, StoreError>
         .query_opt(
             "SELECT id FROM discord_notifications
              WHERE id = $1 AND family = 'result' AND status = 'FAILED' AND purged_at IS NULL
-               AND ((kind = 'ocr_completed' AND schema_version = 2)
-                 OR (kind = 'analysis_completed' AND schema_version = 1))
+               AND schema_version = ($2::jsonb ->> kind)::integer
              FOR UPDATE",
-            &[&id],
+            &[&id, &*SUPPORTED_SCHEMAS],
         )
         .await?;
     if row.is_none() {

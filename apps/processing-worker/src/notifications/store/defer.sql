@@ -21,8 +21,7 @@ WHERE n.family = 'result' AND n.id = $1 AND n.status = 'IN_FLIGHT'
       AND EXISTS (
           SELECT FROM discord_notifications waiting
           WHERE waiting.family = 'result' AND waiting.kind <> n.kind
-            AND ((waiting.kind = 'ocr_completed' AND waiting.schema_version = 2)
-              OR (waiting.kind = 'analysis_completed' AND waiting.schema_version = 1))
+            AND waiting.schema_version = ($6::jsonb ->> waiting.kind)::integer
             AND waiting.status = 'PENDING' AND waiting.next_attempt_at <= clock_timestamp()
             AND waiting.purged_at IS NULL
       )

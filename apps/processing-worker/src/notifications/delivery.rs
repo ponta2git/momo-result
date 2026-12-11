@@ -1,28 +1,27 @@
 //! Schedules bounded result-only DB leases. A posting task owns one notification at a time.
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use momo_notifications::{DiscordClient, PostOutcome, render};
+use momo_notifications::{DiscordClient, NotificationKind, PostOutcome, render};
 use tokio::{
     sync::{Notify, watch},
     task::{Id, JoinSet},
     time::{self, Instant},
 };
 
-use super::store::{self, Claim, DeliveryContext, Failure, StoreError};
+use super::store::{self, CLAIM_BUDGET, Claim, DeliveryContext, Failure, StoreError};
 use crate::postgres;
 
 const SLOTS: usize = 2;
-const PAYLOAD_BUDGET: usize = 512 * 1024;
 const IDLE_SCAN: Duration = Duration::from_mins(30);
 const ERROR_BACKOFF: Duration = Duration::from_secs(5);
-// A post can take 20 seconds. Reconnect, verify the schema and record its receipt before expiry.
+// Allow time after a post to reconnect, verify the schema and record its receipt before expiry.
 const ACK_BUDGET: Duration = Duration::from_secs(25);
 const POST_AND_ACK: Duration = momo_notifications::REQUEST_TIMEOUT.saturating_add(ACK_BUDGET);
 
 struct Scheduler {
     tasks: JoinSet<()>,
     active: HashMap<Id, (String, usize)>,
-    preferred: &'static str,
+    preferred: NotificationKind,
     next_cleanup: Instant,
     // Discord can limit the entire bot or channel. Both apply to the remaining result posts.
     throttle: watch::Sender<Instant>,
@@ -38,7 +37,7 @@ pub(super) async fn run(
     let mut scheduler = Scheduler {
         tasks: JoinSet::new(),
         active: HashMap::new(),
-        preferred: "ocr_completed",
+        preferred: NotificationKind::OcrCompleted,
         next_cleanup: Instant::now(),
         throttle: watch::channel(Instant::now()).0,
     };
@@ -121,23 +120,19 @@ impl Scheduler {
         }
         let mut excluded: Vec<String> = self.active.values().map(|(id, _)| id.clone()).collect();
         let mut used: usize = self.active.values().map(|(_, size)| size).sum();
-        while self.active.len() < SLOTS && used < PAYLOAD_BUDGET && !stopping(stop) {
+        while self.active.len() < SLOTS && used < CLAIM_BUDGET && !stopping(stop) {
             let Some(claim) = store::claim(
                 &mut client,
                 self.preferred,
                 &excluded,
-                PAYLOAD_BUDGET.saturating_sub(used),
+                CLAIM_BUDGET.saturating_sub(used),
                 self.active.is_empty(),
             )
             .await?
             else {
                 break;
             };
-            self.preferred = if claim.kind == "ocr_completed" {
-                "analysis_completed"
-            } else {
-                "ocr_completed"
-            };
+            self.preferred = store::alternate(claim.kind);
             let size = claim.payload_bytes;
             let id = claim.id.clone();
             let started = self.tasks.spawn(deliver(
@@ -151,13 +146,13 @@ impl Scheduler {
             used = used.saturating_add(size);
             excluded.push(id);
         }
-        if self.active.len() >= SLOTS || used >= PAYLOAD_BUDGET {
+        if self.active.len() >= SLOTS || used >= CLAIM_BUDGET {
             return Ok(self.next_cleanup);
         }
         let next = tokio::select! {
             biased;
             _ = shutdown.wait_for(|stopped| *stopped) => return Ok(Instant::now()),
-            next = store::next_due(&client, &excluded, PAYLOAD_BUDGET - used, self.active.is_empty()) => next?,
+            next = store::next_due(&client, &excluded, CLAIM_BUDGET - used, self.active.is_empty()) => next?,
         };
         let until = match next {
             // A due row may still be locked by another transaction. Avoid polling it in a loop.
@@ -230,9 +225,9 @@ async fn prepare_delivery(
     };
     let raw = std::mem::take(&mut claim.payload);
     let id = claim.id.clone();
-    let kind = claim.kind.clone();
+    let kind = claim.kind.as_str();
     let origin = context.web_origin.clone();
-    let prepared = tokio::task::spawn_blocking(move || stored_plan(raw, &id, &kind, &origin))
+    let prepared = tokio::task::spawn_blocking(move || stored_plan(raw, &id, kind, &origin))
         .await
         .map_err(|_join_error| StoreError::InvalidState)?;
     let plan = match prepared {

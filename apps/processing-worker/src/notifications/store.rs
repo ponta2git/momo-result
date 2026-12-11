@@ -1,7 +1,9 @@
 //! Short, result-family PostgreSQL commands. Source writes take the same gate after all
 //! business writes; commands here never lock a source row or retain a transaction across HTTP.
 
+use momo_notifications::NotificationKind;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -21,7 +23,22 @@ pub(crate) use receipt::{Receipt, receive};
 
 const COMPATIBILITY_BYTES: i32 = 8 * 1024 * 1024;
 const CLAIM_DURATION: Duration = Duration::from_secs(60);
-const CLAIM_BUDGET: i32 = 512 * 1024;
+/// Total JSONB bytes normally claimed concurrently, including large retained payloads.
+pub(super) const CLAIM_BUDGET: usize = 512 * 1024;
+/// Maximum rows processed in one claim or retention batch under the result gate.
+const ROW_BATCH_SIZE: u16 = 256;
+// Bind the same kind-to-version registry to every SQL operation that selects supported rows.
+static SUPPORTED_SCHEMAS: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    NotificationKind::ALL
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.as_str().to_owned(),
+                serde_json::Value::from(kind.schema_version()),
+            )
+        })
+        .collect()
+});
 
 /// Never expose driver errors: SQL details can contain notification bodies and credentials.
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +66,7 @@ pub(crate) struct DeliveryContext {
 
 pub(crate) struct Claim {
     pub(crate) id: String,
-    pub(crate) kind: String,
+    pub(crate) kind: NotificationKind,
     pub(crate) payload: String,
     pub(crate) payload_bytes: usize,
     pub(crate) part_count: i32,
@@ -59,6 +76,14 @@ pub(crate) struct Claim {
     pub(crate) attempt_count: i32,
     pub(crate) lease_until: Instant,
     token: Uuid,
+}
+
+/// The other queue gets the next scheduling preference after this kind starts.
+pub(super) const fn alternate(kind: NotificationKind) -> NotificationKind {
+    match kind {
+        NotificationKind::OcrCompleted => NotificationKind::AnalysisCompleted,
+        NotificationKind::AnalysisCompleted => NotificationKind::OcrCompleted,
+    }
 }
 
 /// Linear evidence of a committed send-start. It carries neither a connection nor a payload.
@@ -84,8 +109,8 @@ async fn start_transaction(client: &mut Client) -> Result<Transaction<'_>, Store
     Ok(tx)
 }
 
-async fn lock_results(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    tx.query_one("SELECT pg_advisory_xact_lock(19790514, 1)", &[])
+pub(super) async fn lock_results(tx: &Transaction<'_>) -> Result<(), tokio_postgres::Error> {
+    tx.query_typed_one("SELECT pg_advisory_xact_lock(19790514, 1)", &[])
         .await?;
     Ok(())
 }

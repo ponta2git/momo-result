@@ -34,6 +34,8 @@ struct RateLimit {
     retry_after: f64,
 }
 
+const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(1);
+
 pub(super) async fn post(
     discord: &DiscordClient,
     channel: &str,
@@ -89,7 +91,7 @@ pub(super) async fn post(
             Ok(None) => break,
             Ok(Some(_)) | Err(_) => {
                 return if status == StatusCode::TOO_MANY_REQUESTS {
-                    PostOutcome::RateLimited(retry_delay.unwrap_or(Duration::from_secs(1)))
+                    PostOutcome::RateLimited(retry_delay.unwrap_or(DEFAULT_RATE_LIMIT_WAIT))
                 } else {
                     PostOutcome::Uncertain
                 };
@@ -101,7 +103,7 @@ pub(super) async fn post(
             .ok()
             .and_then(|v| delay(v.retry_after))
             .max(retry_delay)
-            .unwrap_or(Duration::from_secs(1));
+            .unwrap_or(DEFAULT_RATE_LIMIT_WAIT);
         return PostOutcome::RateLimited(wait);
     }
     match serde_json::from_slice::<Message>(&bytes) {

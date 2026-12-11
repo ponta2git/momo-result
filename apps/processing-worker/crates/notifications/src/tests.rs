@@ -88,31 +88,44 @@ fn configuration_accepts_recorders_only_on_the_isolated_local_route() {
 async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::time::Duration;
+    const CONFLICTING_RESET: &str =
+        "Retry-After: 2\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 10.25\r\n";
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/api/v10", listener.local_addr()?);
     let client = DiscordClient::new("fixture", "111", "https://example.test", Some(&base))?;
     let server = async {
         for (status, response_headers, body) in [
-            ("200 OK", "", r#"{"id":"34567"}"#),
+            ("200 OK", "", Some(r#"{"id":"34567"}"#)),
             (
                 "200 OK",
                 "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 1.2501\r\n",
-                r#"{"id":"34568"}"#,
+                Some(r#"{"id":"34568"}"#),
             ),
-            ("429 Too Many Requests", "", r#"{"retry_after":1.5}"#),
+            ("429 Too Many Requests", "", Some(r#"{"retry_after":1.5}"#)),
             (
                 "429 Too Many Requests",
                 "Retry-After: 3\r\n",
-                r#"{"retry_after":0.75}"#,
+                Some(r#"{"retry_after":0.75}"#),
             ),
             (
                 "429 Too Many Requests",
                 "Retry-After: 99999999999\r\n",
-                r#"{"retry_after":0}"#,
+                Some(r#"{"retry_after":0}"#),
             ),
-            ("200 OK", "", "{}"),
-            ("502 Bad Gateway", "", ""),
-            ("403 Forbidden", "", ""),
+            (
+                "429 Too Many Requests",
+                CONFLICTING_RESET,
+                Some(r#"{"retry_after":3.5}"#),
+            ),
+            ("429 Too Many Requests", CONFLICTING_RESET, None),
+            (
+                "429 Too Many Requests",
+                CONFLICTING_RESET,
+                Some(r#"{"retry_after":12}"#),
+            ),
+            ("200 OK", "", Some("{}")),
+            ("502 Bad Gateway", "", Some("")),
+            ("403 Forbidden", "", Some("")),
         ] {
             let (mut socket, _) = listener.accept().await?;
             let mut headers = Vec::new();
@@ -138,7 +151,10 @@ async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts
                 value,
                 serde_json::json!({"content":"hello","nonce":"same","enforce_nonce":true,"flags":4,"allowed_mentions":{"parse":[],"roles":[],"users":[],"replied_user":false}})
             );
-            socket.write_all(format!("HTTP/1.1 {status}\r\n{response_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
+            // None closes the connection after the headers while the client is waiting for a byte.
+            let response_length = body.map_or(1, str::len);
+            let body = body.unwrap_or_default();
+            socket.write_all(format!("HTTP/1.1 {status}\r\n{response_headers}Content-Length: {response_length}\r\nConnection: close\r\n\r\n{body}").as_bytes()).await?;
         }
         Ok::<(), Box<dyn std::error::Error>>(())
     };
@@ -155,6 +171,9 @@ async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts
             PostOutcome::RateLimited(Duration::from_millis(1500)),
             PostOutcome::RateLimited(Duration::from_secs(3)),
             PostOutcome::RateLimited(Duration::from_secs(1)),
+            PostOutcome::RateLimited(Duration::from_millis(10_250)),
+            PostOutcome::RateLimited(Duration::from_millis(10_250)),
+            PostOutcome::RateLimited(Duration::from_secs(12)),
             PostOutcome::Uncertain,
             PostOutcome::Uncertain,
             PostOutcome::Rejected,

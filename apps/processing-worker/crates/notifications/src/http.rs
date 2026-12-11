@@ -78,6 +78,7 @@ pub(super) async fn post(
     }
     let header_delay = parse_header(response.headers(), "retry-after").and_then(delay);
     let bucket_delay = exhausted_bucket(response.headers(), header_delay);
+    let retry_delay = header_delay.max(bucket_delay);
     // The success message echoes content and metadata. Read only a bounded response and never log it.
     let mut bytes = Vec::new();
     loop {
@@ -88,11 +89,7 @@ pub(super) async fn post(
             Ok(None) => break,
             Ok(Some(_)) | Err(_) => {
                 return if status == StatusCode::TOO_MANY_REQUESTS {
-                    PostOutcome::RateLimited(
-                        header_delay
-                            .or(bucket_delay)
-                            .unwrap_or(Duration::from_secs(1)),
-                    )
+                    PostOutcome::RateLimited(retry_delay.unwrap_or(Duration::from_secs(1)))
                 } else {
                     PostOutcome::Uncertain
                 };
@@ -103,8 +100,7 @@ pub(super) async fn post(
         let wait = serde_json::from_slice::<RateLimit>(&bytes)
             .ok()
             .and_then(|v| delay(v.retry_after))
-            .max(header_delay)
-            .or(bucket_delay)
+            .max(retry_delay)
             .unwrap_or(Duration::from_secs(1));
         return PostOutcome::RateLimited(wait);
     }

@@ -94,23 +94,11 @@ async fn receive(
                 std::time::Duration::from_secs(15),
                 store::receive(&mut client, snapshot.body(), admissible),
             )
-            .await;
-            match outcome {
-                Ok(Ok(store::Receipt::Accepted)) => wake.notify_one(),
-                Ok(Ok(disposition)) => {
-                    tracing::info!(event = "result_notification_receipt", ?disposition);
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(event="result_notification_receipt_failed", %error);
-                    break;
-                }
-                Err(_timeout) => {
-                    tracing::warn!(
-                        event = "result_notification_receipt_failed",
-                        reason = "deadline"
-                    );
-                    break;
-                }
+            .await
+            .unwrap_or(Err(store::StoreError::Deadline));
+            if let Err(error) = observe_receipt(wake, outcome) {
+                tracing::warn!(event = "result_notification_receipt_failed", %error);
+                break;
             }
             drop(snapshot);
             match receiver.try_recv() {
@@ -119,6 +107,23 @@ async fn receive(
             }
         }
     }
+}
+
+fn observe_receipt(
+    wake: &Notify,
+    outcome: Result<store::Receipt, store::StoreError>,
+) -> Result<(), store::StoreError> {
+    match outcome {
+        Ok(store::Receipt::Accepted) => wake.notify_one(),
+        Ok(disposition) => tracing::info!(event = "result_notification_receipt", ?disposition),
+        Err(error) => {
+            // COMMIT can succeed before its acknowledgement is lost. Discover the durable row
+            // promptly without replaying the producer.
+            wake.notify_one();
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// The worker owns this handle until the transport has stopped. Sender failures close admission

@@ -11,6 +11,18 @@ use crate::notifications::{
 };
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
+#[test]
+fn uncertain_receipts_wake_the_dispatcher_to_look_for_a_committed_row() {
+    use futures_util::FutureExt as _;
+    let wake = Notify::new();
+    for error in [store::StoreError::Database, store::StoreError::Deadline] {
+        assert!(observe_receipt(&wake, Err(error)).is_err());
+        assert!(wake.notified().now_or_never().is_some());
+    }
+    assert!(observe_receipt(&wake, Ok(store::Receipt::Duplicate)).is_ok());
+    assert!(wake.notified().now_or_never().is_none());
+}
+
 fn prepared(sink: &NotificationSink) -> TestResult<PreparedNotification> {
     let envelope = NotificationEnvelope::new(
         NotificationKind::OcrCompleted,

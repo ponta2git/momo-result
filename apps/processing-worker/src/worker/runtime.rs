@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     execution::ExecutionHandle,
-    notifications::{NotificationDriver, NotificationHandle},
+    notifications::{NotificationConfig, NotificationDriver, NotificationHandle, NotificationSink},
     ocr::{self, OcrConsumerRuntimeConfig},
     postgres,
     resource_budget::{ResourceBudget, ResourceBudgetError, ResourceLimits},
@@ -424,6 +424,16 @@ impl Runtime {
             wake: None,
         }
     }
+    fn start_notifications(
+        &mut self,
+        config: NotificationConfig,
+        database: &str,
+    ) -> NotificationSink {
+        let (sink, driver) = NotificationDriver::start(config, database, self.stopped.clone());
+        self.notifications = Some(driver);
+        sink
+    }
+
     const fn stopping(&self) -> bool {
         self.deadline.is_some()
     }
@@ -780,9 +790,7 @@ async fn bootstrap(
         ..
     } = enabled;
     preflight(&config)?;
-    let (notification_sink, driver) =
-        NotificationDriver::start(notifications, &config.database_url, runtime.stopped.clone());
-    runtime.notifications = Some(driver);
+    let notification_sink = runtime.start_notifications(notifications, &config.database_url);
     let config = config.with_notifications(notification_sink.clone());
     let settings = Settings::from(&config);
     let database = runtime
@@ -845,17 +853,17 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
         return Ok(());
     };
     let mut round: Option<(wake_http::ScanTicket, time::Instant)> = None;
-    let mut notified_generation = runtime.monitor.scan_ticket();
+    let mut notified_generation = None;
     let mut recovery_at = time::Instant::now();
     let mut supervisor_at = time::Instant::now();
     let recovery_interval = work.settings.recovery_interval.min(Duration::from_secs(30));
     while !runtime.stopping() {
         let ticket = runtime.monitor.scan_ticket();
-        if !ticket.same_generation(notified_generation) {
+        if notified_generation.is_none_or(|last| !ticket.same_generation(last)) {
             if let Some(notifications) = &runtime.notifications {
                 notifications.rescan();
             }
-            notified_generation = ticket;
+            notified_generation = Some(ticket);
         }
         if let Some(runner) = runtime.returned.take() {
             work.restore(runner);
@@ -945,9 +953,7 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
 pub(crate) async fn run_ocr_only(
     config: ocr::consumer::OcrConsumerConfig,
     launcher: Box<dyn ocr::consumer::OcrChildLauncher>,
-    sink: PostCommitSink,
-    wake: WakeReceiver,
-    submissions: ocr::submissions::runtime::Reconciler,
+    observed: watch::Sender<u64>,
     external: watch::Receiver<bool>,
 ) -> Result<(), WorkerError> {
     let bound = config.shutdown_finalization_bound();
@@ -964,8 +970,21 @@ pub(crate) async fn run_ocr_only(
         bound + Duration::from_secs(10),
         Duration::from_secs(1),
     );
+    let (sink, wake) = PostCommitSink::channel();
     runtime.wake = Some(wake);
-    runtime.submissions = Some(submissions);
+    let notifications = runtime.start_notifications(
+        crate::notifications::config_from_environment()?,
+        &settings.database_url,
+    );
+    runtime.submissions = Some(
+        ocr::submissions::runtime::Reconciler::initialize(
+            settings.database_url.clone(),
+            bound,
+            notifications,
+        )
+        .await?
+        .observing(observed),
+    );
     let database = postgres::connect(&settings.database_url).await?;
     database
         .batch_execute("SET statement_timeout='10000ms'; SET lock_timeout='100ms'")

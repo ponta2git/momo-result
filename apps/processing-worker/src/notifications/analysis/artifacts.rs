@@ -7,8 +7,9 @@ use momo_analysis_core::contract::{ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_
 use tokio_postgres::{Client, IsolationLevel, Transaction, types::Type};
 
 use super::{
-    AnalysisSource, MAXIMUM_ID_BYTES, SkipReason,
+    AnalysisSource, SkipReason,
     comparison::{self, Changes},
+    id_probe_length,
     types::{AnalysisIdentity, Artifact, Baseline, BaselinePointer, RankSample, Ranks},
     valid_id,
 };
@@ -113,7 +114,7 @@ async fn read_ranks(
         .map(|(id, _)| id.clone())
         .collect();
     let selected_seasons: Vec<_> = seasons.iter().map(String::as_str).collect();
-    let probe = i32::from(MAXIMUM_ID_BYTES) + 1;
+    let probe = id_probe_length();
     let parameters: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
         (&ids, Type::TEXT_ARRAY),
         (&selected_seasons, Type::TEXT_ARRAY),

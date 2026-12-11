@@ -9,7 +9,7 @@ use tokio_postgres::{
 
 use super::{
     AnalysisIdentity, AnalysisSource, Artifact, MAXIMUM_ARTIFACT_BYTES, MAXIMUM_ARTIFACT_SEASONS,
-    MAXIMUM_ID_BYTES, SkipReason, current_publication, database_error, valid_id,
+    SkipReason, current_publication, database_error, id_probe_length, valid_id,
 };
 use crate::notifications::analysis::types::MatchIdentity;
 
@@ -38,7 +38,7 @@ pub(super) async fn read(
                 (&ids, Type::TEXT_ARRAY),
                 (&source.game_title_id, Type::TEXT),
                 (&scope_limit, Type::INT8),
-                (&(i32::from(MAXIMUM_ID_BYTES) + 1), Type::INT4),
+                (&id_probe_length(), Type::INT4),
             ],
         )
         .await
@@ -150,7 +150,7 @@ async fn read_matches(
 ) -> Result<(), SkipReason> {
     let limit = i64::try_from(MAXIMUM_PLAYER_MATCH_ROWS / 4 + 1)
         .map_err(|_error| SkipReason::PayloadBound)?;
-    let probe = i32::from(MAXIMUM_ID_BYTES) + 1;
+    let probe = id_probe_length();
     let parameters: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] = [
         (&ids, Type::TEXT_ARRAY),
         (&limit, Type::INT8),

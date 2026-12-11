@@ -25,9 +25,12 @@ const KIND: &str = NotificationKind::AnalysisCompleted.as_str();
 // Bound the intermediate database snapshot independently of the final wire envelope.
 const MAXIMUM_SNAPSHOT_BYTES: i32 = 256 * 1024;
 const COMPARISON_TIMEOUT: Duration = Duration::from_secs(10);
-// Limit stored identifiers by UTF-8 length. The database fetches at most one extra scalar
-// so the validator can distinguish an oversized identifier from an exactly fitting one.
 const MAXIMUM_ID_BYTES: u16 = 200;
+
+/// Ask PostgreSQL LEFT for one extra scalar so an oversized ID cannot look exactly fitting.
+pub(crate) fn id_probe_length() -> i32 {
+    i32::from(MAXIMUM_ID_BYTES) + 1
+}
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= usize::from(MAXIMUM_ID_BYTES)

@@ -84,10 +84,14 @@ export async function outcomes(values: Partial<Record<Screen, string>>) {
 export async function release(screen: Screen) {
   await writeFile(join((await runtime()).controlDir, `${screen}.release`), "release\n");
 }
-export async function holdDiscordResponses(hold: boolean) {
+export async function withDiscordResponsesHeld<T>(exercise: () => Promise<T>): Promise<T> {
   const marker = join((await runtime()).controlDir, "discord-hold-response");
-  if (hold) await writeFile(marker, "", { flag: "wx" });
-  else await rm(marker, { force: true });
+  await writeFile(marker, "", { flag: "wx" });
+  try {
+    return await exercise();
+  } finally {
+    await rm(marker, { force: true });
+  }
 }
 export async function waitForRecheck() {
   const path = join((await runtime()).controlDir, "coordinator.checkpoint");
@@ -146,7 +150,9 @@ export async function successfulMembers(id: string) {
 }
 export async function receipt(id: string) {
   const raw = await sql(
-    `SELECT json_build_object('status',n.status,'schemaVersion',n.schema_version,'rendererVersion',n.renderer_version,'partCount',n.part_count,'messageId',p.delivered_message_id)
+    `SELECT json_build_object('status',n.status,'schemaVersion',n.schema_version,'rendererVersion',n.renderer_version,
+         'partCount',n.part_count,'messageId',p.delivered_message_id,'attempts',n.attempt_count,
+         'partAttempts',p.attempt_count,'lastError',n.last_error)
        FROM discord_notifications n LEFT JOIN discord_notification_parts p ON p.notification_id = n.id AND p.part_no = 0
        WHERE n.family='result' AND n.id='result:ocr_completed:submission:${validatedId(id)}'`,
   );
@@ -160,12 +166,14 @@ export async function recordedMessages(): Promise<Message[]> {
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Message);
 }
-export async function messages(id: string): Promise<Message[]> {
-  const nonce = createHash("sha256")
+export function ocrNonce(id: string): string {
+  return createHash("sha256")
     .update(JSON.stringify([`result:ocr_completed:submission:${id}`, 0]))
     .digest("base64url")
     .slice(0, 25);
-  return (await recordedMessages()).filter((message) => message.body.nonce === nonce);
+}
+export async function messages(id: string): Promise<Message[]> {
+  return (await recordedMessages()).filter((message) => message.body.nonce === ocrNonce(id));
 }
 export async function delivered(
   request: APIRequestContext,

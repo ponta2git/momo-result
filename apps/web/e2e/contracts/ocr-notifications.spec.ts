@@ -1,20 +1,29 @@
-import { expect, test } from "../system/support";
+import type { DiscordFailure } from "../../../../scripts/e2e/discord-recorder.mjs";
+import {
+  discordAttempts,
+  discordRetryAfterMs,
+  scriptDiscordFailures,
+} from "../../../../scripts/e2e/discord-recorder.mjs";
+import { expect, expectOk, test } from "../system/support";
 import {
   createRead,
   delivered,
   enableOcrNotifications,
-  holdDiscordResponses,
   messages,
+  ocrNonce,
   outcomes,
   receipt,
+  recordedMessages,
   release,
   reread,
+  runtime,
   screens,
   seedMasters,
   submission,
   successfulMembers,
   waitForRecheck,
   waitForStarted,
+  withDiscordResponsesHeld,
 } from "./ocr-support";
 
 // The controlled Worker and notification settings are owned by this isolated run.
@@ -43,26 +52,93 @@ test("waits for every admitted image and delivers one grouped result", async ({
   expect(await delivered(request, operation)).not.toMatch(/成功|要確認|[123]件/u);
 });
 
-test("a pending Discord response permits another OCR submission and receipt", async ({
+test("a pending Discord response permits another OCR receipt and reading its review draft", async ({
   request,
   e2eRun,
 }) => {
   const masters = await seedMasters(request, e2eRun);
   await outcomes({ total_assets: "success" });
-  await holdDiscordResponses(true);
-  try {
+  const operations = await withDiscordResponsesHeld(async () => {
     const first = await createRead(request, e2eRun, masters, ["total_assets"]);
     await expect.poll(() => messages(first.id), { timeout: 45_000 }).toHaveLength(1);
     const second = await createRead(request, e2eRun, masters, ["total_assets"]);
     await expect.poll(() => receipt(second.id), { timeout: 45_000 }).not.toBeNull();
     expect((await submission(request, second.id)).status).toBe("settled");
+    const review = await request.get(`/api/match-drafts/${second.draftId}/review`);
+    await expectOk(review, "read the saved OCR review while Discord is pending");
+    expect(await review.json()).toMatchObject({
+      draft: { matchDraftId: second.draftId },
+      ocrDrafts: [expect.objectContaining({ requestedScreenType: "total_assets" })],
+    });
     expect((await receipt(first.id)).messageId).toBeNull();
-    await holdDiscordResponses(false);
-    await delivered(request, first);
-    await delivered(request, second);
-  } finally {
-    await holdDiscordResponses(false);
+    return [first, second];
+  });
+  for (const operation of operations) await delivered(request, operation);
+});
+
+test("Discord retries recover one message after rate limiting, outage and a lost response while rejected sends stay failed", async ({
+  request,
+  e2eRun,
+}) => {
+  const masters = await seedMasters(request, e2eRun);
+  const { controlDir } = await runtime();
+  async function submitWithFailures(failures: DiscordFailure[]) {
+    await outcomes({ total_assets: "hold:success" });
+    const operation = await createRead(request, e2eRun, masters, ["total_assets"]);
+    const nonce = ocrNonce(operation.id);
+    await waitForStarted("total_assets");
+    await scriptDiscordFailures(controlDir, nonce, failures);
+    await release("total_assets");
+    return { operation, nonce };
   }
+
+  const rejected = await submitWithFailures(["forbidden"]);
+  const failedReceipt = {
+    status: "FAILED",
+    attempts: 1,
+    partAttempts: 1,
+    messageId: null,
+    lastError: "delivery_failed",
+  };
+  await expect
+    .poll(() => receipt(rejected.operation.id), { timeout: 45_000 })
+    .toMatchObject(failedReceipt);
+
+  const recovering = await submitWithFailures(["rate-limit", "unavailable", "lost-response"]);
+  await delivered(request, recovering.operation);
+  const attempts = await discordAttempts(controlDir, recovering.nonce);
+  expect(attempts.map(({ outcome }) => outcome)).toEqual([
+    "rate-limit",
+    "unavailable",
+    "lost-response",
+    "success",
+  ]);
+  expect(new Set(attempts.map(({ nonce }) => nonce))).toEqual(new Set([recovering.nonce]));
+  const [limited, next] = attempts;
+  if (!limited || !next) throw new Error("Missing rate-limit retry evidence");
+  expect(next.at - limited.at).toBeGreaterThanOrEqual(discordRetryAfterMs);
+  const posted = await recordedMessages();
+  const accepted = posted.filter((message) =>
+    message.body.content.includes(`/review/${recovering.operation.draftId}`),
+  );
+  expect(accepted).toHaveLength(1);
+  expect(await receipt(recovering.operation.id)).toMatchObject({
+    status: "DELIVERED",
+    attempts: 4,
+    partAttempts: 4,
+    messageId: accepted[0]?.id,
+  });
+
+  // The Worker completed three automatic retries for other work after the terminal 403.
+  expect(await receipt(rejected.operation.id)).toMatchObject(failedReceipt);
+  expect((await discordAttempts(controlDir, rejected.nonce)).map(({ outcome }) => outcome)).toEqual(
+    ["forbidden"],
+  );
+  expect(
+    posted.filter((message) =>
+      message.body.content.includes(`/review/${rejected.operation.draftId}`),
+    ),
+  ).toHaveLength(0);
 });
 
 for (const allFailed of [false, true]) {

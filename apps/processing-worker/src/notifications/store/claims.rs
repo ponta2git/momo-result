@@ -115,7 +115,7 @@ pub(crate) async fn claim(
                      attempt_count = attempt_count + 1, updated_at = clock_timestamp()
                  WHERE id = $1 AND family = 'result'
                  RETURNING kind, payload::text, claim_token, part_count, renderer_version,
-                           delivery_context, ARRAY(
+                           delivery_context::text, ARRAY(
                                SELECT part_no FROM discord_notification_parts
                                WHERE notification_id = $1 AND status = 'DELIVERED'
                                ORDER BY part_no
@@ -123,13 +123,13 @@ pub(crate) async fn claim(
                 &[&id, &CLAIM_DURATION.as_secs_f64()],
             )
             .await?;
-        let saved: Option<serde_json::Value> = held.try_get("delivery_context")?;
+        let saved: Option<&str> = held.try_get("delivery_context")?;
         let part_count: i32 = held.try_get("part_count")?;
         let context = if part_count == 0 && saved.is_none() {
             None
         } else {
             let parsed = saved
-                .and_then(|value| serde_json::from_value::<DeliveryContext>(value).ok())
+                .and_then(|value| serde_json::from_str::<DeliveryContext>(value).ok())
                 .filter(|value| {
                     part_count > 0 && momo_notifications::valid_snowflake(&value.channel_id)
                 });

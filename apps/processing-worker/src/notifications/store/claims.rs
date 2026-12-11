@@ -1,41 +1,74 @@
 use super::{
-    CLAIM_DURATION, COMPATIBILITY_BYTES, Claim, StoreError, before, cancel, cancellation,
-    transaction,
+    CLAIM_DURATION, COMPATIBILITY_BYTES, Claim, DeliveryContext, Failure, StoreError, before,
+    cancel, cancellation, transaction,
 };
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_postgres::{Client, Row, Transaction};
 
-// Inspect size before loading the payload into the Rust process.
-const CANDIDATE: &str = "SELECT id,kind,octet_length(payload::text) AS bytes,attempt_count,max_attempts
-    FROM discord_notifications WHERE family='result' AND status='PENDING' AND purged_at IS NULL
-      AND ((kind='ocr_completed' AND schema_version=2) OR (kind='analysis_completed' AND schema_version=1))
-      AND next_attempt_at<=clock_timestamp() AND NOT(id=ANY($1::text[]))
-      AND ($2::text IS NULL OR kind=$2)
-    ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED";
+const CANDIDATE: &str = "
+    SELECT id, kind, octet_length(payload::text) AS bytes, attempt_count, max_attempts
+    FROM discord_notifications
+    WHERE family = 'result' AND status = 'PENDING' AND purged_at IS NULL
+      AND ((kind = 'ocr_completed' AND schema_version = 2)
+        OR (kind = 'analysis_completed' AND schema_version = 1))
+      AND next_attempt_at <= clock_timestamp() AND NOT (id = ANY($1::text[]))
+      AND ($2::text IS NULL OR kind = $2)
+      AND ($3::integer IS NULL OR octet_length(payload::text) <= $3)
+    ORDER BY next_attempt_at, id
+    LIMIT 1 FOR UPDATE SKIP LOCKED";
 
 async fn candidate(
     tx: &Transaction<'_>,
     preferred_kind: &str,
     excluded: &[String],
-    available_bytes: usize,
+    available_bytes: i32,
     allow_oversized: bool,
 ) -> Result<Option<Row>, StoreError> {
-    let Some(oldest) = tx.query_opt(CANDIDATE, &[&excluded, &None::<&str>]).await? else {
-        return Ok(None);
-    };
-    let fits = |row: &Row| -> Result<bool, StoreError> {
-        let bytes: i32 = row.try_get("bytes")?;
-        Ok(usize::try_from(bytes).map_err(|_error| StoreError::InvalidState)? <= available_bytes)
-    };
-    if oldest.try_get::<_, &str>("kind")? != preferred_kind
-        && fits(&oldest)?
-        && let Some(other) = tx
-            .query_opt(CANDIDATE, &[&excluded, &Some(preferred_kind)])
-            .await?
-        && (allow_oversized || fits(&other)?)
-    {
-        return Ok(Some(other));
+    let first = tx
+        .query_opt(CANDIDATE, &[&excluded, &None::<&str>, &None::<i32>])
+        .await?;
+    let Some(oldest) = first else { return Ok(None) };
+    let kind: &str = oldest.try_get("kind")?;
+    let bytes: i32 = oldest.try_get("bytes")?;
+    if bytes > available_bytes {
+        if allow_oversized || excluded.is_empty() {
+            return Ok(Some(oldest));
+        }
+        // While its own kind is already running, the oldest large row can share this
+        // turn with the other kind. Once that other kind is running, let the slots drain.
+        let running = tx
+            .query_one(
+                "SELECT COALESCE(bool_and(kind = $2), false)
+                 FROM discord_notifications WHERE family = 'result' AND id = ANY($1::text[])",
+                &[&excluded, &kind],
+            )
+            .await?;
+        if running.try_get::<_, bool>(0)? {
+            let alternate = if kind == "analysis_completed" {
+                "ocr_completed"
+            } else {
+                "analysis_completed"
+            };
+            let small = tx
+                .query_opt(
+                    CANDIDATE,
+                    &[&excluded, &Some(alternate), &Some(available_bytes)],
+                )
+                .await?;
+            if small.is_some() {
+                return Ok(small);
+            }
+        }
+    } else if kind != preferred_kind {
+        let preferred = tx
+            .query_opt(CANDIDATE, &[&excluded, &Some(preferred_kind), &None::<i32>])
+            .await?;
+        if let Some(other) = preferred
+            && other.try_get::<_, i32>("bytes")? <= available_bytes
+        {
+            return Ok(Some(other));
+        }
     }
     Ok(Some(oldest))
 }
@@ -49,63 +82,75 @@ pub(crate) async fn claim(
 ) -> Result<Option<Claim>, StoreError> {
     let tx = transaction(db).await?;
     expire(&tx).await?;
+    let available = i32::try_from(available_bytes).unwrap_or(i32::MAX);
     for _ in 0..256 {
-        let Some(row) = candidate(
-            &tx,
-            preferred_kind,
-            excluded,
-            available_bytes,
-            allow_oversized,
-        )
-        .await?
-        else {
-            break;
-        };
+        let row = candidate(&tx, preferred_kind, excluded, available, allow_oversized).await?;
+        let Some(row) = row else { break };
         let id: String = row.try_get("id")?;
         let bytes: i32 = row.try_get("bytes")?;
-        let bytes_usize = usize::try_from(bytes).map_err(|_error| StoreError::InvalidState)?;
-        let count: i32 = row.try_get("attempt_count")?;
-        let max: i32 = row.try_get("max_attempts")?;
-        if count >= max || bytes > COMPATIBILITY_BYTES {
-            let code = if count >= max {
-                "attempt_limit"
+        let attempts: i32 = row.try_get("attempt_count")?;
+        let maximum: i32 = row.try_get("max_attempts")?;
+        if attempts >= maximum || bytes > COMPATIBILITY_BYTES {
+            let failure = if attempts >= maximum {
+                Failure::AttemptLimit
             } else {
-                "invalid_payload"
+                Failure::InvalidPayload
             };
-            tx.execute("UPDATE discord_notifications SET status='FAILED',last_error=$2,terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE family='result' AND id=$1", &[&id,&code]).await?;
+            reject_candidate(&tx, &id, failure).await?;
             continue;
         }
         if let Some(reason) = cancellation(&tx, &id).await? {
             cancel(&tx, &id, &reason).await?;
             continue;
         }
-        if bytes_usize > available_bytes && !allow_oversized {
+        if bytes > available && !allow_oversized {
             break;
         }
         let lease_until = Instant::now() + CLAIM_DURATION;
-        let held = tx.query_one(
-            "UPDATE discord_notifications SET status='IN_FLIGHT',claim_token=gen_random_uuid(),
-             claim_expires_at=clock_timestamp()+interval '30 seconds', attempt_count=attempt_count+1,updated_at=clock_timestamp()
-             WHERE id=$1 AND family='result'
-             RETURNING kind,payload::text,claim_token,part_count,renderer_version,delivery_context,
-               ARRAY(SELECT part_no FROM discord_notification_parts WHERE notification_id=$1
-                     AND status='DELIVERED' ORDER BY part_no) AS delivered",
-            &[&id],
-        ).await?;
-        let context: Option<serde_json::Value> = held.try_get("delivery_context")?;
+        let held = tx
+            .query_one(
+                "UPDATE discord_notifications
+                 SET status = 'IN_FLIGHT', claim_token = gen_random_uuid(),
+                     claim_expires_at = clock_timestamp() + make_interval(secs => $2),
+                     attempt_count = attempt_count + 1, updated_at = clock_timestamp()
+                 WHERE id = $1 AND family = 'result'
+                 RETURNING kind, payload::text, claim_token, part_count, renderer_version,
+                           delivery_context, ARRAY(
+                               SELECT part_no FROM discord_notification_parts
+                               WHERE notification_id = $1 AND status = 'DELIVERED'
+                               ORDER BY part_no
+                           ) AS delivered",
+                &[&id, &CLAIM_DURATION.as_secs_f64()],
+            )
+            .await?;
+        let saved: Option<serde_json::Value> = held.try_get("delivery_context")?;
+        let part_count: i32 = held.try_get("part_count")?;
+        let context = if part_count == 0 && saved.is_none() {
+            None
+        } else {
+            let parsed = saved
+                .and_then(|value| serde_json::from_value::<DeliveryContext>(value).ok())
+                .filter(|value| {
+                    part_count > 0 && momo_notifications::valid_snowflake(&value.channel_id)
+                });
+            let Some(context) = parsed else {
+                reject_candidate(&tx, &id, Failure::UnsupportedRenderer).await?;
+                continue;
+            };
+            Some(context)
+        };
         let claim = Claim {
             id,
             kind: held.try_get("kind")?,
             payload: held.try_get("payload")?,
-            payload_bytes: bytes_usize,
+            payload_bytes: usize::try_from(bytes).map_err(|_error| StoreError::InvalidState)?,
             token: held.try_get("claim_token")?,
-            part_count: held.try_get("part_count")?,
+            part_count,
             renderer_version: held.try_get("renderer_version")?,
-            context: context.and_then(|value| serde_json::from_value(value).ok()),
-            attempt_count: count + 1,
+            context,
+            attempt_count: attempts + 1,
             delivered: held.try_get("delivered")?,
             lease_until,
-            lease: tokio::sync::watch::channel(lease_until).0,
         };
         tx.commit().await?;
         return Ok(Some(claim));
@@ -114,31 +159,58 @@ pub(crate) async fn claim(
     Ok(None)
 }
 
+async fn reject_candidate(
+    tx: &Transaction<'_>,
+    id: &str,
+    failure: Failure,
+) -> Result<(), StoreError> {
+    // This transaction already locked the candidate. No owner has received this claim.
+    tx.execute(
+        "UPDATE discord_notifications
+         SET status = 'FAILED', claim_token = NULL, claim_expires_at = NULL, last_error = $2,
+             terminal_at = clock_timestamp(), updated_at = clock_timestamp()
+         WHERE family = 'result' AND id = $1",
+        &[&id, &failure.as_str()],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn renew(db: &mut Client, hold: &mut Claim) -> Result<bool, StoreError> {
     let refreshed = before(hold.lease_until, async {
         let tx = transaction(db).await?;
-        let new_deadline = Instant::now() + CLAIM_DURATION;
-        let changed = tx.execute("UPDATE discord_notifications SET claim_expires_at=clock_timestamp()+interval '30 seconds',
-            updated_at=clock_timestamp() WHERE family='result' AND id=$1 AND status='IN_FLIGHT'
-            AND claim_token=$2 AND claim_expires_at>clock_timestamp()", &[&hold.id,&hold.token]).await?;
+        let deadline = Instant::now() + CLAIM_DURATION;
+        let changed = tx
+            .execute(
+                "UPDATE discord_notifications
+                 SET claim_expires_at = clock_timestamp() + make_interval(secs => $3),
+                     updated_at = clock_timestamp()
+                 WHERE family = 'result' AND id = $1 AND status = 'IN_FLIGHT'
+                   AND claim_token = $2 AND claim_expires_at > clock_timestamp()",
+                &[&hold.id, &hold.token, &CLAIM_DURATION.as_secs_f64()],
+            )
+            .await?;
         tx.commit().await?;
-        Ok((changed == 1).then_some(new_deadline))
-    }).await?;
+        Ok((changed == 1).then_some(deadline))
+    })
+    .await?;
     if let Some(deadline) = refreshed {
         hold.lease_until = deadline;
-        hold.lease.send_replace(deadline);
     }
     Ok(refreshed.is_some())
 }
 
 pub(super) async fn expire(tx: &Transaction<'_>) -> Result<u64, StoreError> {
-    let rows = tx.query(
-        "SELECT id FROM discord_notifications
-         WHERE family='result' AND status IN ('IN_FLIGHT','CANCELLED') AND claim_expires_at<=clock_timestamp()
-         ORDER BY id LIMIT 256 FOR UPDATE SKIP LOCKED", &[],
-    ).await?;
-    let count = u64::try_from(rows.len()).map_err(|_error| StoreError::InvalidState)?;
-    if count == 0 {
+    let rows = tx
+        .query(
+            "SELECT id FROM discord_notifications
+             WHERE family = 'result' AND status IN ('IN_FLIGHT', 'CANCELLED')
+               AND claim_expires_at <= clock_timestamp()
+             ORDER BY id LIMIT 256 FOR UPDATE SKIP LOCKED",
+            &[],
+        )
+        .await?;
+    if rows.is_empty() {
         return Ok(0);
     }
     let mut ids = Vec::with_capacity(rows.len());
@@ -146,38 +218,48 @@ pub(super) async fn expire(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         ids.push(row.try_get::<_, &str>("id")?);
     }
     tx.execute(
-        "UPDATE discord_notification_parts p SET
-        status=CASE WHEN n.status='CANCELLED' THEN 'CANCELLED' ELSE 'PENDING' END, claim_token=NULL
-        FROM discord_notifications n WHERE n.family='result' AND n.id=ANY($1::text[])
-        AND p.notification_id=n.id AND p.status='IN_FLIGHT'",
+        "UPDATE discord_notification_parts p
+         SET status = CASE WHEN n.status = 'CANCELLED' THEN 'CANCELLED' ELSE 'PENDING' END,
+             claim_token = NULL
+         FROM discord_notifications n
+         WHERE n.family = 'result' AND n.id = ANY($1::text[])
+           AND p.notification_id = n.id AND p.status = 'IN_FLIGHT'",
         &[&ids],
     )
     .await?;
-    tx.execute("UPDATE discord_notifications SET status=CASE WHEN status='CANCELLED' THEN status
-        WHEN attempt_count>=max_attempts THEN 'FAILED' ELSE 'PENDING' END,
-        claim_token=NULL,claim_expires_at=NULL,next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),
-        last_error=CASE WHEN status<>'CANCELLED' AND attempt_count>=max_attempts THEN 'attempt_limit' ELSE last_error END,
-        terminal_at=CASE WHEN status='CANCELLED' THEN terminal_at WHEN attempt_count>=max_attempts THEN clock_timestamp() END
-        WHERE family='result' AND id=ANY($1::text[])", &[&ids]).await?;
-    Ok(count)
+    let expired = tx
+        .execute(
+            "UPDATE discord_notifications
+             SET status = CASE WHEN status = 'CANCELLED' THEN status
+                               WHEN attempt_count >= max_attempts THEN 'FAILED' ELSE 'PENDING' END,
+                 claim_token = NULL, claim_expires_at = NULL,
+                 next_attempt_at = clock_timestamp(), updated_at = clock_timestamp(),
+                 last_error = CASE WHEN status <> 'CANCELLED' AND attempt_count >= max_attempts
+                                   THEN 'attempt_limit' ELSE last_error END,
+                 terminal_at = CASE WHEN status = 'CANCELLED' THEN terminal_at
+                                    WHEN attempt_count >= max_attempts THEN clock_timestamp() END
+             WHERE family = 'result' AND id = ANY($1::text[])",
+            &[&ids],
+        )
+        .await?;
+    Ok(expired)
 }
 
 pub(crate) async fn next_due(
     db: &Client,
     excluded: &[String],
+    available_bytes: usize,
+    allow_oversized: bool,
 ) -> Result<Option<Duration>, StoreError> {
-    let due = "WITH due AS (
-           SELECT min(next_attempt_at) AS at FROM discord_notifications WHERE family='result'
-             AND ((kind='ocr_completed' AND schema_version=2) OR (kind='analysis_completed' AND schema_version=1))
-             AND status='PENDING' AND purged_at IS NULL AND NOT(id=ANY($1::text[]))
-           UNION ALL
-           SELECT min(claim_expires_at) FROM discord_notifications WHERE family='result'
-             AND ((kind='ocr_completed' AND schema_version=2) OR (kind='analysis_completed' AND schema_version=1))
-             AND status IN ('IN_FLIGHT','CANCELLED') AND claim_token IS NOT NULL AND NOT(id=ANY($1::text[])))
-         SELECT ceil(extract(epoch FROM (min(at)-clock_timestamp()))*1000)::bigint FROM due";
-    let row = tokio::time::timeout(Duration::from_secs(10), db.query_one(due, &[&excluded]))
-        .await
-        .map_err(|_elapsed| StoreError::Deadline)??;
+    let available = i32::try_from(available_bytes).unwrap_or(i32::MAX);
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+        &[&excluded, &available, &allow_oversized];
+    let row = tokio::time::timeout(
+        Duration::from_secs(10),
+        db.query_one(include_str!("next_due.sql"), params),
+    )
+    .await
+    .map_err(|_elapsed| StoreError::Deadline)??;
     let millis: Option<i64> = row.try_get(0)?;
     Ok(millis.map(|value| Duration::from_millis(u64::try_from(value).unwrap_or(0))))
 }

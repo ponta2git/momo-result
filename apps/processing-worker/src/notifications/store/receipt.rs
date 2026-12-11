@@ -1,4 +1,6 @@
-use super::{COMPATIBILITY_BYTES, StoreError, cancel, cancellation, transaction};
+use super::{
+    COMPATIBILITY_BYTES, StoreError, cancel, cancellation, lock_results, start_transaction,
+};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::{Client, Transaction};
@@ -20,7 +22,7 @@ struct Identity {
     notification_id: String,
     kind: String,
     source_job_id: String,
-    schema_version: i32,
+    schema_version: serde_json::Number,
 }
 
 /// PostgreSQL supplies JSONB key ordering, whitespace and exact decimal expansion. Only
@@ -151,11 +153,12 @@ pub(crate) async fn receive(
     let Ok(identity) = serde_json::from_str::<Identity>(text) else {
         return Ok(Receipt::Invalid);
     };
-    let kind_limit = match (identity.kind.as_str(), identity.schema_version) {
-        ("ocr_completed", 2) => 16 * 1024,
-        ("analysis_completed", 1) => 256 * 1024,
-        _ => return Ok(Receipt::Unsupported),
-    };
+    let (schema_version, kind_limit) =
+        match (identity.kind.as_str(), identity.schema_version.as_f64()) {
+            ("ocr_completed", Some(2.0)) => (2, 16 * 1024),
+            ("analysis_completed", Some(1.0)) => (1, 256 * 1024),
+            _ => return Ok(Receipt::Unsupported),
+        };
     let source = identity.source_job_id.as_bytes();
     if !source.first().is_some_and(u8::is_ascii_alphanumeric)
         || source.len() > 200
@@ -166,75 +169,122 @@ pub(crate) async fn receive(
     {
         return Ok(Receipt::Invalid);
     }
-    let tx = transaction(db).await?;
-    let existing = tx
-        .query_opt(
-            "SELECT n.id,n.family,n.payload_hash FROM discord_notifications n
-         LEFT JOIN discord_notification_results r ON r.notification_id=n.id
-         WHERE n.id=$1 OR (r.kind=$2 AND r.source_job_id=$3) ORDER BY n.id LIMIT 1",
-            &[
-                &identity.notification_id,
-                &identity.kind,
-                &identity.source_job_id,
-            ],
-        )
-        .await?;
-    if existing.is_none()
-        && (!admissible
-            || identity.notification_id
-                != format!("result:{}:{}", identity.kind, identity.source_job_id))
-    {
-        return Ok(Receipt::Invalid);
-    }
-    let limit = if existing.is_some() {
+    let tx = start_transaction(db).await?;
+    let was_retained = lookup(&tx, &identity).await?.is_some();
+    let limit = if was_retained {
         COMPATIBILITY_BYTES
     } else {
         kind_limit
     };
-    if !numeric_budget(raw, limit) {
-        return Ok(Receipt::TooLarge);
+    let mut prepared = normalize(&tx, text, limit).await?;
+    if matches!(prepared, Err(Receipt::Invalid)) {
+        return Ok(Receipt::Invalid);
     }
-    let normalized = tx
-        .query_one(
-            "WITH normalized AS MATERIALIZED (SELECT $1::text::jsonb::text AS body)
-         SELECT CASE WHEN octet_length(body)<=$2 THEN body END FROM normalized",
-            &[&text, &limit],
-        )
-        .await;
-    let row = match normalized {
-        Ok(row) => row,
-        Err(error) if input_error(&error) => return Ok(Receipt::Invalid),
-        Err(error) => return Err(error.into()),
+
+    // Hashing a large retained body need not serialize unrelated receives or API cancellations.
+    // Re-read under the gate before deciding anything about this identity or its current targets.
+    lock_results(&tx).await?;
+    let existing = lookup(&tx, &identity).await?;
+    if existing.is_none() {
+        if !admissible
+            || identity.notification_id
+                != format!("result:{}:{}", identity.kind, identity.source_job_id)
+        {
+            return Ok(Receipt::Invalid);
+        }
+        if was_retained && !numeric_budget(raw, kind_limit) {
+            return Ok(Receipt::TooLarge);
+        }
+    } else if !was_retained && matches!(prepared, Err(Receipt::TooLarge)) {
+        // The identity was committed while this caller prepared a new-admission-sized body.
+        prepared = normalize(&tx, text, COMPATIBILITY_BYTES).await?;
+    }
+    let canonical = match prepared {
+        Ok(value) => value,
+        Err(outcome) => return Ok(outcome),
     };
-    let Some(body) = row.try_get::<_, Option<String>>(0)? else {
-        return Ok(Receipt::TooLarge);
-    };
-    let hash = content_hash(&body);
     if let Some(retained) = existing {
-        let same = retained.try_get::<_, &str>(0)? == identity.notification_id
-            && retained.try_get::<_, &str>(1)? == "result"
-            && retained.try_get::<_, &str>(2)? == hash;
+        let same = retained.try_get::<_, &str>("id")? == identity.notification_id
+            && retained.try_get::<_, &str>("family")? == "result"
+            && retained.try_get::<_, &str>("payload_hash")? == canonical.hash;
         return Ok(if same {
             Receipt::Duplicate
         } else {
             Receipt::Conflict
         });
     }
-    let outcome = match insert(&tx, &identity, &body, &hash).await {
-        Ok(true) => {
-            if let Some(reason) = cancellation(&tx, &identity.notification_id).await? {
-                cancel(&tx, &identity.notification_id, &reason).await?;
-                Receipt::Cancelled
-            } else {
-                Receipt::Accepted
-            }
-        }
+    if canonical.body.len()
+        > usize::try_from(kind_limit).map_err(|_error| StoreError::InvalidState)?
+    {
+        return Ok(Receipt::TooLarge);
+    }
+    match insert(&tx, &identity, schema_version, &canonical).await {
+        Ok(true) => {}
         Ok(false) => return Ok(Receipt::Invalid),
         Err(error) if input_error(&error) => return Ok(Receipt::Invalid),
         Err(error) => return Err(error.into()),
+    }
+    let outcome = if let Some(reason) = cancellation(&tx, &identity.notification_id).await? {
+        cancel(&tx, &identity.notification_id, &reason).await?;
+        Receipt::Cancelled
+    } else {
+        Receipt::Accepted
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+async fn lookup(
+    tx: &Transaction<'_>,
+    identity: &Identity,
+) -> Result<Option<tokio_postgres::Row>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT id, family, payload_hash FROM discord_notifications
+             WHERE id = $1 OR id = (
+                 SELECT notification_id FROM discord_notification_results
+                 WHERE kind = $2 AND source_job_id = $3
+             )
+             ORDER BY id LIMIT 1",
+            &[
+                &identity.notification_id,
+                &identity.kind,
+                &identity.source_job_id,
+            ],
+        )
+        .await?)
+}
+
+struct Canonical {
+    body: String,
+    hash: String,
+}
+
+async fn normalize(
+    tx: &Transaction<'_>,
+    text: &str,
+    limit: i32,
+) -> Result<Result<Canonical, Receipt>, StoreError> {
+    if !numeric_budget(text.as_bytes(), limit) {
+        return Ok(Err(Receipt::TooLarge));
+    }
+    let normalized = tx
+        .query_one(
+            "WITH normalized AS MATERIALIZED (SELECT $1::text::jsonb::text AS body)
+             SELECT CASE WHEN octet_length(body) <= $2 THEN body END FROM normalized",
+            &[&text, &limit],
+        )
+        .await;
+    let row = match normalized {
+        Ok(row) => row,
+        Err(error) if input_error(&error) => return Ok(Err(Receipt::Invalid)),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(body) = row.try_get::<_, Option<String>>(0)? else {
+        return Ok(Err(Receipt::TooLarge));
+    };
+    let hash = content_hash(&body);
+    Ok(Ok(Canonical { body, hash }))
 }
 
 fn input_error(error: &tokio_postgres::Error) -> bool {
@@ -246,39 +296,47 @@ fn input_error(error: &tokio_postgres::Error) -> bool {
 async fn insert(
     tx: &Transaction<'_>,
     identity: &Identity,
-    body: &str,
-    hash: &str,
+    schema_version: i32,
+    canonical: &Canonical,
 ) -> Result<bool, tokio_postgres::Error> {
     let id = &identity.notification_id;
-    let inserted = tx.execute(
-        "WITH item AS (SELECT $5::text::jsonb AS p)
-         INSERT INTO discord_notifications(id,family,kind,dedupe_key,payload,payload_hash,schema_version)
-         SELECT $1,'result',$2,$1,p,$3,$4 FROM item
-         WHERE p->>'settingsGeneration' ~ '^(0|[1-9][0-9]{0,18})$'
-           AND p->>'occurredAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$'
-           AND (CASE WHEN $2='ocr_completed' THEN
-                  p->>'sourceJobId' = 'submission:' || (p#>>'{data,submissionId}') AND
-                  p#>>'{data,submissionId}' = (p#>>'{data,submissionId}')::uuid::text AND
-                  p#>>'{data,matchDraftId}' ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
-                ELSE jsonb_typeof(p#>'{data,matches}')='array' END)",
-        &[id,&identity.kind,&hash,&identity.schema_version,&body],
-    ).await?;
+    let inserted = tx
+        .execute(
+            include_str!("insert.sql"),
+            &[
+                id,
+                &identity.kind,
+                &canonical.hash,
+                &schema_version,
+                &canonical.body,
+            ],
+        )
+        .await?;
     if inserted != 1 {
         return Ok(false);
     }
     tx.execute(
-        "INSERT INTO discord_notification_results(notification_id,kind,source_job_id,occurred_at,settings_generation)
-         SELECT id,kind,$2,(payload->>'occurredAt')::timestamptz,(payload->>'settingsGeneration')::bigint
-         FROM discord_notifications WHERE id=$1 AND family='result'", &[id,&identity.source_job_id],
-    ).await?;
-    if identity.kind == "ocr_completed" {
-        tx.execute("INSERT INTO discord_notification_targets(notification_id,target_kind,target_id)
-                    SELECT id,'match_draft',payload#>>'{data,matchDraftId}' FROM discord_notifications WHERE family='result' AND id=$1", &[id]).await?;
+        "INSERT INTO discord_notification_results(
+             notification_id, kind, source_job_id, occurred_at, settings_generation
+         )
+         SELECT id, kind, $2, (payload->>'occurredAt')::timestamptz,
+                (payload->>'settingsGeneration')::bigint
+         FROM discord_notifications WHERE family = 'result' AND id = $1",
+        &[id, &identity.source_job_id],
+    )
+    .await?;
+    let targets = if identity.kind == "ocr_completed" {
+        "INSERT INTO discord_notification_targets(notification_id, target_kind, target_id)
+         SELECT id, 'match_draft', payload#>>'{data,matchDraftId}'
+         FROM discord_notifications WHERE family = 'result' AND id = $1"
     } else {
-        tx.execute("INSERT INTO discord_notification_targets(notification_id,target_kind,target_id)
-                    SELECT n.id,'match',m->>'matchId' FROM discord_notifications n,
-                    LATERAL jsonb_array_elements(n.payload#>'{data,matches}') m WHERE n.family='result' AND n.id=$1", &[id]).await?;
-    }
+        "INSERT INTO discord_notification_targets(notification_id, target_kind, target_id)
+         SELECT n.id, 'match', item->>'matchId'
+         FROM discord_notifications n
+         CROSS JOIN LATERAL jsonb_array_elements(n.payload#>'{data,matches}') item
+         WHERE n.family = 'result' AND n.id = $1"
+    };
+    tx.execute(targets, &[id]).await?;
     Ok(true)
 }
 

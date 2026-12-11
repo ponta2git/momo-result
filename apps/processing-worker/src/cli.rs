@@ -777,6 +777,10 @@ async fn notification_command(operation: NotificationCommand) -> Result<(), Stri
             {
                 return Err(String::from("result notification is ineligible for retry"));
             }
+            drop(client);
+            if crate::worker::wake_http::notify_api().await.is_err() {
+                tracing::warn!(event = "result_notification_retry_wake_failed");
+            }
             write_json_line(&serde_json::json!({"notificationId":id,"queued":true}))
         }
     }

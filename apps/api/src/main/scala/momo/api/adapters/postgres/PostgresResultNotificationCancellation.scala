@@ -12,8 +12,8 @@ import momo.api.domain.ids.{MatchDraftId, MatchId}
 
 /**
  * Part of the source command's ConnectionIO program, never a separate transaction.
- * Call after all source writes. Summit uses this same gate before receipt/begin and
- * never locks source rows after it; READ COMMITTED observes the winning source change.
+ * Call after all source writes. The processing worker acquires the same gate before
+ * receipt and send-start. Its READ COMMITTED queries then observe the winning source change.
  */
 private[postgres] object PostgresResultNotificationCancellation:
   private val BatchSize = 256

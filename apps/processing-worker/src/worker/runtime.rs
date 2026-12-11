@@ -845,10 +845,18 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
         return Ok(());
     };
     let mut round: Option<(wake_http::ScanTicket, time::Instant)> = None;
+    let mut notified_generation = runtime.monitor.scan_ticket();
     let mut recovery_at = time::Instant::now();
     let mut supervisor_at = time::Instant::now();
     let recovery_interval = work.settings.recovery_interval.min(Duration::from_secs(30));
     while !runtime.stopping() {
+        let ticket = runtime.monitor.scan_ticket();
+        if !ticket.same_generation(notified_generation) {
+            if let Some(notifications) = &runtime.notifications {
+                notifications.rescan();
+            }
+            notified_generation = ticket;
+        }
         if let Some(runner) = runtime.returned.take() {
             work.restore(runner);
         }
@@ -869,7 +877,6 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
             supervisor_at = now + super::until_supervisor(std::time::SystemTime::now());
         }
         if !runtime.monitor.healthy() {
-            let ticket = runtime.monitor.scan_ticket();
             let obsolete = round.is_some_and(|(held, _)| !ticket.same_generation(held));
             if now >= recovery_at || obsolete {
                 runtime.submissions_dirty = true;
@@ -912,13 +919,13 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
                 .is_none_or(|receipts| !runtime.submissions_dirty && receipts.can_park())
             && runtime.reconcile.is_none();
         if idle
-            && let Some((ticket, started)) = round
+            && let Some((completed_ticket, started)) = round
             && runtime
                 .submissions
                 .as_ref()
                 .is_none_or(|receipts| receipts.scanned_since(started))
         {
-            runtime.monitor.scanned(ticket);
+            runtime.monitor.scanned(completed_ticket);
             round = None;
         }
         if runtime.monitor.healthy() {

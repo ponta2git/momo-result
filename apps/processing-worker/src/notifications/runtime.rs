@@ -27,21 +27,26 @@ impl NotificationDriver {
                 NotificationSink::default(),
                 NotificationHandle {
                     task: None,
+                    rescan: None,
                     abort_requested: false,
                 },
             );
         };
         let (sink, receiver) = NotificationSink::channel();
-        let driver = Self {
-            receiver,
-            discord: Arc::new(discord),
-            database_url: database_url.to_owned(),
-        };
-        (sink, NotificationHandle::spawn(driver.run(stop)))
+        let wake = Arc::new(Notify::new());
+        let mut handle = NotificationHandle::spawn(
+            Self {
+                receiver,
+                discord: Arc::new(discord),
+                database_url: database_url.to_owned(),
+            }
+            .run(stop, Arc::clone(&wake)),
+        );
+        handle.rescan = Some(wake);
+        (sink, handle)
     }
 
-    async fn run(mut self, stop: watch::Receiver<bool>) {
-        let wake = Notify::new();
+    async fn run(mut self, stop: watch::Receiver<bool>, wake: Arc<Notify>) {
         tokio::join!(
             receive(
                 &mut self.receiver,
@@ -120,6 +125,7 @@ async fn receive(
 /// and are logged here; they never become a business-runtime error or start a resend loop.
 pub(crate) struct NotificationHandle {
     task: Option<JoinHandle<()>>,
+    rescan: Option<Arc<Notify>>,
     abort_requested: bool,
 }
 
@@ -127,7 +133,15 @@ impl NotificationHandle {
     fn spawn(sender: impl Future<Output = ()> + Send + 'static) -> Self {
         Self {
             task: Some(tokio::spawn(sender)),
+            rescan: None,
             abort_requested: false,
+        }
+    }
+
+    /// Writer reconnects or an actual generation change can reveal newly due stored work.
+    pub(crate) fn rescan(&self) {
+        if let Some(wake) = &self.rescan {
+            wake.notify_one();
         }
     }
 

@@ -13,12 +13,12 @@ mod history;
 mod receipt;
 
 pub(crate) use claims::{claim, next_due, renew};
-pub(crate) use delivery::{begin, complete, fail, plan, yield_claim};
+pub(crate) use delivery::{Failure, begin, complete, defer_unstarted, fail, plan, yield_claim};
 pub(crate) use history::{inspect, maintenance, retry};
 pub(crate) use receipt::{Receipt, receive};
 
 const COMPATIBILITY_BYTES: i32 = 8 * 1024 * 1024;
-const CLAIM_DURATION: Duration = Duration::from_secs(30);
+const CLAIM_DURATION: Duration = Duration::from_secs(60);
 const CLAIM_BUDGET: i32 = 512 * 1024;
 
 /// Never expose driver errors: SQL details can contain notification bodies and credentials.
@@ -57,8 +57,6 @@ pub(crate) struct Claim {
     pub(crate) attempt_count: i32,
     pub(crate) lease_until: Instant,
     token: Uuid,
-    // A part already in flight can finish after a concurrent successful renewal.
-    lease: tokio::sync::watch::Sender<Instant>,
 }
 
 /// Linear evidence of a committed send-start. It carries neither a connection nor a payload.
@@ -66,21 +64,33 @@ pub(crate) struct StartedPart {
     id: String,
     token: Uuid,
     part: i32,
-    lease: tokio::sync::watch::Receiver<Instant>,
+    lease_until: Instant,
 }
 
-async fn transaction(client: &mut Client) -> Result<Transaction<'_>, StoreError> {
+async fn start_transaction(client: &mut Client) -> Result<Transaction<'_>, StoreError> {
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()
         .await?;
     tx.batch_execute(
-        "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='10s'; SET LOCAL transaction_timeout='20s'",
+        "SET LOCAL lock_timeout = '5s';
+         SET LOCAL statement_timeout = '10s';
+         SET LOCAL transaction_timeout = '20s'",
     )
     .await?;
+    Ok(tx)
+}
+
+async fn lock_results(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.query_one("SELECT pg_advisory_xact_lock(19790514, 1)", &[])
         .await?;
+    Ok(())
+}
+
+async fn transaction(client: &mut Client) -> Result<Transaction<'_>, StoreError> {
+    let tx = start_transaction(client).await?;
+    lock_results(&tx).await?;
     Ok(tx)
 }
 
@@ -105,21 +115,29 @@ async fn cancellation(tx: &Transaction<'_>, id: &str) -> Result<Option<String>, 
 
 async fn cancel(tx: &Transaction<'_>, id: &str, reason: &str) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE discord_notification_parts SET status='CANCELLED', claim_token=NULL
-         WHERE notification_id=$1 AND status='PENDING'",
+        "UPDATE discord_notification_parts
+         SET status = 'CANCELLED', claim_token = NULL
+         WHERE notification_id = $1 AND status = 'PENDING'",
         &[&id],
     )
     .await?;
     tx.execute(
-        "WITH sending AS (SELECT EXISTS (SELECT 1 FROM discord_notification_parts
-               WHERE notification_id=$1 AND status='IN_FLIGHT') AS active)
-         UPDATE discord_notifications SET status='CANCELLED', cancel_reason=$2,
-               terminal_at=clock_timestamp(), updated_at=clock_timestamp(),
-               claim_token=CASE WHEN sending.active THEN claim_token END,
-               claim_expires_at=CASE WHEN sending.active THEN claim_expires_at END
-         FROM sending WHERE family='result' AND id=$1 AND status IN ('PENDING','IN_FLIGHT','FAILED')",
-        &[&id,&reason],
-    ).await?;
+        "WITH sending AS (
+             SELECT EXISTS (
+                 SELECT FROM discord_notification_parts
+                 WHERE notification_id = $1 AND status = 'IN_FLIGHT'
+             ) AS active
+         )
+         UPDATE discord_notifications
+         SET status = 'CANCELLED', cancel_reason = $2,
+             terminal_at = clock_timestamp(), updated_at = clock_timestamp(),
+             claim_token = CASE WHEN sending.active THEN claim_token END,
+             claim_expires_at = CASE WHEN sending.active THEN claim_expires_at END
+         FROM sending
+         WHERE family = 'result' AND id = $1 AND status IN ('PENDING', 'IN_FLIGHT', 'FAILED')",
+        &[&id, &reason],
+    )
+    .await?;
     Ok(())
 }
 

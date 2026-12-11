@@ -4,8 +4,9 @@ use image::{DynamicImage, GrayImage};
 use serde_json::json;
 
 use super::{
-    AliasResolver, OcrField, OcrWarning, PlayerDraft, PlayerIdentity, RecognitionPort, Rect, crop,
-    has_unit_bearing_money_text, names_match, parse_money_man_yen, parse_revenue_man_yen,
+    AliasResolver, OcrField, OcrWarning, PARSED_STATUS, PlayerDraft, PlayerIdentity,
+    RecognitionPort, Rect, WarningCode, crop, has_unit_bearing_money_text, names_match,
+    parse_money_man_yen, parse_revenue_man_yen,
     pipeline::{CoreOcrError, ParsedScreen},
     player_order::PlayerOrderDetection,
     preprocess::RankedRowVariants,
@@ -36,7 +37,7 @@ pub(super) fn parse(
             Rect {
                 x: 0,
                 y,
-                width: 1920,
+                width: super::geometry::PROFILE_WIDTH,
                 height: 195,
             },
             image.width(),
@@ -61,7 +62,7 @@ pub(super) fn parse(
             screen_type,
             player_order,
         );
-        let warning_codes: Vec<&str> = row_warnings.iter().map(OcrWarning::code).collect();
+        let warning_codes: Vec<_> = row_warnings.iter().map(OcrWarning::code).collect();
         payload_rows.push(json!({
             "rank": rank,
             "raw_player_name": player.raw_player_name.value,
@@ -80,7 +81,7 @@ pub(super) fn parse(
     Ok(ParsedScreen {
         players,
         category_payload: json!({
-            "status": "parsed",
+            "status": PARSED_STATUS,
             "parser": parser,
             "rows": payload_rows,
             "player_order": player_order_json,
@@ -276,7 +277,7 @@ fn row_warnings(
     let player_index = rank.saturating_sub(1);
     if identity.display_name.is_none() {
         warnings.push(OcrWarning::warning(
-            "UNKNOWN_PLAYER_ALIAS",
+            WarningCode::UnknownPlayerAlias,
             format!("Could not read player name for rank {rank}."),
             Some(format!("players[{player_index}].raw_player_name")),
         ));
@@ -294,7 +295,7 @@ fn row_warnings(
             RequestedScreenType::IncidentLog => return warnings,
         };
         warnings.push(OcrWarning::warning(
-            "MISSING_AMOUNT",
+            WarningCode::MissingAmount,
             message,
             Some(format!("players[{player_index}].{field_name}")),
         ));
@@ -313,7 +314,7 @@ fn duplicate_member_warnings(players: &[PlayerDraft]) -> Vec<OcrWarning> {
         if let Some(previous_index) = first_index_by_member.get(member_id).copied() {
             if warned.insert(index) {
                 warnings.push(OcrWarning::warning(
-                    "DUPLICATE_MEMBER_ALIAS",
+                    WarningCode::DuplicateMemberAlias,
                     format!(
                         "Multiple revenue OCR rows resolved to the same member; first row index {previous_index} will be used for review."
                     ),

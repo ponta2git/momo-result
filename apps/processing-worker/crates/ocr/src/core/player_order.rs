@@ -2,7 +2,7 @@ use image::DynamicImage;
 use serde::Serialize;
 
 use super::{
-    AliasResolver, OcrWarning, RecognitionPort, Rect, crop,
+    AliasResolver, OcrWarning, RecognitionPort, Rect, WarningCode, crop,
     geometry::GeometryError,
     preprocess::prepare_slot_name_variants,
     recognition::{
@@ -13,7 +13,8 @@ use super::{
 };
 
 const SLOT_XS: [u32; 4] = [114, 548, 981, 1414];
-const EXPECTED_COLORS: [&str; 4] = ["blue", "red", "yellow", "green"];
+pub(crate) const EXPECTED_COLORS: [&str; 4] = ["blue", "red", "yellow", "green"];
+pub(crate) const MINIMUM_COLOR_CONFIDENCE: f64 = 0.45;
 const SLOT_Y: u32 = 970;
 const SLOT_WIDTH: u32 = 410;
 const SLOT_HEIGHT: u32 = 90;
@@ -67,9 +68,9 @@ pub(super) fn detect(
             .get(index)
             .copied()
             .ok_or(PlayerOrderError::Geometry)?;
-        if detected_color != Some(expected_color) || color_confidence < 0.45 {
+        if detected_color != Some(expected_color) || color_confidence < MINIMUM_COLOR_CONFIDENCE {
             warnings.push(OcrWarning::warning(
-                "PLAYER_ORDER_UNDETECTED",
+                WarningCode::PlayerOrderUndetected,
                 format!(
                     "Could not confidently detect {expected_color} indicator for play order {play_order}."
                 ),

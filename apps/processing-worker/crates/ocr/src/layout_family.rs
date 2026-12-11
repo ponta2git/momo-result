@@ -1,22 +1,35 @@
 /// Code-owned layout selection, distinct from an absent hint's automatic selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LayoutFamily {
+pub enum LayoutFamily {
     Momotetsu2,
     World,
     Reiwa,
 }
 
 impl LayoutFamily {
+    pub const ALL: [Self; 3] = [Self::Reiwa, Self::World, Self::Momotetsu2];
+
+    /// Canonical spelling used when constructing a new hint.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Momotetsu2 => "momotetsu_2",
+            Self::World => "world",
+            Self::Reiwa => "reiwa",
+        }
+    }
+
     pub(crate) fn from_legacy(value: &str) -> Option<Self> {
-        match value
+        let spelling = value
             .trim_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "momotetsu_2" | "momotetsu2" | "2" => Some(Self::Momotetsu2),
-            "world" | "momotetsu_world" | "default" => Some(Self::World),
-            "reiwa" | "momotetsu_reiwa" => Some(Self::Reiwa),
-            _ => None,
+            .to_ascii_lowercase();
+        match spelling.as_str() {
+            "momotetsu2" | "2" => Some(Self::Momotetsu2),
+            "momotetsu_world" | "default" => Some(Self::World),
+            "momotetsu_reiwa" => Some(Self::Reiwa),
+            _ => Self::ALL
+                .into_iter()
+                .find(|family| family.wire() == spelling),
         }
     }
 }

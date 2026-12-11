@@ -92,12 +92,27 @@ async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts
     let base = format!("http://{}/api/v10", listener.local_addr()?);
     let client = DiscordClient::new("fixture", "111", "https://example.test", Some(&base))?;
     let server = async {
-        for (status, body) in [
-            ("200 OK", r#"{"id":"34567"}"#),
-            ("429 Too Many Requests", r#"{"retry_after":1.5}"#),
-            ("200 OK", "{}"),
-            ("502 Bad Gateway", ""),
-            ("403 Forbidden", ""),
+        for (status, response_headers, body) in [
+            ("200 OK", "", r#"{"id":"34567"}"#),
+            (
+                "200 OK",
+                "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 1.2501\r\n",
+                r#"{"id":"34568"}"#,
+            ),
+            ("429 Too Many Requests", "", r#"{"retry_after":1.5}"#),
+            (
+                "429 Too Many Requests",
+                "Retry-After: 3\r\n",
+                r#"{"retry_after":0.75}"#,
+            ),
+            (
+                "429 Too Many Requests",
+                "Retry-After: 99999999999\r\n",
+                r#"{"retry_after":0}"#,
+            ),
+            ("200 OK", "", "{}"),
+            ("502 Bad Gateway", "", ""),
+            ("403 Forbidden", "", ""),
         ] {
             let (mut socket, _) = listener.accept().await?;
             let mut headers = Vec::new();
@@ -123,14 +138,23 @@ async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts
                 value,
                 serde_json::json!({"content":"hello","nonce":"same","enforce_nonce":true,"flags":4,"allowed_mentions":{"parse":[],"roles":[],"users":[],"replied_user":false}})
             );
-            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
+            socket.write_all(format!("HTTP/1.1 {status}\r\n{response_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
         }
         Ok::<(), Box<dyn std::error::Error>>(())
     };
     let posts = async {
         for expected in [
-            PostOutcome::Delivered("34567".into()),
+            PostOutcome::Delivered {
+                message_id: "34567".into(),
+                retry_after: None,
+            },
+            PostOutcome::Delivered {
+                message_id: "34568".into(),
+                retry_after: Some(Duration::from_millis(1251)),
+            },
             PostOutcome::RateLimited(Duration::from_millis(1500)),
+            PostOutcome::RateLimited(Duration::from_secs(3)),
+            PostOutcome::RateLimited(Duration::from_secs(1)),
             PostOutcome::Uncertain,
             PostOutcome::Uncertain,
             PostOutcome::Rejected,

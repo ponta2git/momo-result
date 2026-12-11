@@ -15,7 +15,7 @@ mod envelope;
 mod http;
 pub mod render;
 
-pub use config::{DiscordClient, NotificationConfigError};
+pub use config::{DiscordClient, NotificationConfigError, REQUEST_TIMEOUT, valid_snowflake};
 use config::{MAXIMUM_BYTES, MAXIMUM_PENDING, MAXIMUM_WIRE_BYTES};
 pub use envelope::{NotificationEnvelope, NotificationKind};
 pub use http::PostOutcome;

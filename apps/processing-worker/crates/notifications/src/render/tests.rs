@@ -50,7 +50,7 @@ fn pinned_content_boundaries_and_nonces_match_including_late_part_lookup() -> Te
         (LEGACY, RenderMode::Stored),
     ] {
         let golden: Golden = serde_json::from_str(fixture)?;
-        let plan = plan(&golden.payload, &golden.context.web_origin, mode)?;
+        let plan = plan(&golden.payload, &golden.context.web_origin, mode)?.into_owned();
         assert_eq!(plan.renderer_version(), golden.renderer_version);
         assert_eq!(plan.part_count(), golden.parts.len());
         assert_eq!(plan.content(usize::MAX), None);
@@ -59,13 +59,15 @@ fn pinned_content_boundaries_and_nonces_match_including_late_part_lookup() -> Te
             .payload
             .get("notificationId")
             .and_then(Value::as_str)
-            .ok_or("missing ID")?;
+            .ok_or("missing ID")?
+            .to_owned();
+        drop(golden.payload);
         for (index, expected) in golden.parts.iter().enumerate().rev() {
             assert_eq!(
                 plan.content(index).as_deref(),
                 Some(expected.content.as_str())
             );
-            assert_eq!(nonce(id, index), expected.nonce);
+            assert_eq!(nonce(&id, index), expected.nonce);
         }
     }
     Ok(())

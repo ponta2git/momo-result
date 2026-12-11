@@ -44,7 +44,7 @@ pub enum RenderError {
     InvalidOrigin,
 }
 
-/// An immutable rendering plan. Large user text stays borrowed from the saved payload.
+/// An immutable rendering plan. Large user text can stay borrowed until the plan leaves validation.
 pub struct RenderPlan<'a>(Body<'a>);
 
 enum Body<'a> {
@@ -53,6 +53,16 @@ enum Body<'a> {
 }
 
 impl RenderPlan<'_> {
+    /// Retain only the input spans used by the renderer after releasing the deserialized payload.
+    /// Part boundaries and lazy Markdown escaping are preserved for random-access delivery.
+    #[must_use]
+    pub fn into_owned(self) -> RenderPlan<'static> {
+        RenderPlan(match self.0 {
+            Body::Ocr(content) => Body::Ocr(content),
+            Body::Analysis(parts) => Body::Analysis(parts.into_owned()),
+        })
+    }
+
     /// The version persisted with the first delivery context.
     #[must_use]
     pub const fn renderer_version(&self) -> i32 {

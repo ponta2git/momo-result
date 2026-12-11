@@ -112,6 +112,21 @@ pub(super) struct Chunks<'a> {
 }
 
 impl Chunks<'_> {
+    pub(super) fn into_owned(self) -> Chunks<'static> {
+        let spans = self
+            .spans
+            .into_iter()
+            .map(|span| Span {
+                text: Cow::Owned(span.text.into_owned()),
+                escape: span.escape,
+            })
+            .collect();
+        Chunks {
+            spans,
+            boundaries: self.boundaries,
+        }
+    }
+
     pub(super) const fn len(&self) -> usize {
         self.boundaries.len() - 1
     }

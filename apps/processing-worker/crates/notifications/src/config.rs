@@ -9,7 +9,8 @@ pub(super) const MAXIMUM_ANALYSIS_JSONB_BYTES: usize = 256 * 1024;
 pub(super) const MAXIMUM_OCR_JSONB_BYTES: usize = 16 * 1024;
 pub(super) const MAXIMUM_BYTES: usize = MAXIMUM_PENDING * MAXIMUM_ANALYSIS_JSONB_BYTES;
 pub(super) const MAXIMUM_WIRE_BYTES: usize = 512 * 1024;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Maximum HTTP duration of a single Discord post, excluding its database acknowledgement.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The Discord client and the defaults used when a notification is planned for the first time.
 pub struct DiscordClient {
@@ -103,7 +104,9 @@ fn loopback(url: &Url) -> bool {
     }
 }
 
-pub(super) fn valid_snowflake(s: &str) -> bool {
+/// Whether a stored channel or message ID is a canonical Discord snowflake.
+#[must_use]
+pub fn valid_snowflake(s: &str) -> bool {
     !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok()
 }
 
@@ -129,5 +132,6 @@ pub(super) fn client() -> Result<Client, NotificationConfigError> {
 #[error("result notification transport configuration is invalid")]
 pub struct NotificationConfigError;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests;

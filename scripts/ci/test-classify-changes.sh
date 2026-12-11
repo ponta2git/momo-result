@@ -193,7 +193,6 @@ assert_case shared-schema "${all}" docs/schemas/series-analysis-v1.json
 assert_case orchestrator "${orchestrator}" .github/workflows/pr.yml
 assert_case unknown-path "$(expected api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" config/unknown-release-input.toml
 
-assert_case 'Summit contract pin selects assembled Web gate' "$(expected web system_e2e)" '.summit-ref'
 assert_case 'System workflow selects both candidate producers' \
   "$(expected web workflow actionlint system_e2e)" \
   '.github/workflows/system-e2e.yml'

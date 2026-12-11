@@ -1,8 +1,9 @@
 import type { APIRequestContext } from "@playwright/test";
 
 import type { components } from "../../src/shared/api/generated";
+import { recordedMessages, sql } from "../contracts/ocr-support";
 import { seedConfirmedContext } from "../fixtures/records";
-import { expect, expectOk, selectControlOption, test } from "./support";
+import { expect, expectGeneratedId, expectOk, selectControlOption, test } from "./support";
 
 type Status = components["schemas"]["SeriesAnalysisStatusResponse"];
 type Aggregate = components["schemas"]["SeriesAnalysisAggregateV5Response"];
@@ -37,6 +38,24 @@ test("saved and edited results reach worker analysis, the browser and the origin
   const aggregate = await readAggregate(request, fixture, updated);
   expect(aggregate.artifact.artifactId).toBe(updated.artifactId);
   expect(aggregate.scope.matchCount).toBe(1);
+  const matchId = expectGeneratedId(fixture.matchId, "analysis notification match");
+  await expect
+    .poll(
+      async () => {
+        const delivered = await sql(`SELECT p.delivered_message_id FROM discord_notification_parts p
+      JOIN discord_notifications n ON n.id=p.notification_id
+      JOIN discord_notification_targets t ON t.notification_id=n.id
+      WHERE n.family='result' AND n.kind='analysis_completed' AND n.status='DELIVERED'
+        AND n.schema_version=1 AND n.renderer_version=1 AND p.status='DELIVERED'
+        AND t.target_kind='match' AND t.target_id='${matchId}'`);
+        const ids = new Set(delivered.split("\n"));
+        return (await recordedMessages()).some(
+          (message) => ids.has(message.id) && message.body.content.includes(`/matches/${matchId}`),
+        );
+      },
+      { timeout: 45_000 },
+    )
+    .toBe(true);
   expect(aggregate.strategyScatter.points).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

@@ -3,8 +3,10 @@ import {
   createRead,
   delivered,
   enableOcrNotifications,
+  holdDiscordResponses,
   messages,
   outcomes,
+  receipt,
   release,
   reread,
   screens,
@@ -39,6 +41,28 @@ test("waits for every admitted image and delivers one grouped result", async ({
   expect(await messages(operation.id)).toEqual([]);
   await release("incident_log");
   expect(await delivered(request, operation)).not.toMatch(/成功|要確認|[123]件/u);
+});
+
+test("a pending Discord response permits another OCR submission and receipt", async ({
+  request,
+  e2eRun,
+}) => {
+  const masters = await seedMasters(request, e2eRun);
+  await outcomes({ total_assets: "success" });
+  await holdDiscordResponses(true);
+  try {
+    const first = await createRead(request, e2eRun, masters, ["total_assets"]);
+    await expect.poll(() => messages(first.id), { timeout: 45_000 }).toHaveLength(1);
+    const second = await createRead(request, e2eRun, masters, ["total_assets"]);
+    await expect.poll(() => receipt(second.id), { timeout: 45_000 }).not.toBeNull();
+    expect((await submission(request, second.id)).status).toBe("settled");
+    expect((await receipt(first.id)).messageId).toBeNull();
+    await holdDiscordResponses(false);
+    await delivered(request, first);
+    await delivered(request, second);
+  } finally {
+    await holdDiscordResponses(false);
+  }
 });
 
 for (const allFailed of [false, true]) {

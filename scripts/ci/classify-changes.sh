@@ -189,7 +189,7 @@ while IFS= read -r -d '' path; do
     .github/workflows/api.yml)
       api=true
       ;;
-    .summit-ref | .github/workflows/system-e2e.yml | .github/workflows/web.yml)
+    .github/workflows/system-e2e.yml | .github/workflows/web.yml)
       # Verify the Web producer's outputs through their assembled-system consumer.
       web=true
       system_e2e=true

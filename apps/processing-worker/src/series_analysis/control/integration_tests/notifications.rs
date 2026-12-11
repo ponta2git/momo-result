@@ -1,17 +1,12 @@
 use std::{num::NonZeroU64, path::Path};
 
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    sync::mpsc,
-    time::Instant,
-};
+use tokio::{sync::mpsc, time::Instant};
 
 use super::{super::completion::notification_source, *};
 use crate::{
     cgroup::{CgroupHierarchy, ChildCgroup},
-    notifications::{NotificationConfig, NotificationDriver, NotificationSink, analysis},
+    notifications::{NotificationSink, analysis},
     series_analysis::config::{AnalysisConsumerConfig, AnalysisExecutionLimits},
 };
 
@@ -45,16 +40,9 @@ async fn real_postgres_analysis_notifications_follow_committed_publications() ->
     primary
         .batch_execute("UPDATE discord_notification_settings SET enabled = true, generation = 0")
         .await?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let endpoint = format!(
-        "http://{}/internal/discord-notifications",
-        listener.local_addr()?
-    );
-    let (sink, driver) =
-        NotificationDriver::new(NotificationConfig::http(&endpoint, &"x".repeat(32))?)?;
+    let (sink, queued) = NotificationSink::channel();
     let (sent, mut received) = mpsc::channel(16);
-    let server = tokio::spawn(capture(listener, sent, database_url.clone()));
-    let sender = tokio::spawn(driver.run());
+    let sender = tokio::spawn(capture(queued, sent, database_url.clone()));
     let temporary = TempDir::new()?;
     let config = config(&database_url, sink.clone(), temporary.path())?;
     let first = claim(OLD_ATTEMPT_ID, 1, OLD_FENCE)?;
@@ -185,13 +173,11 @@ async fn real_postgres_analysis_notifications_follow_committed_publications() ->
     );
     drop(config);
     drop(sink);
-    tokio::time::timeout(Duration::from_secs(6), sender).await??;
+    tokio::time::timeout(Duration::from_secs(6), sender).await???;
     assert!(
         received.try_recv().is_err(),
-        "OFF, contended preparation and stale ownership must not send; HTTP failure must not retry"
+        "OFF, contended preparation and stale ownership must not emit a notification"
     );
-    server.abort();
-    let _server_result = server.await;
     primary
         .batch_execute("UPDATE discord_notification_settings SET enabled = true, generation = 0")
         .await?;
@@ -475,49 +461,17 @@ async fn wait_for_gate(gate: &Transaction<'_>) -> SmokeResult {
 async fn receive(receiver: &mut mpsc::Receiver<Value>) -> SmokeResult<Value> {
     tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await?
-        .ok_or_else(|| "HTTP capture closed".into())
+        .ok_or_else(|| "notification channel closed".into())
 }
 
 async fn capture(
-    listener: TcpListener,
+    mut queued: mpsc::Receiver<momo_notifications::QueuedNotification>,
     sent: mpsc::Sender<Value>,
     database_url: String,
 ) -> SmokeResult {
     let client = crate::identity::fixtures::connect(&database_url).await?;
-    loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut request = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        let (header_end, length) = loop {
-            let read = stream.read(&mut buffer).await?;
-            if read == 0 {
-                return Err("request closed before headers".into());
-            }
-            request.extend_from_slice(buffer.get(..read).ok_or("request buffer")?);
-            if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                let headers = std::str::from_utf8(request.get(..end).ok_or("headers")?)?;
-                let length = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(str::trim)
-                            .map(str::to_owned)
-                    })
-                    .ok_or("content length")?
-                    .parse::<usize>()?;
-                break (end + 4, length);
-            }
-        };
-        while request.len() < header_end + length {
-            let read = stream.read(&mut buffer).await?;
-            if read == 0 {
-                return Err("request body incomplete".into());
-            }
-            request.extend_from_slice(buffer.get(..read).ok_or("request buffer")?);
-        }
-        let payload: Value =
-            serde_json::from_slice(request.get(header_end..header_end + length).ok_or("body")?)?;
+    while let Some(entry) = queued.recv().await {
+        let payload: Value = serde_json::from_slice(entry.body())?;
         let id = payload
             .get("sourceJobId")
             .and_then(Value::as_str)
@@ -535,8 +489,8 @@ async fn capture(
         assert_eq!(row.try_get::<_, String>(0)?, "succeeded");
         assert_eq!(row.try_get::<_, Option<String>>(1)?, None);
         sent.send(payload).await?;
-        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
     }
+    Ok(())
 }
 
 pub(super) fn config(

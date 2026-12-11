@@ -5,29 +5,114 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{NotificationConfig, NotificationConfigError, NotificationSink};
+use super::{NotificationConfig, NotificationSink, delivery, store};
+use momo_notifications::{DiscordClient, QueuedNotification, render};
+use std::sync::Arc;
+use tokio::sync::{Notify, mpsc, watch};
 
-pub(crate) struct NotificationDriver(momo_notifications::NotificationDriver);
+pub(crate) struct NotificationDriver {
+    receiver: mpsc::Receiver<QueuedNotification>,
+    discord: Arc<DiscordClient>,
+    database_url: String,
+}
 
 impl NotificationDriver {
-    pub(crate) fn new(
+    pub(crate) fn start(
         config: NotificationConfig,
-    ) -> Result<(NotificationSink, Self), NotificationConfigError> {
-        momo_notifications::NotificationDriver::new(config)
-            .map(|(sink, driver)| (sink, Self(driver)))
+        database_url: &str,
+        stop: watch::Receiver<bool>,
+    ) -> (NotificationSink, NotificationHandle) {
+        let Some(discord) = config else {
+            return (
+                NotificationSink::default(),
+                NotificationHandle {
+                    task: None,
+                    abort_requested: false,
+                },
+            );
+        };
+        let (sink, receiver) = NotificationSink::channel();
+        let driver = Self {
+            receiver,
+            discord: Arc::new(discord),
+            database_url: database_url.to_owned(),
+        };
+        (sink, NotificationHandle::spawn(driver.run(stop)))
     }
 
-    #[cfg(test)]
-    pub(crate) const fn disabled() -> Self {
-        Self(momo_notifications::NotificationDriver::disabled())
+    async fn run(mut self, stop: watch::Receiver<bool>) {
+        let wake = Notify::new();
+        tokio::join!(
+            receive(
+                &mut self.receiver,
+                &self.database_url,
+                self.discord.web_origin(),
+                &wake
+            ),
+            delivery::run(&self.database_url, &self.discord, &wake, stop)
+        );
     }
+}
 
-    pub(crate) async fn run(self) {
-        self.0.run().await;
-    }
-
-    pub(crate) fn spawn(self) -> NotificationHandle {
-        NotificationHandle::spawn(self.run())
+async fn receive(
+    receiver: &mut mpsc::Receiver<QueuedNotification>,
+    database: &str,
+    web_origin: &str,
+    wake: &Notify,
+) {
+    let origin: Arc<str> = Arc::from(web_origin);
+    while let Some(mut entry) = receiver.recv().await {
+        let Ok(mut client) = crate::postgres::connect(database).await else {
+            tracing::warn!(
+                event = "result_notification_receipt_failed",
+                reason = "connection"
+            );
+            continue;
+        };
+        loop {
+            let origin = Arc::clone(&origin);
+            let checked = tokio::task::spawn_blocking(move || {
+                let admissible = serde_json::from_slice(entry.body()).is_ok_and(|payload| {
+                    render::plan(&payload, &origin, render::RenderMode::New).is_ok()
+                });
+                (entry, admissible)
+            })
+            .await;
+            let Ok((snapshot, admissible)) = checked else {
+                tracing::warn!(
+                    event = "result_notification_receipt_failed",
+                    reason = "preparation"
+                );
+                break;
+            };
+            let outcome = time::timeout(
+                std::time::Duration::from_secs(15),
+                store::receive(&mut client, snapshot.body(), admissible),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(store::Receipt::Accepted)) => wake.notify_one(),
+                Ok(Ok(disposition)) => {
+                    tracing::info!(event = "result_notification_receipt", ?disposition);
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(event="result_notification_receipt_failed", %error);
+                    break;
+                }
+                Err(_timeout) => {
+                    tracing::warn!(
+                        event = "result_notification_receipt_failed",
+                        reason = "deadline"
+                    );
+                    break;
+                }
+            }
+            drop(snapshot);
+            match receiver.try_recv() {
+                Ok(next) => entry = next,
+                Err(_) => break,
+            }
+        }
     }
 }
 

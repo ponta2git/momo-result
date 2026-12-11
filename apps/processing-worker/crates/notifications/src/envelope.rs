@@ -52,10 +52,6 @@ impl<'a, T> NotificationEnvelope<'a, T> {
         &self.notification_id
     }
 
-    pub(super) const fn kind(&self) -> &'static str {
-        self.kind.as_str()
-    }
-
     pub(super) const fn maximum_jsonb_bytes(&self) -> usize {
         self.kind.maximum_jsonb_bytes()
     }

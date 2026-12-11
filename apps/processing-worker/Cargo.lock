@@ -1500,15 +1500,19 @@ dependencies = [
 name = "momo-notifications"
 version = "0.1.0"
 dependencies = [
- "futures-util",
+ "base64 0.23.1",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-postgres",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

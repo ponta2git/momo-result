@@ -47,9 +47,10 @@ async fn controlled_worker_process() -> TestResult {
     else {
         return Err("controlled OCR runtime is disabled".into());
     };
-    let (notifications, driver) = NotificationDriver::new(config_from_environment()?)?;
     let (sink, wake) = PostCommitSink::channel();
     let (shutdown, stop) = watch::channel(false);
+    let (notifications, mut driver) =
+        NotificationDriver::start(config_from_environment()?, &database, stop.clone());
     let launcher = Launcher {
         directory: control_dir.clone(),
         sequence: AtomicU64::new(0),
@@ -105,7 +106,9 @@ async fn controlled_worker_process() -> TestResult {
         shutdown.send_replace(true);
         result
     };
-    let (business, ()) = tokio::join!(work, driver.run());
+    let business = Box::pin(work).await;
+    let deadline = time::Instant::now() + bound;
+    driver.drain_until(deadline, deadline).await;
     business?;
     Ok(())
 }

@@ -1,9 +1,7 @@
 //! Real `PostgreSQL` coverage, deliberately sequential because the setting is global.
 
 use super::*;
-use crate::notifications::{
-    NotificationConfig, NotificationDriver, NotificationSink, PreparedNotification,
-};
+use crate::notifications::{NotificationSink, PreparedNotification};
 use sha2::{Digest, Sha256};
 use std::{error::Error, time::Duration};
 use tokio_postgres::Client;
@@ -55,10 +53,7 @@ async fn real_postgres_preserves_submission_finalization_and_recovery() -> TestR
     let generation: String = old.get(1);
     cleanup(&primary).await?;
     primary.execute("UPDATE discord_notification_settings SET enabled = true, generation = 24 WHERE kind = 'ocr_completed'", &[]).await?;
-    let (sink, driver) = NotificationDriver::new(NotificationConfig::http(
-        "http://127.0.0.1:1/internal/discord-notifications",
-        &"x".repeat(32),
-    )?)?;
+    let (sink, driver) = NotificationSink::channel();
     let result = verify(&mut primary, &mut peer, &url, &sink).await;
     drop(sink);
     drop(driver);
@@ -135,7 +130,7 @@ async fn verify_outcomes(primary: &mut Client, sink: &NotificationSink) -> TestR
         payload.pointer("/data/submissionId") == Some(&serde_json::json!(mixed)),
         "logical identity",
     )?;
-    drop(notification); // Models commit followed by process loss before any HTTP.
+    drop(notification); // Models commit followed by process loss before notification receipt.
     ensure(
         matches!(
             control::settle(primary, mixed, TIMEOUT, sink).await?,

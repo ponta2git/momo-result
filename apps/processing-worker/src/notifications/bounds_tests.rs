@@ -57,10 +57,7 @@ async fn real_postgres_preparation_enforces_complete_jsonb_limits()
     }
     let mut client = crate::postgres::connect(&database_url).await?;
     let transaction = client.transaction().await?;
-    let (sink, _driver) = NotificationDriver::new(NotificationConfig::http(
-        "http://127.0.0.1:1/internal/discord-notifications",
-        &"x".repeat(32),
-    )?)?;
+    let (sink, _driver) = NotificationSink::channel();
 
     let capacity_before = available_capacity(&sink)?;
     assert!(

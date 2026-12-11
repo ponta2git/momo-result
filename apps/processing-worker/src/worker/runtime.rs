@@ -780,8 +780,9 @@ async fn bootstrap(
         ..
     } = enabled;
     preflight(&config)?;
-    let (notification_sink, driver) = NotificationDriver::new(notifications)?;
-    runtime.notifications = Some(driver.spawn());
+    let (notification_sink, driver) =
+        NotificationDriver::start(notifications, &config.database_url, runtime.stopped.clone());
+    runtime.notifications = Some(driver);
     let config = config.with_notifications(notification_sink.clone());
     let settings = Settings::from(&config);
     let database = runtime

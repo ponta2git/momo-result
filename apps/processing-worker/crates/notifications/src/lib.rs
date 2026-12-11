@@ -6,21 +6,19 @@
 
 use std::{fmt, io, sync::Arc};
 
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Serialize;
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    time::Instant,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_postgres::{Transaction, types::Type};
 
 mod config;
 mod envelope;
 mod http;
+pub mod render;
 
-use config::{CONCURRENT_REQUESTS, MAXIMUM_BYTES, MAXIMUM_PENDING, MAXIMUM_WIRE_BYTES};
-pub use config::{NotificationConfig, NotificationConfigError};
+pub use config::{DiscordClient, NotificationConfigError};
+use config::{MAXIMUM_BYTES, MAXIMUM_PENDING, MAXIMUM_WIRE_BYTES};
 pub use envelope::{NotificationEnvelope, NotificationKind};
+pub use http::PostOutcome;
 
 /// A cloneable admission handle; its default value disables notifications.
 #[derive(Clone, Default)]
@@ -35,72 +33,6 @@ struct Admission {
 impl fmt::Debug for NotificationSink {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("NotificationSink([REDACTED])")
-    }
-}
-
-/// Runs the bounded HTTP sender until all producers and admitted requests finish.
-pub struct NotificationDriver {
-    transport: Option<(
-        config::HttpConfig,
-        reqwest::Client,
-        mpsc::Receiver<QueuedNotification>,
-    )>,
-}
-
-impl NotificationDriver {
-    /// Build an admission handle and its separately supervised sender.
-    ///
-    /// # Errors
-    /// Returns an error when the HTTP client cannot be initialized.
-    pub fn new(
-        config: NotificationConfig,
-    ) -> Result<(NotificationSink, Self), NotificationConfigError> {
-        let Some(config) = config.into_http() else {
-            return Ok((NotificationSink::default(), Self::disabled()));
-        };
-        let client = config::client()?;
-        let (sender, receiver) = mpsc::channel(MAXIMUM_PENDING);
-        let sink = NotificationSink(Some(Arc::new(Admission {
-            sender,
-            count: Arc::new(Semaphore::new(MAXIMUM_PENDING)),
-            bytes: Arc::new(Semaphore::new(MAXIMUM_BYTES)),
-        })));
-        Ok((
-            sink,
-            Self {
-                transport: Some((config, client, receiver)),
-            },
-        ))
-    }
-
-    /// Create a sender that finishes immediately.
-    #[must_use]
-    pub const fn disabled() -> Self {
-        Self { transport: None }
-    }
-
-    /// Ends after all producers release their senders and all admitted requests finish. The
-    /// supervisor polls this alongside business peers, under their shared shutdown deadline.
-    pub async fn run(self) {
-        let Some((config, client, mut receiver)) = self.transport else {
-            return;
-        };
-        tracing::info!(event = "result_notification_sender_ready");
-        let mut active = FuturesUnordered::new();
-        let mut closed = false;
-        while !closed || !active.is_empty() {
-            tokio::select! {
-                entry = receiver.recv(), if !closed && active.len() < CONCURRENT_REQUESTS => {
-                    if let Some(entry) = entry {
-                        active.push(http::send(&client, &config, entry));
-                    } else {
-                        closed = true;
-                    }
-                }
-                () = async { active.next().await; }, if !active.is_empty() => {}
-            }
-        }
-        tracing::info!(event = "result_notification_sender_drained");
     }
 }
 
@@ -120,8 +52,22 @@ pub enum NotificationRejection {
 }
 
 impl NotificationSink {
+    /// Open a bounded handoff. The receiver keeps the producer permits until DB receipt finishes.
+    #[must_use]
+    pub fn channel() -> (Self, mpsc::Receiver<QueuedNotification>) {
+        let (sender, receiver) = mpsc::channel(MAXIMUM_PENDING);
+        (
+            Self(Some(Arc::new(Admission {
+                sender,
+                count: Arc::new(Semaphore::new(MAXIMUM_PENDING)),
+                bytes: Arc::new(Semaphore::new(MAXIMUM_BYTES)),
+            }))),
+            receiver,
+        )
+    }
+
     /// Reserve both count and bytes before loading/building a snapshot. Permits cover preparing,
-    /// waiting and active sends, and are released only when that complete lifecycle ends.
+    /// waiting and active receipts, and are released only when that complete lifecycle ends.
     ///
     /// # Errors
     /// Rejects disabled or closed senders, invalid byte bounds, and exhausted capacity.
@@ -152,7 +98,6 @@ impl NotificationSink {
             count,
             bytes,
             maximum_bytes,
-            reserved_at: Instant::now(),
         })
     }
 }
@@ -163,11 +108,10 @@ pub struct NotificationReservation {
     count: OwnedSemaphorePermit,
     bytes: OwnedSemaphorePermit,
     maximum_bytes: usize,
-    reserved_at: Instant,
 }
 
 impl NotificationReservation {
-    /// Check the complete wire snapshot using the same JSONB text representation as Summit.
+    /// Check the complete wire snapshot using the same JSONB text representation as durable receipt.
     /// Call inside the producer's recoverable preparation deadline; no prepared send escapes
     /// on a byte overflow, database failure or timeout. This does not commit the transaction.
     ///
@@ -199,7 +143,7 @@ impl NotificationReservation {
         if !row.try_get::<_, bool>("within_bound")? {
             return Ok(Err(NotificationRejection::PayloadBound));
         }
-        Ok(Ok(self.finish(envelope, body)))
+        Ok(Ok(self.finish(body)))
     }
 
     fn encode<T: Serialize>(
@@ -218,24 +162,13 @@ impl NotificationReservation {
         Ok(writer.bytes)
     }
 
-    fn finish<T>(
-        self,
-        envelope: &NotificationEnvelope<'_, T>,
-        body: Vec<u8>,
-    ) -> PreparedNotification {
+    fn finish(self, body: Vec<u8>) -> PreparedNotification {
         PreparedNotification {
             sender: self.sender,
             entry: QueuedNotification {
-                id: envelope.notification_id().to_owned(),
-                source_job_id: envelope.source_job_id().to_owned(),
-                kind: envelope.kind(),
-                body: Some(body),
-                reserved_at: self.reserved_at,
-                queued_at: Instant::now(),
+                body,
                 _count: self.count,
                 _bytes: self.bytes,
-                attempted: false,
-                finished: false,
             },
         }
     }
@@ -250,7 +183,7 @@ impl NotificationReservation {
         envelope: &NotificationEnvelope<'_, T>,
     ) -> Result<PreparedNotification, NotificationRejection> {
         let body = self.encode(envelope)?;
-        Ok(self.finish(envelope, body))
+        Ok(self.finish(body))
     }
 }
 
@@ -269,45 +202,32 @@ impl PreparedNotification {
     /// Returns an error if the prepared body is not JSON.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn payload(&self) -> serde_json::Result<serde_json::Value> {
-        serde_json::from_slice(self.entry.body.as_deref().unwrap_or_default())
+        serde_json::from_slice(self.entry.body())
     }
 
-    /// Hand off without waiting for HTTP. Call only after the business commit has succeeded.
-    pub fn dispatch(mut self) {
-        self.entry.queued_at = Instant::now();
-        if let Err(error) = self.sender.try_send(self.entry) {
-            let mut entry = error.into_inner();
-            tracing::info!(event = "result_notification_skipped", kind = entry.kind,
-                source_job_id = %entry.source_job_id, reason = ?NotificationRejection::SenderClosed);
-            entry.finished = true;
-        }
-    }
-}
-
-struct QueuedNotification {
-    id: String,
-    source_job_id: String,
-    kind: &'static str,
-    body: Option<Vec<u8>>,
-    reserved_at: Instant,
-    queued_at: Instant,
-    _count: OwnedSemaphorePermit,
-    _bytes: OwnedSemaphorePermit,
-    attempted: bool,
-    finished: bool,
-}
-
-impl Drop for QueuedNotification {
-    fn drop(&mut self) {
-        if !self.finished {
+    /// Hand off after the business commit without waiting for a DB connection.
+    pub fn dispatch(self) {
+        if self.sender.try_send(self.entry).is_err() {
             tracing::warn!(
-                event = "result_notification_dropped",
-                notification_id = %self.id,
-                source_job_id = %self.source_job_id,
-                kind = self.kind,
-                receipt = if self.attempted { "unknown" } else { "not_started" },
+                event = "result_notification_skipped",
+                reason = "receiver_closed"
             );
         }
+    }
+}
+
+/// A frozen envelope with its reserved count and byte budget.
+pub struct QueuedNotification {
+    body: Vec<u8>,
+    _count: OwnedSemaphorePermit,
+    _bytes: OwnedSemaphorePermit,
+}
+
+impl QueuedNotification {
+    /// The original JSON bytes are used for decimal-preserving DB content comparison.
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
 }
 

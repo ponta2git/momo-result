@@ -10,7 +10,11 @@ publish.workspace = true
 test-fixtures = []
 
 [dependencies]
-futures-util.workspace = true
+base64 = "0.23.1"
+percent-encoding = "2.3"
+uuid = "1.26.1"
+sha2.workspace = true
+time = { version = "0.3.55", features = ["parsing"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
 serde.workspace = true
 serde_json.workspace = true

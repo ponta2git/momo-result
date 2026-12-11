@@ -27,7 +27,7 @@ async fn tcp_connection_can_recover_within_the_request_budget()
         Ok::<(), std::io::Error>(())
     });
     let result = super::client()?
-        .get(format!("http://{address}/internal/discord-notifications"))
+        .get(format!("http://{address}/api/v10"))
         .send()
         .await;
     if result.is_err() {

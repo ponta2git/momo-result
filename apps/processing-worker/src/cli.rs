@@ -49,6 +49,11 @@ enum Command {
         arguments: Vec<OsString>,
     },
     Worker,
+    /// Inspect delivery state or retry an eligible failed completion notification.
+    Notifications {
+        #[command(subcommand)]
+        operation: NotificationCommand,
+    },
     ReleaseAudit {
         #[arg(long)]
         require_current: bool,
@@ -178,6 +183,12 @@ enum Command {
         #[arg(long)]
         parent_liveness_timeout_ms: u64,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum NotificationCommand {
+    Inspect { id: String },
+    Retry { id: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -383,6 +394,7 @@ async fn execute_cli(shutdown_deadline: &mut Option<tokio::time::Instant>) -> Ex
             );
         }
         Command::Worker
+        | Command::Notifications { .. }
         | Command::ReleaseAttest { .. }
         | Command::ReleaseAudit { .. }
         | Command::ReleasePromote { .. }
@@ -456,6 +468,7 @@ async fn run(
 ) -> Result<(), String> {
     match command {
         Command::ReleaseAttest { active } => release_attest(active).await,
+        Command::Notifications { operation } => notification_command(operation).await,
         Command::Worker => Box::pin(run_worker(shutdown_deadline)).await,
         Command::ReleaseAudit {
             require_current,
@@ -740,6 +753,33 @@ async fn shadow_endurance(
         .map_err(|error| error.to_string())?;
     write_json_line(&report)?;
     Ok(())
+}
+
+async fn notification_command(operation: NotificationCommand) -> Result<(), String> {
+    use crate::notifications::store;
+    let database = std::env::var("DATABASE_URL")
+        .map_err(|_error| String::from("notification database is not configured"))?;
+    let mut client = crate::postgres::connect(&database)
+        .await
+        .map_err(|error| error.to_string())?;
+    match operation {
+        NotificationCommand::Inspect { id } => {
+            let row = store::inspect(&mut client, &id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| String::from("result notification not found"))?;
+            write_json_line(&row)
+        }
+        NotificationCommand::Retry { id } => {
+            if !store::retry(&mut client, &id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Err(String::from("result notification is ineligible for retry"));
+            }
+            write_json_line(&serde_json::json!({"notificationId":id,"queued":true}))
+        }
+    }
 }
 
 fn write_json_line(value: &impl serde::Serialize) -> Result<(), String> {

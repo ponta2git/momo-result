@@ -1,8 +1,8 @@
-# syntax=docker/dockerfile:1.25.0@sha256:0adf442eae370b6087e08edc7c50b552d80ddf261576f4ebd6421006b2461f12
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-ARG RUST_IMAGE=rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
-ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:latest@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
-ARG DIAGNOSTICS_IMAGE=gcr.io/distroless/cc-debian12:debug-nonroot@sha256:923320b891f20d5f4bd43ed3a72eeee2f3323d481d6f4bd8d0b2c96d1c0758bc
+ARG RUST_IMAGE=rust:1.98.1-trixie@sha256:a8a5f0a1e5fe7dfe1d352591e4a1c7dd2c08fd70475cae872cf3458ba0df0546
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:latest@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
+ARG DIAGNOSTICS_IMAGE=gcr.io/distroless/cc-debian13:debug-nonroot@sha256:c366020d90478ea2a9deee4bc99aac7517a43728d717cf3b5e1c9b61a996b68f
 
 FROM ${DIAGNOSTICS_IMAGE} AS diagnostics
 USER 0:0
@@ -50,7 +50,7 @@ RUN set -eu; \
     pkg-config; \
   inventory=/opt/runtime-debs/var/lib/dpkg/status.d; \
   mkdir -p "$inventory"; \
-  for package in libc6 libssl3; do \
+  for package in libc6 libssl3t64; do \
     version="$(dpkg-query --show --showformat='${Version}' "$package")"; \
     apt-get download "$package=$version"; \
     set -- "$package"_*.deb; \
@@ -107,9 +107,11 @@ COPY apps/processing-worker/crates/ocr/src crates/ocr/src
 COPY apps/processing-worker/src src
 
 FROM source AS builder
+# Distroless Debian 13 links /lib to /usr/lib. Stage both images under /usr/lib
+# so COPY preserves that link and the library names reported by lddtree.
 RUN --mount=type=cache,id=analysis-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
   --mount=type=cache,id=analysis-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-  --mount=type=cache,id=analysis-target,target=/workspace/apps/processing-worker/target,sharing=locked \
+  --mount=type=cache,id=analysis-target-trixie,target=/workspace/apps/processing-worker/target,sharing=locked \
   cargo build --locked --release \
   && install -d -m 0755 /tmp/runtime-root/usr/local/bin \
   && install -m 0755 \
@@ -125,7 +127,8 @@ RUN --mount=type=cache,id=analysis-cargo-registry,target=/usr/local/cargo/regist
   ; do \
     lddtree -l "${executable}"; \
   done \
-    | grep -E '^/(lib|usr/lib|opt/tesseract/lib)/' \
+    | sed 's|^/lib/|/usr/lib/|' \
+    | grep -E '^/(usr/lib|opt/tesseract/lib)/' \
     | sort -u \
     > /tmp/runtime-libraries \
   && while IFS= read -r library; do \
@@ -140,15 +143,16 @@ COPY docs/schemas /workspace/docs/schemas
 COPY apps/processing-worker/testdata /workspace/apps/processing-worker/testdata
 RUN --mount=type=cache,id=analysis-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
   --mount=type=cache,id=analysis-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-  --mount=type=cache,id=analysis-target,target=/workspace/apps/processing-worker/target,sharing=locked \
+  --mount=type=cache,id=analysis-target-trixie,target=/workspace/apps/processing-worker/target,sharing=locked \
   cargo test --locked --lib --no-run --message-format=json > /tmp/momo-test-build.json \
   && install -d -m 0755 /tmp/e2e-root/usr/local/bin \
   && python3 -c "import json,pathlib,shutil; rows=[json.loads(line) for line in pathlib.Path('/tmp/momo-test-build.json').read_text().splitlines()]; executable=next(row['executable'] for row in rows if row.get('reason')=='compiler-artifact' and row.get('executable') and row['target']['name']=='momo_processing_worker'); shutil.copy2(executable,'/tmp/e2e-root/usr/local/bin/mom24-worker-test')" \
   && strip --strip-debug /tmp/e2e-root/usr/local/bin/mom24-worker-test \
   && lddtree -l /tmp/e2e-root/usr/local/bin/mom24-worker-test > /tmp/e2e-libraries \
+  && sed -i 's|^/lib/|/usr/lib/|' /tmp/e2e-libraries \
   && while IFS= read -r library; do \
     case "${library}" in \
-      /lib/*|/usr/lib/*|/opt/tesseract/lib/*) cp -L --parents "${library}" /tmp/e2e-root || exit 1 ;; \
+      /usr/lib/*|/opt/tesseract/lib/*) cp -L --parents "${library}" /tmp/e2e-root || exit 1 ;; \
     esac; \
   done < /tmp/e2e-libraries \
   && cp -R --parents /workspace/docs/schemas /workspace/apps/processing-worker/testdata /tmp/e2e-root

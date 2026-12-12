@@ -1,4 +1,4 @@
-//! Normal execution requires the complete canonical storage shape. Frozen readiness bypasses it.
+//! Check canonical identities and relationships used by result processing.
 use tokio_postgres::Client;
 
 use super::Entity;

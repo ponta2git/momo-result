@@ -6,8 +6,6 @@
     "app_sessions.expires_at",
     "app_sessions.id_hash",
     "game_titles.id",
-    "held_event_participants.held_event_id",
-    "held_event_participants.member_id",
     "held_events.id",
     "held_events.session_id",
     "idempotency_keys.account_id",

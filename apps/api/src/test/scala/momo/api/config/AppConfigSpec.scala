@@ -55,10 +55,11 @@ class AppConfigSpec extends CatsEffectSuite:
   }
 
   test("toJdbcUrl: converts postgres:// URL and extracts credentials") {
-    val (url, user, pass) = parsedDatabaseUrl("postgres://summit:summit@localhost:5433/summit")
-    assertEquals(url, "jdbc:postgresql://localhost:5433/summit")
-    assertEquals(user, Some("summit"))
-    assertEquals(pass, Some("summit"))
+    val (url, user, pass) =
+      parsedDatabaseUrl("postgres://tester:example@localhost:5433/momo_result")
+    assertEquals(url, "jdbc:postgresql://localhost:5433/momo_result")
+    assertEquals(user, Some("tester"))
+    assertEquals(pass, Some("example"))
   }
 
   test("toJdbcUrl: converts postgresql:// URL") {
@@ -84,8 +85,8 @@ class AppConfigSpec extends CatsEffectSuite:
   }
 
   test("toJdbcUrl: handles URL without credentials") {
-    val (url, user, pass) = parsedDatabaseUrl("postgres://localhost:5432/summit")
-    assertEquals(url, "jdbc:postgresql://localhost:5432/summit")
+    val (url, user, pass) = parsedDatabaseUrl("postgres://localhost:5432/momo_result")
+    assertEquals(url, "jdbc:postgresql://localhost:5432/momo_result")
     assertEquals(user, None)
     assertEquals(pass, None)
   }

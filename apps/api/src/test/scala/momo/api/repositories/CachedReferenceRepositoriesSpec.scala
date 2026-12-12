@@ -9,30 +9,27 @@ import cats.syntax.all.*
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.domain.ids.*
-import momo.api.domain.{GameTitle, Member, MemberAlias}
+import momo.api.domain.{GameTitle, MemberAlias}
 import momo.api.errors.AppError
 
 final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
   private val now = Instant.parse("2026-01-01T00:00:00Z")
   private val memberId = MemberId.unsafeFromString("ponta")
-  private val userId = UserId.unsafeFromString("discord-ponta")
-  private val member = Member(memberId, userId, "ponta", now)
   private val titleId = GameTitleId.unsafeFromString("momotetsu2")
   private val title = GameTitle(titleId, "桃鉄2", "momotetsu2", 1, now)
   private val aliasId = MemberAliasId.unsafeFromString("alias-1")
   private val alias = MemberAlias(aliasId, memberId, "ぽんた", now)
 
-  test("member detail remains available when the complete catalog cannot be loaded"):
+  test("member ID lookup remains available when the complete catalog cannot be loaded"):
+    val delegate = new MembersRepository[IO]:
+      def list = IO.raiseError(new IllegalStateException("catalog unavailable"))
+      def find(id: MemberId) = IO.pure(Option.when(id == memberId)(memberId))
     for
-      rows <- Ref.of[IO, List[Member]](List(member))
-      delegate = new MembersRepository[IO]:
-        def list = IO.raiseError(new IllegalStateException("catalog unavailable"))
-        def find(id: MemberId) = rows.get.map(_.find(_.id == id))
       cached <- CachedReferenceRepositories.members[IO](delegate, 1.hour)
       foundById <- cached.find(memberId)
       listed <- cached.list.attempt
     yield
-      assertEquals(foundById, Some(member))
+      assertEquals(foundById, Some(memberId))
       assert(listed.isLeft)
 
   test("concurrent cache misses share one successful delegate load"):
@@ -41,8 +38,9 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       started <- Deferred[IO, Unit]
       release <- Deferred[IO, Unit]
       delegate = new MembersRepository[IO]:
-        def list = calls.update(_ + 1) *> started.complete(()).void *> release.get.as(List(member))
-        def find(id: MemberId) = list.map(_.find(_.id == id))
+        def list = calls.update(_ + 1) *> started.complete(()).void *>
+          release.get.as(List(memberId))
+        def find(id: MemberId) = list.map(_.find(_ == id))
       cached <- CachedReferenceRepositories.members[IO](delegate, 1.hour)
       readers <- List.fill(12)(cached.list.start).sequence
       _ <- started.get
@@ -50,7 +48,7 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       results <- readers.traverse(_.joinWithNever)
       count <- calls.get
     yield
-      assertEquals(results, List.fill(12)(List(member)))
+      assertEquals(results, List.fill(12)(List(memberId)))
       assertEquals(count, 1)
 
   test("cancelling the reload owner lets another reader populate the cache"):
@@ -59,10 +57,10 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       started <- Deferred[IO, Unit]
       delegate = new MembersRepository[IO]:
         def list = calls.getAndUpdate(_ + 1).flatMap {
-          case 0 => started.complete(()).void *> IO.never[List[Member]]
-          case _ => IO.pure(List(member))
+          case 0 => started.complete(()).void *> IO.never[List[MemberId]]
+          case _ => IO.pure(List(memberId))
         }
-        def find(id: MemberId) = list.map(_.find(_.id == id))
+        def find(id: MemberId) = list.map(_.find(_ == id))
       cached <- CachedReferenceRepositories.members[IO](delegate, 1.hour)
       owner <- cached.list.start
       _ <- started.get
@@ -72,7 +70,7 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       cachedResult <- cached.list
       count <- calls.get
     yield
-      assertEquals(result, List(member))
+      assertEquals(result, List(memberId))
       assertEquals(cachedResult, result)
       assertEquals(count, 2)
 

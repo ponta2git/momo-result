@@ -14,7 +14,6 @@ import momo.api.domain.{
   MatchNoInEvent,
   MatchRecord,
   MatchUpdate,
-  Member,
   PlayerResult,
   SeasonMaster
 }
@@ -52,9 +51,6 @@ object MatchFixtures:
 
   def allowedMembers(memberValues: List[String]): Set[MemberId] = memberValues
     .map(MemberId.unsafeFromString).toSet
-
-  def members(memberValues: List[String], createdAt: Instant): List[Member] = memberValues
-    .map(id => Member(MemberId.unsafeFromString(id), UserId.unsafeFromString(id), id, createdAt))
 
   def player(memberId: String, playOrder: Int, rank: Int): PlayerResult = PlayerResult
     .unsafeFromInts(

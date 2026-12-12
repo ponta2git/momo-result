@@ -29,9 +29,9 @@ import momo.api.db.Database
 object IntegrationDb:
 
   private val PostgresImage = DockerImageName.parse("postgres:18-alpine")
-  private val DatabaseName = "summit"
-  private val Username = "summit"
-  private val Password = "summit"
+  private val DatabaseName = "momo_result"
+  private val Username = "momo_result"
+  private val Password = "momo_result"
   private val CanonicalSchema = sys.env.get("MOMO_API_IDENTITY_SCHEMA").contains("canonical")
   private val LegacyLastMigration = "0083_"
   private val CanonicalSchemaBoundary = "0097_"
@@ -190,7 +190,6 @@ object IntegrationDb:
         ocr_jobs,
         ocr_drafts,
         source_images,
-        held_event_participants,
         held_events,
         member_aliases,
         season_masters,

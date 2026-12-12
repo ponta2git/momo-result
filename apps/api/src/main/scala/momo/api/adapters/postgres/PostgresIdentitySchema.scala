@@ -10,7 +10,7 @@ import io.circe.Decoder
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.parser.decode
 
-/** Structural cutover gate. A mixture of either complete schema is never a usable mode. */
+/** Check the storage contracts used by this API. Reject mixed legacy and canonical identities. */
 private[postgres] object PostgresIdentitySchema:
   private[postgres] final case class Column(
       table: String,
@@ -39,20 +39,12 @@ private[postgres] object PostgresIdentitySchema:
       name: String,
       columns: List[String]
   ) derives CanEqual
-  private[postgres] final case class PartialUniqueIndex(
-      table: String,
-      name: String,
-      columns: List[String],
-      predicate: String,
-      nullsNotDistinct: Boolean,
-  ) derives CanEqual
   private[postgres] final case class Shape(
       columns: List[Column],
       keys: List[Key],
       foreignKeys: List[ForeignKey],
       retainedChecks: List[RetainedCheck],
       navigationIndexes: List[NavigationIndex],
-      partialUniqueIndexes: List[PartialUniqueIndex],
   )
   private final case class Contract(
       formatVersion: Int,
@@ -61,18 +53,17 @@ private[postgres] object PostgresIdentitySchema:
       canonical: Shape,
   ):
     private val shapes = List(legacy, canonical)
-    val checkNames: Set[String] = shapes.flatMap(_.retainedChecks.map(_.name)).toSet
-    val navigationIndexNames: Set[String] = shapes.flatMap(_.navigationIndexes.map(_.name)).toSet
-    val partialUniqueIndexNames: Set[String] =
-      shapes.flatMap(_.partialUniqueIndexes.map(_.name)).toSet
-    val indexNames: Set[String] = navigationIndexNames ++ partialUniqueIndexNames
+    private val columns = shapes.flatMap(_.columns)
+    val tables = columns.map(_.table).distinct.toArray
+    val memberColumns = columns.filter(_.table == "members").map(_.column).distinct.toArray
+    val checkNames = shapes.flatMap(_.retainedChecks.map(_.name)).distinct.toArray
+    val indexNames = shapes.flatMap(_.navigationIndexes.map(_.name)).distinct.toArray
 
   private given Decoder[Column] = deriveDecoder
   private given Decoder[Key] = deriveDecoder
   private given Decoder[ForeignKey] = deriveDecoder
   private given Decoder[RetainedCheck] = deriveDecoder
   private given Decoder[NavigationIndex] = deriveDecoder
-  private given Decoder[PartialUniqueIndex] = deriveDecoder
   private given Decoder[Shape] = deriveDecoder
   private given Decoder[Contract] = deriveDecoder
 
@@ -97,6 +88,8 @@ private[postgres] object PostgresIdentitySchema:
       JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
       JOIN pg_catalog.pg_attribute attribute ON attribute.attrelid = relation.oid
       WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p')
+        AND relation.relname::text = ANY(${contract.tables})
+        AND (relation.relname <> 'members' OR attribute.attname::text = ANY(${contract.memberColumns}))
         AND attribute.attnum > 0 AND NOT attribute.attisdropped
     """.query[Column].to[List]
       keys <- sql"""
@@ -112,6 +105,7 @@ private[postgres] object PostgresIdentitySchema:
       JOIN pg_catalog.pg_class relation ON relation.oid = index.indrelid
       JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
       WHERE namespace.nspname = 'public' AND index.indisunique
+        AND relation.relname::text = ANY(${contract.tables})
         AND index.indisvalid AND index.indisready AND index.indislive AND index.indimmediate
         AND index.indpred IS NULL AND index.indexprs IS NULL
     """.query[Key].to[List]
@@ -135,6 +129,7 @@ private[postgres] object PostgresIdentitySchema:
       JOIN pg_catalog.pg_class target ON target.oid = definition.confrelid
       JOIN pg_catalog.pg_namespace target_namespace ON target_namespace.oid = target.relnamespace
       WHERE namespace.nspname = 'public' AND target_namespace.nspname = 'public'
+        AND source.relname::text = ANY(${contract.tables})
         AND definition.contype = 'f' AND definition.convalidated
         AND COALESCE((to_jsonb(definition)->>'conenforced')::boolean, true)
         AND NOT definition.condeferrable AND NOT definition.condeferred
@@ -147,7 +142,7 @@ private[postgres] object PostgresIdentitySchema:
       JOIN pg_catalog.pg_class relation ON relation.oid = definition.conrelid
       JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
       WHERE namespace.nspname = 'public' AND definition.contype = 'c'
-        AND definition.conname::text = ANY(${contract.checkNames.toArray})
+        AND definition.conname::text = ANY(${contract.checkNames})
         AND definition.convalidated
         AND COALESCE((to_jsonb(definition)->>'conenforced')::boolean, true)
     """.query[RetainedCheck].to[List]
@@ -162,35 +157,22 @@ private[postgres] object PostgresIdentitySchema:
              WHEN 1 THEN ' NULLS LAST' WHEN 2 THEN ' NULLS FIRST' ELSE '' END
           FROM generate_series(1, index.indnkeyatts) position
           LEFT JOIN pg_catalog.pg_collation index_collation ON index_collation.oid = index.indcollation[position - 1]
-          ORDER BY position), index.indisunique, index.indnullsnotdistinct,
-        pg_catalog.pg_get_expr(index.indpred, index.indrelid)
+          ORDER BY position)
       FROM pg_catalog.pg_index index
       JOIN pg_catalog.pg_class relation ON relation.oid = index.indrelid
       JOIN pg_catalog.pg_class index_relation ON index_relation.oid = index.indexrelid
       JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
       WHERE namespace.nspname = 'public' AND index.indisvalid AND index.indisready AND index.indislive
-        AND index_relation.relname::text = ANY(${contract.indexNames.toArray})
+        AND index_relation.relname::text = ANY(${contract.indexNames})
         AND (NOT index.indisunique OR index.indimmediate)
-    """.query[(String, String, Array[String], Boolean, Boolean, Option[String])].to[List]
+    """.query[(String, String, Array[String])].to[List]
       shape = Shape(
         columns.map(column => column.copy(dataType = normalizeType(column.dataType))),
         keys,
         foreignKeys,
         checks.map(check => check.copy(expression = normalizeCheck(check.expression))),
-        indexes.collect {
-          case (table, name, terms, _, _, _) if contract.navigationIndexNames.contains(name) =>
-            NavigationIndex(table, name, terms.toList.map(normalizeIndex))
-        },
-        indexes.collect {
-          case (table, name, terms, true, nullsNotDistinct, Some(predicate))
-              if contract.partialUniqueIndexNames.contains(name) =>
-            PartialUniqueIndex(
-              table,
-              name,
-              terms.toList.map(term => normalizeIndex(term).replace("(", "").replace(")", "")),
-              normalizeCheck(predicate),
-              nullsNotDistinct,
-            )
+        indexes.map { case (table, name, terms) =>
+          NavigationIndex(table, name, terms.toList.map(normalizeIndex))
         },
       )
     yield shape
@@ -221,18 +203,12 @@ private[postgres] object PostgresIdentitySchema:
     val foreignKeys = expected.foreignKeys.filter(key => applicable(key.table))
     val checks = expected.retainedChecks.filter(check => applicable(check.table))
     val indexes = expected.navigationIndexes.filter(index => applicable(index.table))
-    val partialUniqueIndexes =
-      expected.partialUniqueIndexes.filter(index => applicable(index.table))
     List(
       "columns=" + columns.diff(actual.columns).take(8).mkString(","),
       "keys=" + keys.diff(actual.keys).take(8).mkString(","),
-      "unexpectedSessionKeys=" + actual.keys.filter(_.table == "sessions")
-        .diff(expected.keys).mkString(","),
       "foreignKeys=" + foreignKeys.diff(actual.foreignKeys).take(8).mkString(","),
       "checks=" + checks.diff(actual.retainedChecks).take(4).mkString(","),
-      "indexes=" + indexes.diff(actual.navigationIndexes).take(8).mkString(","),
-      "partialUniqueIndexes=" + partialUniqueIndexes.diff(actual.partialUniqueIndexes).take(4)
-        .mkString(",")
+      "indexes=" + indexes.diff(actual.navigationIndexes).take(8).mkString(",")
     ).mkString("; ")
 
   private def compatible(actual: Shape, expected: Shape, other: Shape)(using
@@ -248,23 +224,21 @@ private[postgres] object PostgresIdentitySchema:
     forbiddenTables.intersect(actualTables).isEmpty &&
     actual.columns.filter(column => expectedTables.contains(column.table)).toSet == columns &&
     expected.keys.filter(key => applicable(key.table)).forall(actual.keys.contains) &&
-    actual.keys.filter(_.table == "sessions").toSet ==
-      expected.keys.filter(_.table == "sessions").toSet &&
-      actual.foreignKeys.filter(key => expectedTables.contains(key.table)).toSet ==
+    actual.foreignKeys.filter(key => expectedTables.contains(key.table)).toSet ==
       expectedForeignKeys &&
       expected.retainedChecks.filter(check => applicable(check.table)).forall(
         actual.retainedChecks.contains
       ) &&
       expected.navigationIndexes.filter(index => applicable(index.table)).forall(
         actual.navigationIndexes.contains
-      ) &&
-      expected.partialUniqueIndexes.filter(index => applicable(index.table)).forall(
-        actual.partialUniqueIndexes.contains
       )
 
   private def normalizeType(value: String): String = value.replace("varchar", "character varying")
     .filterNot(_.isWhitespace)
 
-  private def normalizeCheck(value: String): String = PostgresSchemaExpression.normalize(value)
+  private def normalizeCheck(value: String): String = value
+    .filterNot(character =>
+      character.isWhitespace || character == '(' || character == ')' || character == '"'
+    )
 
   private def normalizeIndex(value: String): String = value.replace("\"", "").trim

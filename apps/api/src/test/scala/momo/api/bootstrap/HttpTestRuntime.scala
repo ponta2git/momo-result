@@ -11,7 +11,7 @@ import momo.api.adapters.inmemory.*
 import momo.api.adapters.storage.local.LocalSourceImageObjectStorage
 import momo.api.auth.{DiscordOAuthClient, InMemoryOAuthStateReplayGuard, MemberRoster}
 import momo.api.config.AppConfig
-import momo.api.domain.{LoginAccount, Member}
+import momo.api.domain.LoginAccount
 import momo.api.errors.AppError
 import momo.api.ports.storage.{
   ImageDiskUsage,
@@ -114,14 +114,7 @@ private[api] object HttpTestRuntime:
       appSessions <- InMemoryAppSessionsRepository.create[F]
       devIdentities <- MemberRoster.devIdentities(config.devMemberIds)
         .leftMap(new IllegalArgumentException(_)).liftTo[F]
-      members <- InMemoryMembersRepository.create[F](devIdentities.map(identity =>
-        Member(
-          identity.memberId,
-          identity.userId,
-          identity.displayName,
-          java.time.Instant.EPOCH,
-        )
-      ))
+      members = InMemoryMembersRepository[F](devIdentities.map(_.memberId))
       loginAccounts <- InMemoryLoginAccountsRepository
         .create[F](devIdentities.map { identity =>
           LoginAccount(

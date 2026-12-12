@@ -15,8 +15,8 @@ VALUES (pg_temp.fixture_uuid('map_masters', 'ci-scheduling-map'), 'ci-scheduling
 INSERT INTO season_masters (id, legacy_id, game_title_id, name, display_order)
 VALUES (pg_temp.fixture_uuid('season_masters', 'ci-scheduling-season'), 'ci-scheduling-season',
         pg_temp.fixture_uuid('game_titles', 'ci-scheduling-title'), 'Scheduling season', 1);
-INSERT INTO held_events (id, legacy_id, session_id, held_date_iso, start_at)
-VALUES (pg_temp.fixture_uuid('held_events', 'ci-scheduling-event'), 'ci-scheduling-event', NULL,
+INSERT INTO held_events (id, legacy_id, held_date_iso, start_at)
+VALUES (pg_temp.fixture_uuid('held_events', 'ci-scheduling-event'), 'ci-scheduling-event',
         CAST('2026-08-12' AS date), CAST('2026-08-12T00:00:00Z' AS timestamptz));
 INSERT INTO matches (id, legacy_id, held_event_id, legacy_held_event_id, match_no_in_event, game_title_id,
                      layout_family, season_master_id, owner_member_id, map_master_id, played_at, created_by_member_id,

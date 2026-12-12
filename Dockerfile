@@ -4,7 +4,9 @@ ARG JAVA_JDK_IMAGE=eclipse-temurin:25-jdk-noble@sha256:5b14970485a676b41faa08f4a
 ARG JAVA_JRE_IMAGE=eclipse-temurin:25-jre-noble@sha256:30772b161c319f9a10c82e30fd77b7b6702c6b051e44e0e9f3d7ab5dd389a5ab
 ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG HTTP4S_REPOSITORY=https://github.com/ponta2git/http4s.git
-ARG DEBIAN_RUNTIME_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+ARG DIAGNOSTICS_IMAGE=gcr.io/distroless/cc-debian13:debug-nonroot@sha256:c366020d90478ea2a9deee4bc99aac7517a43728d717cf3b5e1c9b61a996b68f
+ARG SHELL_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # Compile portable JVM artifacts natively, including when building an amd64 runtime on ARM.
 FROM --platform=$BUILDPLATFORM ${JAVA_JDK_IMAGE} AS api-deps
@@ -96,7 +98,16 @@ RUN grep -qx 'Algorithm=SHA-256' "${JAVA_HOME}/lib/security/blocked.certs" \
   && cat /tmp/java-blocked.certs >> "${JAVA_HOME}/lib/security/blocked.certs" \
   && rm /tmp/java-blocked.certs
 
-FROM ${DEBIAN_RUNTIME_IMAGE} AS runtime
+FROM ${DIAGNOSTICS_IMAGE} AS diagnostics
+FROM ${SHELL_IMAGE} AS runtime-files
+# Use dash for sh. Expose only the BusyBox command names needed for memory
+# checks and build provenance, without installing the debug filesystem.
+COPY --from=diagnostics /busybox/busybox /tools/usr/bin/cat
+RUN ln /tools/usr/bin/cat /tools/usr/bin/awk \
+  && install -m 0755 /usr/bin/dash /tools/usr/bin/sh \
+  && install -d -m 0700 /uploads
+
+FROM ${RUNTIME_IMAGE} AS runtime
 ENV APP_ENV=prod
 ENV HTTP_HOST=0.0.0.0
 ENV HTTP_PORT=8080
@@ -104,38 +115,16 @@ ENV JAVA_HOME=/opt/java/openjdk
 ENV JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:TrimNativeHeapInterval=120000 -XX:MaxHeapFreeRatio=60 -XX:+UseCompactObjectHeaders -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Djava.security.egd=file:/dev/./urandom"
 ENV PATH="${JAVA_HOME}/bin:/opt/momo-result/bin:${PATH}"
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
-RUN apt-get -o Acquire::Retries=0 update \
-  && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 \
-    '?and(?installed,?source-package(^glibc$))' \
-    '?and(?installed,?source-package(^util-linux$))' \
-  && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    libpam-modules \
-    libpam-modules-bin \
-    libpam-runtime \
-    libpam0g \
-    libpcre2-8-0 \
-    libstdc++6 \
-    libzstd1 \
-    perl-base \
-    zlib1g \
-  && rm -rf /var/lib/apt/lists/* \
-  && groupadd --gid 10001 momo \
-  && useradd --uid 10001 --gid momo --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home momo \
-  && mkdir -p \
-    /opt/momo-result/bin \
-    /tmp/momo-result/uploads \
-  && chown -R momo:momo /opt/momo-result /tmp/momo-result
-
-COPY --from=api-builder --chown=momo:momo /workspace/apps/api/target/out/jvm/scala-*/momo-result-api/universal/stage /opt/momo-result/api
-COPY --chown=momo:momo contracts/runtime-db-contract.json /opt/momo-result/contracts/runtime-db-contract.json
-COPY --from=http4s-builder --chown=momo:momo /opt/http4s-patch /opt/momo-result/contracts/http4s-patch
-COPY --from=runtime-tool-builder --chown=momo:momo /out/momo-runtime-tool /opt/momo-result/bin/momo-runtime-tool
-RUN chmod 0755 /opt/momo-result/bin/momo-runtime-tool \
-  && /opt/java/openjdk/bin/java -XX:-PrintNMTStatistics -version
+COPY --from=runtime-files /tools/ /
+COPY --from=runtime-files --chown=65532:65532 --chmod=0700 /uploads/ /tmp/momo-result/uploads/
+COPY --from=api-builder --chown=0:0 /workspace/apps/api/target/out/jvm/scala-*/momo-result-api/universal/stage /opt/momo-result/api
+COPY --chown=0:0 contracts/runtime-db-contract.json /opt/momo-result/contracts/runtime-db-contract.json
+COPY --from=http4s-builder --chown=0:0 /opt/http4s-patch /opt/momo-result/contracts/http4s-patch
+COPY --from=runtime-tool-builder --chown=0:0 --chmod=0755 /out/momo-runtime-tool /opt/momo-result/bin/momo-runtime-tool
+USER 65532:65532
+RUN ["/opt/java/openjdk/bin/java", "-XX:-PrintNMTStatistics", "-version"]
 
 EXPOSE 8080
 WORKDIR /opt/momo-result/api
-USER momo
 # Fly release_command replaces CMD; leave ENTRYPOINT unset so probes can run alone.
 CMD ["/opt/java/openjdk/bin/java", "-cp", "/opt/momo-result/api/lib/*", "momo.api.Main"]

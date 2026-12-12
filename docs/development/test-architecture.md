@@ -35,7 +35,7 @@
 
 - **単体・コンポーネント（`src/` Vitest）**: 値変換とコンポーネント／フック／MSW を検証する（ルートの接続確認と各 feature 内のリソース寿命テストを分け、共通セットアップでアンマウント後の `QueryClient` 解放・モック復元・ストレージ清掃を一括実行する。生成バリデータの受理・拒否はそれを使うデコーダテストに集約する）。
 - **UI E2E（`e2e/ui`）**: Edge 同梱と同一のビルド済み Web と定義済み HTTP 応答のみでフォーカス・描画・非同期遷移を検証し、未定義の API 通信は失敗させる。
-- **システム・回復・通知契約 E2E（`e2e/system`・`e2e/recovery`・`e2e/contracts`）**: ビルド済み Web edge と API・Worker の本番イメージ（回復・通知契約では別ビルドの `e2e-test` 制御 Worker イメージ。実 Worker との同一 DB 同時起動は禁止）、実 DB・ストレージ・Discord の投稿を記録するテスト用 HTTP サーバーを通す。セッションフィクスチャは本番イメージに含めない専用 sbt 設定・Dockerfile ターゲットで JAR 化し、候補 Runtime の JVM 上で新規 DB に対して生成する（OAuth プロバイダとの外部ハンドシェイクは保証範囲外）。CI は生成側の来歴と Runtime イメージ ID の一致を検証してからランナーへ渡す（コマンドと環境変数は [開発作業規約](workflow.md#e2e-スイート)）。
+- **システム・回復 E2E**　`e2e/system` はビルド済み Web edge と API・Worker の本番イメージ、実 DB・ストレージ、Discord 投稿を記録するテスト用 HTTP サーバーを通す。回復 E2E は制御 Worker（`e2e-test`）を使い、ブラウザ操作（`e2e/recovery`）と OCR 通知の結合検証（`e2e/contracts`）を行う。同じ DB に本番 Worker と制御 Worker を同時に起動しない。セッションフィクスチャは本番イメージに含めない専用 sbt 設定・Dockerfile ターゲットで JAR 化し、候補 Runtime の JVM 上で新規 DB に対して生成する（OAuth プロバイダとの外部ハンドシェイクは保証範囲外）。CI は生成側の来歴と Runtime イメージ ID の一致を検証してからランナーへ渡す（コマンドと環境変数は [開発作業規約](workflow.md#e2e-スイート)）。
 - **開発スクリプト検査（`scripts:check`）**: Node テストとして Vitest / カバレッジから分離し、ビルド検査の正負フィクスチャ（＋実ビルド接続）、ランナーの中断と子プロセス回収、診断ログの機密保護を検証する。
 
 ### API・Worker の実行境界
@@ -44,6 +44,7 @@
 - **DB スキーマ互換境界（`apiDbQuality`）**: 固定マイグレーション元から legacy / canonical の各境界を別プロセス・別 DB に適用して検証する。起動プローブの派生契約は `node apps/api/scripts/generate-identity-schema-contract.mjs <momo-db/drizzle>` で生成する。legacy 境界スイートは API が legacy モード受理を廃止する変更時まで維持し、[DB 利用規約](../implementation/database.md#識別子とデコード) と同時に見直す。
 - **HTTP テストの使い分け**: 軽量 HTTP テストはテスト専用の `HttpTestRuntime`（InMemory アダプタ）を明示使用する。ただし戦績分析・レーダーの保存状態は InMemory で再現せず、`PostgresHttpAppTestFixtures` で実隔離 DB（`IntegrationSuite` と直列化・事後回収を共有）上に通常の `ApiApp` を組んで検証する。
 - **Worker の純粋境界と実アダプタ分離**: 設定解釈はプロセス全体の環境変数を書き換えず入力注入の純粋関数で並列テストし、ファイルシステム・cgroup・子プロセス回収は実アダプタを通すテストへ分離する。
+- **結果通知の境界**　上限サイズの分析通知の生成・投稿分割・描画は [Worker の PostgreSQL 結合テスト](../../scripts/ci/analysis-rust-control-plane-smoke.sh) で検証する。E2E では実際に投稿された本文と保存状態、障害後の再送を照合する。
 
 ## システム間契約の検証境界
 

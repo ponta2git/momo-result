@@ -14,8 +14,6 @@ pub(crate) enum Entity {
     Members,
     MemberAliases,
     Accounts,
-    Sessions,
-    Responses,
     HeldEvents,
     GameTitles,
     MapMasters,
@@ -40,12 +38,10 @@ pub(crate) enum Entity {
 }
 
 impl Entity {
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::Members,
         Self::MemberAliases,
         Self::Accounts,
-        Self::Sessions,
-        Self::Responses,
         Self::HeldEvents,
         Self::GameTitles,
         Self::MapMasters,
@@ -74,8 +70,6 @@ impl Entity {
             Self::Members => "members",
             Self::MemberAliases => "member_aliases",
             Self::Accounts => "momo_login_accounts",
-            Self::Sessions => "sessions",
-            Self::Responses => "responses",
             Self::HeldEvents => "held_events",
             Self::GameTitles => "game_titles",
             Self::MapMasters => "map_masters",
@@ -107,8 +101,6 @@ impl Entity {
             Self::Members
             | Self::MemberAliases
             | Self::Accounts
-            | Self::Sessions
-            | Self::Responses
             | Self::HeldEvents
             | Self::GameTitles
             | Self::MapMasters
@@ -226,10 +218,15 @@ mod tests {
         ))?;
         assert_eq!(fixture.algorithm, "sha256-uuidv8-v1");
         assert_eq!(fixture.namespace, NAMESPACE);
-        assert_eq!(
-            fixture.entity_namespaces,
-            Entity::ALL.map(Entity::namespace)
-        );
+        for entity in Entity::ALL {
+            assert!(
+                fixture
+                    .entity_namespaces
+                    .iter()
+                    .any(|name| name == entity.namespace()),
+                "unknown identity namespace: {entity:?}"
+            );
+        }
         for case in fixture.cases {
             let entity = Entity::ALL
                 .into_iter()

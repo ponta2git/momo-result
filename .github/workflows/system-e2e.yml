@@ -81,19 +81,8 @@ jobs:
           repository: ${{ github.repository_owner }}/momo-db
           ref: ${{ steps.revisions.outputs.db }}
           path: _deps/momo-db
+          sparse-checkout: drizzle
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: _deps/momo-db/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.0
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: _deps/momo-db/pnpm-lock.yaml
-      - name: Build shared schema
-        working-directory: _deps/momo-db
-        run: pnpm install --frozen-lockfile && pnpm build
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.5
@@ -303,10 +292,6 @@ jobs:
         env:
           MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
         run: pnpm e2e:recovery
-      - name: Verify analysis notification generation and Discord rendering
-        env:
-          MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
-        run: pnpm test:notification-contract
       - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

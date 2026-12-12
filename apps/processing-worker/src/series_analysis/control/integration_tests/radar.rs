@@ -75,8 +75,8 @@ async fn seed(client: &Client) -> SmokeResult {
         client
             .execute(
                 r"
-            INSERT INTO held_events (id, legacy_id, session_id, held_date_iso, start_at)
-            VALUES (pg_temp.fixture_uuid('held_events', $1), $1, NULL,
+            INSERT INTO held_events (id, legacy_id, held_date_iso, start_at)
+            VALUES (pg_temp.fixture_uuid('held_events', $1), $1,
                     CAST(pg_catalog.timezone('UTC', CAST(CAST($2 AS text) AS timestamptz)) AS date),
                     CAST(CAST($2 AS text) AS timestamptz))
             ON CONFLICT (id) DO NOTHING

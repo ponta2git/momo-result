@@ -13,8 +13,8 @@ import {
 import { settle } from "../../apps/web/scripts/e2e/settle.mts";
 import { writeSessionFixtureManifest } from "./session-fixture.mts";
 
-// Builds the inputs of `pnpm e2e`, `pnpm e2e:recovery`, and the notification
-// contract from the working tree with the same Dockerfile targets as CI.
+// Builds the inputs of `pnpm e2e` and `pnpm e2e:recovery` from the working
+// tree with the same Dockerfile targets as CI.
 // BuildKit reuses layers by content, so local edits are always rebuilt;
 // nothing is selected by commit SHA.
 const execute = promisify(execFile);

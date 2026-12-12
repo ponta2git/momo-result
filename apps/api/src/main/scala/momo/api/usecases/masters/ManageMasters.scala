@@ -86,10 +86,10 @@ final class CreateMemberAlias[F[_]: Monad](
 ):
   def run(command: CreateMemberAliasCommand): F[Either[AppError, MemberAlias]] = (for
     alias <- EitherT.fromEither[F](validateAlias(command.alias))
-    member <- members.find(command.memberId).orNotFound("member", command.memberId.value)
+    memberId <- members.find(command.memberId).orNotFound("member", command.memberId.value)
     id <- EitherT.liftF(nextId)
     createdAt <- EitherT.liftF(now)
-    row = MemberAlias(id = id, memberId = member.id, alias = alias, createdAt = createdAt)
+    row = MemberAlias(id = id, memberId = memberId, alias = alias, createdAt = createdAt)
     _ <- EitherT(aliases.create(row))
   yield row).value
 
@@ -100,8 +100,8 @@ final class UpdateMemberAlias[F[_]: Monad](
   def run(command: UpdateMemberAliasCommand): F[Either[AppError, MemberAlias]] = (for
     existing <- aliases.find(command.id).orNotFound("member alias", command.id.value)
     alias <- EitherT.fromEither[F](validateAlias(command.alias))
-    member <- members.find(command.memberId).orNotFound("member", command.memberId.value)
-    updated = existing.copy(memberId = member.id, alias = alias)
+    memberId <- members.find(command.memberId).orNotFound("member", command.memberId.value)
+    updated = existing.copy(memberId = memberId, alias = alias)
     _ <- EitherT(aliases.update(updated))
   yield updated).value
 

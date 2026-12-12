@@ -44,7 +44,7 @@ API_EXPECTED=true API_RESULT=success WEB_EXPECTED=true WEB_RESULT=success \
   ANALYSIS_EXPECTED=true ANALYSIS_RESULT=success run_checker >/dev/null
 for invalid in skipped cancelled failure; do
   if SYSTEM_E2E_EXPECTED=true SYSTEM_E2E_RESULT="${invalid}" run_checker >/dev/null 2>&1; then
-    echo "OCR notification gate accepted ${invalid} when required." >&2
+    echo "System E2E gate accepted ${invalid} when required." >&2
     exit 1
   fi
 done
@@ -61,11 +61,11 @@ for producer in ANALYSIS RUNTIME; do
   done
 done
 if SYSTEM_E2E_EXPECTED=false SYSTEM_E2E_RESULT=success run_checker >/dev/null 2>&1; then
-  echo "OCR notification gate accepted an unexpected run." >&2
+  echo "System E2E gate accepted an unexpected run." >&2
   exit 1
 fi
 if SYSTEM_E2E_EXPECTED=invalid run_checker >/dev/null 2>&1; then
-  echo "OCR notification gate accepted an invalid classifier output." >&2
+  echo "System E2E gate accepted an invalid classifier output." >&2
   exit 1
 fi
 
@@ -82,7 +82,7 @@ if PR_BASE_REF=master RUNTIME_RESULT=failure run_checker >/dev/null 2>&1; then
   exit 1
 fi
 if PR_BASE_REF=master SYSTEM_E2E_RESULT=success run_checker >/dev/null 2>&1; then
-  echo "Release PR accepted an unexpectedly executed OCR notification suite." >&2
+  echo "Release PR accepted an unexpectedly executed System E2E suite." >&2
   exit 1
 fi
 

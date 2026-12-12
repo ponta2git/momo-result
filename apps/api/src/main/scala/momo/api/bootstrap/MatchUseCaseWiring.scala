@@ -68,7 +68,7 @@ private[bootstrap] object MatchUseCaseWiring:
       nextId: F[MatchId],
       references: EntityReferenceResolver[F],
   ): MatchModule.UseCases[F] =
-    val allowedMemberIds = members.list.map(_.map(_.id).toSet)
+    val allowedMemberIds = members.list.map(_.toSet)
     MatchModule.UseCases(
       confirmMatch = ConfirmMatch[F](
         heldEvents = events,

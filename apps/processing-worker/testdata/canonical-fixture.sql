@@ -3,7 +3,7 @@ CREATE OR REPLACE FUNCTION pg_temp.fixture_uuid(entity text, legacy text)
 RETURNS uuid LANGUAGE plpgsql IMMUTABLE STRICT AS $fixture$
 DECLARE bytes bytea;
 BEGIN
-  IF entity <> ALL (ARRAY['members','member_aliases','momo_login_accounts','sessions','responses','held_events','game_titles','map_masters','season_masters','incident_masters','matches','match_drafts','source_images','ocr_jobs','ocr_drafts','ocr_submissions','series_analysis_operation_requests','series_analysis_campaigns','series_analysis_job_requests','series_analysis_jobs','series_analysis_job_attempts','series_analysis_artifacts','series_radar_bases','series_radar_candidates','series_radar_operations','series_radar_previews']) THEN
+  IF entity <> ALL (ARRAY['members','member_aliases','momo_login_accounts','held_events','game_titles','map_masters','season_masters','incident_masters','matches','match_drafts','source_images','ocr_jobs','ocr_drafts','ocr_submissions','series_analysis_operation_requests','series_analysis_campaigns','series_analysis_job_requests','series_analysis_jobs','series_analysis_job_attempts','series_analysis_artifacts','series_radar_bases','series_radar_candidates','series_radar_operations','series_radar_previews']) THEN
     RAISE EXCEPTION 'unknown fixture identity entity';
   END IF;
   BEGIN

@@ -229,7 +229,6 @@
 
 **該当条件**
 - `momo-db` のスキーマ、マイグレーション、Drizzle 設定・スクリプト、または適用状態を変更する。
-- `momo-result` や `summit` の変更に伴って共有 DB の変更を実装する。
 
 **確認事項**
 - 作業着手前に、対象 `momo-db` checkout の `docs/development.md` を全文読んだか。

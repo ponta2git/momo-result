@@ -44,13 +44,7 @@ export type HeldEventDetailReadyView = {
     };
     readonly currentDateTime: string;
     readonly exportHref: string;
-    /**
-     * What the record section says about other held events. Summit usually creates the night's
-     * event before play, so the newest event is where a night's matches go: an older one points
-     * there, and only a newest one already holding records offers a new event for a night Summit
-     * did not prepare (beside an empty one it would split the night). Unknown neighbors claim
-     * neither.
-     */
+    /** Guide older events to the latest one. Avoid splitting play across two empty events. */
     readonly recordingHint:
       | { readonly kind: "toNewest"; readonly href: string }
       | { readonly kind: "offerNewEvent" }

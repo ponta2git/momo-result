@@ -9,7 +9,6 @@
 - **戦績分析**: 戦績比較、オーナー別比較、プレーヤーレーダー、順位の見通し、振り返り、実績（初達成）などを提供します。
 - **CSV/TSV 出力**: 確定済みの記録を表計算ソフトなどで扱える形式で出力できます。
 - **Discord 連携**: Discord OAuth でログインし、OCR や分析の完了を Discord へ通知できます。ロール（一般・運用担当・管理者）で操作を出し分けます。
-- **summit との共有**: 固定メンバーや開催履歴は summit アプリと同じ DB スキーマ（`momo-db` が所有）を共有します。
 
 ## 構成
 
@@ -17,11 +16,11 @@
 | --- | --- | --- |
 | `apps/web` | SPA | React / Vite / TypeScript |
 | `apps/api` | API・認証・業務 usecase | Scala / http4s / Tapir |
-| `apps/processing-worker` | OCR・戦績分析の非同期処理 | Rust |
+| `apps/processing-worker` | OCR・戦績分析の非同期処理と Discord 完了通知 | Rust |
 | `apps/runtime` | 本番 runtime の process 管理 | Go |
 | `docs` | 要求・規約・設計文書 | — |
 
-DB は PostgreSQL で、schema と migration は別リポジトリの `momo-db` が管理します。
+PostgreSQL のスキーマとマイグレーションは別リポジトリの `momo-db` が管理します。固定メンバーと開催履歴は[出欠 Bot と共有](docs/requirements/base.md#2-メンバーと開催履歴)します。
 
 ## 開発
 

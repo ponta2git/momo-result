@@ -206,7 +206,6 @@ describe("HeldEventDetailPage", () => {
     expect(screen.getByRole("link", { name: "最新の開催へ" })).toHaveAttribute("href", "/");
     expect(screen.queryByRole("button", { name: "新しい開催を作成" })).not.toBeInTheDocument();
 
-    // The newest event already holds a record, so a night without a prepared event can start one.
     await act(async () => {
       await router.navigate("/held-events/held-2");
     });
@@ -226,8 +225,7 @@ describe("HeldEventDetailPage", () => {
       "href",
       "/ocr/new?heldEventId=held-created",
     );
-    // An empty newest event, like the one Summit prepares before play, is where the night's
-    // first match goes; offering another event beside it would split the night.
+    // Keep the first match in the event just created.
     expect(screen.queryByRole("button", { name: "新しい開催を作成" })).not.toBeInTheDocument();
   });
 
@@ -456,12 +454,20 @@ describe("HeldEventDetailPage", () => {
     expect(screen.getByRole("heading", { name: "第4試合を記録" })).toBeInTheDocument();
   });
 
-  it("offers event-scoped capture actions before the first confirmed match", async () => {
+  it("offers a new event while keeping capture scoped to the latest event with only a draft", async () => {
+    server.use(
+      http.get("/api/held-events/held-1", () =>
+        HttpResponse.json(
+          makeHeldEventDetailResponse({ draftCount: 1, drafts: [ocrDraft("draft_ready")] }),
+        ),
+      ),
+    );
     renderPage();
 
     expect(
       await screen.findByRole("heading", { name: "確定済みの試合はまだありません" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "新しい開催を作成" })).toBeEnabled();
     const ocrLink = await screen.findByRole("link", { name: "OCR取り込み" });
     expect(ocrLink).toHaveAttribute("href", "/ocr/new?heldEventId=held-1");
     const manualLink = screen.getByRole("link", { name: "手入力" });

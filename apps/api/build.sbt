@@ -249,7 +249,7 @@ lazy val root = (project in file("."))
       val ironVersion = "3.3.2"
       val logbackVersion = "1.6.8"
       val logstashEncoderVersion = "9.0"
-      val jsonSchemaValidatorVersion = "3.0.7"
+      val jsonSchemaValidatorVersion = "3.0.9"
       val log4catsVersion = "2.8.0"
       val munitCatsEffectVersion = "2.2.1"
       val munitVersion = "1.3.6"
@@ -291,7 +291,7 @@ lazy val root = (project in file("."))
       ) ++ macOsNettyDnsResolver
     },
     dependencyOverrides ++= {
-      val jacksonVersion = "3.2.3"
+      val jacksonVersion = "3.3.0"
 
       Seq(
         "io.netty" % "netty-buffer" % nettyVersion,
@@ -305,6 +305,7 @@ lazy val root = (project in file("."))
         "org.postgresql" % "postgresql" % "42.7.15",
         "tools.jackson.core" % "jackson-core" % jacksonVersion,
         "tools.jackson.core" % "jackson-databind" % jacksonVersion,
+        "tools.jackson.dataformat" % "jackson-dataformat-yaml" % jacksonVersion,
       ) ++ http4sOverrides(http4sPatchedVersion.value.getOrElse(http4sVersion))
     },
     apiOpenApi := Def.uncached {

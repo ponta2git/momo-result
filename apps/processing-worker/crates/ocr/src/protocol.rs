@@ -19,8 +19,8 @@ const MAXIMUM_PROFILE_ID_BYTES: usize = 128;
 
 /// Logical input to one OCR child attempt.
 #[derive(Debug, Eq, PartialEq)]
-pub struct OcrRequest {
-    pub image: Vec<u8>,
+pub struct OcrRequest<'a> {
+    pub image: &'a [u8],
     pub requested_screen_type: RequestedScreenType,
     pub hints: OcrHints,
 }
@@ -90,16 +90,14 @@ pub fn encode_request_prefix(
     Ok(framed)
 }
 
-/// Decodes one complete OCR request frame from owned, bounded in-memory bytes.
+/// Decodes one complete OCR request frame, borrowing the image directly after its header.
 ///
-/// The runtime adapter owns stream reads and supplies at most [`MAXIMUM_REQUEST_FRAME_BYTES`]. This
-/// decoder remains deterministic, rejects incomplete or trailing bytes, and reuses the frame
-/// allocation for the validated image body.
+/// The runtime adapter owns the frame and keeps it alive until recognition finishes.
 ///
 /// # Errors
 ///
 /// Returns a closed transport or input-contract category.
-pub fn decode_request(start_marker: u8, mut frame: Vec<u8>) -> Result<OcrRequest, &'static str> {
+pub fn decode_request(start_marker: u8, frame: &[u8]) -> Result<OcrRequest<'_>, &'static str> {
     if frame.len() > MAXIMUM_REQUEST_FRAME_BYTES {
         return Err("ocr_child_input_frame");
     }
@@ -141,14 +139,8 @@ pub fn decode_request(start_marker: u8, mut frame: Vec<u8>) -> Result<OcrRequest
     if after_header.len() != image_length {
         return Err("ocr_child_input_frame");
     }
-    let image_offset = frame
-        .len()
-        .checked_sub(after_header.len())
-        .ok_or("ocr_child_input_frame")?;
-    drop(frame.drain(..image_offset));
-    frame.truncate(image_length);
     Ok(OcrRequest {
-        image: frame,
+        image: after_header,
         requested_screen_type,
         hints: header.hints,
     })
@@ -240,24 +232,29 @@ mod tests {
             &OcrHints::default(),
         )
         .expect("valid request must encode");
+        let image_offset = frame.len();
+        assert_eq!(
+            decode_request(START_MARKER, &frame),
+            Err("ocr_child_input_frame")
+        );
         frame.extend_from_slice(b"bounded-image");
-        let mut trailing = frame.clone();
-        trailing.push(0);
-        assert!(decode_request(START_MARKER, trailing).is_err());
-        let mut wrong_marker = frame.clone();
-        if let Some(marker) = wrong_marker.first_mut() {
-            *marker = 0;
-        }
-        assert!(decode_request(START_MARKER, wrong_marker).is_err());
+        assert_eq!(decode_request(0, &frame), Err("ocr_child_start_barrier"));
 
-        let frame_allocation = frame.as_ptr();
-        let decoded = decode_request(START_MARKER, frame).expect("valid request must decode");
+        let decoded = decode_request(START_MARKER, &frame).expect("valid request must decode");
         assert_eq!(decoded.image, b"bounded-image");
         assert_eq!(decoded.requested_screen_type, RequestedScreenType::Revenue);
         assert_eq!(
             decoded.image.as_ptr(),
-            frame_allocation,
-            "request decode must reuse the bounded frame allocation for its image"
+            frame
+                .get(image_offset..)
+                .expect("frame must include its image")
+                .as_ptr(),
+            "request decoding must borrow the image in place"
+        );
+        frame.push(0);
+        assert_eq!(
+            decode_request(START_MARKER, &frame),
+            Err("ocr_child_input_frame")
         );
     }
 

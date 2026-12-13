@@ -35,7 +35,7 @@ const COMPACT_YS: [u32; 6] = [360, 450, 540, 630, 720, 810];
 #[derive(Clone, Copy)]
 struct IncidentProfile {
     id: &'static str,
-    ys: [u32; 6],
+    ys: [u32; INCIDENT_NAMES.len()],
     width: u32,
 }
 
@@ -52,7 +52,7 @@ const COMPACT_PROFILE: IncidentProfile = IncidentProfile {
 
 struct IncidentAttempt {
     profile: IncidentProfile,
-    player_counts: Vec<BTreeMap<String, OcrField<u32>>>,
+    player_counts: [BTreeMap<String, OcrField<u32>>; CELL_XS.len()],
     warnings: Vec<OcrWarning>,
     missing_count: usize,
 }
@@ -63,20 +63,19 @@ pub(super) fn parse(
     player_order: &PlayerOrderDetection,
     recognition: &mut dyn RecognitionPort,
 ) -> Result<ParsedScreen, CoreOcrError> {
-    let profiles = selected_profiles(layout_family_hint);
-    let mut attempts = Vec::with_capacity(profiles.len());
-    for &profile in profiles {
-        let attempt = parse_profile(image, profile, recognition)?;
-        let profile_is_complete = attempt.missing_count == 0;
-        attempts.push(attempt);
-        if profile_is_complete {
+    let (first, rest) = selected_profiles(layout_family_hint)
+        .split_first()
+        .ok_or(CoreOcrError::Parser)?;
+    let mut selected = parse_profile(image, *first, recognition)?;
+    for &profile in rest {
+        if selected.missing_count == 0 {
             break;
         }
+        let alternative = parse_profile(image, profile, recognition)?;
+        if alternative.missing_count < selected.missing_count {
+            selected = alternative;
+        }
     }
-    let selected = attempts
-        .into_iter()
-        .min_by_key(|attempt| attempt.missing_count)
-        .ok_or(CoreOcrError::Parser)?;
     build_result(selected, player_order)
 }
 
@@ -85,17 +84,11 @@ fn parse_profile(
     profile: IncidentProfile,
     recognition: &mut dyn RecognitionPort,
 ) -> Result<IncidentAttempt, CoreOcrError> {
-    let mut player_counts: Vec<BTreeMap<String, OcrField<u32>>> =
-        (0..4).map(|_| BTreeMap::new()).collect();
+    let mut player_counts = std::array::from_fn(|_| BTreeMap::new());
     let mut warnings = Vec::new();
     let mut missing_count = 0_usize;
-    for (row_index, incident_name) in INCIDENT_NAMES.iter().copied().enumerate() {
-        let y = profile
-            .ys
-            .get(row_index)
-            .copied()
-            .ok_or(CoreOcrError::Parser)?;
-        for (player_index, x) in CELL_XS.iter().copied().enumerate() {
+    for (incident_name, y) in INCIDENT_NAMES.into_iter().zip(profile.ys) {
+        for (player_index, (x, counts)) in CELL_XS.into_iter().zip(&mut player_counts).enumerate() {
             let rect = scale_profile_rect(
                 Rect {
                     x,
@@ -121,9 +114,6 @@ fn parse_profile(
                     )),
                 ));
             }
-            let counts = player_counts
-                .get_mut(player_index)
-                .ok_or(CoreOcrError::Parser)?;
             counts.insert(
                 String::from(incident_name),
                 OcrField::observed(recognized.count, recognized.raw_text, recognized.confidence),
@@ -143,8 +133,7 @@ fn recognize_cell(
     incident_name: &str,
     recognition: &mut dyn RecognitionPort,
 ) -> Result<CountRecognition, CoreOcrError> {
-    let primary_image = prepare_count_cell(image);
-    let primary = recognize_count_variant(&primary_image, recognition)?;
+    let primary = recognize_count_variant(&prepare_count_cell(image), recognition)?;
     let mut fallbacks = Vec::with_capacity(4);
     for fallback in prepare_fallback_count_cells(image) {
         fallbacks.push(recognize_count_variant(&fallback, recognition)?);
@@ -154,12 +143,11 @@ fn recognize_cell(
     } else {
         GAME_TURNS
     };
-    let selected = select_count_recognition(&primary, &fallbacks, maximum);
-    if selected.count.is_some() {
-        return Ok(selected);
-    }
-    for digit_only in prepare_digit_count_cells(image) {
-        fallbacks.push(recognize_count_variant(&digit_only, recognition)?);
+    // Even an implausible reading participates in recovery. Crop again only on a total miss.
+    if primary.count.is_none() && fallbacks.iter().all(|attempt| attempt.count.is_none()) {
+        for digit_only in prepare_digit_count_cells(image) {
+            fallbacks.push(recognize_count_variant(&digit_only, recognition)?);
+        }
     }
     Ok(select_count_recognition(&primary, &fallbacks, maximum))
 }
@@ -168,39 +156,37 @@ fn recognize_count_variant(
     image: &GrayImage,
     recognition: &mut dyn RecognitionPort,
 ) -> Result<CountRecognition, CoreOcrError> {
-    let mut attempts = Vec::with_capacity(2);
-    let mut snippets = Vec::new();
-    for segmentation in [
-        PageSegmentationMode::SingleChar,
-        PageSegmentationMode::RawLine,
-    ] {
+    let mut attempt = |segmentation| -> Result<PsmAttempt, CoreOcrError> {
         let recognized = recognize_gray(
             recognition,
             image,
             RecognitionLanguage::IncidentDigits,
             segmentation,
         )?;
-        if !recognized.text.is_empty() && !snippets.contains(&recognized.text) {
-            snippets.push(recognized.text.clone());
-        }
-        let mut count = (!recognized.text.is_empty())
-            .then(|| parse_count(&recognized.text))
-            .flatten();
-        if count.is_some()
-            && is_pure_pipe_noise(&recognized.text)
-            && recognized.confidence.unwrap_or(0.0) < 0.6
-        {
-            count = None;
-        }
-        attempts.push(PsmAttempt {
+        let count = parse_count(&recognized.text).filter(|_| {
+            !is_pure_pipe_noise(&recognized.text) || recognized.confidence.unwrap_or(0.0) >= 0.6
+        });
+        Ok(PsmAttempt {
             text: recognized.text,
             count,
             confidence: recognized.confidence,
-        });
-    }
+        })
+    };
+    let attempts = [
+        attempt(PageSegmentationMode::SingleChar)?,
+        attempt(PageSegmentationMode::RawLine)?,
+    ];
     let (count, confidence) = vote_count(&attempts);
+    let [first, second] = attempts;
+    let mut raw_text = first.text;
+    if raw_text.is_empty() {
+        raw_text = second.text;
+    } else if !second.text.is_empty() && second.text != raw_text {
+        raw_text.push_str(" | ");
+        raw_text.push_str(&second.text);
+    }
     Ok(CountRecognition {
-        raw_text: snippets.join(" | "),
+        raw_text,
         count,
         confidence,
     })
@@ -229,13 +215,14 @@ fn build_result(
                     OcrField::recognized(String::from(name), name, slot.name_confidence);
             }
         }
+        let row_prefix = format!("players[{player_index}].");
         let row_warning_codes: Vec<_> = selected
             .warnings
             .iter()
             .filter(|warning| {
                 warning
                     .field_path()
-                    .is_some_and(|path| path.starts_with(&format!("players[{player_index}].")))
+                    .is_some_and(|path| path.starts_with(&row_prefix))
             })
             .map(OcrWarning::code)
             .collect();
@@ -335,5 +322,78 @@ const fn selected_profiles(layout_family_hint: Option<LayoutFamily>) -> &'static
         Some(LayoutFamily::World) => &[DEFAULT_PROFILE],
         Some(LayoutFamily::Momotetsu2 | LayoutFamily::Reiwa) => &[COMPACT_PROFILE],
         None => &[DEFAULT_PROFILE, COMPACT_PROFILE],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RecognitionError, RecognitionFrame, RecognizedText};
+
+    struct CellReader {
+        calls: usize,
+        readings: &'static [&'static str],
+    }
+
+    impl RecognitionPort for CellReader {
+        fn initialize(&mut self) -> Result<(), RecognitionError> {
+            Ok(())
+        }
+
+        fn recognize(
+            &mut self,
+            _frame: RecognitionFrame<'_>,
+            language: RecognitionLanguage,
+            mode: PageSegmentationMode,
+        ) -> Result<RecognizedText, RecognitionError> {
+            let expected = if self.calls.is_multiple_of(2) {
+                PageSegmentationMode::SingleChar
+            } else {
+                PageSegmentationMode::RawLine
+            };
+            if language != RecognitionLanguage::IncidentDigits || mode != expected {
+                return Err(RecognitionError::RecognitionFailed);
+            }
+            self.calls += 1;
+            let (text, rest) = self
+                .readings
+                .split_first()
+                .ok_or(RecognitionError::RecognitionFailed)?;
+            self.readings = rest;
+            Ok(RecognizedText::new(text, Some(0.5)))
+        }
+    }
+
+    #[test]
+    fn digit_crop_runs_only_after_all_three_variants_miss() {
+        let image = DynamicImage::new_luma8(88, 75);
+        let mut reader = CellReader {
+            calls: 0,
+            readings: &["9", "9", "", "", "", ""],
+        };
+        let overread = recognize_cell(&image, GINJI, &mut reader);
+        assert!(overread.is_ok_and(|result| result.count == Some(9) && result.raw_text == "9"));
+        assert_eq!(reader.calls, 6);
+
+        reader = CellReader {
+            calls: 0,
+            readings: &["|", "", "", "", "", "", "2", "2", "2", ""],
+        };
+        let recovered = recognize_cell(&image, GINJI, &mut reader);
+        assert!(
+            recovered.is_ok_and(|result| result.count == Some(2) && result.raw_text == "| | 2")
+        );
+        assert_eq!(reader.calls, 10);
+    }
+
+    #[test]
+    fn failed_second_segmentation_aborts_even_with_a_readable_first_digit() {
+        let mut reader = CellReader {
+            calls: 0,
+            readings: &["1"],
+        };
+        let result = recognize_cell(&DynamicImage::new_luma8(88, 75), GINJI, &mut reader);
+        assert!(matches!(result, Err(CoreOcrError::Parser)));
+        assert_eq!(reader.calls, 2);
     }
 }

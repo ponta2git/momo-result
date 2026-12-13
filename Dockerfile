@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-ARG JAVA_JDK_IMAGE=eclipse-temurin:25-jdk-noble@sha256:5b14970485a676b41faa08f4a7bc8716cc20915daa1d581d7a75f37a8ebaf9a8
-ARG JAVA_JRE_IMAGE=eclipse-temurin:25-jre-noble@sha256:30772b161c319f9a10c82e30fd77b7b6702c6b051e44e0e9f3d7ab5dd389a5ab
+ARG JAVA_JDK_IMAGE=eclipse-temurin:25-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f
+ARG JAVA_JRE_IMAGE=eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
 ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG HTTP4S_REPOSITORY=https://github.com/ponta2git/http4s.git
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
@@ -10,11 +10,6 @@ ARG SHELL_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74
 
 # Compile portable JVM artifacts natively, including when building an amd64 runtime on ARM.
 FROM --platform=$BUILDPLATFORM ${JAVA_JDK_IMAGE} AS api-deps
-COPY deploy/java-blocked.certs /tmp/java-blocked.certs
-RUN grep -qx 'Algorithm=SHA-256' "${JAVA_HOME}/lib/security/blocked.certs" \
-  && printf '\n' >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && cat /tmp/java-blocked.certs >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && rm /tmp/java-blocked.certs
 WORKDIR /workspace/apps/api
 ENV SBT_OPTS="--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow"
 ARG SBT_SHA256=351087fb5ad0d8b271f21b4c6f8e4912c8f6dbf81e1d06fe215bb165f14668b3
@@ -92,11 +87,6 @@ RUN --mount=type=cache,id=go-build,target=/root/.cache/go-build,sharing=locked \
     -o /out/momo-runtime-tool ./cmd/momo-runtime-tool
 
 FROM ${JAVA_JRE_IMAGE} AS java-runtime
-COPY deploy/java-blocked.certs /tmp/java-blocked.certs
-RUN grep -qx 'Algorithm=SHA-256' "${JAVA_HOME}/lib/security/blocked.certs" \
-  && printf '\n' >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && cat /tmp/java-blocked.certs >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && rm /tmp/java-blocked.certs
 
 FROM ${DIAGNOSTICS_IMAGE} AS diagnostics
 FROM ${SHELL_IMAGE} AS runtime-files

@@ -115,7 +115,7 @@ jobs:
       - name: Install pinned Trivy
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
         with:
-          version: v0.73.0
+          version: v0.77.0
 
       - name: Report and gate Dockerfile findings
         run: scripts/ci/dockerfile-lint.sh
@@ -222,7 +222,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: ${{ env.IMAGE_REF }}
-          version: v0.73.0
+          version: v0.77.0
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           format: table

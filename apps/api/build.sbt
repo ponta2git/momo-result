@@ -42,7 +42,7 @@ def serviceTestSettings(tag: String): Seq[Def.Setting[?]] = Defaults.testSetting
   parallelExecution := true,
 )
 
-lazy val nettyVersion = "4.2.18.Final"
+lazy val nettyVersion = "4.2.22.Final"
 lazy val http4sVersion = "0.23.38"
 lazy val http4sPatchedVersion =
   settingKey[Either[String, String]]("Pinned http4s fork version, or why it is unavailable")
@@ -243,11 +243,11 @@ lazy val root = (project in file("."))
       val catsEffectVersion = "3.7.1"
       val apiSpecVersion = "0.11.10"
       val awsSdkVersion = "2.55.6"
-      val circeVersion = "0.14.16"
-      val cirisVersion = "3.15.1"
+      val circeVersion = "0.14.17"
+      val cirisVersion = "3.15.2"
       val doobieVersion = "1.0.0-RC12"
       val ironVersion = "3.3.2"
-      val logbackVersion = "1.6.4"
+      val logbackVersion = "1.6.8"
       val logstashEncoderVersion = "9.0"
       val jsonSchemaValidatorVersion = "3.0.7"
       val log4catsVersion = "2.8.0"
@@ -302,7 +302,7 @@ lazy val root = (project in file("."))
         "io.netty" % "netty-resolver-dns" % nettyVersion,
         "io.netty" % "netty-transport" % nettyVersion,
         "io.netty" % "netty-transport-native-unix-common" % nettyVersion,
-        "org.postgresql" % "postgresql" % "42.7.13",
+        "org.postgresql" % "postgresql" % "42.7.15",
         "tools.jackson.core" % "jackson-core" % jacksonVersion,
         "tools.jackson.core" % "jackson-databind" % jacksonVersion,
       ) ++ http4sOverrides(http4sPatchedVersion.value.getOrElse(http4sVersion))

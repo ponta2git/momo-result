@@ -5,9 +5,9 @@ import io.github.iltotore.iron.*
 import io.github.iltotore.iron.constraint.all.*
 
 object RefinedTypes:
-  type NonBlank = Not[Blank] DescribedAs "must not be blank"
-  type NoControlChars = Match["^[^\\p{Cntrl}]*$"] DescribedAs
-    "must not contain control characters"
+  type NonBlank = DescribedAs[Not[Blank], "must not be blank"]
+  type NoControlChars =
+    DescribedAs[Match["^[^\\p{Cntrl}]*$"], "must not contain control characters"]
   type BoundaryText = NonBlank & NoControlChars
   type PortRange = GreaterEqual[1] & LessEqual[65535]
   type NonNegative = GreaterEqual[0]

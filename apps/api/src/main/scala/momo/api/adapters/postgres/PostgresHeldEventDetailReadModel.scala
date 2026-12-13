@@ -4,9 +4,9 @@ import java.time.Instant
 
 import cats.effect.MonadCancelThrow
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given

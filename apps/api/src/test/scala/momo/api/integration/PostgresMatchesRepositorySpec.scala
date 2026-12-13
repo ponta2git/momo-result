@@ -7,9 +7,9 @@ import scala.concurrent.duration.DurationInt
 
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.Transactor
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.Transactor
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.*
 import momo.api.adapters.postgres.PostgresMeta.given

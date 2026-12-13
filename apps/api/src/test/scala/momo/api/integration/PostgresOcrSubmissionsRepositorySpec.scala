@@ -9,7 +9,7 @@ import scala.concurrent.duration.*
 
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftCancellationRepository,

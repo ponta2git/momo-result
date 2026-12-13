@@ -4,8 +4,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 import cats.syntax.all.*
-import doobie.ConnectionIO
-import doobie.implicits.*
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.implicits.*
 
 private[api] object SeriesAnalysisPublicationFixtures:
   /**

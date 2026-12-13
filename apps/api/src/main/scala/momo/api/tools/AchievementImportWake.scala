@@ -8,10 +8,10 @@ import java.util.UUID
 
 import cats.effect.{IO, Resource, Sync}
 import cats.syntax.all.*
-import doobie.ConnectionIO
-import doobie.implicits.*
-import doobie.util.transactor.Transactor
 import io.circe.parser.parse
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.util.transactor.Transactor
 
 import momo.api.config.WorkerWakeConfig
 import momo.api.http.WorkerWakeServer

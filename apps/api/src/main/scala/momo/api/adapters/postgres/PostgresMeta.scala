@@ -1,6 +1,6 @@
 package momo.api.adapters.postgres
 
-import doobie.Meta
+import org.typelevel.doobie.Meta
 
 import momo.api.domain.ids.*
 import momo.api.domain.{

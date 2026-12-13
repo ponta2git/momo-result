@@ -8,10 +8,10 @@ import scala.concurrent.duration.*
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.util.transactor.Strategy
-import doobie.{ConnectionIO, Transactor}
 import org.postgresql.ds.PGSimpleDataSource
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.util.transactor.Strategy
+import org.typelevel.doobie.{ConnectionIO, Transactor}
 
 import momo.api.config.DatabaseConfig
 import momo.api.db.Database

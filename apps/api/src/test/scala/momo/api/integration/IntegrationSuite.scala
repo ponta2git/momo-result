@@ -6,10 +6,11 @@ import scala.concurrent.duration.DurationInt
 
 import cats.effect.{IO, Resource}
 import cats.syntax.applicative.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.{ConnectionIO, Transactor}
 import munit.AnyFixture
+import org.typelevel.doobie
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.{ConnectionIO, Transactor}
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.postgres.PostgresIdentities

@@ -4,7 +4,7 @@ import java.time.Instant
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{PostgresAppSessionsRepository, PostgresSessionAccountLookup}
 import momo.api.auth.SessionTokenHash

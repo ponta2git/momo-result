@@ -3,8 +3,8 @@ package momo.api.integration
 import java.time.Instant
 
 import cats.effect.{Deferred, IO, Resource}
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.*
 import momo.api.adapters.postgres.PostgresMeta.given

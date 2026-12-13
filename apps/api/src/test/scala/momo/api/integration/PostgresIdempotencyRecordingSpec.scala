@@ -6,7 +6,7 @@ import java.time.Instant
 import scala.concurrent.duration.*
 
 import cats.effect.{IO, Resource}
-import doobie.Transactor
+import org.typelevel.doobie.Transactor
 
 import momo.api.adapters.postgres.PostgresIdempotencyRepository
 import momo.api.domain.ids.AccountId

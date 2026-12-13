@@ -3,8 +3,8 @@ package momo.api.tools
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import com.comcast.ip4s.*
-import doobie.implicits.*
 import org.http4s.ember.server.EmberServerBuilder
+import org.typelevel.doobie.implicits.*
 
 import momo.api.config.{AppEnv, WorkerWakeConfig}
 import momo.api.db.Database

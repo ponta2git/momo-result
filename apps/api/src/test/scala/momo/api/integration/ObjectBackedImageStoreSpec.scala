@@ -3,8 +3,8 @@ package momo.api.integration
 import java.time.Instant
 
 import cats.effect.IO
-import doobie.Transactor
-import doobie.implicits.*
+import org.typelevel.doobie.Transactor
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresSourceImagesRepository
 import momo.api.adapters.storage.objectstore.ObjectBackedImageStore

@@ -9,8 +9,8 @@ import scala.concurrent.duration.DurationInt
 import cats.data.Kleisli
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
 import org.http4s.{Request, Response, Status, Uri}
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresSeriesAnalysisReaderCapability
 

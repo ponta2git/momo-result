@@ -4,9 +4,9 @@ import java.time.Instant
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.parser.parse
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.domain.ids.OcrDraftId
 import momo.api.errors.AppException

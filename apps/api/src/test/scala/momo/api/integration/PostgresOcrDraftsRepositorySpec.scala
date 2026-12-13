@@ -3,10 +3,10 @@ package momo.api.integration
 import java.time.Instant
 
 import cats.effect.{IO, Ref, Resource}
-import doobie.Transactor
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.util.log.{LogEvent, LogHandler}
+import org.typelevel.doobie.Transactor
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.util.log.{LogEvent, LogHandler}
 
 import momo.api.adapters.postgres.PostgresOcrDraftsRepository
 import momo.api.domain.ids.OcrDraftId

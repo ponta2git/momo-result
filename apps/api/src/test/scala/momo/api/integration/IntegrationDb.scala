@@ -7,11 +7,11 @@ import scala.jdk.CollectionConverters.*
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.*
-import doobie.hikari.HikariTransactor
-import doobie.implicits.*
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
+import org.typelevel.doobie.*
+import org.typelevel.doobie.hikari.HikariTransactor
+import org.typelevel.doobie.implicits.*
 
 import momo.api.config.DatabaseConfig
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract

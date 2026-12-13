@@ -6,11 +6,11 @@ import scala.concurrent.duration.*
 
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.circe.jsonb.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.Json
 import org.postgresql.util.PSQLException
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.noop.NoOpFactory
 

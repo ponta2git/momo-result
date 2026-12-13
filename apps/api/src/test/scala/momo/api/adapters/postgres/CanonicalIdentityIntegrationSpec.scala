@@ -8,14 +8,14 @@ import java.util.UUID
 
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.util.log.{LogEvent, LogHandler}
-import doobie.{ConnectionIO, Transactor}
 import io.circe.{parser, Json, Printer}
 import org.http4s.circe.*
 import org.http4s.{Header, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.util.log.{LogEvent, LogHandler}
+import org.typelevel.doobie.{ConnectionIO, Transactor}
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.auth.SessionCookieCodec
@@ -768,7 +768,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     )
     val legacyUuid = fresh.toUpperCase
     def seed(record: IdempotencyRecord): IO[Unit] =
-      import doobie.postgres.circe.jsonb.implicits.*
+      import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
       val headers =
         Json.obj(record.response.headers.toList.map((key, value) => key -> Json.fromString(value))*)
       val bytes = record.response.body.toArray
@@ -1153,7 +1153,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     }
 
   test("a manual draft PATCH preserves retained OCR identities, source images and retention dates"):
-    import doobie.postgres.circe.jsonb.implicits.*
+    import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
 
     val draftId = UUID.randomUUID()
     val alias = "existing-manual-draft"

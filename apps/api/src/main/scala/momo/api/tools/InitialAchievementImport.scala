@@ -6,7 +6,8 @@ import java.time.Instant
 
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{PostgresAchievementInitialization, PostgresIdentities}
 import momo.api.config.AppConfig

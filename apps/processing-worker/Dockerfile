@@ -23,8 +23,8 @@ RUN mkdir -p /momo-toolbox \
   && printf '%s\n' 'momo:x:10001:' >> /etc/group
 
 FROM ${RUST_IMAGE} AS native-builder
-ARG TESSERACT_VERSION=5.5.3
-ARG TESSERACT_SHA256=9218e62793116d42a9f6d14cd9348518b27f382096eea3d0f2d1a24616bb5884
+ARG TESSERACT_VERSION=5.5.5
+ARG TESSERACT_SHA256=b02cf6f37cfc95be5bf7e4b2d39e51997b1ac41f7beb4e2bd16777bb67561c79
 ENV LD_LIBRARY_PATH="/opt/tesseract/lib"
 ENV PATH="/opt/tesseract/bin:${PATH}"
 ENV PKG_CONFIG_PATH="/opt/tesseract/lib/pkgconfig"

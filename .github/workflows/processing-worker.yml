@@ -253,7 +253,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: ${{ env.ANALYSIS_IMAGE_REF }}
-          version: v0.73.0
+          version: v0.77.0
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           format: table

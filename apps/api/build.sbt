@@ -245,7 +245,7 @@ lazy val root = (project in file("."))
       val awsSdkVersion = "2.60.4"
       val circeVersion = "0.14.17"
       val cirisVersion = "3.15.2"
-      val doobieVersion = "1.0.0-RC12"
+      val doobieVersion = "1.0.0-RC14"
       val ironVersion = "3.4.1"
       val logbackVersion = "1.6.8"
       val logstashEncoderVersion = "9.0"
@@ -276,10 +276,10 @@ lazy val root = (project in file("."))
         "io.circe" %% "circe-parser" % circeVersion,
         "io.github.iltotore" %% "iron" % ironVersion,
         "io.github.iltotore" %% "iron-ciris" % ironVersion,
-        "org.tpolecat" %% "doobie-core" % doobieVersion,
-        "org.tpolecat" %% "doobie-postgres" % doobieVersion,
-        "org.tpolecat" %% "doobie-postgres-circe" % doobieVersion,
-        "org.tpolecat" %% "doobie-hikari" % doobieVersion,
+        "org.typelevel" %% "doobie-core" % doobieVersion,
+        "org.typelevel" %% "doobie-postgres" % doobieVersion,
+        "org.typelevel" %% "doobie-postgres-circe" % doobieVersion,
+        "org.typelevel" %% "doobie-hikari" % doobieVersion,
         "ch.qos.logback" % "logback-classic" % logbackVersion,
         "net.logstash.logback" % "logstash-logback-encoder" % logstashEncoderVersion,
         "com.networknt" % "json-schema-validator" % jsonSchemaValidatorVersion,

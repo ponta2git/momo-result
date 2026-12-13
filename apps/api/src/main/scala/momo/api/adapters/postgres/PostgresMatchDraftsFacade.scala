@@ -2,8 +2,8 @@ package momo.api.adapters.postgres
 
 import cats.effect.MonadCancelThrow
 import cats.syntax.applicative.*
-import doobie.Transactor
-import doobie.implicits.*
+import org.typelevel.doobie.Transactor
+import org.typelevel.doobie.implicits.*
 
 import momo.api.domain.MatchDraftEdit
 import momo.api.repositories.{MatchDraftUpdateResult, MatchDraftsRepository}

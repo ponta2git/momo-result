@@ -4,12 +4,12 @@ import java.time.Instant
 import java.util.UUID
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.postgres.sqlstate
-import doobie.util.update.Update
 import org.postgresql.util.PSQLException
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.postgres.sqlstate
+import org.typelevel.doobie.util.update.Update
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given

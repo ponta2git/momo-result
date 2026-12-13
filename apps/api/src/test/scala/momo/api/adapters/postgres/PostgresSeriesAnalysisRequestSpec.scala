@@ -3,7 +3,7 @@ package momo.api.adapters.postgres
 import java.time.Instant
 
 import cats.effect.IO
-import doobie.implicits.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.config.SeriesAnalysisReadConfig

@@ -4,10 +4,10 @@ import java.time.Instant
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
 import io.circe.Json
 import org.http4s.circe.*
 import org.http4s.{Method, Request, Status, Uri}
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.*
 import momo.api.domain.ids.*

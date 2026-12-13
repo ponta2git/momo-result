@@ -2,12 +2,12 @@ package momo.api.integration
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
 import io.circe.Json
 import org.http4s.circe.*
 import org.http4s.implicits.*
 import org.http4s.{Header, HttpApp, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{PostgresAppSessionsRepository, PostgresMeta}
 import momo.api.auth.{SessionCookieCodec, SessionTokenHash}

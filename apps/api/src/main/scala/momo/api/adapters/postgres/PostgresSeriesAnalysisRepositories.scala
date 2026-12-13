@@ -3,7 +3,7 @@ package momo.api.adapters.postgres
 import cats.effect.Async
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import doobie.Transactor
+import org.typelevel.doobie.Transactor
 
 import momo.api.config.SeriesAnalysisReadConfig
 

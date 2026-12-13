@@ -1,9 +1,9 @@
 package momo.api.adapters.postgres
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
 import io.circe.Json
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.domain.MatchNoteBody

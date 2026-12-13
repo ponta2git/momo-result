@@ -1,8 +1,8 @@
 package momo.api.adapters.postgres
 
 import cats.syntax.all.*
-import doobie.ConnectionIO
-import doobie.implicits.*
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.domain.ids.GameTitleId

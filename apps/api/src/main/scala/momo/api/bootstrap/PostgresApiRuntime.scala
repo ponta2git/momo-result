@@ -5,7 +5,7 @@ import scala.concurrent.duration.*
 import cats.effect.std.SecureRandom
 import cats.effect.{Async, Clock, Deferred, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.implicits.*
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.slf4j.Slf4jFactory
 

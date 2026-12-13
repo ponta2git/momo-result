@@ -1,8 +1,8 @@
 package momo.api.adapters.postgres
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.domain.constraints.TextLimits
 import momo.api.errors.{AppError, AppException}

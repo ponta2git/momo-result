@@ -3,12 +3,12 @@ package momo.api.adapters.postgres
 import java.nio.charset.StandardCharsets
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.Decoder
 import io.circe.generic.semiauto.deriveDecoder
 import io.circe.parser.decode
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 /** Check the storage contracts used by this API. Reject mixed legacy and canonical identities. */
 private[postgres] object PostgresIdentitySchema:

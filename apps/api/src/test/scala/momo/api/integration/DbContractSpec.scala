@@ -1,7 +1,7 @@
 package momo.api.integration
 
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.implicits.*
 
 /**
  * Cross-consumer DB behavior not owned by one API repository.

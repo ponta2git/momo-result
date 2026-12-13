@@ -2,8 +2,8 @@ package momo.api.adapters.postgres
 
 import java.util.UUID
 
-import doobie.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.domain.ids.GameTitleId

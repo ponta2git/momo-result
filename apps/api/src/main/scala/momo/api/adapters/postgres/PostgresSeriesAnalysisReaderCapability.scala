@@ -10,9 +10,9 @@ import cats.data.Kleisli
 import cats.effect.syntax.all.*
 import cats.effect.{Async, Ref, Resource}
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
 import org.http4s.{HttpApp, Response, Status}
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 

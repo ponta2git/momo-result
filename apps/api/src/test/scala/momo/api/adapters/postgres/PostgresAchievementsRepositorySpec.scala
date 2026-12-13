@@ -10,12 +10,12 @@ import scala.concurrent.duration.DurationInt
 
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.{parser, Json}
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.{Method, Status, Uri}
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.bootstrap.ApiApp

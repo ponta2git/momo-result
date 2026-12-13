@@ -3,8 +3,8 @@ package momo.api.adapters.postgres
 import java.time.Instant
 
 import cats.MonadThrow
-import doobie.*
-import doobie.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.domain.ids.*

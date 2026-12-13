@@ -3,9 +3,9 @@ package momo.api.integration
 import java.time.Instant
 
 import cats.effect.IO
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 /** Storage fixture only: application tests own state transition assertions. */
 object ResultNotificationFixture:

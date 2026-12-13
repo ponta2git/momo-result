@@ -3,10 +3,10 @@ package momo.api.adapters.postgres
 import java.util.UUID
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.{Json, JsonObject}
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.domain.ids.GameTitleId

@@ -12,7 +12,7 @@ ARG SHELL_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74
 FROM --platform=$BUILDPLATFORM ${JAVA_JDK_IMAGE} AS api-deps
 WORKDIR /workspace/apps/api
 ENV SBT_OPTS="--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow"
-ARG SBT_SHA256=351087fb5ad0d8b271f21b4c6f8e4912c8f6dbf81e1d06fe215bb165f14668b3
+ARG SBT_SHA256=e6e647d04c8308507080993b0f41bed7e6a2964a3fc3482feeb52514930a8c64
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use image::{DynamicImage, GrayImage};
+use image::{DynamicImage, GrayImage, RgbImage};
 use thiserror::Error;
 
 /// Text returned by a native recognizer after capability-owned normalization.
@@ -63,7 +63,15 @@ pub struct RecognitionFrame<'a> {
     bytes_per_line: i32,
 }
 
-impl RecognitionFrame<'_> {
+impl<'a> RecognitionFrame<'a> {
+    pub(super) fn gray(image: &'a GrayImage) -> Result<Self, RecognitionError> {
+        checked_frame(image.as_raw(), image.width(), image.height(), 1)
+    }
+
+    pub(super) fn rgb(image: &'a RgbImage) -> Result<Self, RecognitionError> {
+        checked_frame(image.as_raw(), image.width(), image.height(), 3)
+    }
+
     #[must_use]
     pub const fn bytes(&self) -> &[u8] {
         self.bytes
@@ -121,14 +129,13 @@ pub(crate) fn recognize_gray(
     language: RecognitionLanguage,
     segmentation: PageSegmentationMode,
 ) -> Result<RecognizedText, RecognitionError> {
-    let frame = checked_frame(
-        image.as_raw(),
-        image.width(),
-        image.height(),
-        1,
-        image.width(),
-    )?;
-    recognition.recognize(frame, language, segmentation)
+    recognition.recognize(RecognitionFrame::gray(image)?, language, segmentation)
+}
+
+pub(super) fn rgb_pixels(image: &DynamicImage) -> Cow<'_, RgbImage> {
+    image
+        .as_rgb8()
+        .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed)
 }
 
 pub(crate) fn recognize_color(
@@ -137,15 +144,11 @@ pub(crate) fn recognize_color(
     language: RecognitionLanguage,
     segmentation: PageSegmentationMode,
 ) -> Result<RecognizedText, RecognitionError> {
-    let rgb = image
-        .as_rgb8()
-        .map_or_else(|| Cow::Owned(image.to_rgb8()), Cow::Borrowed);
-    let bytes_per_line = rgb
-        .width()
-        .checked_mul(3)
-        .ok_or(RecognitionError::Dimensions)?;
-    let frame = checked_frame(rgb.as_raw(), rgb.width(), rgb.height(), 3, bytes_per_line)?;
-    recognition.recognize(frame, language, segmentation)
+    recognition.recognize(
+        RecognitionFrame::rgb(&rgb_pixels(image))?,
+        language,
+        segmentation,
+    )
 }
 
 fn checked_frame(
@@ -153,8 +156,10 @@ fn checked_frame(
     width: u32,
     height: u32,
     bytes_per_pixel: u8,
-    bytes_per_line: u32,
 ) -> Result<RecognitionFrame<'_>, RecognitionError> {
+    let bytes_per_line = width
+        .checked_mul(u32::from(bytes_per_pixel))
+        .ok_or(RecognitionError::Dimensions)?;
     let expected_bytes = usize::try_from(bytes_per_line)
         .ok()
         .and_then(|line| {
@@ -214,6 +219,17 @@ mod tests {
                 frame.bytes().len(),
             ));
             Ok(RecognizedText::new("  桃鉄　社長\n", Some(0.9)))
+        }
+    }
+
+    #[test]
+    fn invalid_frame_lengths_and_stride_overflow_are_rejected() {
+        for frame in [
+            checked_frame(&[], 0, 1, 1),
+            checked_frame(&[0; 5], 2, 1, 3),
+            checked_frame(&[], u32::MAX, 1, 3),
+        ] {
+            assert!(matches!(frame, Err(RecognitionError::Dimensions)));
         }
     }
 

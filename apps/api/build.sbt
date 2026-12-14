@@ -291,7 +291,7 @@ lazy val root = (project in file("."))
       ) ++ macOsNettyDnsResolver
     },
     dependencyOverrides ++= {
-      val jacksonVersion = "3.3.0"
+      val jacksonVersion = "3.3.1"
 
       Seq(
         "io.netty" % "netty-buffer" % nettyVersion,

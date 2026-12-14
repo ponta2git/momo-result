@@ -32,5 +32,5 @@
 - `.design-sync/entry.ts` is a hand-curated list: new shared/ui components are not synced until added there (and to a preview).
 - `app.css` is the app's compiled Tailwind output: class availability (and the conventions header's class list) shifts whenever src/ stops or starts using a utility (e.g. `w-56` became available via a feature). Re-run the conventions validation after big UI refactors, checking exact selectors (`.pt-2` must not match `.pt-20`).
 - `build-pkg.mjs` rewrites `@/` specifiers in emitted .d.ts; a new tsconfig path alias would need the same treatment.
-- Toolchain assumptions: node 24 (mise), pnpm 10, playwright 1.63.0 in `.ds-sync` (matches cached chromium headless shell 1243).
+- Toolchain assumptions: node 26 (mise), pnpm 12, playwright 1.63.0 in `.ds-sync` (matches cached chromium headless shell 1243).
 - Previews for Dialog/Toast/Tooltip depend on Base UI internals rendering `open`/seeded state statically; a Base UI upgrade may change that.

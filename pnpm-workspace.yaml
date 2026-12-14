@@ -1,3 +1,11 @@
 packages:
   - "apps/web"
   - "apps/edge"
+
+allowBuilds:
+  cpu-features: false
+  esbuild: false
+  msw: false
+  protobufjs: false
+  ssh2: false
+  workerd: false

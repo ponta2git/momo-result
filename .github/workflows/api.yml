@@ -264,6 +264,11 @@ jobs:
           tar -C "${HOME}/.ivy2/local" -xzf \
             "${RUNNER_TEMP}/http4s-patch-artifact/http4s-patch.tar.gz"
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          check-latest: true
+
       - name: External-service quality gates
         timeout-minutes: 15
         run: |

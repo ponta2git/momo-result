@@ -1,7 +1,7 @@
 {
   "name": "momo-result",
   "private": true,
-  "packageManager": "pnpm@10.34.10",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "dev": "node apps/web/scripts/dev-local.mts",
     "test:policy": "scripts/ci/check-policy.sh",

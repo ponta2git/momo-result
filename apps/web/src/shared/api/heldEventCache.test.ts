@@ -7,7 +7,12 @@ import {
   syncHeldEventDeletedCache,
 } from "@/shared/api/heldEventCache";
 import type { HeldEventResponse } from "@/shared/api/heldEvents";
+import {
+  clearPrincipalRequestScope,
+  principalRequestSignal,
+} from "@/shared/api/principalRequestScope";
 import { heldEventKeys } from "@/shared/api/queryKeys";
+import { createDeferred } from "@/test/deferred";
 import { createTestQueryClient } from "@/test/queryClient";
 
 const olderEvent: HeldEventResponse = {
@@ -42,7 +47,7 @@ describe("held event cache contract", () => {
     queryClient.setQueryData(pageListKey, pageList);
     queryClient.setQueryData(heldEventKeys.latest(), { latestHeldEventId: olderEvent.id });
 
-    await syncHeldEventCreatedCache(queryClient, newerEvent);
+    await syncHeldEventCreatedCache(queryClient, newerEvent, principalRequestSignal(queryClient));
 
     expect(queryClient.getQueryData(heldEventKeys.summary(newerEvent.id))).toEqual(newerEvent);
     expect(queryClient.getQueryData(heldEventKeys.detail(newerEvent.id))).toBeUndefined();
@@ -55,6 +60,35 @@ describe("held event cache contract", () => {
     );
     expect(queryClient.getQueryState(pageListKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(heldEventKeys.latest())?.isInvalidated).toBe(true);
+  });
+
+  it("leaves a new account's summary read intact when an earlier creation finishes", async () => {
+    const queryClient = createTestQueryClient();
+    const previous = principalRequestSignal(queryClient);
+    clearPrincipalRequestScope(queryClient);
+    const queryKey = heldEventKeys.summary(newerEvent.id);
+    const response = createDeferred<HeldEventResponse>();
+    const read = queryClient.fetchQuery({ queryKey, queryFn: () => response.promise });
+
+    await syncHeldEventCreatedCache(queryClient, newerEvent, previous);
+    const current = { ...newerEvent, matchCount: 1, nextMatchNo: 2 };
+    response.resolve(current);
+
+    await expect(read).resolves.toEqual(current);
+    expect(queryClient.getQueryData(queryKey)).toEqual(current);
+  });
+
+  it("skips the cache update if the account changes while canceling an older read", async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(heldEventKeys.latest(), { latestHeldEventId: olderEvent.id });
+
+    const previous = principalRequestSignal(queryClient);
+    const sync = syncHeldEventCreatedCache(queryClient, newerEvent, previous);
+    clearPrincipalRequestScope(queryClient);
+    await sync;
+
+    expect(queryClient.getQueryData(heldEventKeys.summary(newerEvent.id))).toBeUndefined();
+    expect(queryClient.getQueryState(heldEventKeys.latest())?.isInvalidated).toBe(false);
   });
 
   it("evicts the deleted event's detail and summary and invalidates list pages", async () => {

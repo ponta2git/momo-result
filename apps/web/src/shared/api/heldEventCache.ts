@@ -19,9 +19,13 @@ export function preferHeldEventItem(
 export async function syncHeldEventCreatedCache(
   queryClient: QueryClient,
   event: HeldEventResponse,
+  principalSignal: AbortSignal,
 ): Promise<void> {
+  // A late creation must not cancel a new account's read or repopulate its cache.
+  if (principalSignal.aborted) return;
   const queryKey = heldEventKeys.summary(event.id);
   await queryClient.cancelQueries({ queryKey, exact: true });
+  if (principalSignal.aborted) return;
   queryClient.setQueryData<HeldEventSummaryResponse>(queryKey, event);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: heldEventKeys.latest() }),

@@ -6,6 +6,7 @@ import {
   invalidateAfterMatchUpdated,
 } from "@/shared/api/cacheInvalidation";
 import { syncHeldEventCreatedCache } from "@/shared/api/heldEventCache";
+import { principalRequestSignal } from "@/shared/api/principalRequestScope";
 import type { ProblemDetails } from "@/shared/api/problemDetails";
 import { heldEventKeys } from "@/shared/api/queryKeys";
 import {
@@ -82,7 +83,7 @@ describe("resource read cache", () => {
     const event = makeHeldEventResponse({ id: "held-new" });
     server.use(http.get("/api/held-events/held-new/summary", () => HttpResponse.json(event)));
 
-    await syncHeldEventCreatedCache(client, event);
+    await syncHeldEventCreatedCache(client, event, principalRequestSignal(client));
 
     expect(client.getQueryData(heldEventKeys.summary(event.id))).toEqual(event);
     expect(await client.fetchQuery(options)).toEqual({ kind: "found", value: event });

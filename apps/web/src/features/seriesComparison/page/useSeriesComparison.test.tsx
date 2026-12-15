@@ -346,10 +346,11 @@ describe("useSeriesComparison", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    await waitFor(() =>
+    await waitFor(() => {
+      expect(screen.getByLabelText("analysis readiness")).toHaveTextContent("ready");
       expect(screen.getByLabelText("analysis location")).toHaveTextContent(
         "focusMemberId=member_ponta&rivalMemberId=member_eu",
-      ),
-    );
+      );
+    });
   });
 });

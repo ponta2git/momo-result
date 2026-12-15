@@ -83,22 +83,34 @@ describe("Slider", () => {
     const slider = screen.getByRole("slider", { name: "平均順位" });
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     fireEvent.keyDown(slider, { key: "Escape" });
+    fireEvent.keyDown(slider, { key: "ArrowRight", repeat: true });
     fireEvent.keyUp(slider, { key: "ArrowRight" });
+    expect(Harness.calls.step).toHaveBeenCalledTimes(1);
     expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }]]);
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     expect(Harness.calls.step).toHaveBeenCalledTimes(2);
   });
 
+  it("accepts an assistive input change after canceling a drag", () => {
+    resetCalls();
+    render(<Harness />);
+    const slider = screen.getByRole("slider", { name: "平均順位" });
+    fireEvent.pointerDown(slider, { pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.pointerCancel(slider, { pointerId: 1 });
+    fireEvent.change(slider, { target: { value: "2.4106" } });
+    expect(slider).toHaveAttribute("aria-valuetext", "2.42位");
+    expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }], [{ canceled: false }]]);
+  });
+
   it("ends a pointer operation on release or lost capture and cancels it on pointer cancel", () => {
     resetCalls();
-    const { container } = render(<Harness />);
-    const root = container.firstElementChild?.children[1];
-    if (!(root instanceof HTMLElement)) throw new Error("The slider root must render.");
-    fireEvent.pointerDown(root, { pointerId: 1, isPrimary: true, button: 0 });
-    fireEvent.pointerCancel(root, { pointerId: 1 });
+    render(<Harness />);
+    const slider = screen.getByRole("slider", { name: "平均順位" });
+    fireEvent.pointerDown(slider, { pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.pointerCancel(slider, { pointerId: 1 });
     expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }]]);
-    fireEvent.pointerDown(root, { pointerId: 2, isPrimary: true, button: 0 });
-    fireEvent.lostPointerCapture(root, { pointerId: 2 });
+    fireEvent.pointerDown(slider, { pointerId: 2, isPrimary: true, button: 0 });
+    fireEvent.lostPointerCapture(slider, { pointerId: 2 });
     expect(Harness.calls.start).toHaveBeenCalledTimes(2);
     expect(Harness.calls.end.mock.calls.at(-1)).toEqual([{ canceled: false }]);
   });

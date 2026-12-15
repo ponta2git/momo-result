@@ -111,8 +111,9 @@ export function Slider({
     if (!stepKeys.has(event.key) && !edgeKeys.has(event.key)) return;
     // Base UI would snap to its step first; every key is decided by the consumer instead.
     event.preventDefault();
+    // Holding the key past Escape must not start a second operation.
+    if (event.repeat && active.current !== "keyboard") return;
     start("keyboard");
-    if (discard.current) return;
     if (edgeKeys.has(event.key)) onBoundary(event.key === "Home" ? "min" : "max");
     else
       onStep(
@@ -150,6 +151,15 @@ export function Slider({
         disabled={disabled}
         thumbAlignment="center"
         onValueChange={(next, details) => {
+          if (details.reason === "input-change") {
+            // The native range input represents a new assistive action, even after a canceled drag.
+            details.cancel();
+            if (disabled || next === value) return;
+            start("keyboard");
+            onStep(next < value ? -1 : 1, false);
+            end(false);
+            return;
+          }
           const touch = press.current?.touch ? press.current : null;
           if (
             discard.current ||
@@ -157,15 +167,6 @@ export function Slider({
             (touch && details.reason === "track-press")
           ) {
             details.cancel();
-            return;
-          }
-          if (details.reason === "input-change") {
-            // Assistive technology steps through the hidden input; follow the same rule.
-            details.cancel();
-            if (next === value) return;
-            start("keyboard");
-            onStep(next < value ? -1 : 1, false);
-            end(false);
             return;
           }
           if (details.reason === "drag" || details.reason === "track-press") onDrag(next);

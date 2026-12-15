@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { buffer, text } from "node:stream/consumers";
 import { test } from "node:test";
 
-import { artifactDirectory, startOrigin } from "./edge-fixture.mts";
+import { startOrigin, staticArtifact } from "./edge-fixture.mts";
 import { startEdge } from "./local.mts";
 
 // Fetch sets Sec-Fetch-Mode itself. Use HTTP to send the header a browser sends on navigation.
@@ -23,6 +23,7 @@ function navigate(url: string) {
 }
 
 test("deployable Worker and static assets over HTTP", async (t) => {
+  const artifactDirectory = await staticArtifact(t);
   const upstream = await startOrigin(t);
   const originLockToken = randomBytes(32).toString("hex");
   await using directory = await mkdtempDisposable(join(tmpdir(), "momo-edge-test-"));
@@ -118,6 +119,19 @@ test("deployable Worker and static assets over HTTP", async (t) => {
         assert.equal(post.headers.get("cache-control"), "no-store");
       },
     );
+
+    await t.test("versioned stylesheets preserve their bytes and media type", async () => {
+      const html = await readFile(join(artifactDirectory, "assets/index.html"), "utf8");
+      const paths = [...html.matchAll(/<link\b[^>]*\bhref="(\/assets\/[^"]+\.css)"/gu)];
+      assert.ok(paths.length > 0, "Missing stylesheet in the application shell");
+      for (const [, path] of paths) {
+        const asset = await request(path!);
+        assert.equal(asset.status, 200);
+        assert.match(asset.headers.get("content-type")!, /text\/css/u);
+        const expected = await readFile(join(artifactDirectory, "assets", path!));
+        assert.ok(expected.equals(Buffer.from(await asset.arrayBuffer())));
+      }
+    });
 
     await t.test("missing resources and rejected methods stay uncached on navigation", async () => {
       for (const path of [

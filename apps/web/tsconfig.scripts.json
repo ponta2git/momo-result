@@ -12,5 +12,5 @@
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["scripts/**/*.mts", "../../scripts/e2e/**/*.mts"]
+  "include": ["scripts/**/*.mts"]
 }

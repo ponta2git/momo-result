@@ -1,12 +1,34 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { cp, mkdtempDisposable, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-export const artifactDirectory = fileURLToPath(new URL("../dist/", import.meta.url));
+const distribution = process.env.EDGE_TEST_DISTRIBUTION;
+export const artifactDirectory =
+  distribution ?? fileURLToPath(new URL("../dist/", import.meta.url));
+
+/** Never overlay test files onto an assembled distribution. */
+export async function staticArtifact(t: TestContext) {
+  if (distribution !== undefined) return artifactDirectory;
+  const directory = await mkdtempDisposable(join(tmpdir(), "edge-fixture-"));
+  t.after(() => directory.remove());
+  await cp(artifactDirectory, directory.path, { recursive: true });
+  const fixtures = fileURLToPath(new URL("../fixtures/", import.meta.url));
+  for (const name of await readdir(fixtures)) {
+    await cp(join(fixtures, name), join(directory.path, "assets", name), {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+    });
+  }
+  return directory.path;
+}
 
 /** Each case controls its own endpoint, including when the origin sends headers or EOF. */
 export async function startOrigin(t: TestContext) {

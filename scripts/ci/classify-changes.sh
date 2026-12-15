@@ -19,12 +19,8 @@ workflow=false
 
 select_all() {
   api=true
-  web=true
   web_checks=true
   edge_checks=true
-  analysis=true
-  analysis_image=true
-  runtime=true
   system_e2e=true
 }
 
@@ -34,29 +30,21 @@ while IFS= read -r -d '' path; do
   [[ "${path}" == apps/runtime/* ]] && go_runtime=true
   [[ "${path}" == scripts/tools/* ]] && go_tools=true
 
-  # The web workflow also produces both bundles for system tests. Only run
-  # application-specific checks when their own inputs changed.
-  case "${path}" in
-    apps/web/* | apps/api/openapi.yaml | apps/api/redocly.yaml) web_checks=true ;;
-    apps/edge/*) edge_checks=true ;;
-    .github/workflows/web.yml | package.json) web_checks=true; edge_checks=true ;;
-  esac
-
   case "${path}" in
     apps/edge/*.test.* | apps/edge/fixtures/*)
-      web=true
+      edge_checks=true
       ;;
     apps/edge/*)
+      edge_checks=true
       system_e2e=true
-      web=true
       ;;
     apps/api/openapi.yaml)
       system_e2e=true
       api=true
-      web=true
+      web_checks=true
       ;;
     apps/api/redocly.yaml)
-      web=true
+      web_checks=true
       ;;
     apps/api/src/test/*)
       api=true
@@ -64,28 +52,22 @@ while IFS= read -r -d '' path; do
     apps/api/*)
       system_e2e=true
       api=true
-      runtime=true
-      ;;
-    apps/web/e2e/ui/* | apps/web/playwright.ui.config.ts)
-      # Browser-only contracts do not need production candidates or backing stores.
-      web=true
       ;;
     apps/web/scripts/e2e/*.test.*)
-      web=true
+      web_checks=true
       ;;
     apps/web/scripts/e2e/*.mts | apps/web/scripts/process.mts)
+      web_checks=true
       system_e2e=true
-      web=true
-      runtime=true
       ;;
-    apps/web/src/test/* | apps/web/src/*.test.* | apps/web/src/*.spec.* | \
+    apps/web/e2e/ui/* | apps/web/playwright.ui.config.ts | \
+      apps/web/src/test/* | apps/web/src/*.test.* | apps/web/src/*.spec.* | \
       apps/web/scripts/* | apps/web/oxlint.config.ts | apps/web/vitest.config.*)
-      web=true
+      web_checks=true
       ;;
     apps/web/*)
+      web_checks=true
       system_e2e=true
-      web=true
-      runtime=true
       ;;
     apps/processing-worker/tests/*)
       analysis=true
@@ -93,16 +75,12 @@ while IFS= read -r -d '' path; do
     apps/processing-worker/* | fly.analysis.toml | rust-toolchain.toml)
       # The assembled worker imports fixtures from src/**/tests.rs too.
       system_e2e=true
-      analysis=true
-      analysis_image=true
       ;;
     Dockerfile | deploy/* | fly.toml)
       system_e2e=true
-      runtime=true
       ;;
     contracts/runtime-db-contract.json)
       system_e2e=true
-      runtime=true
       go_runtime=true
       ;;
     apps/runtime/*_test.go)
@@ -110,62 +88,39 @@ while IFS= read -r -d '' path; do
       ;;
     apps/runtime/*)
       system_e2e=true
-      runtime=true
       ;;
     .dockerignore)
       system_e2e=true
-      runtime=true
-      analysis=true
-      analysis_image=true
       ;;
     .momo-db-ref | scripts/ci/apply-momo-db-migrations.sh | scripts/ci/resolve-momo-db-migrations.sh)
       system_e2e=true
       api=true
-      web=true
-      analysis=true
-      analysis_image=true
-      runtime=true
       ;;
     .http4s-ref | scripts/ci/build-http4s-patch.sh)
       system_e2e=true
       api=true
-      runtime=true
       http4s_patch=true
       ;;
     docs/schemas/*)
       select_all
       ;;
-    scripts/build/*.test.mts | tsconfig.json)
+    scripts/build/*.test.mts | scripts/e2e/*.test.mts | tsconfig.json)
+      # Root script tests need neither application builds nor container images.
       web=true
       ;;
-    scripts/build/*)
+    scripts/build/* | scripts/e2e/* | pnpm-lock.yaml | pnpm-workspace.yaml)
       system_e2e=true
       ;;
-    package.json | pnpm-lock.yaml | pnpm-workspace.yaml)
+    package.json)
+      web_checks=true
+      edge_checks=true
       system_e2e=true
-      web=true
-      runtime=true
-      [[ "${path}" != package.json ]] || policy_scripts=true
+      policy_scripts=true
       ;;
     mise.toml)
       go_runtime=true
       go_tools=true
       select_all
-      ;;
-    scripts/e2e/*.test.mts)
-      # Node runner contracts execute in scripts:check, independent of the images.
-      web=true
-      ;;
-    scripts/e2e/runtime-smoke*)
-      system_e2e=true
-      web=true
-      runtime=true
-      ;;
-    scripts/e2e/*)
-      system_e2e=true
-      web=true
-      analysis=true
-      analysis_image=true
       ;;
     scripts/ci/analysis-rust-control-plane-smoke.sh | scripts/ci/ocr-rust-control-plane-smoke.sh)
       # These are the host-side PostgreSQL suites in the Worker quality job.
@@ -207,22 +162,22 @@ while IFS= read -r -d '' path; do
     .github/workflows/api.yml)
       api=true
       ;;
-    .github/workflows/system-e2e.yml | .github/workflows/web.yml)
-      # Verify the Web producer's outputs through their assembled-system consumer.
-      web=true
+    .github/workflows/web.yml | .github/actions/setup-node-project/*)
+      web_checks=true
+      edge_checks=true
+      system_e2e=true
+      ;;
+    .github/workflows/system-e2e.yml)
       system_e2e=true
       ;;
     .github/workflows/processing-worker.yml)
       # Also produces the controlled E2E worker.
-      analysis=true
-      analysis_image=true
       system_e2e=true
       ;;
     .github/workflows/analysis-production.yml)
       ;;
     .github/workflows/deploy.yml)
       # Also produces the System E2E session fixture.
-      runtime=true
       system_e2e=true
       ;;
     .github/workflows/runtime-release.yml)
@@ -262,8 +217,12 @@ while IFS= read -r -d '' path; do
   esac
 done
 
-if [[ "${system_e2e}" == true ]]; then
+# The web workflow hosts independent checks and both system-test producers.
+if [[ "${web_checks}" == true || "${edge_checks}" == true || "${system_e2e}" == true ]]; then
   web=true
+fi
+
+if [[ "${system_e2e}" == true ]]; then
   runtime=true
   analysis=true
   analysis_image=true

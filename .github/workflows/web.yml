@@ -35,14 +35,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-project
         with:
-          node-version: 26
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+          directory: .
       - run: pnpm run scripts:check
 
   unit:
@@ -54,15 +49,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: &web-node
-          node-version: 26
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: apps/web/pnpm-lock.yaml
-      - run: pnpm --dir apps/web install --frozen-lockfile
-        timeout-minutes: 5
+      - uses: ./.github/actions/setup-node-project
+        with:
+          directory: apps/web
       - name: Validate Web build checker and E2E runners
         run: pnpm --dir apps/web scripts:check
         timeout-minutes: 2
@@ -111,11 +100,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: *web-node
-      - run: pnpm --dir apps/web install --frozen-lockfile
-        timeout-minutes: 5
+      - uses: ./.github/actions/setup-node-project
+        with:
+          directory: apps/web
       - run: pnpm --dir apps/web format:check
         if: inputs.check_web
         timeout-minutes: 2
@@ -170,19 +157,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: &edge-node
-          node-version: 26
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: apps/edge/pnpm-lock.yaml
-      - run: pnpm --dir apps/edge install --frozen-lockfile
-        timeout-minutes: 5
-      - run: pnpm --dir apps/edge build
-        timeout-minutes: 5
-      - run: pnpm --dir apps/edge check
-        if: inputs.check_edge
+      - uses: ./.github/actions/setup-node-project
+        with:
+          directory: apps/edge
+      # The standalone check builds the same Worker once before exercising it.
+      - run: pnpm --dir apps/edge ${{ inputs.check_edge && 'check' || 'build' }}
         timeout-minutes: 5
       - name: Upload Edge bundle
         id: upload
@@ -209,11 +188,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: *edge-node
-      - run: pnpm --dir apps/edge install --frozen-lockfile
-        timeout-minutes: 5
+      - uses: ./.github/actions/setup-node-project
+        with:
+          directory: apps/edge
       # An empty artifact-ids input would select every artifact in the run.
       - name: Require both build outputs
         env:

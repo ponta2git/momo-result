@@ -236,6 +236,7 @@ assert_case e2e-artifact-validator-test "$(expected workflow go_tools policy_scr
   scripts/tools/internal/cievidence/e2e_test.go
 assert_case e2e-local-preparation "$(expected web analysis analysis_image system_e2e)" scripts/e2e/prepare.mts
 
+assert_case node-setup "$(expected web_checks edge_checks system_e2e workflow actionlint)" .github/actions/setup-node-project/action.yml
 assert_case edge-fixture "$(expected web edge_checks)" apps/edge/fixtures/assets/app.js
 assert_case edge-lock "$(expected system_e2e edge_checks)" apps/edge/pnpm-lock.yaml
 assert_case web-lock "$(expected system_e2e web_checks)" apps/web/pnpm-lock.yaml

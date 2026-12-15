@@ -93,9 +93,7 @@ jobs:
             pnpm-lock.yaml
             apps/web/pnpm-lock.yaml
             apps/edge/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir apps/web install --frozen-lockfile
-      - run: pnpm --dir apps/edge install --frozen-lockfile
+      - run: pnpm run install:all
       - run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Build structured CI tool
         if: github.event_name != 'workflow_dispatch'

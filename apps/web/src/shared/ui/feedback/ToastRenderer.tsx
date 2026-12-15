@@ -5,7 +5,6 @@ import { AnimatePresence, m, useIsPresent, useReducedMotionConfig } from "motion
 import { DecorativeActionIcon, iconActionClassName } from "@/shared/ui/actions/actionRecipes";
 import { cn } from "@/shared/ui/cn";
 import { toastToneClass, toastViewportClassName } from "@/shared/ui/feedback/toastPresentation";
-import { instantMotionTransition, politeMotionTransition } from "@/shared/ui/motion/transitions";
 import { useSurfaceFeedback } from "@/shared/ui/motion/useSurfaceFeedback";
 import { contentText } from "@/shared/ui/typography";
 
@@ -14,7 +13,8 @@ const toastHidden = { opacity: 0 } as const;
 type ToastItem = ReturnType<typeof Toast.useToastManager>["toasts"][number];
 
 /** A closing or over-limit toast leaves interaction and the accessibility tree at once. */
-function PresentToast({ reduceMotion, toast }: { reduceMotion: boolean | null; toast: ToastItem }) {
+function PresentToast({ toast }: { toast: ToastItem }) {
+  const reduceMotion = useReducedMotionConfig();
   const isPresent = useIsPresent();
   const inactive = !isPresent || toast.limited || toast.transitionStatus === "ending";
   const closeRef = useSurfaceFeedback<HTMLButtonElement>();
@@ -28,7 +28,6 @@ function PresentToast({ reduceMotion, toast }: { reduceMotion: boolean | null; t
       inert={inactive || undefined}
       initial={reduceMotion ? false : toastHidden}
       animate={toastVisible}
-      transition={reduceMotion ? instantMotionTransition : politeMotionTransition}
     >
       <Toast.Root
         className={cn(
@@ -64,14 +63,13 @@ function PresentToast({ reduceMotion, toast }: { reduceMotion: boolean | null; t
 
 export function ToastRenderer() {
   const { toasts } = Toast.useToastManager();
-  const reduceMotion = useReducedMotionConfig();
 
   return (
     <Toast.Portal>
       <Toast.Viewport aria-label="通知" aria-live="polite" className={toastViewportClassName}>
         <AnimatePresence initial={false}>
           {toasts.map((toast) => (
-            <PresentToast key={toast.id} reduceMotion={reduceMotion} toast={toast} />
+            <PresentToast key={toast.id} toast={toast} />
           ))}
         </AnimatePresence>
       </Toast.Viewport>

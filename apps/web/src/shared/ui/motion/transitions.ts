@@ -1,3 +1,4 @@
+import { useReducedMotionConfig } from "motion/react";
 import type { Transition } from "motion/react";
 
 export const politeMotionTransition = {
@@ -7,9 +8,16 @@ export const politeMotionTransition = {
 } as const satisfies Transition;
 
 export const instantMotionTransition = {
-  duration: 0,
-  type: "tween",
+  skipAnimations: true,
 } as const satisfies Transition;
+
+/**
+ * Motion 15 captures the transform policy on mount. Replace only the decorative
+ * indicator when it changes, keeping focus and state on the surrounding control.
+ */
+export function useIndicatorMotionKey() {
+  return useReducedMotionConfig() ? "static" : "animated";
+}
 
 /** Surface feedback has a gentler onset than the existing indicator/presence motion. */
 export const surfaceHoverTransition = {

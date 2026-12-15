@@ -4,7 +4,7 @@ import { m } from "motion/react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/shared/ui/cn";
-import { politeMotionTransition } from "@/shared/ui/motion/transitions";
+import { useIndicatorMotionKey } from "@/shared/ui/motion/transitions";
 import { useSurfaceFeedback } from "@/shared/ui/motion/useSurfaceFeedback";
 
 type DisclosureTriggerVariant = "default" | "supporting";
@@ -82,6 +82,7 @@ export function Disclosure({
   summary,
   triggerVariant = "default",
 }: DisclosureProps) {
+  const indicatorKey = useIndicatorMotionKey();
   const surfaceRef = useSurfaceFeedback<HTMLElement>();
   return (
     <BaseCollapsible.Root
@@ -105,11 +106,11 @@ export function Disclosure({
           <button {...triggerProps} type="button">
             <span className="min-w-0 flex-1">{summary}</span>
             <m.span
+              key={indicatorKey}
               aria-hidden="true"
               animate={{ rotate: state.open ? 180 : 0 }}
               className="inline-flex size-4 shrink-0 text-text-secondary"
               initial={false}
-              transition={politeMotionTransition}
             >
               <ChevronDown className="size-4" />
             </m.span>

@@ -89,9 +89,14 @@ jobs:
           node-version: 26
           check-latest: true
           cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            apps/web/pnpm-lock.yaml
+            apps/edge/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter web exec playwright install --with-deps chromium
+      - run: pnpm --dir apps/web install --frozen-lockfile
+      - run: pnpm --dir apps/edge install --frozen-lockfile
+      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Build structured CI tool
         if: github.event_name != 'workflow_dispatch'
         uses: ./.github/actions/setup-ci-tool
@@ -148,8 +153,8 @@ jobs:
       - name: Build manual Web edge candidate
         if: github.event_name == 'workflow_dispatch'
         run: |
-          pnpm edge:build
-          printf 'MOMO_E2E_EDGE_DIR=%s/apps/edge/dist\n' "${GITHUB_WORKSPACE}" >> "${GITHUB_ENV}"
+          pnpm build:all
+          printf 'MOMO_E2E_EDGE_DIR=%s/dist/web-edge\n' "${GITHUB_WORKSPACE}" >> "${GITHUB_ENV}"
       - name: Load verified Runtime candidate
         if: github.event_name != 'workflow_dispatch'
         env:

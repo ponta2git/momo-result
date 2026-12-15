@@ -28,7 +28,7 @@ PostgreSQL のスキーマとマイグレーションは別リポジトリの `m
 
 ```sh
 mise install
-pnpm install
+pnpm run install:all   # ルート・Web・Edge を各ロックファイルからインストール
 cp .env.example .env   # 必要な値を設定
 pnpm dev               # API + Web を起動
 ```
@@ -41,6 +41,8 @@ pnpm dev               # API + Web を起動
 
 ```sh
 pnpm web:lint && pnpm web:typecheck && pnpm web:test
+pnpm edge:build && pnpm edge:check
+pnpm build:all && pnpm test:distribution
 pnpm api:test
 pnpm analysis:lint && pnpm analysis:test
 pnpm e2e               # システム E2E（Docker が必要）

@@ -3,6 +3,8 @@ set -euo pipefail
 
 api=false
 web=false
+web_checks=false
+edge_checks=false
 analysis=false
 analysis_image=false
 runtime=false
@@ -18,6 +20,8 @@ workflow=false
 select_all() {
   api=true
   web=true
+  web_checks=true
+  edge_checks=true
   analysis=true
   analysis_image=true
   runtime=true
@@ -30,8 +34,16 @@ while IFS= read -r -d '' path; do
   [[ "${path}" == apps/runtime/* ]] && go_runtime=true
   [[ "${path}" == scripts/tools/* ]] && go_tools=true
 
+  # The web workflow also produces both bundles for system tests. Only run
+  # application-specific checks when their own inputs changed.
   case "${path}" in
-    apps/edge/*.test.*)
+    apps/web/* | apps/api/openapi.yaml | apps/api/redocly.yaml) web_checks=true ;;
+    apps/edge/*) edge_checks=true ;;
+    .github/workflows/web.yml | package.json) web_checks=true; edge_checks=true ;;
+  esac
+
+  case "${path}" in
+    apps/edge/*.test.* | apps/edge/fixtures/*)
       web=true
       ;;
     apps/edge/*)
@@ -122,6 +134,12 @@ while IFS= read -r -d '' path; do
       ;;
     docs/schemas/*)
       select_all
+      ;;
+    scripts/build/*.test.mts | tsconfig.json)
+      web=true
+      ;;
+    scripts/build/*)
+      system_e2e=true
       ;;
     package.json | pnpm-lock.yaml | pnpm-workspace.yaml)
       system_e2e=true
@@ -257,6 +275,8 @@ fi
 
 printf 'api=%s\n' "${api}"
 printf 'web=%s\n' "${web}"
+printf 'web_checks=%s\n' "${web_checks}"
+printf 'edge_checks=%s\n' "${edge_checks}"
 printf 'analysis=%s\n' "${analysis}"
 printf 'analysis_image=%s\n' "${analysis_image}"
 printf 'runtime=%s\n' "${runtime}"

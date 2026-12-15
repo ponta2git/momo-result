@@ -12,6 +12,14 @@
 - **テスト環境の分離と初期化**: 結合テスト・E2E テストは日常開発用の DB やバケットと分離する。Web / runtime E2E の新規 DB 初期化は `web-e2e` プロファイルで現行の分析公開契約を投入する（マイグレーションのみのベースラインや本番の世代昇格手順とは区別する）。
 - **ローカル検証の自律実行**: 隔離と接続先を確認できるローカル検証は、失敗修正や影響範囲の再実行まで個別承認なしで進める。任意の外部ターゲットや本番プロバイダへ接続するコマンドはこの対象外とし、実行前に接続先と副作用を確認する。
 
+## Node.js の依存管理と配布物
+
+Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`・`apps/edge` はそれぞれの `pnpm-workspace.yaml` と `pnpm-lock.yaml` で依存を管理する。pnpm の更新時は3つの `packageManager` とロックファイルを揃える。ルートの `pnpm run scripts:check` が指定版の一致と統合用スクリプトを検査する。
+
+- 全体を準備するにはルートで `pnpm run install:all` を実行する。単体作業では対象ディレクトリで `pnpm install --frozen-lockfile` を実行する。パッケージの追加・更新も対象ディレクトリで行う。
+- Web と Edge は互いの実装・設定・開発ツールを参照しない。`pnpm web:build` は Web の静的ファイルを、`pnpm edge:build` は Worker と配信設定を生成する。後者の単体検査はビルド後に `pnpm edge:check` で行う。
+- `pnpm build:all` は両方をビルドして `dist/web-edge` に統合する。ビルド済みの両成果物がある場合は `pnpm build:distribution` で組み立てのみ行える。Web の出力と Edge の配信設定が衝突した場合は生成を中止する。`pnpm test:distribution` で統合した配布物を起動し、静的ファイルと API の転送を検証する。
+
 ## ローカル起動
 
 - **API + Web の起動**: ルートの `pnpm dev` で API と Web を起動する。依存 DB の起動とマイグレーション適用には対象 `momo-db` checkout（[DB 利用規約](../implementation/database.md#所有権と-checkout-の特定)）のスクリプトを使用する。
@@ -21,7 +29,7 @@
 
 ## E2E スイート
 
-全スイートで Node.js、Web の依存関係、Playwright ブラウザを使用する。システム・回復 E2E では Docker、ホストの `jq` と `.momo-db-ref` に対応する `momo-db` のマイグレーションを使用する（CI では `_deps/momo-db/drizzle`）。結果通知は Worker と実 DB を通し、Discord の投稿先だけをローカルのテスト用サーバーに置き換える。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
+全スイートで Node.js、Web の依存関係、Playwright ブラウザを使用する。システム・回復 E2E はルートと Edge の依存関係も必要とする。システム・回復 E2E では Docker、ホストの `jq` と `.momo-db-ref` に対応する `momo-db` のマイグレーションを使用する（CI では `_deps/momo-db/drizzle`）。結果通知は Worker と実 DB を通し、Discord の投稿先だけをローカルのテスト用サーバーに置き換える。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
 
 | スイート | コマンド | 検証対象 | 事前指定する成果物・イメージ |
 | --- | --- | --- | --- |

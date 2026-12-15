@@ -1,7 +1,6 @@
 {
   "name": "momo-result",
   "private": true,
-  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "dev": "node apps/web/scripts/dev-local.mts",
     "test:policy": "scripts/ci/check-policy.sh",
@@ -18,23 +17,32 @@
     "actionlint": "scripts/ci/actionlint.sh",
     "dockerfile:lint": "scripts/ci/dockerfile-lint.sh",
     "public:safety:check": "scripts/ci/public-repo-safety-check.sh",
-    "web:dev": "pnpm --filter web dev",
-    "web:build": "pnpm --filter web build",
-    "edge:build": "pnpm --filter edge build",
-    "edge:check": "pnpm --filter edge check",
-    "web:contract:check": "pnpm --filter web contract:check",
-    "web:lint": "pnpm --filter web lint",
-    "web:e2e": "pnpm --filter web e2e",
-    "web:test": "pnpm --filter web test:run",
-    "web:test:coverage": "pnpm --filter web test:coverage",
-    "web:typecheck": "pnpm --filter web typecheck",
+    "web:dev": "pnpm --dir apps/web dev",
+    "web:build": "pnpm --dir apps/web build",
+    "edge:build": "pnpm --dir apps/edge build",
+    "edge:check": "pnpm --dir apps/edge check",
+    "web:contract:check": "pnpm --dir apps/web contract:check",
+    "web:lint": "pnpm --dir apps/web lint",
+    "web:test": "pnpm --dir apps/web test:run",
+    "web:test:coverage": "pnpm --dir apps/web test:coverage",
+    "web:typecheck": "pnpm --dir apps/web typecheck",
     "analysis:maintain": "scripts/ops/analysis.sh",
-    "web:e2e:ui": "pnpm --filter web e2e:ui",
+    "web:e2e:ui": "pnpm --dir apps/web e2e:ui",
     "e2e:prepare": "node scripts/e2e/prepare.mts",
     "e2e": "node scripts/e2e/run-system.mts",
-    "e2e:recovery": "node scripts/e2e/run-system.mts --controlled"
+    "e2e:recovery": "node scripts/e2e/run-system.mts --controlled",
+    "install:all": "pnpm install --frozen-lockfile && pnpm --dir apps/web install --frozen-lockfile && pnpm --dir apps/edge install --frozen-lockfile",
+    "build:all": "node scripts/build/distribution.mts --build",
+    "build:distribution": "node scripts/build/distribution.mts",
+    "test:distribution": "EDGE_TEST_DISTRIBUTION=\"$PWD/dist/web-edge\" pnpm --dir apps/edge test:distribution",
+    "scripts:check": "oxfmt --check scripts/e2e scripts/build && oxlint scripts/e2e scripts/build && tsc --pretty false && node --test scripts/e2e/*.test.mts scripts/build/*.test.mts"
   },
   "devDependencies": {
-    "testcontainers": "^12.1.0"
-  }
+    "@types/node": "^26.4.1",
+    "oxfmt": "^0.67.0",
+    "oxlint": "^1.81.0",
+    "testcontainers": "^12.1.0",
+    "typescript": "^6.0.3"
+  },
+  "packageManager": "pnpm@12.29.0"
 }

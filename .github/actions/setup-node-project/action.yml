@@ -1,0 +1,19 @@
+name: Install Node project
+description: Use the common Node.js and pnpm toolchain with one project's frozen lockfile.
+inputs:
+  directory:
+    description: Independent install root relative to the checkout
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+        check-latest: true
+        cache: pnpm
+        cache-dependency-path: ${{ inputs.directory }}/pnpm-lock.yaml
+    - shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: pnpm install --frozen-lockfile

@@ -114,6 +114,7 @@ test(
     const directory = mkdtempSync(join(tmpdir(), "momo-dev-processes-"));
     const port = await findFreePort();
     const reached = join(directory, "web-reached-api");
+    const webDir = join(import.meta.dirname, "..");
     try {
       writeFileSync(
         join(directory, "sbt"),
@@ -127,6 +128,8 @@ require("node:http").createServer((_request, response) => {
       writeFileSync(
         join(directory, "pnpm"),
         `#!${process.execPath}
+if (process.cwd() !== ${JSON.stringify(webDir)}) process.exit(5);
+if (process.argv.slice(2).join(" ") !== "dev") process.exit(6);
 const expected = "http://127.0.0.1:" + process.env.HTTP_PORT;
 if (process.env.VITE_API_PROXY_TARGET !== expected) process.exit(7);
 fetch(process.env.VITE_API_PROXY_TARGET + "/healthz/details")

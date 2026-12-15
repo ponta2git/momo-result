@@ -5,16 +5,20 @@
   "scripts": {
     "build": "node scripts/build.mts",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
-    "format:check": "../web/node_modules/.bin/oxfmt --check .",
-    "format": "../web/node_modules/.bin/oxfmt --write .",
-    "lint": "../web/node_modules/.bin/oxlint .",
+    "format:check": "oxfmt --check .",
+    "format": "oxfmt --write .",
+    "lint": "oxlint .",
     "typecheck": "tsc --pretty false && tsc --pretty false -p tsconfig.scripts.json",
-    "test": "node --test scripts/*.test.mts"
+    "test": "pnpm build && EDGE_TEST_DISTRIBUTION= node --test scripts/*.test.mts",
+    "test:distribution": "test -n \"$EDGE_TEST_DISTRIBUTION\" && node --test scripts/edge.test.mts"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
     "miniflare": "5.20261113.0-beta",
+    "oxfmt": "^0.67.0",
+    "oxlint": "^1.81.0",
     "typescript": "^6.0.3",
     "wrangler": "4.162.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

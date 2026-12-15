@@ -20,6 +20,8 @@ jobs:
     outputs:
       api: ${{ steps.changes.outputs.api }}
       web: ${{ steps.changes.outputs.web }}
+      web_checks: ${{ steps.changes.outputs.web_checks }}
+      edge_checks: ${{ steps.changes.outputs.edge_checks }}
       analysis: ${{ steps.changes.outputs.analysis }}
       analysis_image: ${{ steps.changes.outputs.analysis_image }}
       runtime: ${{ steps.changes.outputs.runtime }}
@@ -98,6 +100,8 @@ jobs:
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.web == 'true'
     uses: ./.github/workflows/web.yml
     with:
+      check_web: ${{ needs.classify.outputs.web_checks != 'false' }}
+      check_edge: ${{ needs.classify.outputs.edge_checks != 'false' }}
       package_edge: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
   analysis:

@@ -52,7 +52,13 @@ const invalidMotionPaths = [
   },
 ];
 
+const edgeBoundary = {
+  group: ["**/edge/**"],
+  message: "Keep Edge integration in the repository-level assembly and system tests.",
+};
+
 const baseImportPatterns = [
+  edgeBoundary,
   {
     group: ["../../*", "../../../*"],
     message: "Use the @/ alias instead of a deep relative import.",
@@ -382,7 +388,7 @@ export default defineConfig({
       files: ["scripts/**", "vite.config.ts"],
       rules: {
         "no-console": "off",
-        "no-restricted-imports": "off",
+        "no-restricted-imports": ["error", { patterns: [edgeBoundary] }],
       },
     },
   ],

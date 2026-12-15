@@ -20,7 +20,7 @@ assert_case() {
 
 expected() {
   local key value
-  for key in api web analysis analysis_image runtime system_e2e http4s_patch workflow actionlint go_runtime go_tools policy_scripts; do
+  for key in api web web_checks edge_checks analysis analysis_image runtime system_e2e http4s_patch workflow actionlint go_runtime go_tools policy_scripts; do
     value=false
     case " $* " in *" ${key} "*) value=true ;; esac
     if [[ " $* " == *" system_e2e "* ]]; then
@@ -32,17 +32,17 @@ expected() {
 
 none="$(expected)"
 api_only="$(expected api)"
-web_only="$(expected web)"
+web_only="$(expected web web_checks)"
 api_runtime="$(expected system_e2e api runtime)"
-api_web="$(expected system_e2e api web)"
+api_web="$(expected system_e2e api web web_checks)"
 analysis_only="$(expected analysis)"
 analysis_image="$(expected system_e2e analysis analysis_image)"
 runtime_go="$(expected system_e2e runtime workflow go_runtime)"
 go_only="$(expected workflow go_tools)"
 http4s_ref="$(expected system_e2e api runtime http4s_patch)"
 http4s_builder="$(expected system_e2e api runtime http4s_patch workflow policy_scripts)"
-all="$(expected system_e2e api web analysis analysis_image runtime)"
-orchestrator="$(expected system_e2e api web analysis analysis_image runtime workflow actionlint)"
+all="$(expected web_checks edge_checks system_e2e api web analysis analysis_image runtime)"
+orchestrator="$(expected web_checks edge_checks system_e2e api web analysis analysis_image runtime workflow actionlint)"
 actionlint_policy="$(expected workflow actionlint policy_scripts)"
 policy_only="$(expected workflow policy_scripts)"
 
@@ -108,8 +108,8 @@ fi
 assert_case docs-only "${none}" docs/README.md
 assert_case actionlint-only "${actionlint_policy}" scripts/ci/actionlint.sh
 assert_case dev-launcher "${web_only}" apps/web/scripts/dev-local.mts
-assert_case shared-process "$(expected web runtime system_e2e)" apps/web/scripts/process.mts
-assert_case shared-runner-setup "$(expected system_e2e)" apps/web/scripts/e2e/settle.mts
+assert_case shared-process "$(expected web_checks web runtime system_e2e)" apps/web/scripts/process.mts
+assert_case shared-runner-setup "$(expected web_checks system_e2e)" apps/web/scripts/e2e/settle.mts
 assert_case browser-runner "$(expected web system_e2e)" scripts/e2e/run-system.mts
 assert_case worker-e2e "$(expected web analysis analysis_image system_e2e)" scripts/e2e/series-analysis-control-plane-smoke.mts
 assert_case runtime-e2e "$(expected web runtime system_e2e)" scripts/e2e/runtime-smoke.mts
@@ -117,9 +117,9 @@ assert_case ops-dispatcher "${policy_only}" scripts/ops/analysis.sh
 assert_case ops-orchestration "${policy_only}" scripts/ops/analysis-maintain.sh
 assert_case policy-runner "${policy_only}" scripts/ci/check-policy.sh
 assert_case package-scripts \
-  "$(expected web runtime workflow policy_scripts system_e2e)" package.json
+  "$(expected web_checks edge_checks web runtime workflow policy_scripts system_e2e)" package.json
 assert_case unknown-ops-script \
-  "$(expected api web analysis analysis_image runtime workflow go_runtime go_tools policy_scripts system_e2e)" \
+  "$(expected web_checks edge_checks api web analysis analysis_image runtime workflow go_runtime go_tools policy_scripts system_e2e)" \
   scripts/ops/new-operation.sh
 assert_case policy-fixture "${policy_only}" scripts/ci/test-validate-runtime-deployment.sh
 assert_case release-policy "${policy_only}" scripts/ci/check-pr-branch-policy.sh
@@ -133,7 +133,7 @@ assert_case image-validator \
   "$(expected runtime workflow policy_scripts)" \
   scripts/ci/validate-runtime-image.sh
 assert_case unknown-validator \
-  "$(expected api web analysis analysis_image runtime workflow go_runtime go_tools policy_scripts system_e2e)" \
+  "$(expected web_checks edge_checks api web analysis analysis_image runtime workflow go_runtime go_tools policy_scripts system_e2e)" \
   scripts/ci/validate-new-boundary.sh
 assert_case api-source "${api_runtime}" apps/api/src/main/scala/momo/api/Main.scala
 assert_case http4s-ref "${http4s_ref}" .http4s-ref
@@ -169,9 +169,9 @@ assert_case worker-db-tests "$(expected analysis workflow policy_scripts)" \
 assert_case series-analysis-script \
   "$(expected web analysis analysis_image system_e2e)" \
   scripts/e2e/series-analysis-control-plane-smoke.mts
-assert_case web-edge "$(expected web system_e2e)" apps/edge/src/index.ts
-assert_case web-edge-test "${web_only}" apps/edge/scripts/edge.test.mts
-assert_case web-edge-producer "$(expected system_e2e workflow actionlint)" .github/workflows/web.yml
+assert_case web-edge "$(expected edge_checks web system_e2e)" apps/edge/src/index.ts
+assert_case web-edge-test "$(expected web edge_checks)" apps/edge/scripts/edge.test.mts
+assert_case web-edge-producer "$(expected web_checks edge_checks system_e2e workflow actionlint)" .github/workflows/web.yml
 assert_case runtime-tool "${runtime_go}" apps/runtime/cmd/momo-runtime-tool/main.go
 assert_case runtime-tool-go-mod "${runtime_go}" apps/runtime/go.mod
 assert_case runtime-tool-go-sum "${runtime_go}" apps/runtime/go.sum
@@ -191,34 +191,32 @@ assert_case deploy-workflow \
   .github/workflows/deploy.yml
 assert_case shared-schema "${all}" docs/schemas/series-analysis-v1.json
 assert_case orchestrator "${orchestrator}" .github/workflows/pr.yml
-assert_case unknown-path "$(expected api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" config/unknown-release-input.toml
+assert_case unknown-path "$(expected web_checks edge_checks api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" config/unknown-release-input.toml
 
 assert_case 'System workflow selects both candidate producers' \
   "$(expected web workflow actionlint system_e2e)" \
   '.github/workflows/system-e2e.yml'
 
-assert_case web-production "$(expected web runtime system_e2e)" apps/web/src/features/ocr/Upload.tsx
+assert_case web-production "$(expected web_checks web runtime system_e2e)" apps/web/src/features/ocr/Upload.tsx
 assert_case worker-assembled-fixture "${analysis_image}" apps/processing-worker/src/ocr/control/tests.rs
 assert_case worker-testdata "${analysis_image}" apps/processing-worker/testdata/ocr-submission-v2.json
 assert_case browser-runner-unit "${web_only}" apps/web/scripts/e2e/ocr-fixtures.test.mts
-assert_case runner-units "${web_only}" scripts/e2e/runtime-smoke.test.mts scripts/e2e/worker-smoke-support.test.mts
+assert_case runner-units "$(expected web)" scripts/e2e/runtime-smoke.test.mts scripts/e2e/worker-smoke-support.test.mts
 assert_case docker-runtime "$(expected runtime system_e2e)" Dockerfile
 assert_case deployment-config "$(expected runtime system_e2e)" deploy/entrypoint.sh
 assert_case runtime-config "$(expected runtime system_e2e)" fly.toml
-assert_case browser-config "$(expected web runtime system_e2e)" apps/web/playwright.system.config.ts
-assert_case mixed-test-and-source "$(expected api web runtime system_e2e)" apps/api/src/test/Unit.scala apps/web/src/main.tsx
-assert_case mixed-units "$(expected api web analysis)" apps/api/src/test/Unit.scala apps/web/src/features/Foo.test.tsx apps/processing-worker/tests/parent_liveness.rs
+assert_case browser-config "$(expected web_checks web runtime system_e2e)" apps/web/playwright.system.config.ts
+assert_case mixed-test-and-source "$(expected web_checks api web runtime system_e2e)" apps/api/src/test/Unit.scala apps/web/src/main.tsx
+assert_case mixed-units "$(expected web_checks api web analysis)" apps/api/src/test/Unit.scala apps/web/src/features/Foo.test.tsx apps/processing-worker/tests/parent_liveness.rs
 
-assert_case shared-toolchain "$(expected api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" mise.toml
-assert_case unknown-go-workspace "$(expected api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" go.work
+assert_case shared-toolchain "$(expected web_checks edge_checks api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" mise.toml
+assert_case unknown-go-workspace "$(expected web_checks edge_checks api web analysis analysis_image runtime system_e2e workflow go_runtime go_tools)" go.work
 assert_case both-go-modules "$(expected runtime system_e2e workflow go_runtime go_tools policy_scripts)" \
   apps/runtime/go.mod scripts/tools/go.mod
 assert_case both-go-test-modules "$(expected workflow go_runtime go_tools)" \
   apps/runtime/cmd/momo-runtime-tool/main_test.go scripts/tools/cmd/linux-memory-snapshot/main_test.go
 assert_case workflow-lint-selects-both-modules "$(expected workflow actionlint go_runtime go_tools policy_scripts)" \
   .github/workflows/workflow-lint.yml
-
-echo "Change classifier tests passed."
 
 assert_case ci-data-command "$(expected workflow go_tools policy_scripts)" scripts/tools/cmd/ci-tool/main.go
 assert_case ci-data-validator "$(expected workflow go_tools policy_scripts)" scripts/tools/internal/cievidence/provenance.go
@@ -227,8 +225,8 @@ assert_case ci-tool-build "${policy_only}" scripts/ci/build-ci-tool.sh
 
 assert_case ui-browser-test "${web_only}" apps/web/e2e/ui/design-system.spec.ts
 assert_case ui-browser-config "${web_only}" apps/web/playwright.ui.config.ts
-assert_case system-browser-test "$(expected web system_e2e)" apps/web/e2e/system/records.spec.ts
-assert_case recovery-browser-test "$(expected web system_e2e)" apps/web/e2e/recovery/ocr.spec.ts
+assert_case system-browser-test "$(expected web_checks web system_e2e)" apps/web/e2e/system/records.spec.ts
+assert_case recovery-browser-test "$(expected web_checks web system_e2e)" apps/web/e2e/recovery/ocr.spec.ts
 assert_case system-session-fixture "${api_runtime}" apps/api/src/e2e-fixture/scala/momo/api/e2e/SessionFixture.scala
 assert_case e2e-artifact-loader "$(expected system_e2e workflow policy_scripts)" scripts/ci/load-e2e-artifacts.sh
 assert_case e2e-artifact-loader-test "${policy_only}" scripts/ci/test-load-e2e-artifacts.sh
@@ -237,3 +235,13 @@ assert_case e2e-artifact-validator "$(expected system_e2e workflow go_tools poli
 assert_case e2e-artifact-validator-test "$(expected workflow go_tools policy_scripts)" \
   scripts/tools/internal/cievidence/e2e_test.go
 assert_case e2e-local-preparation "$(expected web analysis analysis_image system_e2e)" scripts/e2e/prepare.mts
+
+assert_case node-setup "$(expected web_checks edge_checks system_e2e workflow actionlint)" .github/actions/setup-node-project/action.yml
+assert_case edge-fixture "$(expected web edge_checks)" apps/edge/fixtures/assets/app.js
+assert_case edge-lock "$(expected system_e2e edge_checks)" apps/edge/pnpm-lock.yaml
+assert_case web-lock "$(expected system_e2e web_checks)" apps/web/pnpm-lock.yaml
+assert_case mixed-locks "$(expected system_e2e web_checks edge_checks)" apps/web/pnpm-lock.yaml apps/edge/pnpm-lock.yaml
+assert_case distribution "$(expected system_e2e)" scripts/build/distribution.mts
+assert_case assembly-unit "$(expected web)" scripts/build/distribution.test.mts
+
+echo "Change classifier tests passed."

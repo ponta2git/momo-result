@@ -5,17 +5,16 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node ./scripts/check-built-theme.mts",
-    "e2e": "node ../../scripts/e2e/run-system.mts",
-    "scripts:check": "node --test ./scripts/*.test.mts ./scripts/e2e/*.test.mts ../../scripts/e2e/*.test.mts",
+    "scripts:check": "node --test ./scripts/*.test.mts ./scripts/e2e/*.test.mts",
     "preview": "vite preview",
     "typecheck": "tsc --pretty false && tsc --pretty false -p tsconfig.scripts.json",
     "test": "vitest",
     "test:coverage": "NODE_OPTIONS=--no-experimental-webstorage vitest run --coverage",
     "test:run": "NODE_OPTIONS=--no-experimental-webstorage vitest run",
-    "lint": "oxlint . && (cd ../.. && apps/web/node_modules/.bin/oxlint scripts/e2e)",
-    "lint:fix": "oxlint --fix . && (cd ../.. && apps/web/node_modules/.bin/oxlint --fix scripts/e2e)",
-    "format": "oxfmt --write . && (cd ../.. && apps/web/node_modules/.bin/oxfmt --write scripts/e2e)",
-    "format:check": "oxfmt --check . && (cd ../.. && apps/web/node_modules/.bin/oxfmt --check scripts/e2e)",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
     "generate:api": "node ./scripts/generate-api.mts",
     "contract:check": "redocly lint --config ../api/redocly.yaml ../api/openapi.yaml && node ./scripts/generate-api.mts --check",
     "e2e:ui": "pnpm build && playwright test --config playwright.ui.config.ts"
@@ -57,5 +56,6 @@
     "typescript": "^6.0.3",
     "vite": "^8.2.2",
     "vitest": "^5.0.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

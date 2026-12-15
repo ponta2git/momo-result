@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { UnsavedChangesGuard } from "@/shared/navigation/UnsavedChangesGuard";
 import { createDeferred } from "@/test/deferred";
+import { renderInRouter } from "@/test/router";
 
 describe("UnsavedChangesGuard", () => {
   it("reads leave permission synchronously when saving and navigating in the same operation", async () => {
@@ -272,7 +273,7 @@ describe("UnsavedChangesGuard", () => {
     "protects document unload unless the current input is recoverable (saved: %s)",
     (saved) => {
       const saveBeforeLeave = vi.fn(() => saved);
-      render(
+      renderInRouter(
         <UnsavedChangesGuard
           model={{
             dirty: true,

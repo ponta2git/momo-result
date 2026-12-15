@@ -3,15 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import {
-  createMemoryRouter,
-  MemoryRouter,
-  Outlet,
-  Route,
-  Routes,
-  useLocation,
-  useNavigate,
-} from "react-router";
+import { createMemoryRouter, Outlet, useLocation, useNavigate } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -31,6 +23,7 @@ import {
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
@@ -104,19 +97,19 @@ describe("MatchDetailPage", () => {
     user = userEvent.setup();
   });
 
+  function mountDetail(matchId = "match-1") {
+    return renderWithRouter(queryClient, `/matches/${matchId}`, [
+      { path: "/matches/:matchId", element: <MatchDetailPage /> },
+    ]);
+  }
+
   it("exposes result navigation and confirms deletion before acting", async () => {
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-            <Route path="/matches" element={<p>list</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderWithRouter(queryClient, "/matches/match-1", [
+      { path: "/matches/:matchId", element: <MatchDetailPage /> },
+      { path: "/matches", element: <p>list</p> },
+    ]);
 
     expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "前後の戦績を見る" })).toHaveAttribute(
@@ -203,15 +196,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findByText("試合詳細を読み込めませんでした")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "試合詳細を再読み込み" }));
@@ -243,15 +228,7 @@ describe("MatchDetailPage", () => {
         ),
       ),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
     expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
     const identity = screen.getByRole("region", { name: "第1試合の開催条件" });
     expect(identity).toHaveTextContent("対象作品");
@@ -278,15 +255,7 @@ describe("MatchDetailPage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/missing"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail("missing");
 
     expect(await screen.findByText("試合が見つかりません")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "試合詳細を再読み込み" })).not.toBeInTheDocument();
@@ -513,15 +482,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findByRole("list", { name: "試合の特徴" })).toBeInTheDocument();
     expect(await screen.findByText("接戦")).toBeInTheDocument();
@@ -596,15 +557,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findByText("接戦")).toBeInTheDocument();
     expect(statusAttempts).toBe(2);
@@ -621,15 +574,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findByText("接戦")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "試合の特徴" })).not.toBeInTheDocument();
@@ -706,15 +651,7 @@ describe("MatchDetailPage", () => {
     // Fake only the clock the completion check schedules on, and let real time drive the rest.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/matches/match-1"]}>
-            <Routes>
-              <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      mountDetail();
 
       expect(await screen.findAllByText("集計待ち")).toHaveLength(4);
       expect(screen.queryByText("比較データを読み込み中")).not.toBeInTheDocument();
@@ -753,15 +690,7 @@ describe("MatchDetailPage", () => {
         ),
       ),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
     expect(await screen.findByText("接戦")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /特徴を/u })).not.toBeInTheDocument();
     expect(screen.getByRole("list", { name: "試合の特徴" }).children).toHaveLength(1);
@@ -805,15 +734,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
     expect(await screen.findAllByText("比較データなし")).toHaveLength(4);
@@ -850,15 +771,7 @@ describe("MatchDetailPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1"]}>
-          <Routes>
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountDetail();
 
     expect(await screen.findAllByText("比較データなし")).toHaveLength(4);
     expect(screen.queryByRole("list", { name: "試合の特徴" })).not.toBeInTheDocument();
@@ -895,15 +808,7 @@ describe("MatchDetailPage", () => {
           return HttpResponse.json({ ...makeSeriesAnalysisMatchContext(), matchId: "match-1" });
         }),
       );
-      render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/matches/match-1"]}>
-            <Routes>
-              <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      mountDetail();
 
       expect(await screen.findByText("接戦")).toBeInTheDocument();
       expect(screen.getByText("1.82 → 1.75")).toBeInTheDocument();

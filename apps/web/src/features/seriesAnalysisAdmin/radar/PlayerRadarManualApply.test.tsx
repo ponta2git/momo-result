@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ import {
 } from "@/features/seriesAnalysisAdmin/radar/radarThresholdInput";
 import { createDeferred } from "@/test/deferred";
 import { makePlayerRadarEditorView } from "@/test/fixtures/playerRadarEditorView";
+import { renderInRouter } from "@/test/router";
 
 function comparisonModel(
   original: PlayerRadarAdministrationView,
@@ -81,7 +82,7 @@ async function startManualApply() {
   editing.save = save;
   model.actions.apply = apply;
   model.actions.refresh.run = refresh;
-  const rendered = render(<PlayerRadarAdminPanel administration={model} />);
+  const rendered = renderInRouter(<PlayerRadarAdminPanel administration={model} />);
   await user.click(screen.getByRole("button", { name: "調整を始める" }));
   const input = screen.getByRole("textbox", { name: "平均順位 2点の境界（位以下）" });
   fireEvent.change(input, { target: { value: "4.95" } });

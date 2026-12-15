@@ -3,7 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter, MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { createMemoryRouter, Outlet, useLocation } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -24,6 +24,7 @@ import {
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -35,24 +36,27 @@ function LocationProbe() {
 
 function renderPage(path = "/held-events", realDetails = false) {
   setDevUser();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[path]}>
-        <LocationProbe />
-        <Routes>
-          <Route element={<HeldEventsPage />} path="/held-events" />
-          <Route
-            element={realDetails ? <HeldEventDetailPage /> : <p>held event detail</p>}
-            path="/held-events/:heldEventId"
-          />
-          <Route element={<p>matches</p>} path="/matches" />
-          <Route element={<p>ocr capture</p>} path="/ocr/new" />
-          <Route element={<p>exports</p>} path="/exports" />
-        </Routes>
-        <ToastHost />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  renderWithRouter(queryClient, path, [
+    {
+      element: (
+        <>
+          <LocationProbe />
+          <Outlet />
+          <ToastHost />
+        </>
+      ),
+      children: [
+        { path: "/held-events", element: <HeldEventsPage /> },
+        {
+          path: "/held-events/:heldEventId",
+          element: realDetails ? <HeldEventDetailPage /> : <p>held event detail</p>,
+        },
+        { path: "/matches", element: <p>matches</p> },
+        { path: "/ocr/new", element: <p>ocr capture</p> },
+        { path: "/exports", element: <p>exports</p> },
+      ],
+    },
+  ]);
 }
 
 function listResponse(

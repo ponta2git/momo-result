@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 
 import { MatchWorkspacePage } from "@/features/matches/workspace/MatchWorkspacePage";
 import { useMatchEditPrefetch } from "@/features/matches/workspace/useMatchEditPrefetch";

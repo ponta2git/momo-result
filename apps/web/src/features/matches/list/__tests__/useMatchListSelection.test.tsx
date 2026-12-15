@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { describe, expect, it } from "vitest";
 
 import { useMatchListSelection } from "@/features/matches/list/useMatchListSelection";

@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import { createRef } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { IconButton } from "@/shared/ui/actions/IconButton";

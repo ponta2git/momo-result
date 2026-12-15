@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { useLocation, useNavigationType } from "react-router";
 
 import { useRouteHandle } from "@/app/routeHandle";
 import { adjacentNavigationState } from "@/shared/ui/navigation/AdjacentNavigation";

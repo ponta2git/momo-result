@@ -1,6 +1,6 @@
 import { Download } from "lucide-react";
 import { memo } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 
 import { formatCompactDateTime } from "@/features/matches/list/matchListFormat";
 import type { MatchListItemView } from "@/features/matches/list/matchListTypes";

@@ -1,6 +1,6 @@
 import { lazy } from "react";
-import type { RouteObject } from "react-router-dom";
-import { createBrowserRouter } from "react-router-dom";
+import type { RouteObject } from "react-router";
+import { createBrowserRouter } from "react-router";
 
 import { App } from "@/app/App";
 import { AppShell } from "@/app/AppShell";

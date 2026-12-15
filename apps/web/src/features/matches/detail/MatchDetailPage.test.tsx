@@ -8,11 +8,11 @@ import {
   MemoryRouter,
   Outlet,
   Route,
-  RouterProvider,
   Routes,
   useLocation,
   useNavigate,
-} from "react-router-dom";
+} from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { confirmedArrivalState } from "@/features/matches/confirmedArrival";

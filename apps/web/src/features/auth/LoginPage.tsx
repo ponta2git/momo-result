@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 
 import { buildLoginView } from "@/features/auth/loginView";
 import { useSelfAccountDisabledNotice } from "@/shared/auth/accountOperationNotice";

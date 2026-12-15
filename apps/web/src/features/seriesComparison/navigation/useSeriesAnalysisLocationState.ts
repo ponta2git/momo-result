@@ -8,7 +8,7 @@ import {
   useState,
   useTransition,
 } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import type { OwnerMetricId } from "@/features/seriesComparison/model/seriesAnalysisOwnerMetrics";
 import { defaultSeriesAnalysisView } from "@/features/seriesComparison/model/seriesAnalysisSelection";

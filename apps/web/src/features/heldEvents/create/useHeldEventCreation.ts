@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useActionState, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { parseHeldEventCreate } from "@/features/heldEvents/create/heldEventCreate";
 import type { HeldEventCreateForm } from "@/features/heldEvents/create/heldEventCreate";

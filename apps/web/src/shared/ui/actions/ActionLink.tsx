@@ -1,6 +1,6 @@
 import type { AnchorHTMLAttributes, Ref, SyntheticEvent } from "react";
-import { useHref, useLinkClickHandler } from "react-router-dom";
-import type { LinkProps } from "react-router-dom";
+import { useHref, useLinkClickHandler } from "react-router";
+import type { LinkProps } from "react-router";
 
 import { useSurfaceFeedback } from "@/shared/ui/motion/useSurfaceFeedback";
 

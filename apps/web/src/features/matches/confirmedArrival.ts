@@ -1,4 +1,4 @@
-import { useLocation, useNavigationType } from "react-router-dom";
+import { useLocation, useNavigationType } from "react-router";
 
 import type { MatchRecordMethod } from "@/shared/navigation/matchLinks";
 

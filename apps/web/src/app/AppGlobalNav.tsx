@@ -8,7 +8,7 @@ import {
   NotebookPen,
   Trophy,
 } from "lucide-react";
-import { useLocation } from "react-router-dom";
+import { useLocation } from "react-router";
 
 import { useRouteHandle } from "@/app/routeHandle";
 import type { NavArea } from "@/app/routeHandle";

@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useActionState, useEffect, useRef, useState } from "react";
-import { createMemoryRouter, Link, RouterProvider, useNavigate } from "react-router-dom";
+import { createMemoryRouter, Link, useNavigate } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { UnsavedChangesGuard } from "@/shared/navigation/UnsavedChangesGuard";

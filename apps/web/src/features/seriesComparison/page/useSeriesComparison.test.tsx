@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
 import { useEffect, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import {

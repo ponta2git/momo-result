@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
-import { UNSAFE_DataRouterContext, useBlocker } from "react-router-dom";
-import type { Location } from "react-router-dom";
+import { UNSAFE_DataRouterContext, useBlocker } from "react-router";
+import type { Location } from "react-router";
 
 import type { UnsavedChangesGuardModel } from "@/shared/navigation/unsavedChangesModel";
 import { Button } from "@/shared/ui/actions/Button";

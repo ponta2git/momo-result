@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode, RefObject } from "react";
-import { useLocation, useNavigationType } from "react-router-dom";
+import { useLocation, useNavigationType } from "react-router";
 
 import type { SeriesAnalysisDisplayIntent } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
 import { revealPageElement } from "@/shared/ui/layout/revealPageElement";

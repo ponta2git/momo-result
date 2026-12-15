@@ -4,8 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
 import { lazy, Suspense } from "react";
-import type { RouteObject } from "react-router-dom";
-import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import type { RouteObject } from "react-router";
+import { createMemoryRouter, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OcrCapturePage } from "@/features/ocrCapture/OcrCapturePage";

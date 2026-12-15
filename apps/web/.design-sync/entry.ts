@@ -2,7 +2,7 @@
 // Must stay first: it patches the page's React before any component module reads it.
 import "./react18-compat";
 
-export { MemoryRouter } from "react-router-dom";
+export { MemoryRouter } from "react-router";
 
 export { ActionLink } from "../src/shared/ui/actions/ActionLink";
 export { Button } from "../src/shared/ui/actions/Button";

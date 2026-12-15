@@ -840,14 +840,18 @@ describe("SourceImagePanel", () => {
     const bodyStarted = createDeferred<void>();
     const failBody = createDeferred<void>();
     let archiveRequests = 0;
-    // Keep the interrupted stream at the fetch boundary so the body fails during consumption.
+    server.use(
+      http.get(`/api/match-drafts/${draftId}/source-images.zip`, () => {
+        archiveRequests += 1;
+        return archiveResponse();
+      }),
+    );
+    // MSW handles both requests. Interrupt only the first ZIP body after headers arrive.
     const fetchWithMsw = globalThis.fetch;
     installFetchMock(async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
-      if (url.pathname !== `/api/match-drafts/${draftId}/source-images.zip`)
-        return fetchWithMsw(input, init);
-      archiveRequests += 1;
-      if (archiveRequests > 1) return archiveResponse();
+      const response = await fetchWithMsw(input, init);
+      if (archiveRequests !== 1 || response.headers.get("Content-Type") !== "application/zip")
+        return response;
       return new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
@@ -859,7 +863,7 @@ describe("SourceImagePanel", () => {
             controller.error(new TypeError("Archive transfer interrupted"));
           },
         }),
-        { headers: { "Content-Type": "application/zip" } },
+        { headers: response.headers },
       );
     });
     render(

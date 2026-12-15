@@ -137,9 +137,11 @@ describe("SeriesAnalysisAdminPage", () => {
     const submitted: unknown[] = [];
     server.use(
       http.post("/api/admin/series-analysis/recalculations", async ({ request }) => {
-        submitted.push(await request.json());
-        expect(request.headers.get("X-Momo-Account-Id")).toBe("account_ponta");
-        expect(request.headers.get("Idempotency-Key")).toBeTruthy();
+        submitted.push({
+          body: await request.json(),
+          accountId: request.headers.get("X-Momo-Account-Id"),
+          hasIdempotencyKey: Boolean(request.headers.get("Idempotency-Key")),
+        });
         return HttpResponse.json(
           {
             acceptedAt: "2026-08-09T02:00:00.000Z",
@@ -163,7 +165,13 @@ describe("SeriesAnalysisAdminPage", () => {
     expect(screen.queryByRole("button", { name: "全作品を再計算" })).not.toBeInTheDocument();
     await user.click(recalculate);
     expect(await screen.findByText("桃太郎電鉄2の再計算を受け付けました")).toBeVisible();
-    expect(submitted).toEqual([{ gameTitleId: "gt_momotetsu_2" }]);
+    expect(submitted).toEqual([
+      {
+        body: { gameTitleId: "gt_momotetsu_2" },
+        accountId: "account_ponta",
+        hasIdempotencyKey: true,
+      },
+    ]);
   });
 
   // This scenario crosses both tabs and authorization changes; allow for CI coverage overhead.

@@ -51,6 +51,7 @@ describe("public record routes", () => {
     setDevUser();
     const user = userEvent.setup();
     const publicId = "9007199254740993";
+    const publicReads = new Set<string>();
     const requests: Array<{ id: string; body: UpdateMatchRequest }> = [];
     let record = makeMatchDetail({
       publicId,
@@ -59,7 +60,7 @@ describe("public record routes", () => {
     });
     server.use(
       http.get("/api/public/matches/:publicId", ({ params }) => {
-        expect(params["publicId"]).toBe(publicId);
+        publicReads.add(String(params["publicId"]));
         return HttpResponse.json(record);
       }),
       http.get("/api/matches/match-1", () => HttpResponse.json(record)),
@@ -72,6 +73,7 @@ describe("public record routes", () => {
     );
     const router = renderRoute(`/m/${publicId}`);
     expect(await screen.findByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+    expect(publicReads).toEqual(new Set([publicId]));
     expect(screen.getByRole("link", { name: "この試合の開催を見る" })).toHaveAttribute(
       "href",
       "/e/9223372036854775807",
@@ -93,6 +95,7 @@ describe("public record routes", () => {
     await user.type(matchNo, "9");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("heading", { name: "第9試合の結果" })).toBeVisible();
+    expect(publicReads).toEqual(new Set([publicId]));
     expect(router.state.location.pathname).toBe(`/m/${publicId}`);
     expect(requests).toEqual([
       {

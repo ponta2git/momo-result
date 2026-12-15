@@ -23,16 +23,15 @@ describe("outlook artifact reads", () => {
     setDevUser();
     const summary = await makeSeriesAnalysisOutlookSummary({}, true);
     const examples = await makeSeriesAnalysisOutlookExamples();
+    let summaryParams: URLSearchParams | undefined;
+    let requestedMember: string | null | undefined;
     server.use(
       http.get("/api/analytics/series-comparison/v1/outlook-summary", ({ request }) => {
-        const query = new URL(request.url).searchParams;
-        expect(query.get("artifactId")).toBe(summary.artifact.artifactId);
-        expect(query.get("gameTitleId")).toBe(summary.artifact.gameTitleId);
-        expect(query.has("mapMasterId")).toBe(false);
+        summaryParams = new URL(request.url).searchParams;
         return HttpResponse.json(summary);
       }),
       http.get("/api/analytics/series-comparison/v1/outlook-examples", ({ request }) => {
-        expect(new URL(request.url).searchParams.get("memberId")).toBe(examples.memberId);
+        requestedMember = new URL(request.url).searchParams.get("memberId");
         return HttpResponse.json(examples);
       }),
     );
@@ -44,9 +43,13 @@ describe("outlook artifact reads", () => {
       qualityStatus: "no_target",
       players: [],
     });
+    expect(summaryParams?.get("artifactId")).toBe(query.artifactId);
+    expect(summaryParams?.get("gameTitleId")).toBe(query.gameTitleId);
+    expect(summaryParams?.has("mapMasterId")).toBe(false);
     await expect(
       getSeriesAnalysisOutlookExamples({ ...query, memberId: examples.memberId }),
     ).resolves.toEqual(examples);
+    expect(requestedMember).toBe(examples.memberId);
   });
 
   it("keeps different requested windows and normal insufficiency separate in the artifact cache", async () => {

@@ -190,9 +190,11 @@ describe("PlayerRadarAdministration", () => {
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
       ...readyHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
-        submitted.push(await request.json());
-        expect(request.headers.get("X-Momo-Account-Id")).toBe("account_ponta");
-        expect(request.headers.get("Idempotency-Key")).toBeTruthy();
+        submitted.push({
+          body: await request.json(),
+          accountId: request.headers.get("X-Momo-Account-Id"),
+          hasIdempotencyKey: Boolean(request.headers.get("Idempotency-Key")),
+        });
         return HttpResponse.json(
           {
             ...makePlayerRadarOperation("retry"),
@@ -208,9 +210,13 @@ describe("PlayerRadarAdministration", () => {
     expect(await screen.findByText("再試行を受け付けました")).toBeInTheDocument();
     expect(submitted).toEqual([
       {
-        gameTitleId: "gt_momotetsu_2",
-        kind: "retry",
-        originOperationId: failed.operationId,
+        body: {
+          gameTitleId: "gt_momotetsu_2",
+          kind: "retry",
+          originOperationId: failed.operationId,
+        },
+        accountId: "account_ponta",
+        hasIdempotencyKey: true,
       },
     ]);
   });
@@ -345,13 +351,12 @@ describe("PlayerRadarAdministration", () => {
     initial.eligibility = { matchCount: 40, heldEventCount: 8 };
     const operation = makePlayerRadarOperation("candidate");
     let completed = false;
-    let accepted = false;
+    const submissions: unknown[] = [];
     let reads = 0;
-    let operationReads = 0;
+    const operationIds: Array<string | null> = [];
     server.use(
       http.get("/api/admin/series-analysis/radar/operation", ({ request }) => {
-        expect(new URL(request.url).searchParams.get("operationId")).toBe(operation.operationId);
-        operationReads += 1;
+        operationIds.push(new URL(request.url).searchParams.get("operationId"));
         return HttpResponse.json({ ...operation, status: completed ? "succeeded" : "running" });
       }),
       http.get("/api/admin/series-analysis/radar", () => {
@@ -362,15 +367,14 @@ describe("PlayerRadarAdministration", () => {
                 ...makePointReadyState(),
                 operations: [{ ...operation, status: "succeeded" }],
               }
-            : { ...initial, operations: accepted ? [operation] : [] },
+            : { ...initial, operations: submissions.length > 0 ? [operation] : [] },
         );
       }),
       http.get("/api/admin/series-analysis/radar/preview", () =>
         HttpResponse.json(makePointPreview()),
       ),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
-        expect(await request.json()).toEqual({ gameTitleId: "gt_momotetsu_2", kind: "candidate" });
-        accepted = true;
+        submissions.push(await request.json());
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
@@ -389,7 +393,9 @@ describe("PlayerRadarAdministration", () => {
       await screen.findByRole("table", { name: "採点基準変更前後の比較" }),
     ).toBeInTheDocument();
     expect(reads).toBeGreaterThan(acceptedReads);
-    expect(operationReads).toBeGreaterThan(1);
+    expect(submissions).toEqual([{ gameTitleId: "gt_momotetsu_2", kind: "candidate" }]);
+    expect(operationIds.length).toBeGreaterThan(1);
+    expect(new Set(operationIds)).toEqual(new Set([operation.operationId]));
   });
 
   it("closes creation progress on a read error and recovers without submitting another creation", async () => {

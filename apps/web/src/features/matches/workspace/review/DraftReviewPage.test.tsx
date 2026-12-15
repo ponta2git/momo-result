@@ -1019,9 +1019,8 @@ describe("DraftReviewPage", () => {
       ),
     );
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, role: "user" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, role: "user" } : current,
       );
       await router.navigate(-1);
     });

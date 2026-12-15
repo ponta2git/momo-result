@@ -43,6 +43,18 @@ describe("MatchEditPage", () => {
     user = userEvent.setup();
   });
 
+  function mountEditor(matchId: string) {
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[`/matches/${matchId}/edit`]}>
+          <Routes>
+            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
   it("loads the match and titles in parallel without requesting OCR aliases or the event directory", async () => {
     setDevUser();
     const directoryGate = createDeferred();
@@ -365,17 +377,6 @@ describe("MatchEditPage", () => {
         HttpResponse.json(makeMatchDetail({ matchId: String(params["matchId"]) })),
       ),
     );
-    function mountEditor(matchId: string) {
-      return render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={[`/matches/${matchId}/edit`]}>
-            <Routes>
-              <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    }
     const first = mountEditor("match-a");
     await waitForMatchEditReady();
     const revenue = screen.getByRole("textbox", { name: "ぽんた 収益（万円）" });

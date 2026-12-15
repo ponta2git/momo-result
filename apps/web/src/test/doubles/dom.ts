@@ -167,11 +167,11 @@ export function installAnchorClickMock(): {
   clickedAnchors: HTMLAnchorElement[];
 } {
   const clickedAnchors: HTMLAnchorElement[] = [];
-  const click = vi
-    .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(function (this: HTMLAnchorElement) {
-      clickedAnchors.push(this);
-    });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    clickedAnchors.push(this);
+  });
   return { click, clickedAnchors };
 }
 

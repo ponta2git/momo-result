@@ -114,6 +114,13 @@ function renderList(initialEntry = "/matches", extra: React.ReactNode = null) {
 const location = () => screen.getByLabelText("current location");
 const listRegion = () => screen.getByRole("region", { name: "確定済みの試合" });
 
+async function expectPage(page: number) {
+  expect(
+    await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
+  ).toHaveAttribute("href", `/matches/match-${page}`);
+  expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
+}
+
 let queryClient: QueryClient;
 
 describe("MatchesListPage", () => {
@@ -376,12 +383,6 @@ describe("MatchesListPage", () => {
     );
     renderList();
 
-    const expectPage = async (page: number) => {
-      expect(
-        await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
-      ).toHaveAttribute("href", `/matches/match-${page}`);
-      expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
-    };
     await expectPage(1);
     expect(requestedCursors).toEqual([null]);
 

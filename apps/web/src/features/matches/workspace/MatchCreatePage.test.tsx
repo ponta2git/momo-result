@@ -780,9 +780,8 @@ describe("MatchCreatePage", () => {
     await user.type(matchNumber, "9");
 
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, displayName: "更新された表示名" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, displayName: "更新された表示名" } : current,
       );
     });
     expect(screen.getByLabelText("試合番号")).toHaveValue("9");
@@ -805,9 +804,8 @@ describe("MatchCreatePage", () => {
     }
 
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, accountId: "account_eu" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, accountId: "account_eu" } : current,
       );
     });
 

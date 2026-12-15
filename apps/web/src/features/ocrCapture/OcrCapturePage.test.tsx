@@ -265,9 +265,8 @@ describe("OcrCapturePage", () => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(admissionRequests).toBe(0);
     act(() => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, accountId: "account-other" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, accountId: "account-other" } : current,
       );
     });
     expect(await screen.findByText("配置済み0件／全3件")).toBeVisible();

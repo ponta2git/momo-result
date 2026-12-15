@@ -30,6 +30,20 @@ function FocusPage({ ready }: { ready: boolean }) {
   );
 }
 
+function navigationView(disabled: boolean) {
+  return (
+    <MemoryRouter initialEntries={["/records/one"]}>
+      <AdjacentNavigation
+        disabled={disabled}
+        label="記録の前後移動"
+        next={next}
+        previous={previous}
+      />
+      <LocationProbe />
+    </MemoryRouter>
+  );
+}
+
 function focusView(ready: boolean) {
   return (
     <MemoryRouter initialEntries={["/records/one"]}>
@@ -43,29 +57,18 @@ function focusView(ready: boolean) {
 describe("AdjacentNavigation", () => {
   it("keeps a paused destination focused without exposing or following its stale href", async () => {
     const user = userEvent.setup();
-    const view = (disabled: boolean) => (
-      <MemoryRouter initialEntries={["/records/one"]}>
-        <AdjacentNavigation
-          disabled={disabled}
-          label="記録の前後移動"
-          next={next}
-          previous={previous}
-        />
-        <LocationProbe />
-      </MemoryRouter>
-    );
-    const { rerender } = render(view(false));
+    const { rerender } = render(navigationView(false));
     expect(screen.queryByRole("link", { name: /前の記録/u })).not.toBeInTheDocument();
     const link = screen.getByRole("link", { name: /後の記録/u });
     link.focus();
-    rerender(view(true));
+    rerender(navigationView(true));
     expect(link).toHaveFocus();
     expect(link).toHaveAttribute("aria-disabled", "true");
     expect(link).not.toHaveAttribute("href");
     await user.keyboard("{Enter}");
     await user.click(link);
     expect(screen.getByLabelText("現在のURL")).toHaveTextContent("/records/one");
-    rerender(view(false));
+    rerender(navigationView(false));
     await user.click(link);
     expect(screen.getByLabelText("現在のURL")).toHaveTextContent("/records/two");
   });

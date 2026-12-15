@@ -117,7 +117,69 @@ async function openCorrection(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: "手入力のテスト実績・ぽんたの記録を訂正" });
 }
 
+async function openRegistration(user: ReturnType<typeof userEvent.setup>) {
+  const details = await openPlayerRecord(user);
+  await user.click(within(details).getByRole("button", { name: "達成を記録する" }));
+  return screen.findByRole("dialog", { name: "手入力のテスト実績・ぽんたの達成を記録" });
+}
+
 describe("AchievementsPage", () => {
+  it.each([
+    { kind: "registration", install: installUnrecordedManualItem, open: openRegistration },
+    { kind: "correction", install: installRecords, open: openCorrection },
+  ])(
+    "leaves an untouched $kind on Back and restores only the details on Forward",
+    async ({ install, open }) => {
+      const user = userEvent.setup();
+      install();
+      const { router } = renderPage();
+      await open(user);
+
+      await act(() => router.navigate(-1));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "手入力のテスト実績の記録を見る" })).toBeVisible();
+
+      await act(() => router.navigate(1));
+      const details = await screen.findByRole("dialog", { name: "手入力のテスト実績" });
+      expect(within(details).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    },
+  );
+
+  it("protects a selected match on Back until the user discards the registration", async () => {
+    const user = userEvent.setup();
+    installUnrecordedManualItem();
+    const { router } = renderPage();
+    const editor = await openRegistration(user);
+    await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
+    await waitFor(() =>
+      expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),
+    );
+    const selected = within(editor).getByLabelText("選択した試合").textContent;
+    const search = router.state.location.search;
+
+    act(() => {
+      void router.navigate(-1);
+    });
+    const warning = await screen.findByRole("alertdialog", {
+      name: "未保存の変更を破棄しますか？",
+    });
+    await user.click(within(warning).getByRole("button", { name: "キャンセル" }));
+    expect(router.state.location.search).toBe(search);
+    expect(within(editor).getByLabelText("選択した試合").textContent).toBe(selected);
+
+    act(() => {
+      void router.navigate(-1);
+    });
+    await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
+    expect(
+      await screen.findByRole("button", { name: "手入力のテスト実績の記録を見る" }),
+    ).toBeVisible();
+    expect(new URLSearchParams(router.state.location.search).has("achievementId")).toBe(false);
+  });
+
   it.each([
     { stars: 1, points: 1 },
     { stars: 2, points: 2 },
@@ -181,11 +243,7 @@ describe("AchievementsPage", () => {
       }),
     );
     const { router } = renderPage();
-    const details = await openPlayerRecord(user);
-    await user.click(within(details).getByRole("button", { name: "達成を記録する" }));
-    const editor = await screen.findByRole("dialog", {
-      name: `${item.name}・ぽんたの達成を記録`,
-    });
+    const editor = await openRegistration(user);
     expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeDisabled();
     await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
     await waitFor(() =>
@@ -252,11 +310,7 @@ describe("AchievementsPage", () => {
       }),
     );
     renderPage();
-    const details = await openPlayerRecord(user);
-    await user.click(within(details).getByRole("button", { name: "達成を記録する" }));
-    const editor = await screen.findByRole("dialog", {
-      name: `${item.name}・ぽんたの達成を記録`,
-    });
+    const editor = await openRegistration(user);
     await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
     await waitFor(() =>
       expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),

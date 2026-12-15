@@ -39,10 +39,8 @@ const achievedStampClass = cn(
 
 export function AchievementsPage() {
   const {
-    editingClaimId,
-    closeCorrection,
-    newRecord,
-    closeNewRecord,
+    editor,
+    closeEditor,
     recordAchievement,
     operations,
     titles,
@@ -235,7 +233,7 @@ export function AchievementsPage() {
           </StaleShield>
         ) : null}
       </PageContentSurface>
-      {selectedItem && selectedMember && !editingClaimId && !newRecord ? (
+      {selectedItem && selectedMember && !editor ? (
         <AchievementDetailsDialog
           item={selectedItem}
           players={selectedItem.players}
@@ -260,21 +258,21 @@ export function AchievementsPage() {
           onRecord={recordAchievement}
         />
       ) : null}
-      {newRecord ? (
+      {editor?.kind === "record" ? (
         <AchievementRecordDialog
           item={
-            catalog?.items.find((item) => item.achievementId === newRecord.item.achievementId) ??
-            newRecord.item
+            catalog?.items.find((item) => item.achievementId === editor.item.achievementId) ??
+            editor.item
           }
-          memberId={newRecord.memberId}
+          memberId={editor.memberId}
           existingClaim={Boolean(
             catalog?.claims.some(
               (claim) =>
-                claim.achievementId === newRecord.item.achievementId &&
-                claim.memberId === newRecord.memberId,
+                claim.achievementId === editor.item.achievementId &&
+                claim.memberId === editor.memberId,
             ),
           )}
-          onClose={closeNewRecord}
+          onClose={closeEditor}
         />
       ) : null}
       {editingClaim && editingItem && gameTitleId ? (
@@ -282,7 +280,7 @@ export function AchievementsPage() {
           key={editingClaim.claimId}
           claim={editingClaim}
           item={editingItem}
-          onClose={closeCorrection}
+          onClose={closeEditor}
         />
       ) : null}
     </PageFrame>

@@ -9,10 +9,13 @@ import { gameTitlesQueryOptions } from "@/shared/api/queryOptions";
 import { usePermissionFacts } from "@/shared/auth/useAuthorization";
 import { canonicalResultMembers } from "@/shared/domain/members";
 
+type AchievementEditor =
+  | { kind: "correction"; selectionKey: string; claimId: string }
+  | { kind: "record"; selectionKey: string; item: AchievementItem; memberId: string };
+
 export function useAchievementsPage() {
   const [search, setSearch] = useSearchParams();
-  const [editingClaimId, setEditingClaimId] = useState<string>();
-  const [newRecord, setNewRecord] = useState<{ item: AchievementItem; memberId: string }>();
+  const [editor, setEditor] = useState<AchievementEditor>();
   const operations = usePermissionFacts("operations");
   const titles = useQuery(gameTitlesQueryOptions());
   const gameTitleId = search.get("gameTitleId") ?? titles.data?.items?.[0]?.id;
@@ -34,10 +37,15 @@ export function useAchievementsPage() {
   }, [data?.items, catalog.data?.items]);
   const items = allItems.filter((item) => !item.retired);
   const maps = data?.maps ?? catalog.data?.maps ?? [];
-  const selectedItem = allItems.find((item) => item.achievementId === search.get("achievementId"));
+  const achievementId = search.get("achievementId");
+  const selectedItem = allItems.find((item) => item.achievementId === achievementId);
   const selectedMember =
     canonicalResultMembers.find((member) => member.memberId === search.get("memberId")) ??
     canonicalResultMembers[0];
+  // Only a committed change of detail selection ends the editor. A blocked Back keeps its input.
+  const selectionKey = JSON.stringify([gameTitleId, achievementId, selectedMember?.memberId]);
+  if (editor && editor.selectionKey !== selectionKey) setEditor(undefined);
+  const editingClaimId = editor?.kind === "correction" ? editor.claimId : undefined;
   const editingClaim = catalog.data?.claims.find((claim) => claim.claimId === editingClaimId);
   const editingItem = catalog.data?.items.find(
     (item) => item.achievementId === editingClaim?.achievementId,
@@ -71,23 +79,23 @@ export function useAchievementsPage() {
       },
       { replace: true },
     );
-  const openDetails = (achievementId: string) =>
+  const openDetails = (id: string) =>
     setSearch((previous) => {
       const next = new URLSearchParams(previous);
       if (gameTitleId) next.set("gameTitleId", gameTitleId);
-      next.set("achievementId", achievementId);
+      next.set("achievementId", id);
       next.delete("memberId");
       return next;
     });
   const editClaim = (claimId: string) => {
-    setEditingClaimId(claimId);
+    setEditor({ kind: "correction", selectionKey, claimId });
   };
   const recordAchievement = () => {
     const item = catalog.data?.items.find(
       (value) => value.achievementId === selectedItem?.achievementId,
     );
     if (item && item.ruleKind === "manual" && !item.retiredAt && selectedMember)
-      setNewRecord({ item, memberId: selectedMember.memberId });
+      setEditor({ kind: "record", selectionKey, item, memberId: selectedMember.memberId });
   };
   const refresh = () => {
     void Promise.all([titles.refetch(), catalog.refetch(), publication.refresh()]).catch(
@@ -96,10 +104,8 @@ export function useAchievementsPage() {
   };
 
   return {
-    editingClaimId,
-    closeCorrection: () => setEditingClaimId(undefined),
-    newRecord,
-    closeNewRecord: () => setNewRecord(undefined),
+    editor,
+    closeEditor: () => setEditor(undefined),
     recordAchievement,
     operations,
     titles: titles.data?.items ?? [],

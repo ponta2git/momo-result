@@ -8,7 +8,7 @@ import {
   useState,
   useTransition,
 } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
 
 import type { OwnerMetricId } from "@/features/seriesComparison/model/seriesAnalysisOwnerMetrics";
 import { defaultSeriesAnalysisView } from "@/features/seriesComparison/model/seriesAnalysisSelection";
@@ -61,6 +61,7 @@ export function useSeriesAnalysisLocationState({
 }) {
   const { searchParams, selection: requestedSelection } = request;
   const location = useLocation();
+  const navigationType = useNavigationType();
   const navigate = useNavigate();
   const [, startSelectionTransition] = useTransition();
   const [selection, setOptimisticSelection] = useOptimistic(normalizedSelection);
@@ -71,6 +72,7 @@ export function useSeriesAnalysisLocationState({
   const [normalization, setNormalization] = useState<{
     source: string;
     message: string | undefined;
+    replacement?: string;
   }>();
   const href = `${location.pathname}${location.search}${location.hash}`;
   if (canonicalizationEnabled && normalization?.source !== location.key) {
@@ -79,7 +81,18 @@ export function useSeriesAnalysisLocationState({
       requestedSelection,
       normalizedSelection,
     );
-    if (message) setNormalization({ source: location.key, message });
+    // Carry the explanation through our canonical REPLACE only, never into a later visit.
+    if (message) {
+      const replacement = buildSeriesAnalysisSearchParams(normalizedSelection).toString();
+      setNormalization({ source: location.key, message, replacement });
+    } else if (normalization) {
+      const inherited =
+        navigationType === "REPLACE" && normalization.replacement === searchParams.toString();
+      setNormalization({
+        source: location.key,
+        message: inherited ? normalization.message : undefined,
+      });
+    }
   }
 
   useEffect(() => {

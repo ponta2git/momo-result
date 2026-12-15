@@ -182,6 +182,11 @@ describe("useSeriesAnalysisLocationState", () => {
     expect(screen.getByLabelText("analysis state")).toHaveTextContent(
       '"ownerMetric":"rank.average"',
     );
+
+    await act(() => router.navigate("/analytics/series?gameTitleId=gt_momotetsu_2&view=flow"));
+    expect(screen.getByLabelText("normalization notice")).toBeEmptyDOMElement();
+    await act(() => router.navigate(-1));
+    expect(screen.getByLabelText("normalization notice")).toBeEmptyDOMElement();
   });
 
   it("normalizes an unknown gap subject without dropping the scope or selected match", async () => {

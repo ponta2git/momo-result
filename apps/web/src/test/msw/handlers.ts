@@ -7,8 +7,6 @@ import { matchHandlers } from "@/test/msw/matchHandlers";
 import { ocrHandlers } from "@/test/msw/ocrHandlers";
 import { seriesAnalysisHandlers } from "@/test/msw/seriesAnalysisHandlers";
 
-export { resetMswStores } from "@/test/msw/fixtures";
-
 export const handlers = [
   ...authHandlers,
   ...achievementHandlers,

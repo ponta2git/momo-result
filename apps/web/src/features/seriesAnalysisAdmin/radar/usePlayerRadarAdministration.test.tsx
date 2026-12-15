@@ -205,7 +205,9 @@ describe("prepared radar edit disposal", () => {
           originOperationId: prepared.operationId,
         },
       ]);
-      expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId);
+      await waitFor(() =>
+        expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId),
+      );
     },
   );
 

@@ -1,9 +1,9 @@
 import { lazy } from "react";
 import type { RouteObject } from "react-router";
-import { createBrowserRouter } from "react-router";
 
 import { App } from "@/app/App";
 import { AppShell } from "@/app/AppShell";
+import { RootRouteError } from "@/app/ErrorBoundary";
 import {
   OperationsRoute,
   AuthenticatedRoute,
@@ -56,6 +56,7 @@ export const appRoutes: RouteObject[] = [
   {
     path: "/",
     element: <App />,
+    ErrorBoundary: RootRouteError,
     children: [
       {
         path: "login",
@@ -177,5 +178,3 @@ export const appRoutes: RouteObject[] = [
     ],
   },
 ];
-
-export const router = createBrowserRouter(appRoutes);

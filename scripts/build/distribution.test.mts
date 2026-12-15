@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtempDisposable, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,7 +25,21 @@ test("the three install roots use the same pnpm release as mise", async () => {
   }
 });
 
-test("assembly preserves both inputs and rejects conflicting files or invalid bundles without leaving stale output", async () => {
+test("an input build failure invalidates the previous distribution", async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), "distribution-"));
+  const output = join(root.path, "dist/web-edge");
+  await mkdir(output, { recursive: true });
+  const failure = new Error("input build failed");
+  await assert.rejects(
+    assemble(root.path, () => {
+      throw failure;
+    }),
+    failure,
+  );
+  await assert.rejects(stat(output), { code: "ENOENT" });
+});
+
+test("assembly combines the Worker and public files without accepting invalid inputs", async (t) => {
   await using root = await mkdtempDisposable(join(tmpdir(), "distribution-"));
   const web = join(root.path, "apps/web/dist");
   const edge = join(root.path, "apps/edge/dist");
@@ -36,6 +58,14 @@ test("assembly preserves both inputs and rejects conflicting files or invalid bu
   await assemble(root.path);
   assert.equal(await readFile(join(output, "assets/index.html"), "utf8"), "shell");
   assert.equal(await readFile(join(output, "assets/_headers"), "utf8"), "policy");
+  assert.equal(await readFile(join(output, "worker/index.js"), "utf8"), "worker");
+  await t.test("refuse symlinks in public files", async () => {
+    const link = join(web, "linked");
+    await symlink(join(edge, "wrangler.json"), link);
+    await assert.rejects(assemble(root.path), /Unsupported distribution entry/u);
+    await assert.rejects(stat(output), { code: "ENOENT" });
+    await unlink(link);
+  });
   await writeFile(join(web, "_headers"), "conflict");
   await assert.rejects(assemble(root.path), { code: "ERR_FS_CP_EEXIST" });
   await assert.rejects(stat(output), { code: "ENOENT" });

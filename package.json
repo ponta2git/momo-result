@@ -32,10 +32,9 @@
     "e2e": "node scripts/e2e/run-system.mts",
     "e2e:recovery": "node scripts/e2e/run-system.mts --controlled",
     "install:all": "pnpm install --frozen-lockfile && pnpm --dir apps/web install --frozen-lockfile && pnpm --dir apps/edge install --frozen-lockfile",
-    "edge:test": "pnpm --dir apps/edge test",
-    "build:all": "pnpm web:build && pnpm edge:build && pnpm build:distribution",
+    "build:all": "node scripts/build/distribution.mts --build",
     "build:distribution": "node scripts/build/distribution.mts",
-    "test:distribution": "EDGE_TEST_DISTRIBUTION=\"$PWD/dist/web-edge\" pnpm --dir apps/edge test",
+    "test:distribution": "EDGE_TEST_DISTRIBUTION=\"$PWD/dist/web-edge\" pnpm --dir apps/edge test:distribution",
     "scripts:check": "oxfmt --check scripts/e2e scripts/build && oxlint scripts/e2e scripts/build && tsc --pretty false && node --test scripts/e2e/*.test.mts scripts/build/*.test.mts"
   },
   "devDependencies": {

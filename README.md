@@ -41,7 +41,7 @@ pnpm dev               # API + Web を起動
 
 ```sh
 pnpm web:lint && pnpm web:typecheck && pnpm web:test
-pnpm edge:build && pnpm edge:check
+pnpm edge:check
 pnpm build:all && pnpm test:distribution
 pnpm api:test
 pnpm analysis:lint && pnpm analysis:test

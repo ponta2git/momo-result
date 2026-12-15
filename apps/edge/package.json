@@ -9,7 +9,8 @@
     "format": "oxfmt --write .",
     "lint": "oxlint .",
     "typecheck": "tsc --pretty false && tsc --pretty false -p tsconfig.scripts.json",
-    "test": "node --test scripts/*.test.mts"
+    "test": "pnpm build && EDGE_TEST_DISTRIBUTION= node --test scripts/*.test.mts",
+    "test:distribution": "test -n \"$EDGE_TEST_DISTRIBUTION\" && node --test scripts/edge.test.mts"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",

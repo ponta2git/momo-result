@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   cp,
   mkdir,
@@ -6,22 +7,41 @@ import {
   readdir,
   rename,
   rm,
-  stat,
+  lstat,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Refuse links and file collisions before either can redirect or replace an asset.
+function copy(source: string, target: string) {
+  return cp(source, target, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    async filter(path) {
+      const entry = await lstat(path);
+      if (!entry.isFile() && !entry.isDirectory())
+        throw new Error(`Unsupported distribution entry: ${path}`);
+      return true;
+    },
+  });
+}
+
 // The Edge bundle owns its settings and delivery policy. Web contributes only public files.
-export async function assemble(root: string) {
+export async function assemble(root: string, buildInputs?: () => void | Promise<void>) {
   const web = join(root, "apps/web/dist");
   const edge = join(root, "apps/edge/dist");
   const dist = join(root, "dist");
   const output = join(dist, "web-edge");
-  await mkdir(dist, { recursive: true });
+  // A failed input build must not leave a previous release available for testing.
   await rm(output, { recursive: true, force: true });
+  await buildInputs?.();
+  await mkdir(dist, { recursive: true });
   await using staging = await mkdtempDisposable(join(dist, ".assemble-"));
   const bundle = join(staging.path, "web-edge");
-  const config = JSON.parse(await readFile(join(edge, "wrangler.json"), "utf8"));
+  await copy(edge, bundle);
+  if (!(await lstat(web)).isDirectory()) throw new Error("Expected a Web build directory");
+  const config = JSON.parse(await readFile(join(bundle, "wrangler.json"), "utf8"));
   if (
     config.main !== "worker/index.js" ||
     config.no_bundle !== true ||
@@ -30,23 +50,24 @@ export async function assemble(root: string) {
     throw new Error("Expected a prebuilt Worker with a local assets directory");
   }
   for (const file of [
-    join(edge, config.main),
-    join(edge, "assets/_headers"),
+    join(bundle, config.main),
+    join(bundle, "assets/_headers"),
     join(web, "index.html"),
   ]) {
-    if (!(await stat(file)).isFile()) throw new Error(`Expected a file: ${file}`);
+    if (!(await lstat(file)).isFile()) throw new Error(`Expected a file: ${file}`);
   }
-  await cp(edge, bundle, { recursive: true });
   for (const name of await readdir(web)) {
-    await cp(join(web, name), join(bundle, "assets", name), {
-      recursive: true,
-      force: false,
-      errorOnExist: true,
-    });
+    await copy(join(web, name), join(bundle, "assets", name));
   }
   await rename(bundle, output);
 }
 
 if (import.meta.main) {
-  await assemble(fileURLToPath(new URL("../../", import.meta.url)));
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const buildInputs = () => {
+    for (const project of ["apps/web", "apps/edge"]) {
+      execFileSync("pnpm", ["--dir", project, "build"], { cwd: root, stdio: "inherit" });
+    }
+  };
+  await assemble(root, process.argv.includes("--build") ? buildInputs : undefined);
 }

@@ -9,13 +9,12 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const distribution = process.env.EDGE_TEST_DISTRIBUTION;
-export const artifactDirectory =
-  distribution ?? fileURLToPath(new URL("../dist/", import.meta.url));
+export const artifactDirectory = fileURLToPath(new URL("../dist/", import.meta.url));
 
 /** Never overlay test files onto an assembled distribution. */
 export async function staticArtifact(t: TestContext) {
-  if (distribution !== undefined) return artifactDirectory;
+  const distribution = process.env.EDGE_TEST_DISTRIBUTION;
+  if (distribution) return distribution;
   const directory = await mkdtempDisposable(join(tmpdir(), "edge-fixture-"));
   t.after(() => directory.remove());
   await cp(artifactDirectory, directory.path, { recursive: true });

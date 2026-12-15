@@ -17,8 +17,8 @@
 Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`・`apps/edge` はそれぞれの `pnpm-workspace.yaml` と `pnpm-lock.yaml` で依存を管理する。pnpm の更新時は3つの `packageManager` とロックファイルを揃える。ルートの `pnpm run scripts:check` が指定版の一致と統合用スクリプトを検査する。
 
 - 全体を準備するにはルートで `pnpm run install:all` を実行する。単体作業では対象ディレクトリで `pnpm install --frozen-lockfile` を実行する。パッケージの追加・更新も対象ディレクトリで行う。
-- Web と Edge は互いの実装・設定・開発ツールを参照しない。`pnpm web:build` は Web の静的ファイルを、`pnpm edge:build` は Worker と配信設定を生成する。後者の単体検査はビルド後に `pnpm edge:check` で行う。
-- `pnpm build:all` は両方をビルドして `dist/web-edge` に統合する。ビルド済みの両成果物がある場合は `pnpm build:distribution` で組み立てのみ行える。Web の出力と Edge の配信設定が衝突した場合は生成を中止する。`pnpm test:distribution` で統合した配布物を起動し、静的ファイルと API の転送を検証する。
+- Web と Edge は互いの実装・設定・開発ツールを参照しない。`pnpm web:build` は Web の静的ファイルを、`pnpm edge:build` は Worker と配信設定を生成する。`pnpm edge:check` は Edge をビルドし、固定の静的ファイルで単体検査を行う。
+- `pnpm build:all` は両方をビルドして `dist/web-edge` に統合する。ビルド済みの両成果物がある場合は `pnpm build:distribution` で組み立てのみ行える。いずれも開始時に前回の配布物を無効化し、入力の欠落やファイルの衝突があれば生成を中止する。`pnpm test:distribution` で統合した配布物を起動し、静的ファイルと API の転送を検証する。
 
 ## ローカル起動
 
@@ -80,7 +80,9 @@ Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`�
 | 分析 algorithm version | Worker ゲート ＋ リリース DB / 制御プレーン互換性検証 |
 | Worker DB・プロセス・資源隔離 | Worker ゲート ＋ 対象の制御プレーン・スケジューリング・イメージ smoke |
 | ランタイム・配備設定 | `public:safety:check`、イメージビルド / スキャン ＋ 変更経路のランタイム・メモリ・停止・Playwright 検証 |
-| Node 開発・E2E ツール | Web の format、lint、typecheck、`scripts:check` ＋ 変更した起動・サービス境界の検証 |
+| Edge の実装・ビルド・テスト | `pnpm edge:check`。配信に影響する場合は実際の Web 出力で配布物を検証 |
+| Node 開発・E2E ツール | ルートは `pnpm run scripts:check`、Web は format、lint、typecheck、`scripts:check`。変更した起動・サービス境界も検証 |
+| Web・Edge の統合ビルド | `pnpm build:all` と `pnpm test:distribution`、統合済み候補のシステム・回復 E2E |
 | Go ランタイム・開発・運用ツール | 対象モジュールの `go test` / `go vet`（CI スクリプト変更時は対応する `test-*.sh` も実行） |
 | 文書・規約・skill のみ（docs only） | `git diff --check`、`pnpm public:safety:check` |
 

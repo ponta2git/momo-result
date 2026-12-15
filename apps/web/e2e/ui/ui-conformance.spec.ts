@@ -35,7 +35,7 @@ test("moves keyboard focus to the adjacent held event and allows the return trip
   await expect(previous).toHaveCount(0);
 });
 
-test("keeps an uncommitted select choice when keyboard focus moves to the next dialog field", async ({
+test("preserves the selection when tabbing out of the list in either direction", async ({
   page,
 }) => {
   await page.goto("/admin/masters?tab=accounts");
@@ -43,12 +43,17 @@ test("keeps an uncommitted select choice when keyboard focus moves to the next d
   const dialog = page.getByRole("dialog", { name: "アカウントを追加" });
   const trigger = dialog.getByRole("combobox", { name: "紐づくプレーヤー" });
 
-  await trigger.click();
-  await expect(page.getByRole("option", { selected: true })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Tab");
-  await expect(dialog.getByRole("checkbox", { name: "ログイン許可" })).toBeFocused();
-  await expect(trigger).toHaveText("試合参加者に紐づけない");
+  for (const [key, destination] of [
+    ["Tab", dialog.getByRole("checkbox", { name: "ログイン許可" })],
+    ["Shift+Tab", dialog.getByRole("textbox", { name: /表示名/u })],
+  ] as const) {
+    await trigger.click();
+    await expect(page.getByRole("option", { selected: true })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press(key);
+    await expect(destination).toBeFocused();
+    await expect(trigger).toHaveText("試合参加者に紐づけない");
+  }
 });
 
 test("changes an export choice by keyboard and restores focus", async ({ page }) => {

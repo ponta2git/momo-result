@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -334,14 +334,17 @@ describe("app routing", () => {
       await user.click(within(dialog).getByRole("button", { name: "変更する" }));
       await patchStarted.promise;
       holdReads = true;
-      let pendingReads: Array<Promise<unknown>> = [];
+      // Start the protected read while access is still granted. Rechecking authentication
+      // can cancel it before MSW sees it, but both reads must be in flight at demotion.
+      const pendingReads: Array<Promise<unknown>> = [];
       act(() => {
-        pendingReads = [
-          queryClient.refetchQueries({ queryKey: adminAccountKeys.all() }),
-          queryClient.refetchQueries({ queryKey: authMeQueryKey }),
-        ];
+        pendingReads.push(queryClient.refetchQueries({ queryKey: adminAccountKeys.all() }));
       });
-      await Promise.all([authReadStarted.promise, accountReadStarted.promise]);
+      await accountReadStarted.promise;
+      act(() => {
+        pendingReads.push(queryClient.refetchQueries({ queryKey: authMeQueryKey }));
+      });
+      await authReadStarted.promise;
       expect(staleReads).toHaveLength(2);
       try {
         await act(async () => releasePatch.resolve());

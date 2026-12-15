@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -235,7 +235,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     );
     const { queryClient } = renderPage("/analytics/series?view=overview");
     await screen.findByRole("tabpanel", { name: "今の差" });
-    await user.click(screen.getByRole("button", { name: "表示を更新" }));
+    await user.click(await screen.findByRole("button", { name: "表示を更新" }));
     await waitFor(() => {
       expect(statusRequests).toBe(3);
       expect(aggregateRequests).toBe(3);

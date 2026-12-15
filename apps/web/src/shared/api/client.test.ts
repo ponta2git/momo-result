@@ -243,6 +243,7 @@ describe("apiRequest", () => {
 
     const calls = fetchCallsOf(fetchMock);
     const init = requireInit(calls[0]?.[1]);
+    expect(init.credentials).toBe("include");
     const headers = init.headers as Headers;
     expect(headers.get("X-Momo-Account-Id")).toBe("account_ponta");
     expect(result.fileName).toBe("momo-results-all.csv");

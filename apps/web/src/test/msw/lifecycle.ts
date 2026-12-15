@@ -4,7 +4,7 @@ import { resetMswStores } from "@/test/msw/handlers";
 import { server } from "@/test/msw/server";
 
 export function setupMsw(): void {
-  beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+  beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
   afterEach(() => {
     server.resetHandlers();
     resetMswStores();

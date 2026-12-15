@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { StrictMode } from "react";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import { evictDraftSourceImageBlobs } from "@/shared/api/sourceImageQueries";
 import { clearPrincipalClientState } from "@/shared/auth/principalClientState";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
-import { installAnchorClickMock, installObjectUrlMock } from "@/test/doubles/dom";
+import { installAnchorClickMock, installFetchMock, installObjectUrlMock } from "@/test/doubles/dom";
 import { makeMatchDraftSourceImageResponses } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -94,7 +94,6 @@ describe("SourceImagePanel", () => {
     if (!capturedRequest) {
       throw new Error("Expected source image request");
     }
-    expect(capturedRequest.credentials).toBe("include");
     expect(capturedRequest.headers.get("X-Momo-Account-Id")).toBe("account_ponta");
   });
 
@@ -841,25 +840,28 @@ describe("SourceImagePanel", () => {
     const bodyStarted = createDeferred<void>();
     const failBody = createDeferred<void>();
     let archiveRequests = 0;
-    server.use(
-      http.get("/api/match-drafts/:draftId/source-images.zip", () => {
-        archiveRequests += 1;
-        if (archiveRequests > 1) return archiveResponse();
-        return new HttpResponse(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-            },
-            async pull(controller) {
-              bodyStarted.resolve();
-              await failBody.promise;
-              controller.error(new TypeError("Archive transfer interrupted"));
-            },
-          }),
-          { headers: { "Content-Type": "application/zip" } },
-        );
-      }),
-    );
+    // Keep the interrupted stream at the fetch boundary so the body fails during consumption.
+    const fetchWithMsw = globalThis.fetch;
+    installFetchMock(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
+      if (url.pathname !== `/api/match-drafts/${draftId}/source-images.zip`)
+        return fetchWithMsw(input, init);
+      archiveRequests += 1;
+      if (archiveRequests > 1) return archiveResponse();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+          },
+          async pull(controller) {
+            bodyStarted.resolve();
+            await failBody.promise;
+            controller.error(new TypeError("Archive transfer interrupted"));
+          },
+        }),
+        { headers: { "Content-Type": "application/zip" } },
+      );
+    });
     render(
       <SourceImagePanel
         loading={false}

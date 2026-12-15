@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import type { SeriesAnalysisRecalculationAccepted } from "@/shared/api/seriesAnalysis";
 import { makePlayerRadarState } from "@/test/msw/playerRadarFixtures";

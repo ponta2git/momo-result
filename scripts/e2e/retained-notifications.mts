@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { discordAttempts, scriptDiscordFailures } from "./discord-recorder.mts";
+import {
+  discordAttempts,
+  scriptDiscordFailures,
+} from "../../apps/web/scripts/e2e/discord-control.mts";
 import { command, requireSuccess } from "./worker-smoke-support.mts";
 
 /** A pre-cutover analysis with its original plan; part zero was already delivered. */

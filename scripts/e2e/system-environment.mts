@@ -18,15 +18,11 @@ import {
   writeImages,
   writeMinioImageContexts,
 } from "../../apps/web/scripts/e2e/ocr-fixtures.mts";
-import {
-  applyMigrations,
-  configureDockerHost,
-  findFreePort,
-  startPostgres,
-} from "../../apps/web/scripts/e2e/runtime.mts";
+import { configureDockerHost, findFreePort } from "../../apps/web/scripts/e2e/runtime.mts";
 import { settle } from "../../apps/web/scripts/e2e/settle.mts";
 import { sessionFixtureJar, verifiedSessionFixture } from "./session-fixture.mts";
 import { startDiscordRecorder } from "./discord-recorder.mts";
+import { applyMigrations, startPostgres } from "./postgres.mts";
 import { seedRetainedNotifications } from "./retained-notifications.mts";
 import { analysisEnvironment } from "./worker-smoke-support.mts";
 

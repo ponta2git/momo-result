@@ -23,7 +23,7 @@ import {
 } from "@/shared/api/masters";
 import { getMatchDraftDetail, getMatchDraftReview } from "@/shared/api/matchDrafts";
 import { getMatchIdentity, getMatchListSummary, listMatches } from "@/shared/api/matches";
-import type { ListMatchesQuery } from "@/shared/api/matches";
+import type { ListMatchesQuery, MatchListSummaryQuery } from "@/shared/api/matches";
 import { getNotificationSettings } from "@/shared/api/notificationSettings";
 import { getOcrDraft } from "@/shared/api/ocrDrafts";
 import {
@@ -174,9 +174,7 @@ export function matchExportCandidatesQueryOptions(query: ListMatchesQuery) {
   });
 }
 
-export function matchListSummaryQueryOptions(
-  query: Pick<ListMatchesQuery, "gameTitleId" | "heldEventId" | "seasonMasterId">,
-) {
+export function matchListSummaryQueryOptions(query: MatchListSummaryQuery) {
   return queryOptions({
     queryKey: matchKeys.summary(query),
     queryFn: ({ signal }) => getMatchListSummary(query, { signal }),

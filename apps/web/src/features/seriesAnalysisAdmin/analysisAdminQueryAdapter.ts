@@ -11,6 +11,8 @@ import {
 } from "@/shared/api/seriesAnalysis";
 import type {
   SeriesAnalysisAdminOverview,
+  SeriesAnalysisAllRecalculationRequest,
+  SeriesAnalysisRecalculationRequest,
   SeriesAnalysisRecalculationAccepted,
 } from "@/shared/api/seriesAnalysis";
 import { seriesAnalysisAdminOverviewQueryOptions } from "@/shared/api/seriesAnalysisQueryOptions";
@@ -132,19 +134,24 @@ export function useAnalysisRecalculationSubmission({
     mutationFn: (request: RecalculationRequest) => {
       if (!canSubmit(request)) throw new DOMException("権限を確認できません", "AbortError");
       const { target } = request;
-      return target.kind === "title"
-        ? runIdempotentMutation(
-            idempotencyKeys,
-            "seriesAnalysis.recalculateTitle",
-            { gameTitleId: target.gameTitleId },
-            (options) => requestSeriesAnalysisRecalculation(target.gameTitleId, options),
-          )
-        : runIdempotentMutation(
-            idempotencyKeys,
-            "seriesAnalysis.recalculateAll",
-            { confirmation: "all_titles" },
-            requestAllSeriesAnalysisRecalculation,
-          );
+      if (target.kind === "title") {
+        const body = {
+          gameTitleId: target.gameTitleId,
+        } satisfies SeriesAnalysisRecalculationRequest;
+        return runIdempotentMutation(
+          idempotencyKeys,
+          "seriesAnalysis.recalculateTitle",
+          body,
+          (options) => requestSeriesAnalysisRecalculation(body, options),
+        );
+      }
+      const body = { confirmation: "all_titles" } satisfies SeriesAnalysisAllRecalculationRequest;
+      return runIdempotentMutation(
+        idempotencyKeys,
+        "seriesAnalysis.recalculateAll",
+        body,
+        (options) => requestAllSeriesAnalysisRecalculation(body, options),
+      );
     },
     onError: onFailure,
     onSettled: (_data, _error, request) => onFinish(request),

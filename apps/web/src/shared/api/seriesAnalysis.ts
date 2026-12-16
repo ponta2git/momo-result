@@ -2,6 +2,8 @@ import { apiRequest } from "@/shared/api/client";
 import type { ApiSignalOptions, IdempotencyRequestOptions } from "@/shared/api/client";
 import type {
   SeriesAnalysisAdminOverview,
+  SeriesAnalysisAllRecalculationRequest,
+  SeriesAnalysisRecalculationRequest,
   SeriesAnalysisRecalculationAccepted,
 } from "@/shared/api/seriesAnalysisAdminTypes";
 import type { SeriesComparisonAggregate } from "@/shared/api/seriesAnalysisAggregateTypes";
@@ -16,6 +18,7 @@ import type {
   SeriesAnalysisMatchContextQuery,
   SeriesAnalysisMatchContextV3,
   SeriesAnalysisQuery,
+  SeriesAnalysisReviewQuery,
 } from "@/shared/api/seriesAnalysisDetailTypes";
 import {
   decodeSeriesAnalysisAdminOverview,
@@ -87,11 +90,6 @@ export function getSeriesAnalysisOutlookExamples(
   });
 }
 
-function scopedPath(resource: "aggregate" | "review", query: SeriesAnalysisQuery): string {
-  const params = scopeParams(query);
-  return `/api/analytics/series-comparison/${resource === "aggregate" ? "v5" : "v3"}/${resource}?${params.toString()}`;
-}
-
 function scopeParams(query: SeriesAnalysisQuery): URLSearchParams {
   const params = new URLSearchParams({
     artifactId: query.artifactId,
@@ -126,17 +124,17 @@ export function getSeriesAnalysisAggregate(
   query: SeriesAnalysisQuery,
   options: ApiSignalOptions = {},
 ): Promise<SeriesComparisonAggregate> {
-  return apiRequest(scopedPath("aggregate", query), {
+  return apiRequest(`/api/analytics/series-comparison/v5/aggregate?${scopeParams(query)}`, {
     ...options,
     decodeResponse: (value) => decodeSeriesAnalysisArtifact("aggregateV5", value),
   });
 }
 
 export function getSeriesAnalysisReview(
-  query: SeriesAnalysisQuery,
+  query: SeriesAnalysisReviewQuery,
   options: ApiSignalOptions = {},
 ): Promise<SeriesComparisonReviewV3> {
-  return apiRequest(scopedPath("review", query), {
+  return apiRequest(`/api/analytics/series-comparison/v3/review?${scopeParams(query)}`, {
     ...options,
     decodeResponse: (value) => decodeSeriesAnalysisArtifact("reviewV3", value),
   });
@@ -181,11 +179,11 @@ export function getSeriesAnalysisAdminOverview(
 }
 
 export function requestSeriesAnalysisRecalculation(
-  gameTitleId: string,
+  body: SeriesAnalysisRecalculationRequest,
   options: IdempotencyRequestOptions,
 ): Promise<SeriesAnalysisRecalculationAccepted> {
   return apiRequest("/api/admin/series-analysis/recalculations", {
-    body: { gameTitleId },
+    body,
     decodeResponse: decodeSeriesAnalysisRecalculationAccepted,
     idempotency: { key: options.idempotencyKey },
     method: "POST",
@@ -193,10 +191,11 @@ export function requestSeriesAnalysisRecalculation(
 }
 
 export function requestAllSeriesAnalysisRecalculation(
+  body: SeriesAnalysisAllRecalculationRequest,
   options: IdempotencyRequestOptions,
 ): Promise<SeriesAnalysisRecalculationAccepted> {
   return apiRequest("/api/admin/series-analysis/recalculations/all", {
-    body: { confirmation: "all_titles" },
+    body,
     decodeResponse: decodeSeriesAnalysisRecalculationAccepted,
     idempotency: { key: options.idempotencyKey },
     method: "POST",

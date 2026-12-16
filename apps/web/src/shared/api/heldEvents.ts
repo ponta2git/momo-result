@@ -1,6 +1,7 @@
 import { apiRequest } from "@/shared/api/client";
 import type { ApiSignalOptions, IdempotencyRequestOptions } from "@/shared/api/client";
 import type { components } from "@/shared/api/generated";
+import type { GetQuery } from "@/shared/api/requestTypes";
 
 export type HeldEventResponse = components["schemas"]["HeldEventResponse"];
 export type HeldEventListResponse = components["schemas"]["HeldEventListResponse"];
@@ -28,24 +29,9 @@ export type ListHeldEventsMetric =
   | "rank3_count"
   | "rank4_count";
 
-export type ListHeldEventsQuery = {
-  limit?: number;
-  page?: number;
-  pageSize?: number;
+export type ListHeldEventsQuery = GetQuery<"/api/held-events"> & {
   sort?: ListHeldEventsSort;
-  /** Search criteria evaluated over each held event's confirmed matches. */
-  gameTitleId?: string;
-  seasonMasterId?: string;
-  mapMasterId?: string;
-  from?: string;
-  to?: string;
-  minMatchCount?: number;
-  /** Match-note phrase; items then carry `noteMatch`. */
-  q?: string;
-  memberId?: string;
   metric?: ListHeldEventsMetric;
-  /** `average_rank`: "1.00"–"4.00" with at most 2 decimals; counts: integer string ≥ 0. */
-  metricValue?: string;
   metricRange?: "gte" | "lte";
 };
 

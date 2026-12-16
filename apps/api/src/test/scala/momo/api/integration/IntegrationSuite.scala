@@ -1,8 +1,9 @@
 package momo.api.integration
 
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.time.{Duration, Instant}
+import java.util.concurrent.atomic.AtomicInteger
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{DurationInt, DurationLong}
 
 import cats.effect.{IO, Resource}
 import cats.syntax.applicative.*
@@ -21,11 +22,8 @@ import momo.api.testing.TestTags
  *
  * The Testcontainer and migrated schema are shared by all DB integration suites in the forked test
  * JVM. Each DB test configuration owns one forked JVM, container and migration sequence.
- *
- * `unsafeRunSync` is permitted here because munit's lifecycle hooks (`beforeAll`/`afterAll`) are
- * `Unit`-returning and cannot accept an `IO`. Production code MUST NOT call `unsafeRunSync`.
+ * The test-local fixture resets application data before exposing the shared transactor.
  */
-// scalafix:off DisableSyntax.noUnsafeRunSync
 abstract class IntegrationSuite extends MomoCatsEffectSuite:
   protected def databaseTag: munit.Tag = TestTags.DbIntegration
   protected def identitySchema: PostgresIdentities = PostgresIdentities.Legacy
@@ -34,23 +32,12 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
   override def munitTests(): Seq[munit.Test] = super.munitTests()
     .map(_.tag(databaseTag))
 
-  protected val dbFixture: Fixture[IntegrationDb.DbFixture] =
-    new Fixture[IntegrationDb.DbFixture]("momo-it-db"):
-      private val holder = AtomicReference[Option[IntegrationDb.DbFixture]](None)
-      def apply(): IntegrationDb.DbFixture = holder.get()
-        .getOrElse(fail("DbFixture accessed before beforeAll"))
-      override def beforeAll(): Unit =
-        import cats.effect.unsafe.implicits.global
-        holder.set(Some(IntegrationDb.acquire.unsafeRunSync()))
-      override def afterAll(): Unit =
-        holder.set(None)
+  protected val dbFixture = ResourceTestLocalFixture(
+    "momo-it-db",
+    Resource.eval(IntegrationDb.acquire).evalTap(_.cleanup()),
+  )
 
   override def munitFixtures: Seq[AnyFixture[?]] = List(dbFixture)
-
-  override def beforeEach(context: BeforeEach): Unit =
-    super.beforeEach(context)
-    import cats.effect.unsafe.implicits.global
-    dbFixture().cleanup().unsafeRunSync()
 
   protected def transactor: doobie.Transactor[IO] = dbFixture().transactor
   protected def dataSource: javax.sql.DataSource = dbFixture().transactor.kernel
@@ -85,10 +72,29 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
     }
   }
 
+  /** The second operation must finish while the first transaction still holds its lock. */
+  protected def runBeforeCommit[A](first: ConnectionIO[Unit], second: IO[A]): IO[A] =
+    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
+      val xa = Transactor.fromConnection[IO](connection, None)
+      IO.blocking(connection.setAutoCommit(false)) *> xa.rawTrans.apply(first) *>
+        second.background.use { completion =>
+          (for
+            value <- completion.flatMap(_.embedNever).timeout(2.seconds)
+            _ <- IO.blocking(connection.commit())
+          yield value).guarantee(IO.blocking(connection.rollback()))
+        }
+    }
+
   /** Hold the first write's commit until PostgreSQL observes the second operation waiting on it. */
   protected def commitWhileBlocked[A, B](
       first: Transactor[IO] => IO[A],
       second: IO[B],
+  ): IO[(A, B)] = commitWhileBlocked(first, second, IO.unit)
+
+  protected def commitWhileBlocked[A, B](
+      first: Transactor[IO] => IO[A],
+      second: IO[B],
+      whileBlocked: IO[Unit],
   ): IO[(A, B)] =
     Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
       val xa = Transactor.fromConnection[IO](connection, None)
@@ -97,26 +103,48 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
         written <- first(beforeCommit)
         pid <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
         waited <- second.background.use { completion =>
+          val result = completion.flatMap(_.embedNever)
+          val observe = IO.race(awaitBackendBlockedBy(pid), result).flatMap {
+            case Left(_) => whileBlocked
+            case Right(_) => IO.raiseError[Unit](
+                new AssertionError(s"second operation finished without waiting for backend $pid")
+              )
+          }
           // Release the lock before joining the waiter, including on timeout or cancellation.
-          (awaitBackendBlockedBy(pid) *> IO.blocking(connection.commit()))
-            .guarantee(IO.blocking(connection.rollback())) *> completion.flatMap(_.embedNever)
+          (observe *> IO.blocking(connection.commit()))
+            .guarantee(IO.blocking(connection.rollback())) *> result
         }
       yield written -> waited
     }
 
-  /** Wait until PostgreSQL, rather than elapsed wall time, confirms a backend is lock-blocked. */
-  protected def awaitBackendBlockedBy(blockerPid: Int): IO[Unit] =
-    val observe = sql"""
-      SELECT EXISTS (
-        SELECT 1
-        FROM pg_stat_activity
-        WHERE $blockerPid = ANY(pg_blocking_pids(pid))
-      )
-    """.query[Boolean].unique.transact(transactor)
+  /** Verify the waiter reached its lock in time, then let the database clock cross the deadline. */
+  protected def awaitDatabaseDeadline(deadline: Instant): IO[Unit] =
+    val databaseNow = sql"SELECT clock_timestamp()".query[Instant].unique.transact(transactor)
+    def waitUntil(now: Instant): IO[Unit] =
+      if now.isBefore(deadline) then
+        IO.sleep(Duration.between(now, deadline).toMillis.max(1L).millis) *>
+          databaseNow.flatMap(waitUntil)
+      else IO.unit
+    databaseNow.flatMap { now =>
+      assert(now.isBefore(deadline), "the operation must reach its lock before expiry")
+      waitUntil(now)
+    }.timeout(5.seconds)
 
-    def poll: IO[Unit] = observe.flatMap {
-      case true => IO.unit
-      case false => IO.cede *> IO.defer(poll)
+  /** Wait until PostgreSQL, rather than elapsed wall time, confirms a backend is lock-blocked. */
+  protected def awaitBackendBlockedBy(blockerPid: Int): IO[Int] =
+    awaitBackendBlockedBy(blockerPid, transactor)
+
+  protected def awaitBackendBlockedBy(blockerPid: Int, observer: Transactor[IO]): IO[Int] =
+    // The observer may itself hold the lock. Do not commit its transaction when polling.
+    val observe = observer.rawTrans.apply(sql"""
+      SELECT pid FROM pg_stat_activity
+      WHERE $blockerPid = ANY(pg_blocking_pids(pid))
+      LIMIT 1
+    """.query[Int].option)
+
+    def poll: IO[Int] = observe.flatMap {
+      case Some(pid) => IO.pure(pid)
+      case None => IO.cede *> IO.defer(poll)
     }
 
     poll.timeoutTo(
@@ -126,4 +154,3 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
       ),
     )
 end IntegrationSuite
-// scalafix:on DisableSyntax.noUnsafeRunSync

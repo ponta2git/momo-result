@@ -6,13 +6,6 @@ import momo.api.adapters.postgres.PostgresHeldEventsRepository
 import momo.api.repositories.HeldEventsRepository
 import momo.api.repositories.contract.HeldEventsRepositoryContract
 
-/**
- * Drives [[HeldEventsRepositoryContract]] against the Postgres adapter.
- *
- * Per-test isolation comes from [[IntegrationSuite.beforeEach]], which truncates app-owned tables
- * (including `held_events`) before each test. `freshRepo` is `IO.delay` so the transactor fixture
- * is read after the suite's `beforeAll`/`beforeEach` have run.
- */
 final class PostgresHeldEventsRepositoryContractSpec
     extends IntegrationSuite with HeldEventsRepositoryContract:
 

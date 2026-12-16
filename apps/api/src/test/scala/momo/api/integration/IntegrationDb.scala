@@ -5,7 +5,7 @@ import java.sql.DriverManager
 
 import scala.jdk.CollectionConverters.*
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
@@ -24,7 +24,6 @@ import momo.api.db.Database
  * The schema is owned by momo-db; tests must NOT issue DDL. Set `MOMO_DB_MIGRATIONS_DIR` when
  * an explicit migration snapshot is required instead of the pinned checkout.
  */
-// scalafix:off DisableSyntax.noUnsafeRunSync
 // scalafix:off DisableSyntax.throw
 object IntegrationDb:
 
@@ -37,11 +36,11 @@ object IntegrationDb:
   private val CanonicalSchemaBoundary = "0097_"
   private val StatementBreakpoint = raw"(?m)-->\s*statement-breakpoint\s*".r
 
-  final case class Settings(jdbcUrl: String, user: String, password: String)
+  private final case class Settings(jdbcUrl: String, user: String, password: String)
 
   /**
-   * Suite-wide fixture combining a transactor with auto-cleanup before each test. Suites
-   * acquire it through [[IntegrationDb.acquire]] in their `munitFixtures`.
+   * One database per test JVM. IntegrationSuite borrows it through a test-local fixture
+   * that runs cleanup before each test without restarting the shared container.
    */
   final class DbFixture(
       val transactor: HikariTransactor[IO],
@@ -50,9 +49,39 @@ object IntegrationDb:
   ):
     def cleanup(): IO[Unit] = truncateAppTables(transactor)
 
+  def acquire: IO[DbFixture] = IO.blocking(sharedFixture)
+
+  // MUnit fixtures end at the suite boundary. This resource lives for the entire DB test JVM.
+  // scalafix:off DisableSyntax.noUnsafeRunSync
   private lazy val sharedFixture: DbFixture =
     import cats.effect.unsafe.implicits.global
 
+    val (fixture, release) = database.allocated.unsafeRunSync()
+    val _ = sys.addShutdownHook(release.unsafeRunSync())
+    fixture
+  // scalafix:on DisableSyntax.noUnsafeRunSync
+
+  private def database: Resource[IO, DbFixture] =
+    for
+      migrations <- Resource.eval(IO.blocking(selectedMigrations))
+      container <- Resource.fromAutoCloseable(IO.blocking {
+        new PostgreSQLContainer(PostgresImage).withDatabaseName(DatabaseName)
+          .withUsername(Username).withPassword(Password)
+      })
+      config <- Resource.eval(IO.blocking {
+        container.start()
+        val settings = Settings(container.getJdbcUrl, container.getUsername, container.getPassword)
+        migrate(settings, migrations)
+        // Three connections cover a lock holder, waiter and independent observer.
+        DatabaseConfig(settings.jdbcUrl, settings.user, settings.password, poolSize = 3)
+      })
+      transactor <- Database.transactor[IO](config)
+      notifications <- Resource.eval(sql"""
+        SELECT kind, enabled, generation FROM discord_notification_settings ORDER BY kind
+      """.query[(String, Boolean, Long)].to[List].transact(transactor))
+    yield new DbFixture(transactor, notifications, config)
+
+  private def selectedMigrations: Seq[Path] =
     val available = migrationFiles(migrationsDirectory)
     val requiredBoundary = if CanonicalSchema then CanonicalSchemaBoundary else LegacyLastMigration
     if !available.exists(_.getFileName.toString.startsWith(requiredBoundary)) then
@@ -63,35 +92,7 @@ object IntegrationDb:
       if CanonicalSchema then available
       else available.filter(_.getFileName.toString.take(5) <= LegacyLastMigration)
     if migrations.isEmpty then sys.error("No momo-db migration SQL files found.")
-
-    val container = new PostgreSQLContainer(PostgresImage).withDatabaseName(DatabaseName)
-      .withUsername(Username).withPassword(Password)
-    container.start()
-
-    val settings = Settings(container.getJdbcUrl, container.getUsername, container.getPassword)
-    try migrate(settings, migrations)
-    catch
-      case error: Throwable =>
-        container.stop()
-        throw error
-
-    // Three connections cover a lock holder, waiter, and independent lock observer.
-    val databaseConfig = DatabaseConfig(
-      settings.jdbcUrl,
-      settings.user,
-      settings.password,
-      poolSize = 3,
-    )
-    val (transactor, releaseTransactor) = Database.transactor[IO](databaseConfig)
-      .allocated.unsafeRunSync()
-    val release = releaseTransactor >> IO.blocking(container.stop())
-    val _ = sys.addShutdownHook(release.unsafeRunSync())
-    val migratedNotificationSettings = sql"""
-      SELECT kind, enabled, generation FROM discord_notification_settings ORDER BY kind
-    """.query[(String, Boolean, Long)].to[List].transact(transactor).unsafeRunSync()
-    new DbFixture(transactor, migratedNotificationSettings, databaseConfig)
-
-  def acquire: IO[DbFixture] = IO.blocking(sharedFixture)
+    migrations
 
   private def migrate(settings: Settings, migrations: Seq[Path]): Unit =
     val connection = DriverManager.getConnection(settings.jdbcUrl, settings.user, settings.password)
@@ -159,7 +160,7 @@ object IntegrationDb:
    * `0013_login_accounts.sql`), and `incident_masters` (seeded by migration). Order respects FK
    * dependencies; using TRUNCATE ... CASCADE keeps it terse.
    */
-  def truncateAppTables(transactor: Transactor[IO]): IO[Unit] =
+  private def truncateAppTables(transactor: Transactor[IO]): IO[Unit] =
     val achievements = if CanonicalSchema then sql"""
       TRUNCATE TABLE achievement_retired_manual_sources, achievement_retired_snapshots,
         achievement_claims, achievement_item_maps, achievement_items
@@ -214,4 +215,3 @@ object IntegrationDb:
     )).transact(transactor)
 end IntegrationDb
 // scalafix:on DisableSyntax.throw
-// scalafix:on DisableSyntax.noUnsafeRunSync

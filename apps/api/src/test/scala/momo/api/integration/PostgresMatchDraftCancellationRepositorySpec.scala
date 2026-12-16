@@ -2,7 +2,7 @@ package momo.api.integration
 
 import java.time.Instant
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
 import org.typelevel.doobie.*
 import org.typelevel.doobie.implicits.*
@@ -142,43 +142,17 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
     for
       _ <- insertMatchDraft(draftId.value, "draft_ready", None, None)
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
-      locked <- Deferred[IO, Int]
-      release <- Deferred[IO, Unit]
-      holder <- holdNotificationGate(locked, release).start
-      pid <- locked.get
-      cancellation <- repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner).start
-      before <- (awaitBackendBlockedBy(pid) *> matchDraftExists(draftId.value))
-        .guarantee(release.complete(()).void)
-      result <- cancellation.joinWithNever
-      _ <- holder.joinWithNever
+      (_, result) <- commitWhileBlocked(
+        xa => sql"SELECT pg_advisory_xact_lock(19790514, 1)".query[Unit].unique.transact(xa),
+        repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner),
+        whileBlocked = matchDraftExists(draftId.value).map(exists => assert(exists)),
+      )
       after <- matchDraftExists(draftId.value)
       notification <- ResultNotificationFixture.state(transactor)
     yield
-      assertEquals(before, true)
       assertEquals(after, false)
       assertEquals(result, MatchDraftCancellationResult.Cancelled)
       assertEquals(notification, ResultNotificationFixture.cancelled("draft_unavailable"))
-
-  private def holdNotificationGate(
-      locked: Deferred[IO, Int],
-      release: Deferred[IO, Unit]
-  ): IO[Unit] =
-    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-      val acquire = IO.blocking {
-        connection.setAutoCommit(false)
-        val statement = connection.createStatement()
-        try
-          val rows =
-            statement.executeQuery("SELECT pg_advisory_xact_lock(19790514, 1), pg_backend_pid()")
-          try
-            if !rows.next() then fail("gate fixture returned no backend")
-            rows.getInt(2)
-          finally rows.close()
-        finally statement.close()
-      }
-      (acquire.flatMap(locked.complete) *> release.get *> IO.blocking(connection.commit()))
-        .onError(_ => IO.blocking(connection.rollback()))
-    }
 
   private def insertOcrDraft(id: String, jobId: String): IO[Int] = sql"""
     INSERT INTO ocr_drafts (

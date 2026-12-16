@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.time.Instant
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.{parser, Json}
 import org.typelevel.doobie
@@ -15,7 +15,6 @@ import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.{
-  PostgresGameTitles,
   PostgresGameTitlesRepository,
   PostgresMatchNotesRepository,
   PostgresMatchesRepository,
@@ -728,31 +727,19 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       )
       analysis <- repository
       _ <- analysis.requestAllRecalculation(accountId, "hash-concurrent-delete-campaign")
-      locked <- Deferred[IO, Int]
-      release <- Deferred[IO, Unit]
-      holder <-
-        Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-          val xa = Transactor.fromConnection[IO](connection, None)
-          (for
-            _ <- IO.blocking(connection.setAutoCommit(false))
-            _ <- xa.rawTrans.apply(PostgresGameTitles.alg.delete(titleId))
-            pid <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-            _ <- locked.complete(pid)
-            _ <- release.get
-            _ <- IO.blocking(connection.commit())
-          yield ()).onError(_ => IO.blocking(connection.rollback()))
-        }.start
-      pid <- locked.get
-      waiter <- titles.delete(otherTitleId).start
-      _ <- awaitBackendBlockedBy(pid).guarantee(release.complete(()).void)
-      _ <- holder.joinWithNever
-      _ <- waiter.joinWithNever
+      (first, second) <- commitWhileBlocked(
+        xa => new PostgresGameTitlesRepository[IO](xa).delete(titleId),
+        titles.delete(otherTitleId),
+      )
       state <- sql"""
         SELECT c.status, c.expanded_count, c.terminal_count, c.skipped_count, o.status
         FROM series_analysis_campaigns c
         JOIN series_analysis_operation_requests o ON o.id = c.operation_request_id
       """.query[(String, Int, Int, Int, String)].unique.transact(transactor)
-    yield assertEquals(state, ("terminal", 2, 2, 2, "terminal"))
+    yield
+      assertEquals(first, Right(()))
+      assertEquals(second, Right(()))
+      assertEquals(state, ("terminal", 2, 2, 2, "terminal"))
 
   test("aggregate reader accepts only current or previous bounded checksummed chunk"):
     val payload = Files.readAllBytes(

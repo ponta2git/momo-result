@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.time.Instant
 
 import cats.effect.std.{CountDownLatch, Semaphore}
+import cats.effect.testkit.TestControl
 import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import io.circe.Json
@@ -34,34 +35,32 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
   )
 
   test("timed out reads return a retryable error and release the decode permit"):
-    val config = SeriesAnalysisReadConfig.defaults.copy(
-      readTimeout = scala.concurrent.duration.DurationInt(1).millis
-    )
-    for
-      semaphore <- Semaphore[IO](1)
-      timedOut <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
-        IO.never[Either[AppError, SeriesAnalysisChunk]]
-      )
-      permitAfterTimeout <- semaphore.tryAcquire
-      _ <- semaphore.release.whenA(permitAfterTimeout)
-    yield
-      assertEquals(
-        timedOut,
-        Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)),
-      )
-      assertEquals(permitAfterTimeout, true)
+    TestControl.executeEmbed {
+      val config = SeriesAnalysisReadConfig.defaults
+      for
+        semaphore <- Semaphore[IO](1)
+        started <- IO.monotonic
+        timedOut <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
+          IO.never[Either[AppError, SeriesAnalysisChunk]]
+        )
+        elapsed <- IO.monotonic.map(_ - started)
+        available <- semaphore.available
+      yield
+        assertEquals(elapsed, config.readTimeout)
+        assertEquals(timedOut, Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)))
+        assertEquals(available, 1L)
+    }
 
   test("cancelling an admitted read releases its permit for the next request"):
     for
       semaphore <- Semaphore[IO](1)
       started <- Deferred[IO, Unit]
-      fiber <- PostgresSeriesAnalysisRepository.boundedRead(
+      read = PostgresSeriesAnalysisRepository.boundedRead(
         semaphore,
         SeriesAnalysisReadConfig.defaults
       )(started.complete(()).void *>
-        IO.never[Either[AppError, SeriesAnalysisChunk]]).start
-      _ <- started.get
-      _ <- fiber.cancel
+        IO.never[Either[AppError, SeriesAnalysisChunk]])
+      _ <- read.background.use(_ => started.get)
       available <- semaphore.available
     yield assertEquals(available, 1L)
 

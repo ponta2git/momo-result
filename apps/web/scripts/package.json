@@ -1,0 +1,11 @@
+{
+  "name": "web-scripts",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/css-tree": "^3.2.0",
+    "css-tree": "^3.2.1",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "5.9.3"
+  }
+}

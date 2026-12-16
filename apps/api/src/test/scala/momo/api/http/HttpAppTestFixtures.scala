@@ -29,18 +29,15 @@ trait HttpAppTestFixtures:
   protected val DefaultAccountId = "account_ponta"
 
   protected def httpAppResource(prefix: String): Resource[IO, TestHttpApp] =
-    httpAppResourceWith(prefix, AppEnv.Test, identity)
+    configuredHttpAppResource(prefix, identity)
 
   protected def prodHttpAppResource(prefix: String): Resource[IO, TestHttpApp] =
-    httpAppResourceWith(prefix, AppEnv.Prod, identity)
+    wiredRuntime(prefix, AppEnv.Prod, identity).map(_.runtime.app)
 
   protected def configuredHttpAppResource(
       prefix: String,
       configure: AppConfig => AppConfig,
-  ): Resource[IO, TestHttpApp] = httpAppResourceWith(prefix, AppEnv.Test, configure)
-
-  protected def wiredHttpAppResource(prefix: String): Resource[IO, TestHttpApp] =
-    wiredHttpAppResourceWith(prefix, identity, _ => IO.unit)
+  ): Resource[IO, TestHttpApp] = wiredRuntime(prefix, AppEnv.Test, configure).map(_.runtime.app)
 
   protected def httpAppWithImageFailure(
       prefix: String,
@@ -53,7 +50,8 @@ trait HttpAppTestFixtures:
   protected def seededWiredHttpAppResource(
       prefix: String,
       seed: ApiApp.RuntimeHandles[IO] => IO[Unit],
-  ): Resource[IO, TestHttpApp] = wiredHttpAppResourceWith(prefix, identity, seed)
+  ): Resource[IO, TestHttpApp] = wiredRuntime(prefix, AppEnv.Test, identity)
+    .evalTap(wired => seed(wired.handles)).map(_.runtime.app)
 
   protected def devReadHeader(accountId: String): Header.Raw = Header
     .Raw(CIString(AuthHeaderNames.AccountId), accountId)
@@ -205,21 +203,12 @@ trait HttpAppTestFixtures:
         response.as[Json].as(id)
       }
 
-  private def httpAppResourceWith(
+  private def wiredRuntime(
       prefix: String,
       appEnv: AppEnv,
       configure: AppConfig => AppConfig,
-  ): Resource[IO, TestHttpApp] = tempDirectory(prefix)
-    .flatMap(dir => runtimeResource(configure(defaultConfig(dir, appEnv))).map(_.runtime.app))
-
-  private def wiredHttpAppResourceWith(
-      prefix: String,
-      configure: AppConfig => AppConfig,
-      seed: ApiApp.RuntimeHandles[IO] => IO[Unit],
-  ): Resource[IO, TestHttpApp] = tempDirectory(prefix).flatMap { dir =>
-    runtimeResource(configure(defaultConfig(dir, AppEnv.Test)))
-      .evalTap(wired => seed(wired.handles)).map(_.runtime.app)
-  }
+  ): Resource[IO, ApiApp.WiredRuntime[IO]] = tempDirectory(prefix)
+    .flatMap(dir => runtimeResource(configure(defaultConfig(dir, appEnv))))
 
   private def devWriteHeaders(
       accountId: String,

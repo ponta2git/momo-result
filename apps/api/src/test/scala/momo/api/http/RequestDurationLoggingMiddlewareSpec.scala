@@ -7,7 +7,6 @@ import cats.effect.testkit.TestControl
 import cats.effect.{Deferred, IO, Outcome, Resource}
 import cats.~>
 import ch.qos.logback.classic.Level
-import ch.qos.logback.classic.spi.ILoggingEvent
 import fs2.Stream
 import org.http4s.{Header, HttpApp, HttpVersion, Method, Request, Response, Status, Uri}
 
@@ -34,10 +33,9 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
             response <- app.run(request.withMethod(method))
             _ <- response.body.compile.drain
             released <- releases.get
-            captured <- events
+            logged <- events
           yield
             assertEquals(released, 1)
-            val logged = messages(captured)
             assertEquals(logged.count(_.startsWith("http_response_ready ")), 1)
             assert(!logged.exists(_.startsWith("http_response_transfer_completed ")))
         }
@@ -55,25 +53,15 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
         afterPull <- events
       yield
         assertEquals(body, List[Byte](1, 2, 3))
-        assertEquals(messages(beforePull).count(_.startsWith("http_response_ready ")), 1)
-        assert(!messages(beforePull).exists(_.startsWith("http_response_transfer_completed ")))
-        val completed = messages(afterPull)
-          .filter(_.startsWith("http_response_transfer_completed "))
-        assertEquals(completed.size, 1)
-        assert(completed.head.contains("httpVersion=HTTP/2.0"))
-        assert(completed.head.contains("outcome=succeeded"))
-        assert(completed.head.contains("bodyBytes=3"))
-        assert(completed.head.contains("requestId=request-stream-1"))
-        val completedEvent = afterPull
-          .find(event =>
-            event.getFormattedMessage.startsWith("http_response_transfer_completed ") &&
-              event.getMDCPropertyMap.get("request_id") == "request-stream-1"
-          )
-          .getOrElse(fail("expected transfer-completed event"))
-        assertEquals(completedEvent.getMDCPropertyMap.get("request_id"), "request-stream-1")
-        val ready = messages(afterPull).find(_.startsWith("http_response_ready "))
-          .getOrElse(fail("expected response-ready event"))
-        assert(ready.contains("httpVersion=HTTP/2.0"))
+        val ready = beforePull.filter(_.startsWith("http_response_ready "))
+        assertEquals(ready.size, 1)
+        assert(ready.head.contains("httpVersion=HTTP/2.0"))
+        assert(!beforePull.exists(_.startsWith("http_response_transfer_completed ")))
+        val completed = completedTransfer(afterPull)
+        assert(completed.contains("httpVersion=HTTP/2.0"))
+        assert(completed.contains("outcome=succeeded"))
+        assert(completed.contains("bodyBytes=3"))
+        assert(completed.contains("requestId=request-stream-1"))
     }
 
   test("logs an errored body once with only bytes pulled from the observed stream"):
@@ -88,36 +76,26 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
         captured <- events
       yield
         assertEquals(result, Left(failure))
-        val completed = messages(captured)
-          .filter(_.startsWith("http_response_transfer_completed "))
-        assertEquals(completed.size, 1)
-        assert(completed.head.contains("outcome=errored"))
-        assert(completed.head.contains("bodyBytes=2"))
-        assert(completed.head.contains("errorClass=java.lang.RuntimeException"))
-        assert(!completed.head.contains(failure.getMessage))
+        val completed = completedTransfer(captured)
+        assert(completed.contains("outcome=errored"))
+        assert(completed.contains("bodyBytes=2"))
+        assert(completed.contains("errorClass=java.lang.RuntimeException"))
+        assert(!completed.contains(failure.getMessage))
     }
 
   test("logs cancellation once and does not report the transfer as successful"):
-    for
-      started <- Deferred[IO, Unit]
-      release <- Deferred[IO, Unit]
-      body = Stream.eval(started.complete(())) >> Stream.eval(release.get) >>
-        Stream.emit[IO, Byte](1)
-      _ <- captureLogs { events =>
-        for
-          response <- middleware(body).run(request)
-          fiber <- response.body.compile.drain.start
-          _ <- started.get
-          _ <- fiber.cancel
-          captured <- events
-        yield
-          val completed = messages(captured)
-            .filter(_.startsWith("http_response_transfer_completed "))
-          assertEquals(completed.size, 1)
-          assert(completed.head.contains("outcome=canceled"))
-          assert(completed.head.contains("bodyBytes=0"))
-      }
-    yield ()
+    captureLogs { events =>
+      for
+        started <- Deferred[IO, Unit]
+        body = Stream.exec(started.complete(()).void) ++ Stream.never[IO]
+        response <- middleware(body).run(request)
+        _ <- response.body.compile.drain.background.use(_ => started.get)
+        captured <- events
+      yield
+        val completed = completedTransfer(captured)
+        assert(completed.contains("outcome=canceled"))
+        assert(completed.contains("bodyBytes=0"))
+    }
 
   test("cancellation during response handoff preserves the body release for the consumer"):
     TestControl.executeEmbed {
@@ -154,9 +132,7 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
         next <- app.run(readRequest)
         _ <- next.body.compile.drain
       yield
-        assert(outcome match
-          case Outcome.Canceled() => true
-          case _ => false)
+        assert(outcome.isCanceled)
         assertEquals(released, 1)
         assertEquals(next.status, Status.Ok)
     }
@@ -181,9 +157,7 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
         next <- app.run(readRequest)
         content <- next.bodyText.compile.string
       yield
-        assert(outcome match
-          case Outcome.Canceled() => true
-          case _ => false)
+        assert(outcome.isCanceled)
         assertEquals(next.status, Status.Ok)
         assertEquals(content, "recovered")
     }
@@ -205,7 +179,7 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
           captured <- events
         yield
           assertEquals(denied.status, Status.ServiceUnavailable)
-          assert(messages(captured).exists(message =>
+          assert(captured.exists(message =>
             message.startsWith("http_response_ready ") && message.contains("status=503") &&
               message.contains("handlerDurationMs=5000")
           ))
@@ -219,14 +193,19 @@ final class RequestDurationLoggingMiddlewareSpec extends MomoCatsEffectSuite:
       )
     ))
 
-  private def messages(events: Vector[ILoggingEvent]): Vector[String] =
-    events
-      .filter(_.getMDCPropertyMap.get("request_id") == "request-stream-1")
-      .map(_.getFormattedMessage)
+  private def completedTransfer(messages: Vector[String])(using munit.Location): String =
+    val completed = messages.filter(_.startsWith("http_response_transfer_completed "))
+    assertEquals(completed.size, 1)
+    completed.head
 
   private def captureLogs[A](
-      use: IO[Vector[ILoggingEvent]] => IO[A]
+      use: IO[Vector[String]] => IO[A]
   ): IO[A] = LogbackCapture.withEvents(
     "momo.api.http.RequestDurationLoggingMiddleware",
     Level.INFO,
-  )(use)
+  ) { events =>
+    use(events.map(_.collect {
+      case event if event.getMDCPropertyMap.get(RequestIdMiddleware.MdcKey) == "request-stream-1" =>
+        event.getFormattedMessage
+    }))
+  }

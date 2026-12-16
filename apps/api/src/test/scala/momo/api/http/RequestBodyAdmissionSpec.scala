@@ -4,7 +4,7 @@ import scala.concurrent.duration.*
 
 import cats.data.Kleisli
 import cats.effect.testkit.TestControl
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
 import fs2.Stream
 import org.http4s.{Method, Request, Response, Status, Uri}
@@ -149,27 +149,29 @@ final class RequestBodyAdmissionSpec extends MomoCatsEffectSuite:
       started <- Deferred[IO, Unit]
       consumed <- IO.ref(false)
       app = admission(consumingApp)
-      first <- app.run(upload.withBodyStream(
+      first = app.run(upload.withBodyStream(
         Stream.exec(started.complete(()).void) ++ Stream.never[IO]
-      )).start
-      result <- (for
-        _ <- started.get
-        busy <- app.run(upload.withUri(Uri.unsafeFromString("/%61pi/uploads/%69mages"))
-          .withBodyStream(Stream.exec(consumed.set(true))))
-        read <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/api/matches")))
-        write <- app.run(Request[IO](Method.POST, Uri.unsafeFromString("/api/matches")))
-        pulled <- consumed.get
-      yield (busy, read, write, pulled)).guarantee(first.cancel)
-      retried <- app.run(upload)
-    yield
-      assertEquals(result._1.status, Status.ServiceUnavailable)
-      assert(result._1.headers.headers.exists(header =>
-        header.name.toString == "Retry-After" && header.value == "1"
       ))
-      assertEquals(result._2.status, Status.Ok)
-      assertEquals(result._3.status, Status.Ok)
-      assertEquals(result._4, false)
-      assertEquals(retried.status, Status.Ok)
+      _ <- first.background.use { _ =>
+        for
+          _ <- started.get
+          busy <- app.run(upload.withUri(Uri.unsafeFromString("/%61pi/uploads/%69mages"))
+            .withBodyStream(Stream.exec(consumed.set(true))))
+          read <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/api/matches")))
+          _ <- read.body.compile.drain
+          write <- app.run(Request[IO](Method.POST, Uri.unsafeFromString("/api/matches")))
+          pulled <- consumed.get
+        yield
+          assertEquals(busy.status, Status.ServiceUnavailable)
+          assert(busy.headers.headers.exists(header =>
+            header.name.toString == "Retry-After" && header.value == "1"
+          ))
+          assertEquals(read.status, Status.Ok)
+          assertEquals(write.status, Status.Ok)
+          assert(!pulled)
+      }
+      retried <- app.run(upload)
+    yield assertEquals(retried.status, Status.Ok)
   }
 
   test("body failure and successful completion both release mutation capacity") {
@@ -298,9 +300,7 @@ final class RequestBodyAdmissionSpec extends MomoCatsEffectSuite:
         }
       ))
       first <- app.run(image)
-      busy <- Resource.make(first.body.compile.drain.start)(_.cancel).use { _ =>
-        started.get *> app.run(archive)
-      }
+      busy <- first.body.compile.drain.background.use(_ => started.get *> app.run(archive))
       _ <- waiting.set(false)
       next <- app.run(archive)
       _ <- next.body.compile.drain
@@ -318,8 +318,7 @@ final class RequestBodyAdmissionSpec extends MomoCatsEffectSuite:
       app = admission(Kleisli[IO, Request[IO], Response[IO]](_ => behavior.get.flatten))
       failure <- app.run(image).attempt
       _ <- behavior.set(started.complete(()).void *> IO.never[Response[IO]])
-      busy <-
-        Resource.make(app.run(image).start)(_.cancel).use(_ => started.get *> app.run(archive))
+      busy <- app.run(image).background.use(_ => started.get *> app.run(archive))
       _ <- behavior.set(IO.pure(Response[IO](Status.Ok)))
       next <- app.run(archive)
       _ <- next.body.compile.drain

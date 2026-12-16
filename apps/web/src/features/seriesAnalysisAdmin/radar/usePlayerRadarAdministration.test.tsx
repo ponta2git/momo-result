@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -90,13 +90,13 @@ describe("prepared radar edit disposal", () => {
       previewId: "achievement-manual-preview",
       status: "succeeded" as const,
     };
+    const submissions: SeriesPlayerRadarCommand[] = [];
     server.use(
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
       http.get("/api/admin/series-analysis/radar/preview", () => HttpResponse.json(preview)),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         const command = (await request.json()) as SeriesPlayerRadarCommand;
-        expect(command.kind).toBe("manual");
-        expect(command.manualInput?.achievementCurve).toEqual(curve);
+        submissions.push(command);
         const candidate = state.candidate!;
         state.candidate = {
           ...candidate,
@@ -153,6 +153,9 @@ describe("prepared radar edit disposal", () => {
       ).toEqual(curve),
     );
     await waitFor(() => expect(result.current.editor.canApply).toBe(true));
+    expect(submissions).toMatchObject([
+      { kind: "manual", manualInput: { achievementCurve: curve } },
+    ]);
     expect(result.current.editor.confirmation.disabled).toBe(false);
     expect(result.current.editor.drafts?.achievement[8]).toBe("250");
   });
@@ -202,7 +205,9 @@ describe("prepared radar edit disposal", () => {
           originOperationId: prepared.operationId,
         },
       ]);
-      expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId);
+      await waitFor(() =>
+        expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId),
+      );
     },
   );
 

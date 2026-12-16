@@ -2,16 +2,9 @@ import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import {
-  createMemoryRouter,
-  MemoryRouter,
-  Outlet,
-  Route,
-  RouterProvider,
-  Routes,
-  useLocation,
-} from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { createMemoryRouter, Outlet, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HeldEventDetailPage } from "@/features/heldEvents/detail/HeldEventDetailPage";
@@ -23,20 +16,15 @@ import { makeHeldEventDetailResponse } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
 function renderPage() {
   setDevUser();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/held-events/held-1"]}>
-        <Routes>
-          <Route element={<HeldEventDetailPage />} path="/held-events/:heldEventId" />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  renderWithRouter(queryClient, "/held-events/held-1", [
+    { path: "/held-events/:heldEventId", element: <HeldEventDetailPage /> },
+  ]);
 }
 
 let queryClient: QueryClient;

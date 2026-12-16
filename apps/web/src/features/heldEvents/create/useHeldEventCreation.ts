@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useActionState, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { parseHeldEventCreate } from "@/features/heldEvents/create/heldEventCreate";
 import type { HeldEventCreateForm } from "@/features/heldEvents/create/heldEventCreate";
 import { syncHeldEventCreatedCache } from "@/shared/api/heldEventCache";
 import { createHeldEvent } from "@/shared/api/heldEvents";
 import { runIdempotentMutation } from "@/shared/api/idempotency";
+import { principalRequestSignal } from "@/shared/api/principalRequestScope";
 import { formatApiError } from "@/shared/api/problemDetails";
 import { useIdempotencyKeyStore } from "@/shared/api/useIdempotencyKeyStore";
 import { heldEventDetailHref } from "@/shared/navigation/publicIdentifiers";
@@ -35,6 +36,7 @@ export function useHeldEventCreation(): HeldEventCreation {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const idempotencyKeys = useIdempotencyKeyStore();
+  const [principalSignal] = useState(() => principalRequestSignal(queryClient));
   const [errorMessage, setErrorMessage] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const mountedRef = useRef(false);
@@ -62,7 +64,8 @@ export function useHeldEventCreation(): HeldEventCreation {
         parsed.request,
         (options) => createHeldEvent(parsed.request, options),
       );
-      await syncHeldEventCreatedCache(queryClient, event);
+      await syncHeldEventCreatedCache(queryClient, event, principalSignal);
+      if (principalSignal.aborted) return previous;
       if (!mountedRef.current) return { version: previous.version + 1 };
       setErrorMessage("");
       setCreateOpen(false);
@@ -71,7 +74,9 @@ export function useHeldEventCreation(): HeldEventCreation {
       navigate(heldEventDetailHref(event.id, event.publicId));
       return { version: previous.version + 1 };
     } catch (error) {
-      if (mountedRef.current) setErrorMessage(formatApiError(error, "開催の作成に失敗しました"));
+      if (!principalSignal.aborted && mountedRef.current) {
+        setErrorMessage(formatApiError(error, "開催の作成に失敗しました"));
+      }
       return previous;
     }
   }, initialCreateState);

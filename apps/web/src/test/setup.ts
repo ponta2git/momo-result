@@ -1,38 +1,12 @@
-import * as matchers from "@testing-library/jest-dom/matchers";
-import { cleanup } from "@testing-library/react/pure";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, beforeEach, vi } from "vitest";
 
 import { clearCsrfToken } from "@/shared/api/csrfTokenStore";
-import { installPointerCapture } from "@/test/pointerCapture";
 import { resetTestQueryClients } from "@/test/queryClient";
 import { resetResizeObservers } from "@/test/resizeObserver";
 
-expect.extend(matchers);
-
 const hasDom = typeof window !== "undefined";
-
-function createMemoryStorage(): Storage {
-  const values = new Map<string, string>();
-  return {
-    get length() {
-      return values.size;
-    },
-    clear: () => values.clear(),
-    getItem: (key) => values.get(key) ?? null,
-    key: (index) => [...values.keys()][index] ?? null,
-    removeItem: (key) => values.delete(key),
-    setItem: (key, value) => values.set(key, String(value)),
-  };
-}
-
-if (hasDom) {
-  if (!URL.createObjectURL) {
-    URL.createObjectURL = () => "blob:test";
-  }
-  if (!URL.revokeObjectURL) {
-    URL.revokeObjectURL = () => undefined;
-  }
-}
 
 let unexpectedConsoleMessages: string[] = [];
 
@@ -44,15 +18,10 @@ function formatConsoleArgs(args: unknown[]): string {
 
 beforeEach(() => {
   if (hasDom) {
+    // With Vitest globals disabled, we own React's act boundary and cleanup order.
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("ResizeObserver", resetResizeObservers());
-    installPointerCapture();
     vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
-  }
-  if (hasDom && !window.localStorage) {
-    vi.stubGlobal("localStorage", createMemoryStorage());
-  }
-  if (hasDom && !window.sessionStorage) {
-    vi.stubGlobal("sessionStorage", createMemoryStorage());
   }
   unexpectedConsoleMessages = [];
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
@@ -64,7 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Import order must not restore browser doubles or discard cache before unmount effects run.
+  // Unmount while browser doubles and query caches are still available to effects.
   if (hasDom) cleanup();
   resetTestQueryClients();
   clearCsrfToken();
@@ -73,8 +42,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   if (hasDom) {
-    window.localStorage?.clear();
-    window.sessionStorage?.clear();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   }
   resetResizeObservers();
   vi.useRealTimers();

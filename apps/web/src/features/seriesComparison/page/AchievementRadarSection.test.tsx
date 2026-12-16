@@ -1,8 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { AchievementRadarSection } from "@/features/seriesComparison/page/AchievementRadarSection";

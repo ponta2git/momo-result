@@ -44,6 +44,16 @@ export default defineConfig({
     proxy: backendProxy,
   },
   test: {
+    deps: {
+      optimizer: {
+        client: {
+          enabled: true,
+          // Share one router context and keep flushSync on the same React DOM instance as the tests.
+          include: ["react-router", "react-router/dom"],
+          exclude: ["react-dom"],
+        },
+      },
+    },
     coverage: {
       exclude: [
         "src/**/*.d.ts",
@@ -57,7 +67,6 @@ export default defineConfig({
     },
     environment: "jsdom",
     exclude: [...configDefaults.exclude, "e2e/**", "scripts/**/*.test.mts"],
-    globals: true,
     pool: "threads",
     setupFiles: ["./src/test/setup.ts"],
   },

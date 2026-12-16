@@ -1,3 +1,7 @@
+packages:
+  # openapi-typescript and the validator syntax check use the TypeScript 5 compiler API.
+  # Run both type checks with the Web package's TypeScript 7 CLI.
+  - scripts
+
 allowBuilds:
   esbuild: false
-  msw: false

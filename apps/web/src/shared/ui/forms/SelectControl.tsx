@@ -1,7 +1,7 @@
 import { Select } from "@base-ui/react/select";
 import { Check, ChevronDown } from "lucide-react";
 import { useIsPresent } from "motion/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithRef } from "react";
 
 import { isImeComposing } from "@/shared/lib/ime";
@@ -73,6 +73,7 @@ function SelectOptionRow({ option }: { option: SelectOption }) {
  * onKeyDown exposes only closed-trigger keys not owned by selection (e.g. grid navigation).
  */
 export function SelectControl({
+  "aria-label": ariaLabel,
   controlHeight = "default",
   density = "default",
   invalid = false,
@@ -99,17 +100,6 @@ export function SelectControl({
   const selectedValue = value ?? internalValue;
   const surfaceRef = useSurfaceFeedback(ref);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const attachTrigger = useCallback(
-    (node: HTMLButtonElement | null) => {
-      triggerRef.current = node;
-      const cleanup = surfaceRef(node);
-      return () => {
-        triggerRef.current = null;
-        cleanup?.();
-      };
-    },
-    [surfaceRef],
-  );
   const selectedLabel =
     options.find((option) => option.value === selectedValue)?.label ?? "選択内容を確認";
 
@@ -152,8 +142,8 @@ export function SelectControl({
     >
       <Select.Trigger
         {...triggerProps}
-        ref={attachTrigger}
-        type="button"
+        ref={surfaceRef}
+        render={<button ref={triggerRef} type="button" aria-label={ariaLabel} />}
         aria-invalid={invalid || undefined}
         className={cn(
           controlClassName({ controlHeight, density, invalid, textAlign, tone }),
@@ -199,9 +189,8 @@ export function SelectControl({
             hidden={!open || !present || disabled}
             className="momo-select-popup rounded-sm border border-border bg-surface p-1 shadow-raised"
             onKeyDown={(event) => {
-              // Base UI 1.8 treats Shift+Tab as returning from a submenu to its trigger.
-              // Start the browser's native backward tab from the field, without traversing
-              // the document ourselves or canceling Tab's default action.
+              // Base UI returns Shift+Tab to the trigger. Start native backward tabbing
+              // there instead so one keystroke reaches the preceding field.
               if (event.key === "Tab" && event.shiftKey) {
                 event.preventBaseUIHandler();
                 triggerRef.current?.focus();

@@ -1,6 +1,6 @@
 import { useActionState, useCallback, useLayoutEffect, useRef, useTransition } from "react";
-import { useNavigate } from "react-router-dom";
-import type { NavigateOptions } from "react-router-dom";
+import { useNavigate } from "react-router";
+import type { NavigateOptions } from "react-router";
 
 import { confirmedArrivalState } from "@/features/matches/confirmedArrival";
 import {

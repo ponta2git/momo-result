@@ -1,8 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { createMemoryRouter, MemoryRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { SeriesComparisonPage } from "@/features/seriesComparison/page/SeriesComparisonPage";
@@ -74,14 +75,12 @@ describe("SeriesComparisonPage", () => {
         ],
       },
     );
-    await act(async () => {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
-    });
-    const select = screen.getByRole("combobox", { name: "オーナー比較の指標" });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const select = await screen.findByRole("combobox", { name: "オーナー比較の指標" });
     expect(select.closest("[inert]")).toBeNull();
     expect(
       screen.getByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
@@ -151,17 +150,15 @@ describe("SeriesComparisonPage", () => {
         );
       }),
     );
-    await act(async () => {
-      render(
-        <QueryClientProvider client={createTestQueryClient()}>
-          <MemoryRouter
-            initialEntries={["/analytics/series?gameTitleId=gt_momotetsu_2&view=overview"]}
-          >
-            <SeriesComparisonPage />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    });
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter
+          initialEntries={["/analytics/series?gameTitleId=gt_momotetsu_2&view=overview"]}
+        >
+          <SeriesComparisonPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
     const heading = await screen.findByRole("heading", { name: "順位と基礎比較" });
     await user.click(await screen.findByRole("button", { name: "表示を更新" }));
     await waitFor(() => expect(requests).toBe(2));

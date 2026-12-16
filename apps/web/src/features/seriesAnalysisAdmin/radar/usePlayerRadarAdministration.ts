@@ -15,7 +15,6 @@ export function usePlayerRadarAdministration(
       ...operations,
       gameTitleId,
       gameTitleName,
-      authorizationRevision: authorization.revision,
     }),
     loading: operations.loading,
     error: operations.error,

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
-import { Link, useMatch, useResolvedPath } from "react-router-dom";
+import { Link, useMatch, useResolvedPath } from "react-router";
 
 import { ActionLink } from "@/shared/ui/actions/ActionLink";
 import { buttonClassName, DecorativeActionIcon } from "@/shared/ui/actions/actionRecipes";

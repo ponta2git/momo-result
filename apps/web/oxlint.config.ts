@@ -191,7 +191,8 @@ function sharedRestrictedImports(
                         "react/**",
                         "react-dom",
                         "react-dom/**",
-                        "react-router-dom",
+                        "react-router",
+                        "react-router/**",
                         "@tanstack/**",
                         "@base-ui/**",
                         "motion",
@@ -286,8 +287,7 @@ export default defineConfig({
   ignorePatterns: [
     "dist/**",
     "coverage/**",
-    "src/shared/api/generated.ts",
-    "src/shared/api/generatedContracts/series-analysis-*-validators.generated.*",
+    "src/shared/api/generatedContracts/series-analysis-*-validators.generated.js",
   ],
   overrides: [
     {
@@ -367,6 +367,14 @@ export default defineConfig({
     {
       files: ["src/shared/ui/motion/useSurfaceFeedback.ts"],
       rules: { "no-restricted-imports": sharedRestrictedImports(true, true, "ui") },
+    },
+    {
+      // openapi-typescript controls interface and array syntax. Keep all other checks enabled.
+      files: ["src/shared/api/generated.ts"],
+      rules: {
+        "typescript/consistent-type-definitions": "off",
+        "typescript/array-type": "off",
+      },
     },
     {
       files: ["src/**/*.d.ts"],

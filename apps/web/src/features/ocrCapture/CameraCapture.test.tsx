@@ -8,37 +8,34 @@ import { createDeferred } from "@/test/deferred";
 import {
   createMockMediaStream,
   installGetUserMediaMock,
-  installCanvasElementSpies,
-  installVideoElementSpies,
-  installVideoReadyController,
+  installCameraSpies,
 } from "@/test/doubles/dom";
-import type {
-  CanvasElementSpies,
-  GetUserMediaController,
-  VideoElementSpies,
-  VideoReadyController,
-} from "@/test/doubles/dom";
+import type { GetUserMediaController } from "@/test/doubles/dom";
 
 describe("CameraCapture", () => {
   let getUserMedia: GetUserMediaController | undefined;
-  let videoSpies: VideoElementSpies;
-  let canvasSpies: CanvasElementSpies;
-  let videoReady: VideoReadyController;
+  let camera: ReturnType<typeof installCameraSpies>;
 
   beforeEach(() => {
-    videoSpies = installVideoElementSpies();
-    canvasSpies = installCanvasElementSpies();
-    videoReady = installVideoReadyController();
-    videoReady.set(true);
+    camera = installCameraSpies();
   });
 
   afterEach(() => {
     getUserMedia?.restore();
     getUserMedia = undefined;
-    videoReady.restore();
-    canvasSpies.restore();
-    videoSpies.restore();
   });
+
+  function deferCaptures() {
+    const pending: BlobCallback[] = [];
+    camera.toBlob.mockImplementation((callback) => {
+      pending.push(callback);
+    });
+    return async (contents: string) => {
+      const complete = pending.shift();
+      if (!complete) throw new Error("No capture is awaiting image encoding");
+      await act(async () => complete(new Blob([contents], { type: "image/png" })));
+    };
+  }
 
   it("disables 撮影 / 停止 until the camera is active and stops the stream on 停止", async () => {
     const user = userEvent.setup();
@@ -68,7 +65,7 @@ describe("CameraCapture", () => {
     await user.click(screen.getByRole("button", { name: "停止" }));
 
     expect(track.stop).toHaveBeenCalled();
-    expect(videoSpies.pause).toHaveBeenCalled();
+    expect(camera.pause).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "静止画を撮影" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "停止" })).toBeDisabled();
   });
@@ -85,7 +82,7 @@ describe("CameraCapture", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "カメラ開始" }));
-    videoReady.set(false);
+    camera.setReady(false);
     await user.click(screen.getByRole("button", { name: "静止画を撮影" }));
 
     expect(onSelect).not.toHaveBeenCalled();
@@ -94,13 +91,8 @@ describe("CameraCapture", () => {
 
   it("guards against double-clicking カメラ開始 while the previous start is in flight", async () => {
     const user = userEvent.setup();
-    let resolveStream!: (stream: MediaStream) => void;
-    getUserMedia = installGetUserMediaMock(
-      () =>
-        new Promise<MediaStream>((resolve) => {
-          resolveStream = resolve;
-        }),
-    );
+    const permission = createDeferred<MediaStream>();
+    getUserMedia = installGetUserMediaMock(() => permission.promise);
 
     render(<CameraCapture slotLabel="事件簿" onSelect={vi.fn()} onValidationError={vi.fn()} />);
 
@@ -109,9 +101,7 @@ describe("CameraCapture", () => {
     await user.click(screen.getByRole("button", { name: /起動中/u }));
 
     expect(getUserMedia.getUserMedia).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      resolveStream(createMockMediaStream().stream);
-    });
+    await act(async () => permission.resolve(createMockMediaStream().stream));
     expect(screen.getByRole("button", { name: "カメラ使用中" })).toBeDisabled();
   });
 
@@ -143,7 +133,7 @@ describe("CameraCapture", () => {
     await act(async () => permission.resolve(stream));
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(videoSpies.play).not.toHaveBeenCalled();
+    expect(camera.play).not.toHaveBeenCalled();
     expect(screen.getByLabelText("総資産のカメラプレビュー")).toHaveProperty("srcObject", null);
     expect(screen.getByRole("button", { name: "カメラ開始" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "静止画を撮影" })).toBeDisabled();
@@ -167,7 +157,7 @@ describe("CameraCapture", () => {
     await act(async () => permission.resolve(stream));
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(videoSpies.play).not.toHaveBeenCalled();
+    expect(camera.play).not.toHaveBeenCalled();
   });
 
   it("continues camera startup when device enumeration is blocked", async () => {
@@ -211,7 +201,7 @@ describe("CameraCapture", () => {
     const user = userEvent.setup();
     const { stream, track } = createMockMediaStream();
     getUserMedia = installGetUserMediaMock(() => Promise.resolve(stream));
-    videoSpies.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"));
+    camera.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"));
 
     render(<CameraCapture slotLabel="総資産" onSelect={vi.fn()} onValidationError={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "カメラ開始" }));
@@ -231,7 +221,7 @@ describe("CameraCapture", () => {
     const user = userEvent.setup();
     const { stream } = createMockMediaStream();
     getUserMedia = installGetUserMediaMock(() => Promise.resolve(stream));
-    canvasSpies.toBlob.mockImplementationOnce(() => {
+    camera.toBlob.mockImplementationOnce(() => {
       throw new DOMException("encoding failed", "SecurityError");
     });
     const onSelect = vi.fn();
@@ -354,12 +344,9 @@ describe("CameraCapture", () => {
     const user = userEvent.setup();
     const first = createMockMediaStream();
     const second = createMockMediaStream();
-    const streams = [first.stream, second.stream];
-    getUserMedia = installGetUserMediaMock(() => Promise.resolve(streams.shift()!));
-    const blobCallbacks: BlobCallback[] = [];
-    canvasSpies.toBlob.mockImplementation((callback: BlobCallback) => {
-      blobCallbacks.push(callback);
-    });
+    getUserMedia = installGetUserMediaMock(() => Promise.resolve(second.stream));
+    getUserMedia.getUserMedia.mockResolvedValueOnce(first.stream);
+    const finishCapture = deferCaptures();
     const onSelect = vi.fn();
     const onValidationError = vi.fn();
     const view = render(
@@ -372,7 +359,7 @@ describe("CameraCapture", () => {
 
     await user.click(screen.getByRole("button", { name: "カメラ開始" }));
     await user.click(screen.getByRole("button", { name: "静止画を撮影" }));
-    expect(blobCallbacks).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "撮影中…" })).toBeDisabled();
 
     view.rerender(
       <CameraCapture
@@ -391,9 +378,7 @@ describe("CameraCapture", () => {
     );
     await user.click(screen.getByRole("button", { name: "カメラ開始" }));
     await user.click(screen.getByRole("button", { name: "静止画を撮影" }));
-    expect(blobCallbacks).toHaveLength(2);
-
-    await act(async () => blobCallbacks[0]?.(new Blob(["obsolete"], { type: "image/png" })));
+    await finishCapture("obsolete");
 
     expect(onSelect).not.toHaveBeenCalled();
     expect(onValidationError).not.toHaveBeenCalled();
@@ -401,7 +386,7 @@ describe("CameraCapture", () => {
     expect(first.track.stop).toHaveBeenCalledTimes(1);
     expect(second.track.stop).not.toHaveBeenCalled();
 
-    await act(async () => blobCallbacks[1]?.(new Blob(["current"], { type: "image/png" })));
+    await finishCapture("current");
 
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect.mock.calls[0]?.[1]).toBe("camera");
@@ -412,10 +397,7 @@ describe("CameraCapture", () => {
     const user = userEvent.setup();
     const { stream, track } = createMockMediaStream();
     getUserMedia = installGetUserMediaMock(() => Promise.resolve(stream));
-    let completeBlob: BlobCallback | undefined;
-    canvasSpies.toBlob.mockImplementation((callback: BlobCallback) => {
-      completeBlob = callback;
-    });
+    const finishCapture = deferCaptures();
     const onSelect = vi.fn();
     const onValidationError = vi.fn();
     const view = render(
@@ -431,7 +413,7 @@ describe("CameraCapture", () => {
     expect(track.stop).toHaveBeenCalledTimes(1);
     expect(preview.srcObject).toBeNull();
 
-    await act(async () => completeBlob?.(new Blob(["late"], { type: "image/png" })));
+    await finishCapture("late");
     expect(onSelect).not.toHaveBeenCalled();
     expect(onValidationError).not.toHaveBeenCalled();
   });

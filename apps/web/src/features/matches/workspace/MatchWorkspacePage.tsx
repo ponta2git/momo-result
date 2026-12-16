@@ -1,5 +1,5 @@
-import { useSearchParams } from "react-router-dom";
-import type { Location } from "react-router-dom";
+import { useSearchParams } from "react-router";
+import type { Location } from "react-router";
 
 import type { WorkspaceMode } from "@/features/matches/workspace/matchFormTypes";
 import { MatchWorkspaceBlockedNotice } from "@/features/matches/workspace/MatchWorkspaceBlockedNotice";

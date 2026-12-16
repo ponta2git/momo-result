@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { describe, expect, it } from "vitest";
+
 import { decodeSeriesAnalysisArtifact } from "@/shared/api/seriesAnalysisArtifactDecoder";
 import {
   makeOwnerComparisonAggregate,

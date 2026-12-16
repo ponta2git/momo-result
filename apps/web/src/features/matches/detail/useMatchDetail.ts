@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 
 import { buildMatchDetailView } from "@/features/matches/detail/matchDetailView";
 import type { MatchDetailView } from "@/features/matches/detail/matchDetailView";

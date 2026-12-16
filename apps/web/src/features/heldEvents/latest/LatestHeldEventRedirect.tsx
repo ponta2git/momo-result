@@ -1,4 +1,4 @@
-import { Navigate } from "react-router-dom";
+import { Navigate } from "react-router";
 
 import { HeldEventDetailLoading } from "@/features/heldEvents/detail/HeldEventDetailStatusViews";
 import { useLatestHeldEvent } from "@/features/heldEvents/latest/useLatestHeldEvent";

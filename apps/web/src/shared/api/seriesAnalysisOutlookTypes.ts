@@ -1,4 +1,5 @@
-import type { components, paths } from "@/shared/api/generated";
+import type { components } from "@/shared/api/generated";
+import type { FilterQuery, GetQuery } from "@/shared/api/requestTypes";
 
 export type SeriesAnalysisOutlookSummary =
   components["schemas"]["SeriesAnalysisOutlookSummaryResponse"];
@@ -7,12 +8,9 @@ export type SeriesAnalysisOutlookWindow =
 export type SeriesAnalysisOutlookExamples =
   components["schemas"]["SeriesAnalysisOutlookExamplesResponse"];
 
-type SummaryQuery =
-  paths["/api/analytics/series-comparison/v1/outlook-summary"]["get"]["parameters"]["query"];
-export type SeriesAnalysisOutlookSummaryQuery = Omit<SummaryQuery, "seasonMasterId"> & {
-  seasonMasterId?: string | undefined;
-};
+export type SeriesAnalysisOutlookSummaryQuery =
+  FilterQuery<"/api/analytics/series-comparison/v1/outlook-summary">;
 export type SeriesAnalysisOutlookWindowQuery =
-  paths["/api/analytics/series-comparison/v1/outlook-window"]["get"]["parameters"]["query"];
+  GetQuery<"/api/analytics/series-comparison/v1/outlook-window">;
 export type SeriesAnalysisOutlookExamplesQuery =
-  paths["/api/analytics/series-comparison/v1/outlook-examples"]["get"]["parameters"]["query"];
+  GetQuery<"/api/analytics/series-comparison/v1/outlook-examples">;

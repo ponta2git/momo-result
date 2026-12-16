@@ -19,31 +19,26 @@ function MaybeBroken({ shouldThrow }: { shouldThrow: () => boolean }) {
 describe("ErrorBoundary", () => {
   it("redisplays the application after a recoverable render failure", async () => {
     const user = userEvent.setup();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     let shouldThrow = true;
 
-    try {
-      render(
-        <ErrorBoundary>
-          <MaybeBroken shouldThrow={() => shouldThrow} />
-        </ErrorBoundary>,
-      );
+    render(
+      <ErrorBoundary>
+        <MaybeBroken shouldThrow={() => shouldThrow} />
+      </ErrorBoundary>,
+      { onCaughtError: () => undefined },
+    );
 
-      const redisplay = await screen.findByRole("button", { name: "画面を再表示" });
-      expect(screen.getByRole("heading", { name: "画面を表示できません" })).toBeInTheDocument();
+    const redisplay = await screen.findByRole("button", { name: "画面を再表示" });
+    expect(screen.getByRole("heading", { name: "画面を表示できません" })).toBeInTheDocument();
 
-      shouldThrow = false;
-      await user.click(redisplay);
+    shouldThrow = false;
+    await user.click(redisplay);
 
-      expect(screen.getByText("アプリを再表示しました")).toBeInTheDocument();
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(screen.getByText("アプリを再表示しました")).toBeInTheDocument();
   });
 
   it("reloads the page when an actual React.lazy loader rejects", async () => {
     const user = userEvent.setup();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     let attempts = 0;
     const loader = vi.fn(async () => {
       attempts += 1;
@@ -56,28 +51,25 @@ describe("ErrorBoundary", () => {
     });
     const LazyPage = lazy(() => loadLazyModule(loader));
 
-    try {
-      render(
-        <ErrorBoundary>
-          <Suspense fallback={<p>画面を読み込み中</p>}>
-            <LazyPage />
-          </Suspense>
-        </ErrorBoundary>,
-      );
+    render(
+      <ErrorBoundary>
+        <Suspense fallback={<p>画面を読み込み中</p>}>
+          <LazyPage />
+        </Suspense>
+      </ErrorBoundary>,
+      { onCaughtError: () => undefined },
+    );
 
-      expect(
-        await screen.findByText("画面を構成するファイルを取得できませんでした。", {
-          exact: false,
-        }),
-      ).toBeInTheDocument();
-      expect(loader).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText("画面を構成するファイルを取得できませんでした。", {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+    expect(loader).toHaveBeenCalledTimes(1);
 
-      await user.click(screen.getByRole("button", { name: "画面を再読み込み" }));
+    await user.click(screen.getByRole("button", { name: "画面を再読み込み" }));
 
-      expect(reloadCurrentPage).toHaveBeenCalledTimes(1);
-      expect(loader).toHaveBeenCalledTimes(1);
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(reloadCurrentPage).toHaveBeenCalledTimes(1);
+    expect(loader).toHaveBeenCalledTimes(1);
   });
 });

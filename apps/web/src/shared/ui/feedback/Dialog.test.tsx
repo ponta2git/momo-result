@@ -109,7 +109,8 @@ describe("AlertDialog", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "削除" }));
+    const trigger = screen.getByRole("button", { name: "削除" });
+    await user.click(trigger);
     await user.click(await screen.findByRole("button", { name: "実行" }));
 
     const confirmButton = screen.getByRole("button", { name: "実行" });
@@ -120,6 +121,7 @@ describe("AlertDialog", () => {
 
     deferred.resolve();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
   });
 
   it("keeps a failed operation local and allows retry", async () => {

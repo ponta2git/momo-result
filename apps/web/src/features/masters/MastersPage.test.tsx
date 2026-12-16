@@ -2,8 +2,9 @@ import { QueryClientProvider, QueryErrorResetBoundary } from "@tanstack/react-qu
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { createMemoryRouter, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { MastersPage } from "@/features/masters/MastersPage";
@@ -16,6 +17,7 @@ import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -29,14 +31,17 @@ let queryClient: QueryClient;
 let user: ReturnType<typeof userEvent.setup>;
 
 function renderPage(entry = "/admin/masters") {
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[entry]}>
-        <MastersPage />
-        <LocationProbe />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return renderWithRouter(queryClient, entry, [
+    {
+      path: "/admin/masters",
+      element: (
+        <>
+          <MastersPage />
+          <LocationProbe />
+        </>
+      ),
+    },
+  ]);
 }
 
 function renderRoutedPage(entry: string) {
@@ -1163,6 +1168,9 @@ describe("MastersPage", () => {
       }),
     );
 
+    const router = createMemoryRouter([{ path: "/admin/masters", element: <MastersPage /> }], {
+      initialEntries: ["/admin/masters"],
+    });
     function MasterRouteHarness({ showPage }: { showPage: boolean }) {
       return (
         <QueryClientProvider client={queryClient}>
@@ -1172,11 +1180,7 @@ describe("MastersPage", () => {
                 <button type="button" onClick={reset}>
                   Reset query errors
                 </button>
-                {showPage ? (
-                  <MemoryRouter initialEntries={["/admin/masters"]}>
-                    <MastersPage />
-                  </MemoryRouter>
-                ) : null}
+                {showPage ? <RouterProvider router={router} /> : null}
               </>
             )}
           </QueryErrorResetBoundary>

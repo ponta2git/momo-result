@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { draftToMatchForm } from "@/features/matches/workspace/draftToMatchForm";
 import type {
@@ -213,15 +213,15 @@ function FinalAcknowledgementHarness() {
 }
 
 describe("ScoreGrid", () => {
-  let matchMedia: MatchMediaController | undefined;
+  let matchMedia: MatchMediaController;
 
-  afterEach(() => {
-    matchMedia?.restore();
-    matchMedia = undefined;
+  beforeEach(() => {
+    matchMedia = installMatchMediaController(false);
+    return matchMedia.restore;
   });
 
   it("opens and focuses each warning while preserving values and explicit acknowledgement", async () => {
-    matchMedia = installMatchMediaController(true);
+    matchMedia.setMatches(true);
     const user = userEvent.setup();
     render(<GuidedReviewHarness />);
     const next = screen.getByRole("button", { name: "次の要確認セルへ" });
@@ -249,7 +249,7 @@ describe("ScoreGrid", () => {
   });
 
   it("keeps a mobile signed numeric draft local until the cell is committed", async () => {
-    matchMedia = installMatchMediaController(true);
+    matchMedia.setMatches(true);
     const user = userEvent.setup();
     const onPlayerChange =
       vi.fn<(index: number, patch: Partial<MatchFormValues["players"][number]>) => void>();
@@ -277,7 +277,7 @@ describe("ScoreGrid", () => {
   });
 
   it("normalizes mobile incident inputs with the same numeric policy as desktop", async () => {
-    matchMedia = installMatchMediaController(true);
+    matchMedia.setMatches(true);
     const user = userEvent.setup();
     const incidentChanges: Array<[number, IncidentKey, number]> = [];
 
@@ -337,7 +337,7 @@ describe("ScoreGrid", () => {
   });
 
   it("commits member changes from mobile cards", async () => {
-    matchMedia = installMatchMediaController(true);
+    matchMedia.setMatches(true);
     const user = userEvent.setup();
     const onPlayerChange =
       vi.fn<(index: number, patch: Partial<MatchFormValues["players"][number]>) => void>();
@@ -368,7 +368,8 @@ describe("ScoreGrid", () => {
     await user.keyboard("{ArrowRight}");
     expect(order).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    await screen.findByRole("listbox");
+    const listbox = await screen.findByRole("listbox");
+    await waitFor(() => expect(listbox.contains(document.activeElement)).toBe(true));
     await user.keyboard("{Tab}");
     const rank = screen.getByRole("textbox", { name: "ぽんた 順位" });
     await waitFor(() => expect(rank).toHaveFocus());
@@ -404,7 +405,7 @@ describe("ScoreGrid", () => {
     { name: "unsafe integer", value: "9007199254740993" },
     { name: "overflowing", value: "9".repeat(310) },
   ])("preserves a $name numeric draft without committing a lossy value", async ({ value }) => {
-    matchMedia = installMatchMediaController(true);
+    matchMedia.setMatches(true);
     const user = userEvent.setup();
     const onPlayerChange =
       vi.fn<(index: number, patch: Partial<MatchFormValues["players"][number]>) => void>();
@@ -424,7 +425,6 @@ describe("ScoreGrid", () => {
   });
 
   it("retains an uncommitted number when the responsive editor changes", async () => {
-    matchMedia = installMatchMediaController(false);
     const user = userEvent.setup();
     const onPlayerChange = vi.fn();
     render(<ScoreGridHarness onPlayerChange={onPlayerChange} />);
@@ -432,7 +432,7 @@ describe("ScoreGrid", () => {
     await user.clear(revenue);
     await user.type(revenue, "-42");
     expect(onPlayerChange).not.toHaveBeenCalled();
-    act(() => matchMedia?.setMatches(true));
+    act(() => matchMedia.setMatches(true));
     const mobileRevenue = screen.getByRole("textbox", { name: "ぽんた 収益（万円）" });
     expect(mobileRevenue).toHaveValue("-42");
     await user.click(mobileRevenue);

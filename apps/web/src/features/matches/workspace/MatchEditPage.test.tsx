@@ -2,16 +2,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { lazy, Suspense } from "react";
-import {
-  createMemoryRouter,
-  Link,
-  MemoryRouter,
-  Route,
-  RouterProvider,
-  Routes,
-} from "react-router-dom";
+import { createMemoryRouter, Link } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
@@ -23,6 +17,7 @@ import { makeMatchDetail } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
@@ -32,7 +27,7 @@ let user: ReturnType<typeof userEvent.setup>;
 async function waitForMatchEditReady() {
   const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
   await waitFor(() => expect(setup).toBeEnabled());
-  if (setup.getAttribute("aria-expanded") === "false") await userEvent.click(setup);
+  if (setup.getAttribute("aria-expanded") === "false") await user.click(setup);
   expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
 }
 
@@ -42,6 +37,12 @@ describe("MatchEditPage", () => {
     queryClient = createTestQueryClient();
     user = userEvent.setup();
   });
+
+  function mountEditor(matchId: string) {
+    return renderWithRouter(queryClient, `/matches/${matchId}/edit`, [
+      { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
+    ]);
+  }
 
   it("loads the match and titles in parallel without requesting OCR aliases or the event directory", async () => {
     setDevUser();
@@ -68,15 +69,7 @@ describe("MatchEditPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1/edit"]}>
-          <Routes>
-            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountEditor("match-1");
 
     try {
       await waitFor(() => expect(requested).toEqual(new Set(["game-titles", "match-detail"])));
@@ -97,15 +90,7 @@ describe("MatchEditPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1/edit"]}>
-          <Routes>
-            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountEditor("match-1");
 
     expect(await screen.findByLabelText("試合編集を読み込み中")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
@@ -135,16 +120,17 @@ describe("MatchEditPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1/edit"]}>
-          <Link to="/matches/match-2/edit">別の試合を編集</Link>
-          <Routes>
-            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderWithRouter(queryClient, "/matches/match-1/edit", [
+      {
+        path: "/matches/:matchId/edit",
+        element: (
+          <>
+            <Link to="/matches/match-2/edit">別の試合を編集</Link>
+            <MatchEditPage />
+          </>
+        ),
+      },
+    ]);
 
     await waitForMatchEditReady();
     const matchNumber = screen.getByLabelText("試合番号");
@@ -172,15 +158,7 @@ describe("MatchEditPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/match-1/edit"]}>
-          <Routes>
-            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountEditor("match-1");
 
     await screen.findByRole("heading", { name: "試合編集を読み込めませんでした" });
     expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
@@ -211,15 +189,7 @@ describe("MatchEditPage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/missing/edit"]}>
-          <Routes>
-            <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountEditor("missing");
 
     await screen.findByRole("heading", { name: "試合が見つかりませんでした" });
     expect(screen.queryByRole("button", { name: "試合編集を再読み込み" })).not.toBeInTheDocument();
@@ -304,19 +274,11 @@ describe("MatchEditPage", () => {
         return HttpResponse.json(makeMatchDetail({ matchNoInEvent: 9 }));
       }),
     );
-    const router = createMemoryRouter(
-      [
-        { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
-        { path: "/matches/:matchId", element: <MatchDetailPage /> },
-        { path: "/outside", element: <p>別の作業</p> },
-      ],
-      { initialEntries: ["/matches/match-1"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(queryClient, "/matches/match-1", [
+      { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
+      { path: "/matches/:matchId", element: <MatchDetailPage /> },
+      { path: "/outside", element: <p>別の作業</p> },
+    ]);
     expect(await screen.findByRole("heading", { name: "第1試合の結果" })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "試合結果を編集" }));
     await waitForMatchEditReady();
@@ -365,17 +327,6 @@ describe("MatchEditPage", () => {
         HttpResponse.json(makeMatchDetail({ matchId: String(params["matchId"]) })),
       ),
     );
-    function mountEditor(matchId: string) {
-      return render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={[`/matches/${matchId}/edit`]}>
-            <Routes>
-              <Route path="/matches/:matchId/edit" element={<MatchEditPage />} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    }
     const first = mountEditor("match-a");
     await waitForMatchEditReady();
     const revenue = screen.getByRole("textbox", { name: "ぽんた 収益（万円）" });

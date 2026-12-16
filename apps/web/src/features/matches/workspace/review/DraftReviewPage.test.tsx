@@ -1,17 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import {
-  createMemoryRouter,
-  Link,
-  MemoryRouter,
-  Route,
-  RouterProvider,
-  Routes,
-  useLocation,
-} from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { Link, Outlet, useLocation } from "react-router";
+import type { RouteObject } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { confirmedDraftMessages } from "@/features/matches/confirmedDraftNavigation";
@@ -26,31 +18,20 @@ import { formatDateTimeLong } from "@/shared/lib/dateTime";
 import { ToastHost } from "@/shared/ui/feedback/ToastHost";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeHeldEventResponse, makeMatchDetail } from "@/test/factories";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
 import { draftPayload } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
 function LocationProbe() {
   const location = useLocation();
   return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
-/** The setup starts closed when its names are already cached, so open it before editing. */
-async function waitForReviewWorkspaceReady() {
-  const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
-  await waitFor(() => expect(setup).toBeEnabled());
-  if (setup.getAttribute("aria-expanded") === "false") await userEvent.click(setup);
-  expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
-}
-
-async function waitForSampleWorkspaceReady() {
-  await waitForReviewWorkspaceReady();
-  expect(screen.getByText("サンプルの読み取り結果で表示中")).toBeInTheDocument();
 }
 
 describe("DraftReviewPage", () => {
@@ -60,19 +41,75 @@ describe("DraftReviewPage", () => {
   beforeEach(() => {
     queryClient = createTestQueryClient();
     user = userEvent.setup();
+    return installMatchMediaController(false).restore;
   });
+
+  /** The setup starts closed when its names are already cached, so open it before editing. */
+  async function waitForReviewWorkspaceReady() {
+    const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
+    await waitFor(() => expect(setup).toBeEnabled());
+    if (setup.getAttribute("aria-expanded") === "false") await user.click(setup);
+    expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
+  }
+
+  async function waitForSampleWorkspaceReady() {
+    await waitForReviewWorkspaceReady();
+    expect(screen.getByText("サンプルの読み取り結果で表示中")).toBeInTheDocument();
+  }
+
+  const reviewRoute = { path: "/review/:matchSessionId", element: <DraftReviewPage /> };
+  const detailRoute = { path: "/matches/:matchId", element: <p>試合詳細</p> };
+
+  function mountReview(initialEntry: string, ...destinations: RouteObject[]) {
+    return renderWithRouter(queryClient, initialEntry, [reviewRoute, ...destinations]);
+  }
+
+  function mountReviewWithArrival(initialEntry: string) {
+    return renderWithRouter(queryClient, initialEntry, [
+      {
+        element: (
+          <>
+            <ToastHost />
+            <LocationProbe />
+            <Outlet />
+          </>
+        ),
+        children: [reviewRoute, detailRoute],
+      },
+    ]);
+  }
+
+  function mountReviewWithLink(initialEntry: string, destination: string) {
+    return renderWithRouter(queryClient, initialEntry, [
+      {
+        path: reviewRoute.path,
+        element: (
+          <>
+            <Link to={destination}>別の確認へ</Link>
+            <DraftReviewPage />
+          </>
+        ),
+      },
+    ]);
+  }
+
+  function mountSampleWithToast() {
+    return renderWithRouter(queryClient, "/review/dev-sample?sample=1", [
+      {
+        path: reviewRoute.path,
+        element: (
+          <>
+            <DraftReviewPage />
+            <ToastHost />
+          </>
+        ),
+      },
+    ]);
+  }
 
   it("keeps OCR warnings unresolved when navigating away from unchanged numeric values", async () => {
     setDevUser();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/dev-sample?sample=1");
     await waitForSampleWorkspaceReady();
     const rail = screen.getByLabelText("OCRの確認項目");
     await user.click(within(rail).getByRole("button", { name: "次の要確認セルへ" }));
@@ -87,16 +124,10 @@ describe("DraftReviewPage", () => {
   it("loads OCR drafts and opens confirmation after validation passes", async () => {
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-1?totalAssets=draft-1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/ocr/new" element={<p>取り込みコンソール</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-1?totalAssets=draft-1", {
+      path: "/ocr/new",
+      element: <p>取り込みコンソール</p>,
+    });
 
     await waitForReviewWorkspaceReady();
     expect(
@@ -127,16 +158,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-grouped-model"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-grouped-model", detailRoute);
 
     await waitForReviewWorkspaceReady();
     const matchNumber = screen.getByLabelText("試合番号");
@@ -199,16 +221,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-unread"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-unread", detailRoute);
 
     await waitForReviewWorkspaceReady();
     const revenue = screen.getByLabelText("あかねまみ 収益（万円）");
@@ -255,18 +268,7 @@ describe("DraftReviewPage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/draft-confirmed-1"]}>
-          <ToastHost />
-          <LocationProbe />
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReviewWithArrival("/review/draft-confirmed-1");
 
     await waitFor(() =>
       expect(screen.getByLabelText("current location")).toHaveTextContent(
@@ -309,16 +311,7 @@ describe("DraftReviewPage", () => {
         });
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/snapshot"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/snapshot", detailRoute);
     await waitForReviewWorkspaceReady();
     expect(reviewReads).toBe(1);
     expect(separateReads).toBe(0);
@@ -357,16 +350,7 @@ describe("DraftReviewPage", () => {
         );
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/moment"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/moment", { path: "/matches/:matchId", element: <MatchDetailPage /> });
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "確定前の確認へ進む" }));
     await user.click(await screen.findByRole("button", { name: "確定する" }));
@@ -411,16 +395,7 @@ describe("DraftReviewPage", () => {
             });
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/confirm-response-lost"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/confirm-response-lost", detailRoute);
     await waitForReviewWorkspaceReady();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const continueButton = await screen.findByRole("button", { name: "確定前の確認へ進む" });
@@ -473,18 +448,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/draft-race-after-post"]}>
-          <ToastHost />
-          <LocationProbe />
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-            <Route path="/matches/:matchId" element={<p>試合詳細</p>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReviewWithArrival("/review/draft-race-after-post");
 
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "確定前の確認へ進む" }));
@@ -508,15 +472,7 @@ describe("DraftReviewPage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-confirm-fails"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-confirm-fails");
 
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "確定前の確認へ進む" }));
@@ -545,15 +501,7 @@ describe("DraftReviewPage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-delete-fails"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-delete-fails");
 
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "確定前の記録を削除" }));
@@ -606,15 +554,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-delayed"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/session-delayed");
 
     expect(await screen.findByLabelText("OCR結果を読み込み中")).toHaveAttribute(
       "aria-busy",
@@ -633,15 +573,7 @@ describe("DraftReviewPage", () => {
     setDevUser();
     let response = makeMatchDraftReviewResponse("draft-running-1");
     server.use(http.get("/api/match-drafts/:draftId/review", () => HttpResponse.json(response)));
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/draft-running-1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/draft-running-1");
     expect(
       await screen.findByRole("heading", { name: "読み取り中は編集できません" }),
     ).toBeVisible();
@@ -694,15 +626,7 @@ describe("DraftReviewPage", () => {
         );
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/draft-retry"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/draft-retry");
 
     await user.click(await screen.findByRole("button", { name: "状態を再確認" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("画面データを読み込めません");
@@ -766,16 +690,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-1"]}>
-          <Link to="/review/session-next">別の確認へ</Link>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReviewWithLink("/review/session-1", "/review/session-next");
 
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("link", { name: "別の確認へ" }));
@@ -803,16 +718,7 @@ describe("DraftReviewPage", () => {
       workspaceKey: "session-2",
     });
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/session-1?sample=1"]}>
-          <Link to="/review/session-2?sample=1">別の確認へ</Link>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReviewWithLink("/review/session-1?sample=1", "/review/session-2?sample=1");
 
     await waitForSampleWorkspaceReady();
     const initialReviewProgress = screen.getByText(/未確認\d+件／全\d+件/u).textContent;
@@ -852,16 +758,7 @@ describe("DraftReviewPage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-          <ToastHost />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountSampleWithToast();
 
     // The sample carries no conditions; the lone candidates fill them, so the panel opens closed.
     await user.click(await screen.findByRole("button", { name: "条件を変更" }));
@@ -896,15 +793,7 @@ describe("DraftReviewPage", () => {
   it("focuses the first invalid field when confirmation cannot open", async () => {
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/dev-sample?sample=1");
 
     await waitForSampleWorkspaceReady();
     await user.clear(screen.getByLabelText("あかねまみ 総資産（万円）"));
@@ -920,15 +809,7 @@ describe("DraftReviewPage", () => {
   it("allows clearing and retyping numeric result cells without prefixing zero", async () => {
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/dev-sample?sample=1");
 
     await waitForSampleWorkspaceReady();
     const rankInput = screen.getByLabelText("ぽんた 順位");
@@ -944,15 +825,7 @@ describe("DraftReviewPage", () => {
   it("offers to restore a tab-scoped draft after the review page is reopened", async () => {
     setDevUser();
 
-    const firstView = render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const firstView = mountReview("/review/dev-sample?sample=1");
 
     await waitForSampleWorkspaceReady();
     const rankInput = screen.getByLabelText("ぽんた 順位");
@@ -962,16 +835,7 @@ describe("DraftReviewPage", () => {
     await waitFor(() => expect(window.sessionStorage.length).toBeGreaterThan(0));
     firstView.unmount();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-          <ToastHost />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountSampleWithToast();
 
     expect(await screen.findByText("前回の一時保存があります")).toBeInTheDocument();
     expect(screen.getByLabelText("ぽんた 順位")).not.toHaveValue("4");
@@ -985,18 +849,11 @@ describe("DraftReviewPage", () => {
 
   it("restores OCR acknowledgements on native Back even after losing operations access", async () => {
     setDevUser();
-    const router = createMemoryRouter(
-      [
-        { path: "/review/:matchSessionId", element: <DraftReviewPage /> },
-        { path: "/admin/masters", element: <p>設定管理</p> },
-      ],
-      { initialEntries: ["/review/dev-sample?sample=1"] },
-    );
-    const firstView = render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const firstView = mountReview("/review/dev-sample?sample=1", {
+      path: "/admin/masters",
+      element: <p>設定管理</p>,
+    });
+    const { router } = firstView;
     await waitForSampleWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "この値で確認済み" }));
     const reviewProgress = screen.getByText(/未確認\d+件／全\d+件/u).textContent;
@@ -1019,9 +876,8 @@ describe("DraftReviewPage", () => {
       ),
     );
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, role: "user" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, role: "user" } : current,
       );
       await router.navigate(-1);
     });
@@ -1035,15 +891,7 @@ describe("DraftReviewPage", () => {
     expect(screen.queryByRole("button", { name: "一時保存を復元" })).not.toBeInTheDocument();
 
     firstView.unmount();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/review/dev-sample?sample=1"]}>
-          <Routes>
-            <Route path="/review/:matchSessionId" element={<DraftReviewPage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountReview("/review/dev-sample?sample=1");
     await waitForSampleWorkspaceReady();
     expect(await screen.findByRole("button", { name: "一時保存を復元" })).toBeEnabled();
     expect(screen.getByRole("textbox", { name: "試合メモ（任意）" })).toHaveValue("");

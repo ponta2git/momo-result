@@ -1,6 +1,7 @@
 import { apiRequest } from "@/shared/api/client";
 import type { ApiSignalOptions, IdempotencyRequestOptions } from "@/shared/api/client";
 import type { components } from "@/shared/api/generated";
+import type { GetQuery } from "@/shared/api/requestTypes";
 
 export type MatchSummaryResponse = components["schemas"]["MatchSummaryResponse"];
 export type MatchListResponse = components["schemas"]["MatchListResponse"];
@@ -15,21 +16,13 @@ export type DeleteMatchResponse = components["schemas"]["DeleteMatchResponse"];
 export type ConfirmMatchRequest = components["schemas"]["ConfirmMatchRequest"];
 export type ConfirmMatchResponse = components["schemas"]["ConfirmMatchResponse"];
 
-export type ListMatchesQuery = {
-  heldEventId?: string;
-  gameTitleId?: string;
-  seasonMasterId?: string;
+export type MatchListSummaryQuery = GetQuery<"/api/matches/summary">;
+
+// The service describes these filters as strings. Keep the supported UI choices narrower.
+export type ListMatchesQuery = GetQuery<"/api/matches"> & {
   status?: "all" | "confirmed" | "incomplete" | "needs_review" | "ocr_running" | "pre_confirm";
   kind?: "match" | "match_draft";
-  pageSize?: number;
-  cursor?: string;
   sort?: "status_priority" | "updated_desc" | "held_desc" | "held_asc" | "match_no_asc";
-  /** Confirmed-match search criteria; the API accepts them only with `kind: "match"`. */
-  mapMasterId?: string;
-  from?: string;
-  to?: string;
-  q?: string;
-  memberId?: string;
   record?:
     | "destination"
     | "plus_station"
@@ -39,7 +32,6 @@ export type ListMatchesQuery = {
     | "suri_no_ginji"
     | "total_assets"
     | "revenue";
-  recordValue?: number;
   recordRange?: "gte" | "lte";
 };
 
@@ -69,7 +61,7 @@ export async function listMatches(
 }
 
 export async function getMatchListSummary(
-  query: Pick<ListMatchesQuery, "gameTitleId" | "heldEventId" | "seasonMasterId"> = {},
+  query: MatchListSummaryQuery = {},
   options: ApiSignalOptions = {},
 ): Promise<MatchListSummaryResponse> {
   const params = new URLSearchParams();

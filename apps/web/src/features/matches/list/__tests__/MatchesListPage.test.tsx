@@ -1,9 +1,8 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { Outlet, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
@@ -17,6 +16,7 @@ import { makeFourPlayerResults, makeHeldEventResponse, makeMatchDetail } from "@
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -26,15 +26,6 @@ let user: ReturnType<typeof userEvent.setup>;
 function LocationProbe() {
   const location = useLocation();
   return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
-function GlobalNavigationButton({ destination = "/other" }: { destination?: string }) {
-  const navigate = useNavigate();
-  return (
-    <button data-testid="leave-list" type="button" onClick={() => navigate(destination)}>
-      leave list
-    </button>
-  );
 }
 
 function confirmedMatch(
@@ -95,24 +86,33 @@ function listResponse(
   };
 }
 
-function renderList(initialEntry = "/matches", extra: React.ReactNode = null) {
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <LocationProbe />
-        {extra}
-        <Routes>
-          <Route path="/matches" element={<MatchesListPage />} />
-          <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          <Route path="/other" element={<p>other-page</p>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+function renderList(initialEntry = "/matches") {
+  return renderWithRouter(queryClient, initialEntry, [
+    {
+      element: (
+        <>
+          <LocationProbe />
+          <Outlet />
+        </>
+      ),
+      children: [
+        { path: "/matches", element: <MatchesListPage /> },
+        { path: "/matches/:matchId", element: <MatchDetailPage /> },
+        { path: "/other", element: <p>other-page</p> },
+      ],
+    },
+  ]);
 }
 
 const location = () => screen.getByLabelText("current location");
 const listRegion = () => screen.getByRole("region", { name: "確定済みの試合" });
+
+async function expectPage(page: number) {
+  expect(
+    await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
+  ).toHaveAttribute("href", `/matches/match-${page}`);
+  expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
+}
 
 let queryClient: QueryClient;
 
@@ -376,12 +376,6 @@ describe("MatchesListPage", () => {
     );
     renderList();
 
-    const expectPage = async (page: number) => {
-      expect(
-        await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
-      ).toHaveAttribute("href", `/matches/match-${page}`);
-      expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
-    };
     await expectPage(1);
     expect(requestedCursors).toEqual([null]);
 
@@ -591,13 +585,13 @@ describe("MatchesListPage", () => {
         return HttpResponse.json(listResponse([confirmedMatch(1)]));
       }),
     );
-    renderList("/matches?cursor=opaque-cursor", <GlobalNavigationButton />);
+    const { router } = renderList("/matches?cursor=opaque-cursor");
 
     await screen.findByRole("link", { name: "第1試合・東日本編" });
     await user.click(screen.getByRole("button", { name: "最新情報に更新" }));
     await waitFor(() => expect(cursorlessRefreshStarted).toBe(true));
 
-    act(() => screen.getByTestId("leave-list").click());
+    await act(() => router.navigate("/other"));
     expect(await screen.findByText("other-page")).toBeInTheDocument();
 
     refreshGate.resolve();

@@ -1,17 +1,11 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import {
-  createMemoryRouter,
-  Link,
-  MemoryRouter,
-  Route,
-  RouterProvider,
-  Routes,
-  useLocation,
-} from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { createMemoryRouter, Link, useLocation } from "react-router";
+import type { RouteObject } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
@@ -26,6 +20,7 @@ import { toLocalDateTimeInputValue } from "@/shared/lib/dateTime";
 import { ToastHost } from "@/shared/ui/feedback/ToastHost";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { makeHeldEventRecordContext, makeHeldEventListItem } from "@/test/factories/heldEvents";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
@@ -33,6 +28,7 @@ import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -54,7 +50,23 @@ describe("MatchCreatePage", () => {
   beforeEach(() => {
     queryClient = createTestQueryClient();
     user = userEvent.setup();
+    return installMatchMediaController(false).restore;
   });
+
+  async function changeRole(role: AuthMeResponse["role"]) {
+    await act(async () => {
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, role } : current,
+      );
+    });
+  }
+
+  function mountCreatePage(initialEntry = "/matches/new", ...destinations: RouteObject[]) {
+    return renderWithRouter(queryClient, initialEntry, [
+      { path: "/matches/new", element: <MatchCreatePage /> },
+      ...destinations,
+    ]);
+  }
 
   // The connected form, confirmation, and detail flow shares one total budget under coverage.
   it(
@@ -110,18 +122,10 @@ describe("MatchCreatePage", () => {
           return HttpResponse.json(savedMatch);
         }),
       );
-      const router = createMemoryRouter(
-        [
-          { path: "/matches/new", element: <MatchCreatePage /> },
-          { path: "/matches/:matchId", element: <MatchDetailPage /> },
-        ],
-        { initialEntries: ["/matches/new?heldEventId=held-1"] },
-      );
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+      const { router } = mountCreatePage("/matches/new?heldEventId=held-1", {
+        path: "/matches/:matchId",
+        element: <MatchDetailPage />,
+      });
       await waitForMatchCreateReady();
       await selectOption(
         user,
@@ -230,15 +234,7 @@ describe("MatchCreatePage", () => {
         );
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage();
     await waitForMatchCreateReady();
     await waitFor(() => expect(screen.getByLabelText("試合番号")).toHaveValue("9"));
     expect(latest).toHaveBeenCalledTimes(1);
@@ -273,18 +269,10 @@ describe("MatchCreatePage", () => {
         }),
       ),
     );
-    const router = createMemoryRouter(
-      [
-        { path: "/matches/new", element: <MatchCreatePage /> },
-        { path: "/admin/masters", element: <p>設定管理</p> },
-      ],
-      { initialEntries: ["/matches/new"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = mountCreatePage("/matches/new", {
+      path: "/admin/masters",
+      element: <p>設定管理</p>,
+    });
     await waitForMatchCreateReady();
     const expectedInputs = [
       ["ぽんた 総資産（万円）", "1234"],
@@ -301,9 +289,8 @@ describe("MatchCreatePage", () => {
     await user.click(screen.getByRole("textbox", { name: "試合メモ（任意）" }));
     await user.paste("カード交換を後で確認");
     const createPage = screen.getByRole("region", { name: "試合内容" });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "設定管理へ" }));
-    });
+    await user.click(screen.getByRole("button", { name: "設定管理へ" }));
+    await screen.findByText("設定管理");
     expect(createPage).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/admin/masters");
     expect(router.state.location.search).toBe("");
@@ -354,16 +341,10 @@ describe("MatchCreatePage", () => {
   it("does not restore saved input when the initial workspace data has changed", async () => {
     setDevUser();
     const renderWorkspace = () =>
-      render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/matches/new"]}>
-            <Routes>
-              <Route path="/matches/new" element={<MatchCreatePage />} />
-              <Route path="/admin/masters" element={<p>設定管理</p>} />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      renderWithRouter(queryClient, "/matches/new", [
+        { path: "/matches/new", element: <MatchCreatePage /> },
+        { path: "/admin/masters", element: <p>設定管理</p> },
+      ]);
     const firstView = renderWorkspace();
     await waitForMatchCreateReady();
     await user.type(screen.getByRole("textbox", { name: "試合メモ（任意）" }), "以前の開催の入力");
@@ -457,26 +438,15 @@ describe("MatchCreatePage", () => {
     setDevUser();
     const destinationGate = createDeferred();
     let destinationStarted = false;
-    const router = createMemoryRouter(
-      [
-        { path: "/matches/new", element: <MatchCreatePage /> },
-        {
-          path: "/admin/masters",
-          loader: async () => {
-            destinationStarted = true;
-            await destinationGate.promise;
-            return null;
-          },
-          element: <p>masters</p>,
-        },
-      ],
-      { initialEntries: ["/matches/new"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new", {
+      path: "/admin/masters",
+      loader: async () => {
+        destinationStarted = true;
+        await destinationGate.promise;
+        return null;
+      },
+      element: <p>masters</p>,
+    });
     await waitForMatchCreateReady();
     await user.click(screen.getByRole("button", { name: "設定管理へ" }));
     await waitFor(() => expect(destinationStarted).toBe(true));
@@ -489,15 +459,7 @@ describe("MatchCreatePage", () => {
     window.sessionStorage.clear();
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage();
 
     await waitForMatchCreateReady();
     await user.click(screen.getByRole("button", { name: "開催（必須）を変更" }));
@@ -526,15 +488,7 @@ describe("MatchCreatePage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?heldEventId=%20held-requested%20"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?heldEventId=%20held-requested%20");
 
     await waitForMatchCreateReady();
     await waitFor(() => {
@@ -573,13 +527,7 @@ describe("MatchCreatePage", () => {
         return HttpResponse.json({ latestHeldEventId: "held-fallback" });
       }),
     );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?heldEventId=held-requested"]}>
-          <MatchCreatePage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?heldEventId=held-requested");
 
     const retry = await screen.findByRole("button", { name: "失敗したデータを再読み込み" });
     expect(reads).toEqual(["held-requested"]);
@@ -616,15 +564,7 @@ describe("MatchCreatePage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?heldEventId=held-1"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?heldEventId=held-1");
 
     await waitForMatchCreateReady();
     expect(screen.getByLabelText("試合番号")).toHaveValue("2");
@@ -670,15 +610,7 @@ describe("MatchCreatePage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?heldEventId=held-1"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?heldEventId=held-1");
 
     await waitForMatchCreateReady();
     // The latest match (第2試合) decides, not the first candidates of each list.
@@ -701,28 +633,20 @@ describe("MatchCreatePage", () => {
 
   it("preserves user input when only the preferred event changes", async () => {
     setDevUser();
-    const router = createMemoryRouter(
-      [
-        {
-          path: "/matches/new",
-          element: (
-            <>
-              <Link to="/matches/new?heldEventId=held-requested">作成コンテキストを更新</Link>
-              <Link to="/matches/new?matchDraftId=another-draft">別の下書きを入力</Link>
-              <LocationProbe />
-              <MatchCreatePage />
-            </>
-          ),
-        },
-        { path: "/matches", element: <p>試合一覧</p> },
-      ],
-      { initialEntries: ["/matches/new"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    renderWithRouter(queryClient, "/matches/new", [
+      {
+        path: "/matches/new",
+        element: (
+          <>
+            <Link to="/matches/new?heldEventId=held-requested">作成コンテキストを更新</Link>
+            <Link to="/matches/new?matchDraftId=another-draft">別の下書きを入力</Link>
+            <LocationProbe />
+            <MatchCreatePage />
+          </>
+        ),
+      },
+      { path: "/matches", element: <p>試合一覧</p> },
+    ]);
 
     await waitForMatchCreateReady();
     const matchNumber = screen.getByLabelText("試合番号");
@@ -758,15 +682,7 @@ describe("MatchCreatePage", () => {
   it("keys local form state by authenticated principal identity", async () => {
     setDevUser();
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage();
 
     await waitForMatchCreateReady();
     await waitFor(() =>
@@ -780,20 +696,11 @@ describe("MatchCreatePage", () => {
     await user.type(matchNumber, "9");
 
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, displayName: "更新された表示名" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, displayName: "更新された表示名" } : current,
       );
     });
     expect(screen.getByLabelText("試合番号")).toHaveValue("9");
-    const changeRole = async (role: AuthMeResponse["role"]) => {
-      await act(async () => {
-        queryClient.setQueryData<AuthMeResponse>(
-          authMeQueryKeyFor(testDevUserAccountId),
-          (current) => (current ? { ...current, role } : current),
-        );
-      });
-    };
     for (const role of ["operator", "user", "admin"] as const) {
       await changeRole(role);
       expect(screen.getByLabelText("試合番号")).toHaveValue("9");
@@ -805,9 +712,8 @@ describe("MatchCreatePage", () => {
     }
 
     await act(async () => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, accountId: "account_eu" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, accountId: "account_eu" } : current,
       );
     });
 
@@ -824,15 +730,7 @@ describe("MatchCreatePage", () => {
       }),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?matchDraftId=%20draft-trimmed%20"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?matchDraftId=%20draft-trimmed%20");
 
     await waitForMatchCreateReady();
     await waitFor(() => expect(requestedDraftId).toBe("draft-trimmed"));
@@ -854,15 +752,7 @@ describe("MatchCreatePage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new?matchDraftId=draft-retry"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage("/matches/new?matchDraftId=draft-retry");
 
     expect(await screen.findByText("画面データを読み込めません")).toBeInTheDocument();
     expect(screen.queryByLabelText("試合番号")).not.toBeInTheDocument();
@@ -895,15 +785,7 @@ describe("MatchCreatePage", () => {
       ),
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/matches/new"]}>
-          <Routes>
-            <Route path="/matches/new" element={<MatchCreatePage />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    mountCreatePage();
 
     await waitForMatchCreateReady();
     expect(reads).toEqual([]);

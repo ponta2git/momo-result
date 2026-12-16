@@ -2,6 +2,7 @@ import { domMin, LazyMotion, MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
 
 import { useMediaQuery } from "@/shared/lib/useMediaQuery";
+import { instantMotionTransition, politeMotionTransition } from "@/shared/ui/motion/transitions";
 
 type AppMotionProviderProps = {
   children: ReactNode;
@@ -15,7 +16,12 @@ export function AppMotionProvider({ children }: AppMotionProviderProps) {
 
   return (
     <LazyMotion features={domMin} strict>
-      <MotionConfig reducedMotion={reduceMotion ? "always" : "never"}>{children}</MotionConfig>
+      <MotionConfig
+        reducedMotion={reduceMotion ? "always" : "never"}
+        transition={reduceMotion ? instantMotionTransition : politeMotionTransition}
+      >
+        {children}
+      </MotionConfig>
     </LazyMotion>
   );
 }

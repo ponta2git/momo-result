@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 
 import { buildHeldEventDetailView } from "@/features/heldEvents/detail/heldEventDetailPresentation";
 import type { HeldEventDetailView } from "@/features/heldEvents/detail/heldEventDetailPresentation";

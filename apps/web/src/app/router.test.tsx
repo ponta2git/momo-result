@@ -1,8 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { createMemoryRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ErrorBoundary } from "@/app/ErrorBoundary";
@@ -58,6 +59,19 @@ function renderApp(initialEntry: string) {
   );
 
   return { queryClient, router };
+}
+
+function renderNotificationSettings() {
+  setDevUser();
+  server.use(
+    http.get("/api/admin/notification-settings", () =>
+      HttpResponse.json({
+        ocrCompleted: { enabled: true, generation: "0" },
+        analysisCompleted: { enabled: false, generation: "0" },
+      }),
+    ),
+  );
+  return renderApp("/admin/masters?tab=notifications");
 }
 
 describe("app routing", () => {
@@ -334,14 +348,17 @@ describe("app routing", () => {
       await user.click(within(dialog).getByRole("button", { name: "変更する" }));
       await patchStarted.promise;
       holdReads = true;
-      let pendingReads: Array<Promise<unknown>> = [];
-      act(() => {
-        pendingReads = [
-          queryClient.refetchQueries({ queryKey: adminAccountKeys.all() }),
-          queryClient.refetchQueries({ queryKey: authMeQueryKey }),
-        ];
+      // Start the protected read while access is still granted. Rechecking authentication
+      // can cancel it before MSW sees it, but both reads must be in flight at demotion.
+      const pendingReads: Array<Promise<unknown>> = [];
+      await act(async () => {
+        pendingReads.push(queryClient.refetchQueries({ queryKey: adminAccountKeys.all() }));
+        await accountReadStarted.promise;
       });
-      await Promise.all([authReadStarted.promise, accountReadStarted.promise]);
+      await act(async () => {
+        pendingReads.push(queryClient.refetchQueries({ queryKey: authMeQueryKey }));
+        await authReadStarted.promise;
+      });
       expect(staleReads).toHaveLength(2);
       try {
         await act(async () => releasePatch.resolve());
@@ -482,17 +499,49 @@ describe("app routing", () => {
     expect(authChecks).toBe(3);
   });
 
-  it("opens the requested notification settings tab directly", async () => {
-    setDevUser();
+  it("keeps unsaved notification settings protected during an unavailable permission check", async () => {
+    const { queryClient, router } = renderNotificationSettings();
+    await user.click(await screen.findByRole("checkbox", { name: "OCR完了" }));
+    expect(await screen.findByText("未保存の変更があります")).toBeVisible();
+    const recheck = createDeferred();
     server.use(
-      http.get("/api/admin/notification-settings", () =>
-        HttpResponse.json({
-          ocrCompleted: { enabled: true, generation: "0" },
-          analysisCompleted: { enabled: false, generation: "0" },
-        }),
+      http.get(
+        "/api/auth/me",
+        async () => {
+          await recheck.promise;
+          return HttpResponse.json({ detail: "temporarily unavailable" }, { status: 503 });
+        },
+        { once: true },
       ),
     );
-    const { router } = renderApp("/admin/masters?tab=notifications");
+    let pending: Promise<void>;
+    act(() => {
+      pending = queryClient.refetchQueries({ queryKey: authMeQueryKey });
+    });
+    try {
+      expect(await screen.findByText("権限を確認中…")).toBeVisible();
+      expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    } finally {
+      recheck.resolve();
+    }
+    await act(async () => pending!);
+    expect(
+      await screen.findByRole("heading", { name: "ログイン状態を確認できません" }),
+    ).toBeVisible();
+    await act(async () => router.navigate("/matches"));
+    expect(router.state.location.pathname).toBe("/admin/masters");
+    const guard = await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" });
+    await user.click(within(guard).getByRole("button", { name: "キャンセル" }));
+    await user.click(screen.getByRole("button", { name: "再試行" }));
+    expect(await screen.findByRole("checkbox", { name: "OCR完了" })).not.toBeChecked();
+    await act(async () => router.navigate("/matches"));
+    await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/matches"));
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
+  it("opens the requested notification settings tab directly", async () => {
+    const { router } = renderNotificationSettings();
     expect(await screen.findByRole("checkbox", { name: "OCR完了" })).toBeChecked();
     expect(router.state.location.pathname).toBe("/admin/masters");
     expect(router.state.location.search).toBe("?tab=notifications");

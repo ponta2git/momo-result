@@ -1,7 +1,7 @@
 import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
-import { m, useIsPresent } from "motion/react";
+import { m, useIsPresent, useReducedMotionConfig } from "motion/react";
 import { useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -11,7 +11,6 @@ import { cn } from "@/shared/ui/cn";
 import { DialogFloatingContainerContext } from "@/shared/ui/feedback/DialogFloatingContainer";
 import { usePortalContainer } from "@/shared/ui/feedback/PortalContainer";
 import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
-import { instantMotionTransition, politeMotionTransition } from "@/shared/ui/motion/transitions";
 import { contentText, fieldText } from "@/shared/ui/typography";
 
 const dialogBackdropClassName = "fixed inset-0 z-(--z-base) bg-backdrop/35";
@@ -19,7 +18,6 @@ const dialogPopupClassName =
   "momo-dialog-popup fixed inset-0 z-(--z-base) mx-auto flex w-full max-w-[40rem] items-center justify-center overflow-hidden";
 const dialogSurfaceClassName =
   "momo-dialog-surface w-full rounded-lg border border-border bg-surface p-4 text-text-primary shadow-dialog";
-const dialogBackdropInitial = { opacity: 0 } as const;
 const dialogSurfaceInitial = { opacity: 0.96 } as const;
 const dialogHidden = { opacity: 0 } as const;
 const dialogVisible = { opacity: 1 } as const;
@@ -30,7 +28,6 @@ type SharedLayerProps = {
   contentClassName?: string | undefined;
   description?: ReactNode | undefined;
   popupClassName?: string | undefined;
-  reduceMotion: boolean | null;
   surfaceClassName?: string | undefined;
   title: ReactNode;
 };
@@ -118,14 +115,13 @@ export function DialogLayer({
   footer,
   headerStatus,
   popupClassName,
-  reduceMotion,
   surfaceClassName,
   title,
 }: DialogLayerProps) {
   const isPresent = useIsPresent();
   const portalContainer = usePortalContainer();
   const [floatingContainer, setFloatingContainer] = useState<HTMLDivElement | null>(null);
-  const transition = reduceMotion ? instantMotionTransition : politeMotionTransition;
+  const reduceMotion = useReducedMotionConfig();
   const exitSnapshotProps = isPresent ? {} : ({ "aria-hidden": true, inert: true } as const);
 
   return (
@@ -146,8 +142,7 @@ export function DialogLayer({
             <m.div
               animate={dialogVisible}
               exit={dialogHidden}
-              initial={reduceMotion ? false : dialogBackdropInitial}
-              transition={transition}
+              initial={reduceMotion ? false : dialogHidden}
             />
           }
         />
@@ -161,7 +156,6 @@ export function DialogLayer({
               animate={dialogVisible}
               exit={dialogHidden}
               initial={reduceMotion ? false : dialogSurfaceInitial}
-              transition={transition}
             />
           }
         >
@@ -223,7 +217,6 @@ export function AlertDialogLayer({
   onConfirm,
   pending,
   popupClassName,
-  reduceMotion,
   surfaceClassName,
   title,
   tone,
@@ -231,7 +224,7 @@ export function AlertDialogLayer({
   const isPresent = useIsPresent();
   const portalContainer = usePortalContainer();
   const [floatingContainer, setFloatingContainer] = useState<HTMLDivElement | null>(null);
-  const transition = reduceMotion ? instantMotionTransition : politeMotionTransition;
+  const reduceMotion = useReducedMotionConfig();
   const exitSnapshotProps = isPresent ? {} : ({ "aria-hidden": true, inert: true } as const);
 
   return (
@@ -252,8 +245,7 @@ export function AlertDialogLayer({
             <m.div
               animate={dialogVisible}
               exit={dialogHidden}
-              initial={reduceMotion ? false : dialogBackdropInitial}
-              transition={transition}
+              initial={reduceMotion ? false : dialogHidden}
             />
           }
         />
@@ -267,7 +259,6 @@ export function AlertDialogLayer({
               animate={dialogVisible}
               exit={dialogHidden}
               initial={reduceMotion ? false : dialogSurfaceInitial}
-              transition={transition}
             />
           }
         >

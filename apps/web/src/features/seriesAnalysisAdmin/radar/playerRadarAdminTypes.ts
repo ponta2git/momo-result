@@ -45,7 +45,6 @@ export type PlayerRadarAdminAction = {
 };
 
 export type PlayerRadarAdministrationView = {
-  authorizationRevision?: number;
   autoEditCandidateId?: string | null;
   creationPending?: boolean;
   editing?: RadarEditingModel | undefined;

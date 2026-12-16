@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import type { PutOcrSubmissionRequest } from "@/shared/api/ocrSubmissions";
 import { draftPayload, now } from "@/test/msw/fixtures";

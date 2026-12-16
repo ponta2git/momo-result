@@ -1,6 +1,6 @@
 import { Activity, Fragment, useEffect } from "react";
 import type { ReactNode } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router";
 
 import { AppGlobalNav } from "@/app/AppGlobalNav";
 import { AppPageCanvas } from "@/app/AppPageCanvas";
@@ -17,6 +17,7 @@ import {
 import { useAuthorization } from "@/shared/auth/useAuthorization";
 import { useAuthStatus } from "@/shared/auth/useAuthStatus";
 import { GlobalNav } from "@/shared/navigation/GlobalNav";
+import { RetainedNavigationGuard } from "@/shared/navigation/UnsavedChangesGuard";
 import { Button } from "@/shared/ui/actions/Button";
 import { LinkButton } from "@/shared/ui/actions/LinkButton";
 import { Notice } from "@/shared/ui/feedback/Notice";
@@ -254,9 +255,11 @@ export function OperationsRoute({ children }: { children: ReactNode }) {
           <AuthLoading message="権限を確認中…" />
         )
       ) : null}
-      <Activity mode={authorization.paused ? "hidden" : "visible"}>
-        <PortalContainer>{children}</PortalContainer>
-      </Activity>
+      <RetainedNavigationGuard paused={authorization.paused}>
+        <Activity mode={authorization.paused ? "hidden" : "visible"}>
+          <PortalContainer>{children}</PortalContainer>
+        </Activity>
+      </RetainedNavigationGuard>
     </>
   );
 }

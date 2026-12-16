@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 
 import { MatchWorkspacePage } from "@/features/matches/workspace/MatchWorkspacePage";
 import { trimSearchParam } from "@/shared/lib/searchParams";

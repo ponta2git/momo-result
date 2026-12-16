@@ -7,7 +7,7 @@ import {
   useRef,
   useTransition,
 } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import { resolveMatchListRefresh } from "@/features/matches/list/matchListRefresh";
 import type {

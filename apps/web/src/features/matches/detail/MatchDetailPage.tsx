@@ -1,6 +1,6 @@
 import { ArrowLeft, Camera, Download, Keyboard, PenSquare } from "lucide-react";
 import type { Ref } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 
 import { useConfirmedArrival } from "@/features/matches/confirmedArrival";
 import type { ConfirmedArrival } from "@/features/matches/confirmedArrival";

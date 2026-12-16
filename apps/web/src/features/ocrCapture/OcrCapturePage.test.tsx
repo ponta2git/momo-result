@@ -2,10 +2,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { lazy, Suspense } from "react";
-import type { RouteObject } from "react-router-dom";
-import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import type { RouteObject } from "react-router";
+import { createMemoryRouter, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OcrCapturePage } from "@/features/ocrCapture/OcrCapturePage";
@@ -43,6 +44,12 @@ type MatchDraftRequestBody = {
 
 let queryClient: QueryClient;
 let user: ReturnType<typeof userEvent.setup>;
+
+function expectCaptureTarget(name: string) {
+  expect(screen.getByRole("region", { name })).toContainElement(
+    screen.getByRole("button", { name: "撮影先に選択中", pressed: true }),
+  );
+}
 
 function LocationProbe() {
   const location = useLocation();
@@ -135,25 +142,11 @@ describe("OcrCapturePage", () => {
     await user.upload(input, new File(["assets"], "assets.png", { type: "image/png" }));
     expect(screen.getByRole("button", { name: "1件で読み取りを開始" })).toBeEnabled();
 
-    expect(
-      within(screen.getByRole("heading", { name: "収益" }).closest("section")!).getByRole(
-        "button",
-        {
-          name: "撮影先に選択中",
-        },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
+    expectCaptureTarget("収益");
     await user.upload(input, new File(["revenue"], "revenue.png", { type: "image/png" }));
     expect(screen.getByRole("button", { name: "2件で読み取りを開始" })).toBeEnabled();
 
-    expect(
-      within(screen.getByRole("heading", { name: "事件簿" }).closest("section")!).getByRole(
-        "button",
-        {
-          name: "撮影先に選択中",
-        },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
+    expectCaptureTarget("事件簿");
     await user.upload(input, new File(["incident"], "incident.png", { type: "image/png" }));
 
     expect(screen.getByRole("button", { name: "3件で読み取りを開始" })).toBeEnabled();
@@ -265,9 +258,8 @@ describe("OcrCapturePage", () => {
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(admissionRequests).toBe(0);
     act(() => {
-      queryClient.setQueryData<AuthMeResponse>(
-        authMeQueryKeyFor(testDevUserAccountId),
-        (current) => (current ? { ...current, accountId: "account-other" } : current),
+      queryClient.setQueryData<AuthMeResponse>(authMeQueryKeyFor(testDevUserAccountId), (current) =>
+        current ? { ...current, accountId: "account-other" } : current,
       );
     });
     expect(await screen.findByText("配置済み0件／全3件")).toBeVisible();
@@ -287,30 +279,10 @@ describe("OcrCapturePage", () => {
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
     );
-    expect(
-      within(screen.getByRole("heading", { name: "総資産" }).closest("section")!).getByRole(
-        "button",
-        {
-          name: "撮影先に選択中",
-        },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
-    const incidentCard = screen.getByRole("heading", { name: "事件簿" }).closest("section");
-    expect(incidentCard).not.toBeNull();
-
-    await user.click(within(incidentCard!).getByRole("button", { name: "撮影先にする" }));
-    expect(
-      within(screen.getByRole("heading", { name: "事件簿" }).closest("section")!).getByRole(
-        "button",
-        {
-          name: "撮影先に選択中",
-        },
-      ),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "撮影先に選択中" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expectCaptureTarget("総資産");
+    const incidentCard = within(screen.getByRole("region", { name: "事件簿" }));
+    await user.click(incidentCard.getByRole("button", { name: "撮影先にする" }));
+    expectCaptureTarget("事件簿");
     expect(screen.getByRole("status", { name: "分類トレイの操作結果" })).toBeEmptyDOMElement();
 
     const input = screen.getByLabelText("OCRの画像をアップロード");
@@ -324,7 +296,7 @@ describe("OcrCapturePage", () => {
     expect(trayFeedback).not.toHaveTextContent("次の撮影先を事件簿に変更しました。");
     expect(screen.queryByAltText("総資産プレビュー")).not.toBeInTheDocument();
 
-    await user.click(within(incidentCard!).getByRole("button", { name: "撮り直し先にする" }));
+    await user.click(incidentCard.getByRole("button", { name: "撮り直し先にする" }));
     await user.upload(input, new File(["second"], "incident-second.png", { type: "image/png" }));
 
     expect(screen.getByAltText("事件簿プレビュー")).toHaveAttribute(
@@ -733,7 +705,8 @@ describe("OcrCapturePage", () => {
     const input = await screen.findByLabelText("OCRの画像をアップロード");
     await user.upload(input, new File(["first"], "first.png", { type: "image/png" }));
     await user.upload(input, new File(["second"], "second.png", { type: "image/png" }));
-    await user.click(screen.getAllByRole("button", { name: "収益へ移動" })[0]!);
+    const assetsCard = within(screen.getByRole("region", { name: "総資産" }));
+    await user.click(assetsCard.getByRole("button", { name: "収益へ移動" }));
     expect(screen.getByAltText("総資産プレビュー")).toHaveAttribute("src", "blob:second.png");
     expect(screen.getByAltText("収益プレビュー")).toHaveAttribute("src", "blob:first.png");
     expect(screen.getByRole("status", { name: "分類トレイの操作結果" })).toHaveTextContent(

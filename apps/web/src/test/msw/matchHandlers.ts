@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories/matchDetail";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";

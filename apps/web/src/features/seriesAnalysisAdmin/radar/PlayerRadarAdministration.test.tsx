@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { PlayerRadarAdministration } from "@/features/seriesAnalysisAdmin/radar/PlayerRadarAdministration";
@@ -24,6 +24,7 @@ import {
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderInRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -41,7 +42,7 @@ beforeEach(() => {
 
 function renderAdministration() {
   const client = createTestQueryClient();
-  render(
+  renderInRouter(
     <QueryClientProvider client={client}>
       <PlayerRadarAdministration gameTitleId="gt_momotetsu_2" gameTitleName="桃太郎電鉄2" />
     </QueryClientProvider>,
@@ -190,9 +191,11 @@ describe("PlayerRadarAdministration", () => {
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
       ...readyHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
-        submitted.push(await request.json());
-        expect(request.headers.get("X-Momo-Account-Id")).toBe("account_ponta");
-        expect(request.headers.get("Idempotency-Key")).toBeTruthy();
+        submitted.push({
+          body: await request.json(),
+          accountId: request.headers.get("X-Momo-Account-Id"),
+          hasIdempotencyKey: Boolean(request.headers.get("Idempotency-Key")),
+        });
         return HttpResponse.json(
           {
             ...makePlayerRadarOperation("retry"),
@@ -208,9 +211,13 @@ describe("PlayerRadarAdministration", () => {
     expect(await screen.findByText("再試行を受け付けました")).toBeInTheDocument();
     expect(submitted).toEqual([
       {
-        gameTitleId: "gt_momotetsu_2",
-        kind: "retry",
-        originOperationId: failed.operationId,
+        body: {
+          gameTitleId: "gt_momotetsu_2",
+          kind: "retry",
+          originOperationId: failed.operationId,
+        },
+        accountId: "account_ponta",
+        hasIdempotencyKey: true,
       },
     ]);
   });
@@ -308,7 +315,7 @@ describe("PlayerRadarAdministration", () => {
         ]),
       );
       expect(boundaries.textContent).toBe(appliedValues);
-      expect(screen.getByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
+      expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
       expect(
         screen.queryByRole("button", { name: "この変更案を適用する" }),
       ).not.toBeInTheDocument();
@@ -344,52 +351,48 @@ describe("PlayerRadarAdministration", () => {
     const initial = makePlayerRadarState();
     initial.eligibility = { matchCount: 40, heldEventCount: 8 };
     const operation = makePlayerRadarOperation("candidate");
-    let completed = false;
-    let accepted = false;
-    let reads = 0;
-    let operationReads = 0;
+    const submissions: unknown[] = [];
+    const operationIds: Array<string | null> = [];
     server.use(
       http.get("/api/admin/series-analysis/radar/operation", ({ request }) => {
-        expect(new URL(request.url).searchParams.get("operationId")).toBe(operation.operationId);
-        operationReads += 1;
-        return HttpResponse.json({ ...operation, status: completed ? "succeeded" : "running" });
+        operationIds.push(new URL(request.url).searchParams.get("operationId"));
+        return HttpResponse.json({
+          ...operation,
+          status: operationIds.length === 1 ? "running" : "succeeded",
+        });
       }),
       http.get("/api/admin/series-analysis/radar", () => {
-        reads += 1;
+        // A state refresh cannot reveal the proposal until the follow-up poll succeeds.
         return HttpResponse.json(
-          completed
+          operationIds.length > 1
             ? {
                 ...makePointReadyState(),
                 operations: [{ ...operation, status: "succeeded" }],
               }
-            : { ...initial, operations: accepted ? [operation] : [] },
+            : { ...initial, operations: submissions.length > 0 ? [operation] : [] },
         );
       }),
       http.get("/api/admin/series-analysis/radar/preview", () =>
         HttpResponse.json(makePointPreview()),
       ),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
-        expect(await request.json()).toEqual({ gameTitleId: "gt_momotetsu_2", kind: "candidate" });
-        accepted = true;
+        submissions.push(await request.json());
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
-    const client = renderAdministration();
+    renderAdministration();
     await user.click(await screen.findByRole("button", { name: "最新の記録から作成" }));
     expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const acceptedReads = reads;
-    completed = true;
     expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
-    expect(reads).toBe(acceptedReads);
     expect(
       await screen.findByRole("region", { name: "採点境界の編集" }, { timeout: 4000 }),
     ).toBeVisible();
     expect(
       await screen.findByRole("table", { name: "採点基準変更前後の比較" }),
     ).toBeInTheDocument();
-    expect(reads).toBeGreaterThan(acceptedReads);
-    expect(operationReads).toBeGreaterThan(1);
+    expect(submissions).toEqual([{ gameTitleId: "gt_momotetsu_2", kind: "candidate" }]);
+    expect(operationIds.length).toBeGreaterThan(1);
+    expect(new Set(operationIds)).toEqual(new Set([operation.operationId]));
   });
 
   it("closes creation progress on a read error and recovers without submitting another creation", async () => {

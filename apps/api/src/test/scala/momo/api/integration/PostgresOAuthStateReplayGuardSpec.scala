@@ -2,9 +2,7 @@ package momo.api.integration
 
 import java.time.Instant
 
-import scala.concurrent.duration.*
-
-import cats.effect.{IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
 import org.typelevel.doobie
 import org.typelevel.doobie.*
@@ -72,31 +70,19 @@ final class PostgresOAuthStateReplayGuardSpec extends IntegrationSuite:
     }
 
   test("a callback waiting on deletion rejects state that expires before the insert resumes") {
-    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection())).use { connection =>
-      val direct = Transactor.fromConnection[IO](connection, None)
-      for
-        now <- databaseNow
-        expiresAt = now.plusSeconds(2)
-        _ <- guard.consume("cleanup-race", expiresAt)
-        _ <- IO.blocking(connection.setAutoCommit(false))
-        _ <- direct.rawTrans.apply(
-          sql"DELETE FROM oauth_state_consumptions WHERE state_hash = 'cleanup-race'".update.run
-        )
-        blocker <- direct.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-        result <- guard.consume("cleanup-race", expiresAt).background.use { callback =>
-          (for
-            _ <- awaitBackendBlockedBy(blocker)
-            _ <- awaitExpiry(expiresAt)
-            _ <- IO.blocking(connection.commit())
-            accepted <- callback.flatMap(_.embedNever)
-          yield accepted).guarantee(IO.blocking(connection.rollback()))
-        }
-      yield assert(!result)
-    }
+    for
+      now <- databaseNow
+      expiresAt = now.plusSeconds(2)
+      consumed <- guard.consume("cleanup-race", expiresAt)
+      (deleted, result) <- commitWhileBlocked(
+        xa =>
+          sql"DELETE FROM oauth_state_consumptions WHERE state_hash = 'cleanup-race'"
+            .update.run.transact(xa),
+        guard.consume("cleanup-race", expiresAt),
+        whileBlocked = awaitDatabaseDeadline(expiresAt),
+      )
+    yield
+      assert(consumed)
+      assertEquals(deleted, 1)
+      assert(!result)
   }
-
-  private def awaitExpiry(expiresAt: Instant): IO[Unit] =
-    def poll: IO[Unit] = databaseNow.flatMap { current =>
-      if !current.isBefore(expiresAt) then IO.unit else IO.sleep(10.millis) *> IO.defer(poll)
-    }
-    poll.timeout(5.seconds)

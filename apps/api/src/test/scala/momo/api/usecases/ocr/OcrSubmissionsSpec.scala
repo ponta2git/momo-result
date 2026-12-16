@@ -9,6 +9,7 @@ import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.repositories.OcrSubmissionsRepository
+import momo.api.testing.AppErrorAssertions.assertAppError
 
 final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   private val owner = AccountId.unsafeFromString("account-1")
@@ -18,6 +19,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
     OcrJobHints.empty,
     List(OcrSubmissionMember.Input(ScreenType.TotalAssets, "a" * 64, "b" * 64, 1)),
   )
+  private val freshCommand = command.copy(id = "00000000-0000-0000-0000-000000000002")
   private val createdAt = Instant.parse("2024-01-01T00:00:00Z")
   private val saved = OcrSubmission(
     command.id,
@@ -75,12 +77,23 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   }
 
   test("unknown layout on a new submission fails before consuming admission quota") {
-    val fresh = command.copy(
-      id = "00000000-0000-0000-0000-000000000002",
+    val fresh = freshCommand.copy(
       hints = OcrJobHints.empty.copy(layoutFamily = Some("retained-unknown")),
     )
     service.put(fresh, owner, mustNotAdmit).map(result =>
       assertEquals(result.left.toOption.map(_.code), Some("VALIDATION_FAILED"))
+    )
+  }
+
+  test("excess player aliases are rejected before consuming admission quota") {
+    val invalid = freshCommand.copy(
+      hints = OcrJobHints.empty.copy(
+        knownPlayerAliases =
+          List(PlayerAliasHint(MemberId.unsafeFromString("member-1"), List.fill(9)("alias")))
+      )
+    )
+    service.put(invalid, owner, mustNotAdmit).map(result =>
+      assertAppError(result, "VALIDATION_FAILED", "ocrHints.knownPlayerAliases[0].aliases")
     )
   }
 
@@ -101,10 +114,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   }
 
   test("duplicate screen types are rejected before consuming admission quota") {
-    val invalid = command.copy(
-      id = "00000000-0000-0000-0000-000000000002",
-      members = command.members ++ command.members
-    )
+    val invalid = freshCommand.copy(members = freshCommand.members ++ freshCommand.members)
     service.put(invalid, owner, mustNotAdmit).map(result =>
       assertEquals(result.left.toOption.map(_.code), Some("VALIDATION_FAILED"))
     )

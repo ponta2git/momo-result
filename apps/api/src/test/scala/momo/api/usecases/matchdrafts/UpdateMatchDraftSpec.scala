@@ -32,7 +32,10 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.matchDrafts.create(editingDraft(draftId, MatchDraftStatus.DraftReady))
+      _ <- fixture.matchDrafts.create(editingDraft(
+        draftId,
+        MatchDraftStatus.DraftReady
+      )).map(assertRight)
       result <- fixture.usecase.run(
         draftId,
         blankCommand.copy(
@@ -63,7 +66,10 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.matchDrafts.create(editingDraft(draftId, MatchDraftStatus.DraftReady))
+      _ <- fixture.matchDrafts.create(editingDraft(
+        draftId,
+        MatchDraftStatus.DraftReady
+      )).map(assertRight)
       result <- fixture.usecase
         .run(
           draftId,
@@ -80,7 +86,7 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.matchDrafts.create(confirmedDraft(draftId))
+      _ <- fixture.matchDrafts.create(confirmedDraft(draftId)).map(assertRight)
       result <- fixture.usecase.run(draftId, blankCommand.copy(matchNoInEvent = Some(2)), owner)
       found <- fixture.matchDrafts.find(draftId)
     yield
@@ -95,7 +101,10 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.matchDrafts.create(editingDraft(draftId, MatchDraftStatus.DraftReady))
+      _ <- fixture.matchDrafts.create(editingDraft(
+        draftId,
+        MatchDraftStatus.DraftReady
+      )).map(assertRight)
       terminal <- fixture.usecase
         .run(draftId, blankCommand.copy(status = Some(MatchDraftStatus.Confirmed)), owner)
       found <- fixture.matchDrafts.find(draftId)
@@ -110,7 +119,7 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
       _ <- fixture.matchDrafts.create(
         editingDraft(draftId, MatchDraftStatus.DraftReady)
           .withCommon(_.copy(layoutFamily = Some("world")))
-      )
+      ).map(assertRight)
       result <-
         fixture.usecase.run(draftId, blankCommand.copy(layoutFamily = Some("World DX")), owner)
       found <- fixture.matchDrafts.find(draftId)
@@ -125,12 +134,13 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
         _ <- fixture.matchDrafts.create(
           editingDraft(draftId, MatchDraftStatus.DraftReady)
             .withCommon(_.copy(layoutFamily = layout))
-        )
+        ).map(assertRight)
         result <- fixture.usecase.run(draftId, blankCommand, owner)
         found <- fixture.matchDrafts.find(draftId)
       yield
-        assert(result.isRight)
-        found.flatMap(_.layoutFamily)
+        val updated = assertRight(result)
+        assertEquals(found, Some(updated))
+        updated.layoutFamily
     for
       legacy <- edited(Some("default"))
       automatic <- edited(None)
@@ -143,8 +153,17 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
       _ <- fixture.gameTitles
-        .createWithNextDisplayOrder(GameTitle(otherTitleId, "Japan", "japan", 2, createdAt))
-      _ <- fixture.matchDrafts.create(editingDraft(draftId, MatchDraftStatus.DraftReady))
+        .createWithNextDisplayOrder(GameTitle(
+          otherTitleId,
+          "Japan",
+          "japan",
+          2,
+          createdAt
+        )).map(assertRight)
+      _ <- fixture.matchDrafts.create(editingDraft(
+        draftId,
+        MatchDraftStatus.DraftReady
+      )).map(assertRight)
       result <- fixture.usecase.run(
         draftId,
         blankCommand.copy(
@@ -165,10 +184,22 @@ final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
       _ <- fixture.gameTitles
-        .createWithNextDisplayOrder(GameTitle(otherTitleId, "Japan", "japan", 2, createdAt))
+        .createWithNextDisplayOrder(GameTitle(
+          otherTitleId,
+          "Japan",
+          "japan",
+          2,
+          createdAt
+        )).map(assertRight)
       _ <- fixture.mapMasters
-        .createWithNextDisplayOrder(MapMaster(otherMapId, otherTitleId, "西日本編", 2, createdAt))
-      _ <- fixture.matchDrafts.create(referencedDraft(draftId))
+        .createWithNextDisplayOrder(MapMaster(
+          otherMapId,
+          otherTitleId,
+          "西日本編",
+          2,
+          createdAt
+        )).map(assertRight)
+      _ <- fixture.matchDrafts.create(referencedDraft(draftId)).map(assertRight)
       titleChange <- fixture.usecase
         .run(
           draftId,

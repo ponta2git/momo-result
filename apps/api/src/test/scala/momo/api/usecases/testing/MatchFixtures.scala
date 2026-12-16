@@ -23,6 +23,7 @@ import momo.api.repositories.{
   MapMastersRepository,
   SeasonMastersRepository
 }
+import momo.api.testing.AppErrorAssertions.assertRight
 
 object MatchFixtures:
   def update(record: MatchRecord): MatchUpdate = MatchUpdate(
@@ -47,12 +48,12 @@ object MatchFixtures:
   val DbMemberValues: List[String] =
     List("member_ponta", "member_akane_mami", "member_otaka", "member_eu")
 
-  val zeroIncidents: IncidentCounts = IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0)
+  private val zeroIncidents: IncidentCounts = IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0)
 
   def allowedMembers(memberValues: List[String]): Set[MemberId] = memberValues
     .map(MemberId.unsafeFromString).toSet
 
-  def player(memberId: String, playOrder: Int, rank: Int): PlayerResult = PlayerResult
+  private def player(memberId: String, playOrder: Int, rank: Int): PlayerResult = PlayerResult
     .unsafeFromInts(
       memberId = MemberId.unsafeFromString(memberId),
       playOrder = playOrder,
@@ -70,15 +71,6 @@ object MatchFixtures:
       totalAssetsManYen = 100,
       revenueManYen = 50,
       incidents = IncidentCounts.Input(0, 0, 0, 0, 0, 0),
-    )
-
-  def defaultPlayers(memberValues: List[String]): List[PlayerResult] =
-    val members = fourMemberValues(memberValues)
-    List(
-      player(members(0), 1, 1),
-      player(members(1), 2, 2),
-      player(members(2), 3, 3),
-      player(members(3), 4, 4),
     )
 
   def defaultPlayerInputs(memberValues: List[String]): List[PlayerResult.Input] =
@@ -99,7 +91,7 @@ object MatchFixtures:
       playerInput(members(3), 4, 4),
     )
 
-  def fourPlayers(memberValues: List[String]): FourPlayers =
+  private def fourPlayers(memberValues: List[String]): FourPlayers =
     val members = fourMemberValues(memberValues)
     FourPlayers(
       player(members(0), 1, 1),
@@ -118,10 +110,28 @@ object MatchFixtures:
       createdAt: Instant,
   ): IO[Unit] =
     for
-      _ <- gameTitles.createWithNextDisplayOrder(GameTitle(titleId, "World", "world", 1, createdAt))
-      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(mapId, titleId, "East", 1, createdAt))
+      _ <- gameTitles.createWithNextDisplayOrder(GameTitle(
+        titleId,
+        "World",
+        "world",
+        1,
+        createdAt
+      )).map(assertRight)
+      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(
+        mapId,
+        titleId,
+        "East",
+        1,
+        createdAt
+      )).map(assertRight)
       _ <- seasonMasters
-        .createWithNextDisplayOrder(SeasonMaster(seasonId, titleId, "Spring", 1, createdAt))
+        .createWithNextDisplayOrder(SeasonMaster(
+          seasonId,
+          titleId,
+          "Spring",
+          1,
+          createdAt
+        )).map(assertRight)
     yield ()
 
   def seedWorldPrereqs(
@@ -136,7 +146,7 @@ object MatchFixtures:
       createdAt: Instant,
   ): IO[Unit] =
     for
-      _ <- heldEvents.create(HeldEvent(heldEventId, createdAt))
+      _ <- heldEvents.create(HeldEvent(heldEventId, createdAt)).map(assertRight)
       _ <-
         seedWorldMasters(gameTitles, mapMasters, seasonMasters, titleId, mapId, seasonId, createdAt)
     yield ()
@@ -175,5 +185,6 @@ object MatchFixtures:
       createdAt = createdAt,
     )
 
-  private def fourMemberValues(memberValues: List[String]): Vector[String] = memberValues
-    .padTo(4, "missing_member").take(4).toVector
+  private def fourMemberValues(memberValues: List[String]): Vector[String] =
+    require(memberValues.size == 4, s"expected four member IDs, got ${memberValues.size}")
+    memberValues.toVector

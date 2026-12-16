@@ -38,14 +38,11 @@ final class SourceImageTransferLoggingSpec extends MomoCatsEffectSuite:
       for
         erroredResult <- SourceImageTransferLogging.observe(errored, context).compile.drain.attempt
         started <- Deferred[IO, Unit]
-        release <- Deferred[IO, Unit]
         canceled = SourceImageTransferLogging.observe(
-          Stream.eval(started.complete(())) >> Stream.eval(release.get) >> Stream.emit[IO, Byte](2),
+          Stream.exec(started.complete(()).void) ++ Stream.never[IO],
           context,
         )
-        fiber <- canceled.compile.drain.start
-        _ <- started.get
-        _ <- fiber.cancel
+        _ <- canceled.compile.drain.background.use(_ => started.get)
         captured <- events
       yield
         val error = erroredResult.swap.toOption.getOrElse(fail("expected a transfer failure"))

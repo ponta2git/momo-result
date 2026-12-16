@@ -288,24 +288,22 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
       )
       inspected <- Deferred[IO, Unit]
       releaseInspection <- Deferred[IO, Unit]
-      firstGet <- Ref.of[IO, Boolean](true)
-      gated = gateAfterFirstGet(objects, inspected, releaseInspection, firstGet)
-      reconciliation <- reconciler(repository, gated).flatMap(_.runOnce).start
-      _ <- inspected.get
-      store = momo.api.adapters.storage.objectstore.ObjectBackedImageStore[IO](
+      gated = gateAfterFirstGet(objects, inspected, releaseInspection)
+      store = ObjectBackedImageStore[IO](
         repository,
         gated,
         IO.pure(candidate.id),
         IO.pure(now),
         quota,
       )
-      retried <- store.save(
-        accountId,
-        ImageUpload.copyOf(bytes, Some(candidate.mediaType)),
-        Some(candidate.idempotencyKeyHash)
+      (stats, retried) <- IO.both(
+        reconciler(repository, gated).flatMap(_.runOnce),
+        inspected.get *> store.save(
+          accountId,
+          ImageUpload.copyOf(bytes, Some(candidate.mediaType)),
+          Some(candidate.idempotencyKeyHash)
+        ).guarantee(releaseInspection.complete(()).void),
       )
-      _ <- releaseInspection.complete(())
-      stats <- reconciliation.joinWithNever
       stored <- repository.find(candidate.id)
       replacement <- objects.get(candidate.objectKey)
     yield
@@ -330,7 +328,6 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
       delegate: SourceImageObjectStorage[IO],
       inspected: Deferred[IO, Unit],
       release: Deferred[IO, Unit],
-      firstGet: Ref[IO, Boolean],
   ): SourceImageObjectStorage[IO] = new SourceImageObjectStorage[IO]:
     override def put(
         key: SourceImageObjectKey,
@@ -345,10 +342,7 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
     override def get(
         key: SourceImageObjectKey
     ): IO[Either[SourceImageObjectFailure, SourceImageObject]] = delegate.get(key).flatTap(_ =>
-      firstGet.getAndSet(false).flatMap {
-        case true => inspected.complete(()) *> release.get
-        case false => IO.unit
-      }
+      inspected.complete(()).flatMap(first => release.get.whenA(first))
     )
 
     override def delete(

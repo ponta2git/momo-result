@@ -18,7 +18,7 @@ import momo.api.repositories.HeldEventsRepository
  * masters, etc.) so the contract is portable and exercises only `held_events`-local semantics.
  *
  * Implementations are responsible for:
- *   - returning a fresh, empty repository per test (Postgres truncates in `beforeEach`,
+ *   - returning a fresh, empty repository per test (Postgres resets tables in its test fixture,
  *     in-memory builds a new `Ref`);
  *   - making `freshRepo` lazy enough that a Postgres transactor is initialised before evaluation.
  */

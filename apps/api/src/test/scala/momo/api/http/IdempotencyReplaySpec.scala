@@ -38,14 +38,21 @@ final class IdempotencyReplaySpec extends MomoCatsEffectSuite:
       payload: Json,
   )(mutation: IO[A]): IO[Either[ProblemDetails.ProblemResponse, A]] =
     IdempotencyReplay.wrap[IO, Json, A](
-      guard, Some(key), account, endpoint, payload, now, mutation.map(Right(_))
+      guard,
+      Some(key),
+      account,
+      endpoint,
+      payload,
+      now,
+      mutation.map(Right(_))
     )
 
   test("an in-flight retry returns a specific 409 code") {
     for
       repository <- InMemoryIdempotencyRepository.create[IO]
       started <- IO.deferred[Unit]
-      first = submit(guard(repository), "in-flight", request)(started.complete(()) *> IO.never[Json])
+      first =
+        submit(guard(repository), "in-flight", request)(started.complete(()) *> IO.never[Json])
       second <- first.background.use { _ =>
         started.get *> submit(guard(repository), "in-flight", request)(IO.pure(result))
       }
@@ -93,7 +100,8 @@ final class IdempotencyReplaySpec extends MomoCatsEffectSuite:
       first <- submit(guard(repository), "failed-mutation", request)(
         attempts.update(_ + 1) *> IO.raiseError[Json](error)
       ).attempt
-      second <- submit(guard(repository), "failed-mutation", request)(attempts.update(_ + 1).as(result))
+      second <-
+        submit(guard(repository), "failed-mutation", request)(attempts.update(_ + 1).as(result))
       count <- attempts.get
     yield
       assertEquals(first, Left(error))
@@ -117,7 +125,8 @@ final class IdempotencyReplaySpec extends MomoCatsEffectSuite:
           ): IO[Unit] = recordingStarted.complete(()).void *> IO.sleep(100.millis) *>
             underlying.complete(key, accountId, endpoint, requestHash, response)
         attempts <- IO.ref(0)
-        run = submit(guard(repository), "cancel-after-save", request)(attempts.update(_ + 1).as(result))
+        run =
+          submit(guard(repository), "cancel-after-save", request)(attempts.update(_ + 1).as(result))
         first <- run.start
         _ <- recordingStarted.get
         _ <- first.cancel

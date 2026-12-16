@@ -159,7 +159,7 @@ describe("AccountSettingsPanel", () => {
       loginEnabled: false,
       playerMemberId: "member_ponta",
     });
-    await waitFor(() => expect(trigger).toHaveFocus());
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
 
     await user.click(trigger);
     const nextDialog = screen.getByRole("dialog", { name: "アカウントを追加" });

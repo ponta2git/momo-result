@@ -102,16 +102,17 @@ describe("Slider", () => {
     expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }], [{ canceled: false }]]);
   });
 
-  it("ends a pointer operation on release or lost capture and cancels it on pointer cancel", () => {
+  it("cancels on pointer cancel and finishes the next drag on lost capture", () => {
     resetCalls();
     render(<Harness />);
     const slider = screen.getByRole("slider", { name: "平均順位" });
-    fireEvent.pointerDown(slider, { pointerId: 1, isPrimary: true, button: 0 });
-    fireEvent.pointerCancel(slider, { pointerId: 1 });
+    const mouse = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(slider, mouse);
+    fireEvent.pointerCancel(slider, mouse);
     expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }]]);
-    fireEvent.pointerDown(slider, { pointerId: 2, isPrimary: true, button: 0 });
-    fireEvent.lostPointerCapture(slider, { pointerId: 2 });
+    fireEvent.pointerDown(slider, mouse);
+    fireEvent.lostPointerCapture(slider, mouse);
     expect(Harness.calls.start).toHaveBeenCalledTimes(2);
-    expect(Harness.calls.end.mock.calls.at(-1)).toEqual([{ canceled: false }]);
+    expect(Harness.calls.end.mock.calls).toEqual([[{ canceled: true }], [{ canceled: false }]]);
   });
 });

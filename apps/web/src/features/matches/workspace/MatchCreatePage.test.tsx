@@ -19,6 +19,7 @@ import { toLocalDateTimeInputValue } from "@/shared/lib/dateTime";
 import { ToastHost } from "@/shared/ui/feedback/ToastHost";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { makeHeldEventRecordContext, makeHeldEventListItem } from "@/test/factories/heldEvents";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
@@ -48,6 +49,7 @@ describe("MatchCreatePage", () => {
   beforeEach(() => {
     queryClient = createTestQueryClient();
     user = userEvent.setup();
+    return installMatchMediaController(false).restore;
   });
 
   async function changeRole(role: AuthMeResponse["role"]) {

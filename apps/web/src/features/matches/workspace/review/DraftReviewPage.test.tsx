@@ -20,6 +20,7 @@ import { formatDateTimeLong } from "@/shared/lib/dateTime";
 import { ToastHost } from "@/shared/ui/feedback/ToastHost";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeHeldEventResponse, makeMatchDetail } from "@/test/factories";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
 import { draftPayload } from "@/test/msw/fixtures";
@@ -55,6 +56,7 @@ describe("DraftReviewPage", () => {
   beforeEach(() => {
     queryClient = createTestQueryClient();
     user = userEvent.setup();
+    return installMatchMediaController(false).restore;
   });
 
   const reviewRoute = { path: "/review/:matchSessionId", element: <DraftReviewPage /> };

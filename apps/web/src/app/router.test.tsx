@@ -351,14 +351,14 @@ describe("app routing", () => {
       // Start the protected read while access is still granted. Rechecking authentication
       // can cancel it before MSW sees it, but both reads must be in flight at demotion.
       const pendingReads: Array<Promise<unknown>> = [];
-      act(() => {
+      await act(async () => {
         pendingReads.push(queryClient.refetchQueries({ queryKey: adminAccountKeys.all() }));
+        await accountReadStarted.promise;
       });
-      await accountReadStarted.promise;
-      act(() => {
+      await act(async () => {
         pendingReads.push(queryClient.refetchQueries({ queryKey: authMeQueryKey }));
+        await authReadStarted.promise;
       });
-      await authReadStarted.promise;
       expect(staleReads).toHaveLength(2);
       try {
         await act(async () => releasePatch.resolve());

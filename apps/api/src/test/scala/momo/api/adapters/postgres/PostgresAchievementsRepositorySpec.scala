@@ -29,6 +29,7 @@ import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
 import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
+import momo.api.testing.AppErrorAssertions.assertRight as right
 import momo.api.testing.TestTags
 import momo.api.usecases.testing.MatchFixtures
 
@@ -67,8 +68,6 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
   private def isConflict(error: AppError): Boolean = error match
     case AppError.Conflict(_) => true
     case _ => false
-  private def right[A](result: Either[AppError, A]): A =
-    result.fold(error => fail(error.toString), identity)
   private def seed: IO[World] =
     val world = World(
       GameTitleId.unsafeFromString(fresh),

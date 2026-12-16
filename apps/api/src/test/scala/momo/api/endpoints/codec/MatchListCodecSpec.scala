@@ -13,6 +13,7 @@ import momo.api.domain.{
   MatchListSearchCriteria
 }
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.{assertRight, assertValidationFailed as assertRejected}
 import momo.api.usecases.matches.ListMatchesCommand
 
 final class MatchListCodecSpec extends FunSuite:
@@ -36,13 +37,8 @@ final class MatchListCodecSpec extends FunSuite:
   private def matchSearch(search: MatchListCodec.SearchParams) = parse(search, Some("match"))
     .map(_.search)
 
-  private def assertRejected(result: Either[AppError, ?], fragment: String): Unit = result match
-    case Left(AppError.ValidationFailed(detail)) =>
-      assert(detail.contains(fragment), s"'$detail' should mention '$fragment'")
-    case other => fail(s"expected ValidationFailed mentioning $fragment, got $other")
-
   test("keeps the draft list contract when no search criterion is present"):
-    val command = parse(empty, Some("match_draft")).fold(e => fail(e.toString), identity)
+    val command = assertRight(parse(empty, Some("match_draft")))
     assertEquals(command.kind, MatchListKindFilter.MatchDraft)
     assert(command.search.isEmpty)
 

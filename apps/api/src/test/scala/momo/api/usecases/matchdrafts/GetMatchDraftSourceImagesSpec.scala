@@ -1,6 +1,6 @@
 package momo.api.usecases.matchdrafts
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException}
 import java.net.{HttpURLConnection, SocketTimeoutException, URI}
 import java.time.Instant
 import java.util.zip.ZipInputStream
@@ -19,8 +19,8 @@ import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
 import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.errors.AppError
-import momo.api.ports.storage.{ImageStorage, ImageUpload, VerifiedImage}
-import momo.api.testing.AppErrorAssertions.assertAppException
+import momo.api.ports.storage.{ImageStorage, ImageUpload}
+import momo.api.testing.AppErrorAssertions.{assertAppException, assertRight}
 import momo.api.testing.{NoReadImageStore, TestImageStorage, TestImages}
 
 final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
@@ -36,8 +36,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         replacementBytes = TestImages.jpeg(1, 1)
         replacement <- saveImage(imageStore, replacementBytes, "image/jpeg")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(Some(original.imageId), None, None, None, None, None)
-        _ <- matchDrafts.create(draft)
+        draft = draftWithTotalAssets(original.imageId)
+        _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
         kind = MatchDraftSourceImageKind.TotalAssets
         before <- service.list(draft.id)
@@ -52,12 +52,12 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         stale <- service.preview(draft.id, kind, Some(original.imageId))
         current <- service.preview(draft.id, kind, Some(replacement.imageId))
         legacy <- service.preview(draft.id, kind, None)
-        originalBody <- expectImage(pinned).map(_.bytes.toVector)
-        currentBody <- expectImage(current).map(_.bytes.toVector)
-        legacyBody <- expectImage(legacy).map(_.bytes.toVector)
+        originalBody = assertRight(pinned).bytes.toVector
+        currentBody = assertRight(current).bytes.toVector
+        legacyBody = assertRight(legacy).bytes.toVector
         staleArchive <- service.archive(draft.id, accountId, Some(createdAt))
         currentArchive <- service.archive(draft.id, accountId, Some(createdAt.plusSeconds(1)))
-        archiveBody <- expectArchive(currentArchive).flatMap(_.body.compile.to(Array))
+        archiveBody <- assertRight(currentArchive).body.compile.to(Array)
       yield
         assertEquals(before.map(_.map(_.imageId)), Right(List(original.imageId)))
         assertEquals(stale.swap.toOption.map(_.code), Some("CONFLICT"))
@@ -72,23 +72,27 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     }
   }
 
-  test("image version pins do not bypass closed retention or missing slots") {
+  test(
+    "closed retention blocks pinned and legacy downloads, and missing slots remain unavailable"
+  ) {
     val imageId = ImageId.unsafeFromString("retained-image")
     val imageStore = NoReadImageStore(NoReadImageStore.storedPng(imageId, sizeBytes = 1L))
     for
       matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
       draft = draftWithImages(Some(imageId), None, None, None, None, Some(createdAt))
-      retained = draftWithImages(Some(imageId), None, None, None, None, None)
+      retained = draftWithTotalAssets(imageId)
         .withCommon(_.copy(id = MatchDraftId.unsafeFromString("match-draft-retained")))
-      _ <- matchDrafts.create(draft)
-      _ <- matchDrafts.create(retained)
+      _ <- matchDrafts.create(draft).map(assertRight)
+      _ <- matchDrafts.create(retained).map(assertRight)
       service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
       closed <- service.preview(draft.id, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
       archive <- service.archive(draft.id, accountId, Some(createdAt))
+      legacy <- service.archive(draft.id, accountId, None)
       missing <- service.preview(retained.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
     yield
       assertEquals(closed.swap.toOption.map(_.code), Some("NOT_FOUND"))
       assertEquals(archive.swap.toOption.map(_.code), Some("NOT_FOUND"))
+      assertEquals(legacy.swap.toOption.map(_.code), Some("NOT_FOUND"))
       assertEquals(missing.swap.toOption.map(_.code), Some("NOT_FOUND"))
   }
 
@@ -109,10 +113,9 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
           playedAt = Some(playedAt),
           sourceImagesDeletedAt = None,
         )
-        _ <- matchDrafts.create(draft)
+        _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        archive <- service.archive(draft.id, accountId, None)
-        file <- expectArchive(archive)
+        file <- service.archive(draft.id, accountId, None).map(assertRight)
         bytes <- file.body.compile.to(Array)
       yield
         assertEquals(file.contentType, "application/zip")
@@ -145,10 +148,9 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
           playedAt = None,
           sourceImagesDeletedAt = None,
         )
-        _ <- matchDrafts.create(draft)
+        _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        archive <- service.archive(draft.id, accountId, None)
-        file <- expectArchive(archive)
+        file <- service.archive(draft.id, accountId, None).map(assertRight)
         bytes <- file.body.compile.to(Array)
       yield
         assertEquals(file.fileName, "momo-ocr-images-20260518.zip")
@@ -175,15 +177,8 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
 
     for
       matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-      draft = draftWithImages(
-        totalAssets = Some(imageId),
-        revenue = None,
-        incidentLog = None,
-        matchNo = None,
-        playedAt = None,
-        sourceImagesDeletedAt = None,
-      )
-      _ <- matchDrafts.create(draft)
+      draft = draftWithTotalAssets(imageId)
+      _ <- matchDrafts.create(draft).map(assertRight)
       service =
         GetMatchDraftSourceImages[IO](matchDrafts, imageStore, sourceImageArchiveMaxBytes = 1L)
       archive <- service.archive(draft.id, accountId, None)
@@ -198,45 +193,16 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       for
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(
-          totalAssets = Some(totalAssets.imageId),
-          revenue = None,
-          incidentLog = None,
-          matchNo = None,
-          playedAt = None,
-          sourceImagesDeletedAt = None,
-        )
-        _ <- matchDrafts.create(draft)
+        draft = draftWithTotalAssets(totalAssets.imageId)
+        _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](
           matchDrafts,
           imageStore,
           sourceImageArchiveMaxBytes = totalAssets.sizeBytes,
         )
-        archive <- service.archive(draft.id, accountId, None).flatMap(expectArchive)
+        archive <- service.archive(draft.id, accountId, None).map(assertRight)
         result <- archive.body.compile.drain.attempt
       yield assertAppException(result, "PAYLOAD_TOO_LARGE", "archive is too large")
-    }
-  }
-
-  test("does not expose source image archives after retention is closed") {
-    TestImageStorage.create[IO].flatMap { imageStore =>
-      for
-        totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
-        matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(
-          totalAssets = Some(totalAssets.imageId),
-          revenue = None,
-          incidentLog = None,
-          matchNo = None,
-          playedAt = None,
-          sourceImagesDeletedAt = Some(Instant.parse("2026-05-18T13:00:00Z")),
-        )
-        _ <- matchDrafts.create(draft)
-        service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        archive <- service.archive(draft.id, accountId, None)
-      yield archive match
-        case Left(AppError.NotFound(_, _)) => ()
-        case other => fail(s"expected source images not found, got $other")
     }
   }
 
@@ -245,18 +211,10 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       for
         totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(
-          totalAssets = Some(totalAssets.imageId),
-          revenue = None,
-          incidentLog = None,
-          matchNo = None,
-          playedAt = None,
-          sourceImagesDeletedAt = None,
-        )
-        _ <- matchDrafts.create(draft)
+        draft = draftWithTotalAssets(totalAssets.imageId)
+        _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        archive <- service.archive(draft.id, otherAccountId, None)
-        file <- expectArchive(archive)
+        file <- service.archive(draft.id, otherAccountId, None).map(assertRight)
         _ <- file.body.compile.drain
       yield assertEquals(file.imageCount, 1)
     }
@@ -286,10 +244,9 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       archive <- streamingArchive(
         Stream.bracket(opened.complete(()))(_ => closed.set(true)) >> Stream.eval(IO.never[Byte])
       )
-      writer <- archive.body.compile.drain.start
-      _ <- opened.get
-      _ <- writer.cancel.timeout(5.seconds)
-      outcome <- writer.join
+      outcome <- archive.body.compile.drain.start.bracket { writer =>
+        opened.get *> writer.cancel *> writer.join
+      }(_.cancel).timeout(5.seconds)
       released <- closed.get
     yield
       assert(outcome.isCanceled)
@@ -328,7 +285,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       http = Kleisli.pure[IO, org.http4s.Request[IO], Response[IO]](
         Response[IO]().withBodyStream(archive.body)
       )
-      result <- EmberServerBuilder.default[IO].withHost(host"127.0.0.1").withPort(port"0")
+      _ <- EmberServerBuilder.default[IO].withHost(host"127.0.0.1").withPort(port"0")
         .withHttpApp(http: HttpApp[IO]).withShutdownTimeout(1.second).build.use { server =>
           IO.blocking {
             val connection =
@@ -338,25 +295,15 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
                 case _ => fail("expected an HTTP connection")
             try
               connection.setReadTimeout(5000)
-              val status = connection.getResponseCode
-              val body = scala.util.Try(connection.getInputStream.readAllBytes())
-              (
-                status,
-                body.failed.toOption.map {
-                  case _: SocketTimeoutException => false
-                  case _ => true
-                }
-              )
+              assertEquals(connection.getResponseCode, 200)
+              intercept[IOException](connection.getInputStream.readAllBytes()) match
+                case _: SocketTimeoutException =>
+                  fail("a partial archive must abort consumption promptly")
+                case _ => ()
             finally connection.disconnect()
           }
         }
-    yield
-      assertEquals(result._1, 200)
-      assertEquals(
-        result._2,
-        Some(true),
-        "a partial archive must abort consumption, not time out or succeed"
-      )
+    yield ()
   }
 
   private def incompressibleSource: Stream[IO, Byte] =
@@ -374,10 +321,10 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         source
     for
       drafts <- InMemoryMatchDraftsRepository.create[IO]
-      draft = draftWithImages(Some(image.imageId), None, None, None, None, None)
-      _ <- drafts.create(draft)
+      draft = draftWithTotalAssets(image.imageId)
+      _ <- drafts.create(draft).map(assertRight)
       archive <- GetMatchDraftSourceImages[IO](drafts, storage).archive(draft.id, accountId, None)
-        .flatMap(expectArchive)
+        .map(assertRight)
     yield archive
 
   private def saveImage(
@@ -385,10 +332,11 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       bytes: Array[Byte],
       contentType: String,
   ): IO[StoredImage] =
-    imageStore.save(accountId, ImageUpload.copyOf(bytes, Some(contentType)), None).flatMap {
-      case Right(image) => IO.pure(image)
-      case Left(error) => fail(s"expected image to be stored: $error")
-    }
+    imageStore.save(accountId, ImageUpload.copyOf(bytes, Some(contentType)), None)
+      .map(assertRight)
+
+  private def draftWithTotalAssets(imageId: ImageId): MatchDraft =
+    draftWithImages(Some(imageId), None, None, None, None, None)
 
   private def draftWithImages(
       totalAssets: Option[ImageId],
@@ -438,15 +386,3 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
 
       readNext(Map.empty)
     finally zip.close()
-
-  private def expectArchive(
-      result: Either[AppError, MatchDraftSourceImageArchive[IO]]
-  ): IO[MatchDraftSourceImageArchive[IO]] = result match
-    case Right(file) => IO.pure(file)
-    case Left(error) => fail(s"expected archive: $error")
-
-  private def expectImage(
-      result: Either[AppError, VerifiedImage]
-  ): IO[VerifiedImage] = result match
-    case Right(image) => IO.pure(image)
-    case Left(error) => fail(s"expected image: $error")

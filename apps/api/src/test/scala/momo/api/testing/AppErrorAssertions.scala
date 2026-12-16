@@ -1,43 +1,43 @@
 package momo.api.testing
 
-import cats.effect.IO
 import munit.Assertions.*
 
 import momo.api.errors.{AppError, AppException}
 
 object AppErrorAssertions:
-  def assertRight[A](result: Either[AppError, A]): A = result match
+  def assertRight[A](result: Either[AppError, A])(using munit.Location): A = result match
     case Right(value) => value
-    case Left(error) => fail(s"expected success, got: $error")
+    case Left(error) => fail(s"expected success, got ${error.code}: ${error.detail}")
 
-  def fromAppEither[A](value: Either[AppError, A]): IO[A] = value match
-    case Right(result) => IO.pure(result)
-    case Left(error) => IO.raiseError(new RuntimeException(error.detail))
+  def assertValidationFailed(result: Either[AppError, ?], fragment: String)(using
+      munit.Location): Unit =
+    result match
+      case Left(AppError.ValidationFailed(detail)) =>
+        assert(detail.contains(fragment), s"'$detail' should mention '$fragment'")
+      case Left(error) => fail(s"expected ValidationFailed, got ${error.code}")
+      case Right(_) => fail(s"expected ValidationFailed mentioning $fragment, got success")
 
-  def assertAppError[A](
-      result: Either[AppError, A],
+  def assertAppError(
+      result: Either[AppError, ?],
       expectedCode: String,
       detailContains: String,
-  ): Unit = result match
-    case Left(error) =>
-      assertEquals(error.code, expectedCode)
-      assert(error.detail.contains(detailContains), s"unexpected detail: ${error.detail}")
-    case Right(value) => fail(s"expected $expectedCode, got success: $value")
+  )(using munit.Location): Unit = result match
+    case Left(error) => assertError(error, expectedCode, detailContains)
+    case Right(_) => fail(s"expected $expectedCode, got success")
 
-  def assertAppException[A](result: Either[Throwable, A], expected: AppError): Unit = result match
-    case Left(error: AppException) => assertEquals(error.error, expected)
-    case other => fail(s"expected AppException($expected), got $other")
-
-  def assertAppException[A](
-      result: Either[Throwable, A],
+  def assertAppException(
+      result: Either[Throwable, ?],
       expectedCode: String,
       detailContains: String,
-  ): Unit = result match
-    case Left(error: AppException) =>
-      assertEquals(error.error.code, expectedCode)
-      assert(
-        error.error.detail.contains(detailContains),
-        s"unexpected detail: ${error.error.detail}",
-      )
-    case Left(error) => fail(s"expected AppException($expectedCode), got $error")
-    case Right(value) => fail(s"expected AppException($expectedCode), got success: $value")
+  )(using munit.Location): Unit = result match
+    case Left(error: AppException) => assertError(error.error, expectedCode, detailContains)
+    case Left(error) => fail(s"expected AppException($expectedCode), got ${error.getClass.getName}")
+    case Right(_) => fail(s"expected AppException($expectedCode), got success")
+
+  private def assertError(error: AppError, expectedCode: String, detailContains: String)(using
+      munit.Location): Unit =
+    assertEquals(error.code, expectedCode)
+    assert(
+      error.detail.contains(detailContains),
+      s"expected '$detailContains' in '${error.detail}'"
+    )

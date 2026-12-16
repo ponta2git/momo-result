@@ -13,6 +13,7 @@ import momo.api.domain.{
   MatchListRecordRange
 }
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.{assertRight, assertValidationFailed as assertRejected}
 import momo.api.usecases.heldevents.ListHeldEventsCommand
 
 final class HeldEventListCodecSpec extends FunSuite:
@@ -33,13 +34,8 @@ final class HeldEventListCodecSpec extends FunSuite:
 
   private def metric(params: HeldEventListCodec.SearchParams) = search(params).map(_.metric)
 
-  private def assertRejected(result: Either[AppError, ?], fragment: String): Unit = result match
-    case Left(AppError.ValidationFailed(detail)) =>
-      assert(detail.contains(fragment), s"'$detail' should mention '$fragment'")
-    case other => fail(s"expected ValidationFailed mentioning $fragment, got $other")
-
   test("keeps the unfiltered newest-first contract when no parameter is present"):
-    val command = parse(empty, None).fold(e => fail(e.toString), identity)
+    val command = assertRight(parse(empty, None))
     assertEquals(command.sort, HeldEventListSort.HeldDesc)
     assert(command.search.isEmpty)
     assertEquals(parse(empty, Some("held_asc")).map(_.sort), Right(HeldEventListSort.HeldAsc))

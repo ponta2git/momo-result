@@ -15,16 +15,12 @@ import momo.api.adapters.inmemory.{
 import momo.api.domain.ids.*
 import momo.api.domain.{
   GameTitle,
-  MatchNoInEvent,
   MatchNote,
   MatchNoteBody,
   MatchNoteVersion,
   MatchRecord,
-  MatchUpdate,
   PlayerResult
 }
-import momo.api.errors.AppError
-import momo.api.repositories.MatchesRepository
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 import momo.api.usecases.testing.MatchFixtures
 
@@ -45,9 +41,15 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.gameTitles.update(GameTitle(titleId, "World", "default", 1, createdAt))
+      _ <- fixture.gameTitles.update(GameTitle(
+        titleId,
+        "World",
+        "default",
+        1,
+        createdAt
+      )).map(assertRight)
       initialNote = MatchNote(
-        body = MatchNoteBody.fromRequiredString("保存済みメモ").toOption,
+        body = Some(MatchNoteBody.fromRequiredString("保存済みメモ").fold(fail(_), identity)),
         version = MatchNoteVersion.Initial.next,
         updatedByAccountId = Some(AccountId.unsafeFromString("account_ponta")),
         updatedAt = Some(createdAt),
@@ -55,7 +57,7 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
       _ <- fixture.matches.create(sampleMatch(
         matchId,
         matchNoInEvent = 1
-      ).copy(note = initialNote, layoutFamily = "momotetsu_world"))
+      ).copy(note = initialNote, layoutFamily = "momotetsu_world", analysisRevision = 1L))
       result <- fixture.usecase.run(
         matchId,
         command(
@@ -66,7 +68,7 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
             revenue = Some(OcrDraftId.unsafeFromString("draft-revenue-new")),
             incidentLog = None,
           ),
-        ),
+        ).copy(expectedVersion = 1L),
       )
       found <- fixture.matches.find(matchId)
     yield
@@ -96,22 +98,31 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
       assertAppError(result, "CONFLICT", "already exists for held event")
       assertEquals(found.map(_.matchNoInEvent.value), Some(1))
 
-  test("maps repository update conflicts into the usecase error channel"):
+  test("reports a stale version as a conflict and preserves the newer match"):
+    val current = sampleMatch(matchId, matchNoInEvent = 1).copy(analysisRevision = 2L)
+    val stale = command(matchNoInEvent = 2, gameTitleId = titleId).copy(expectedVersion = 1L)
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
-      _ <- fixture.matches.create(sampleMatch(matchId, matchNoInEvent = 1))
-      conflictMatches = MatchesRepositoryWithUpdateConflict(fixture.matches)
-      usecase = fixture.usecaseWith(conflictMatches)
-      result <- usecase.run(matchId, command(matchNoInEvent = 2, gameTitleId = titleId))
-    yield assertAppError(result, "CONFLICT", "repository conflict")
+      _ <- fixture.matches.create(current)
+      result <- fixture.usecase.run(matchId, stale)
+      found <- fixture.matches.find(matchId)
+    yield
+      assertAppError(result, "CONFLICT", "match changed")
+      assertEquals(found, Some(current))
 
   test("rejects map and season masters that do not belong to the supplied game title"):
     for
       fixture <- Fixture.create
       _ <- fixture.seedPrereqs()
       _ <- fixture.gameTitles
-        .createWithNextDisplayOrder(GameTitle(otherTitleId, "Japan", "japan", 2, createdAt))
+        .createWithNextDisplayOrder(GameTitle(
+          otherTitleId,
+          "Japan",
+          "japan",
+          2,
+          createdAt
+        )).map(assertRight)
       _ <- fixture.matches.create(sampleMatch(matchId, matchNoInEvent = 1))
       result <- fixture.usecase
         .run(matchId, command(matchNoInEvent = 2, gameTitleId = otherTitleId))
@@ -192,16 +203,6 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
       createdAt,
     )
 
-    def usecaseWith(matchesRepository: MatchesRepository[IO]): UpdateMatch[IO] = UpdateMatch[IO](
-      heldEvents = heldEvents,
-      matches = matchesRepository,
-      gameTitles = gameTitles,
-      mapMasters = mapMasters,
-      seasonMasters = seasonMasters,
-      now = IO.pure(updatedAt),
-      allowedMemberIds = IO.pure(allowedMembers),
-    )
-
   private object Fixture:
     def create: IO[Fixture] =
       for
@@ -220,27 +221,3 @@ final class UpdateMatchSpec extends MomoCatsEffectSuite:
           allowedMemberIds = IO.pure(allowedMembers),
         )
       yield Fixture(heldEvents, gameTitles, mapMasters, seasonMasters, matches, usecase)
-
-  private final class MatchesRepositoryWithUpdateConflict(delegate: MatchesRepository[IO])
-      extends MatchesRepository[IO]:
-    override def update(
-        id: MatchId,
-        change: MatchUpdate,
-        updatedAt: Instant,
-    ): IO[Either[AppError, MatchRecord]] = IO.pure(Left(AppError.Conflict("repository conflict")))
-    override def delete(id: MatchId, actor: Option[AccountId]): IO[Boolean] =
-      delegate.delete(id, actor)
-    override def find(id: MatchId): IO[Option[MatchRecord]] = delegate.find(id)
-    override def existsMatchNo(
-        heldEventId: HeldEventId,
-        matchNoInEvent: MatchNoInEvent,
-    ): IO[Boolean] = delegate.existsMatchNo(heldEventId, matchNoInEvent)
-    override def existsMatchNoExcept(
-        heldEventId: HeldEventId,
-        matchNoInEvent: MatchNoInEvent,
-        excludeMatchId: MatchId,
-    ): IO[Boolean] = IO.pure(false)
-
-  private object MatchesRepositoryWithUpdateConflict:
-    def apply(delegate: MatchesRepository[IO]): MatchesRepositoryWithUpdateConflict =
-      new MatchesRepositoryWithUpdateConflict(delegate)

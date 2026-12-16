@@ -2,7 +2,7 @@ package momo.api.usecases.matches
 
 import java.time.Instant
 
-import cats.effect.{IO, Resource}
+import cats.effect.IO
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.inmemory.{
@@ -15,14 +15,14 @@ import momo.api.adapters.inmemory.{
   InMemorySeasonMastersRepository
 }
 import momo.api.domain.ids.*
-import momo.api.domain.{GameTitle, MatchRecord, PlayerResult}
+import momo.api.domain.{GameTitle, MatchRecord}
 import momo.api.errors.AppError
 import momo.api.repositories.{
   MatchConfirmationRepository,
   MatchConfirmationResult,
   MatchDraftConfirmation
 }
-import momo.api.testing.AppErrorAssertions.assertAppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 import momo.api.usecases.testing.MatchFixtures
 
 final class ConfirmMatchSpec extends MomoCatsEffectSuite:
@@ -35,129 +35,82 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
   private val memberValues = MatchFixtures.DevMemberValues
   private val allowedMembers = MatchFixtures.allowedMembers(memberValues)
 
-  test("persists a manual match with the normalized title layout family"):
-    Fixture.resource.use { fixture =>
-      for
-        _ <- fixture.seedPrereqs()
-        _ <- fixture.gameTitles.update(GameTitle(titleId, "World", " MOMOTETSU_WORLD ", 1, now))
-        result <- fixture.usecase.run(
-          command(),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-        found <- fixture.matches.find(MatchId.unsafeFromString("match-1"))
-      yield
-        assertEquals(result.map(_.id), Right(MatchId.unsafeFromString("match-1")))
-        assertEquals(found.map(_.matchNoInEvent.value), Some(1))
-        assertEquals(found.map(_.layoutFamily), Some("world"))
-    }
-
-  test("rejects missing held event"):
-    Fixture.resource.use { fixture =>
-      for
-        _ <- fixture.seedMastersOnly()
-        result <- fixture.usecase.run(
-          command(),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-      yield assertAppError(result, "NOT_FOUND", "held event was not found")
-    }
-
-  test("rejects invalid players without persisting a match"):
-    Fixture.resource.use { fixture =>
-      for
-        _ <- fixture.seedPrereqs()
-        result <- fixture.usecase.run(
-          command().copy(players = MatchFixtures.duplicateRankPlayerInputs(memberValues)),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-        found <- fixture.matches.find(MatchId.unsafeFromString("match-1"))
-      yield
-        assertAppError(result, "VALIDATION_FAILED", "players.rank")
-        assertEquals(found, None)
-    }
-
-  test("rejects duplicate match number for the same held event"):
-    Fixture.resource.use { fixture =>
-      for
-        _ <- fixture.seedPrereqs()
-        first <- fixture.usecase.run(
-          command(),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-        second <- fixture.usecase.run(
-          commandWithMatchNo(1),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-      yield
-        assertEquals(first.map(_.matchNoInEvent.value), Right(1))
-        assertAppError(second, "CONFLICT", "already exists for held event")
-    }
-
-  test("maps confirmation repository conflicts into the usecase error channel"):
-    Fixture.resource.use { fixture =>
-      val usecase = fixture.usecaseWith(
-        ConfirmationConflictRepository,
-        IO.pure(MatchId.unsafeFromString("match-confirm-conflict")),
-      )
-      for
-        _ <- fixture.seedPrereqs()
-        result <- usecase.run(
-          command(),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-      yield assertAppError(result, "CONFLICT", "confirmation conflict")
-    }
-
-  test("rejects map and season that belong to a different game title"):
-    Fixture.resource.use { fixture =>
-      for
-        _ <- fixture.seedPrereqs()
-        _ <- fixture.gameTitles
-          .createWithNextDisplayOrder(
-            GameTitle(GameTitleId.unsafeFromString("title_japan"), "Japan", "japan", 2, now)
-          )
-        result <- fixture.usecase.run(
-          commandWithGameTitle(GameTitleId.unsafeFromString("title_japan")),
-          AccountId.unsafeFromString("ponta"),
-          Some(MemberId.unsafeFromString("ponta")),
-        )
-      yield assertAppError(result, "VALIDATION_FAILED", "mapMasterId")
-    }
-
-  private def command(): ConfirmMatchCommand =
-    commandWith(matchNoInEvent = 1, gameTitleId = titleId, players = defaultPlayers)
-
-  private def commandWithMatchNo(matchNoInEvent: Int): ConfirmMatchCommand =
-    commandWith(matchNoInEvent = matchNoInEvent, gameTitleId = titleId, players = defaultPlayers)
-
-  private def commandWithGameTitle(gameTitleId: GameTitleId): ConfirmMatchCommand =
-    commandWith(matchNoInEvent = 1, gameTitleId = gameTitleId, players = defaultPlayers)
-
-  private def commandWith(
-      matchNoInEvent: Int,
-      gameTitleId: GameTitleId,
-      players: List[PlayerResult.Input],
-  ): ConfirmMatchCommand = ConfirmMatchCommand(
+  private val account = AccountId.unsafeFromString("ponta")
+  private val member = MemberId.unsafeFromString("ponta")
+  private val matchId = MatchId.unsafeFromString("match-1")
+  private val command = ConfirmMatchCommand(
     heldEventId = heldEventId,
-    matchNoInEvent = matchNoInEvent,
-    gameTitleId = gameTitleId,
+    matchNoInEvent = 1,
+    gameTitleId = titleId,
     seasonMasterId = seasonId,
-    ownerMemberId = MemberId.unsafeFromString("ponta"),
+    ownerMemberId = member,
     mapMasterId = mapId,
     playedAt = playedAt,
     matchDraftId = None,
     draftRefs = MatchDraftRefs(None, None, None),
-    players = players,
+    players = MatchFixtures.defaultPlayerInputs(memberValues),
   )
 
-  private def defaultPlayers: List[PlayerResult.Input] = MatchFixtures
-    .defaultPlayerInputs(memberValues)
+  test("persists a manual match with the normalized title layout family"):
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedPrereqs()
+      _ <- fixture.gameTitles.update(GameTitle(titleId, "World", " MOMOTETSU_WORLD ", 1, now))
+        .map(assertRight)
+      result <- fixture.usecase.run(command, account, Some(member))
+      found <- fixture.matches.find(matchId)
+    yield
+      assertEquals(result.map(_.id), Right(matchId))
+      assertEquals(found.map(_.matchNoInEvent.value), Some(1))
+      assertEquals(found.map(_.layoutFamily), Some("world"))
+
+  test("rejects missing held event"):
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedMastersOnly()
+      result <- fixture.usecase.run(command, account, Some(member))
+    yield assertAppError(result, "NOT_FOUND", "held event was not found")
+
+  test("rejects invalid players without persisting a match"):
+    val invalid = command.copy(players = MatchFixtures.duplicateRankPlayerInputs(memberValues))
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedPrereqs()
+      result <- fixture.usecase.run(invalid, account, Some(member))
+      found <- fixture.matches.listByHeldEvent(heldEventId)
+    yield
+      assertAppError(result, "VALIDATION_FAILED", "players.rank")
+      assertEquals(found, Nil)
+
+  test("rejects duplicate match number for the same held event"):
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedPrereqs()
+      first <- fixture.usecase.run(command, account, Some(member)).map(assertRight)
+      second <- fixture.usecase.run(command, account, Some(member))
+      found <- fixture.matches.listByHeldEvent(heldEventId)
+    yield
+      assertAppError(second, "CONFLICT", "already exists for held event")
+      assertEquals(found, List(first))
+
+  test("maps confirmation repository conflicts into the usecase error channel"):
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedPrereqs()
+      result <- fixture.usecaseWith(ConfirmationConflictRepository)
+        .run(command, account, Some(member))
+    yield assertAppError(result, "CONFLICT", "confirmation conflict")
+
+  test("rejects map and season that belong to a different game title"):
+    val otherTitle = GameTitleId.unsafeFromString("title_japan")
+    for
+      fixture <- Fixture.create
+      _ <- fixture.seedPrereqs()
+      _ <- fixture.gameTitles
+        .createWithNextDisplayOrder(GameTitle(otherTitle, "Japan", "japan", 2, now))
+        .map(assertRight)
+      result <- fixture.usecase.run(command.copy(gameTitleId = otherTitle), account, Some(member))
+    yield assertAppError(result, "VALIDATION_FAILED", "mapMasterId")
 
   private final case class Fixture(
       gameTitles: InMemoryGameTitlesRepository[IO],
@@ -166,7 +119,7 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
       heldEvents: InMemoryHeldEventsRepository[IO],
       matches: InMemoryMatchesRepository[IO],
       matchDrafts: InMemoryMatchDraftsRepository[IO],
-      usecase: ConfirmMatch[IO],
+      nextId: IO[MatchId],
   ):
     def seedPrereqs(): IO[Unit] = MatchFixtures.seedWorldPrereqs(
       heldEvents,
@@ -183,24 +136,26 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
     def seedMastersOnly(): IO[Unit] = MatchFixtures
       .seedWorldMasters(gameTitles, mapMasters, seasonMasters, titleId, mapId, seasonId, now)
 
-    def usecaseWith(
-        confirmations: MatchConfirmationRepository[IO],
-        nextId: IO[MatchId],
-    ): ConfirmMatch[IO] = ConfirmMatch[IO](
-      heldEvents = heldEvents,
-      matches = matches,
-      matchDrafts = matchDrafts,
-      confirmations = confirmations,
-      gameTitles = gameTitles,
-      mapMasters = mapMasters,
-      seasonMasters = seasonMasters,
-      now = IO.pure(now),
-      nextId = nextId,
-      allowedMemberIds = IO.pure(allowedMembers),
+    val usecase: ConfirmMatch[IO] = usecaseWith(
+      InMemoryMatchConfirmationRepository[IO](matches, matches.create, matchDrafts)
     )
 
+    def usecaseWith(confirmations: MatchConfirmationRepository[IO]): ConfirmMatch[IO] =
+      ConfirmMatch[IO](
+        heldEvents = heldEvents,
+        matches = matches,
+        matchDrafts = matchDrafts,
+        confirmations = confirmations,
+        gameTitles = gameTitles,
+        mapMasters = mapMasters,
+        seasonMasters = seasonMasters,
+        now = IO.pure(now),
+        nextId = nextId,
+        allowedMemberIds = IO.pure(allowedMembers),
+      )
+
   private object Fixture:
-    def resource: Resource[IO, Fixture] = Resource.eval(
+    def create: IO[Fixture] =
       for
         gameTitles <- InMemoryGameTitlesRepository.create[IO]
         mapMasters <- InMemoryMapMastersRepository.create[IO]
@@ -208,24 +163,7 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
         heldEvents <- InMemoryHeldEventsRepository.create[IO]
         matches <- InMemoryMatchesRepository.create[IO]
         matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        confirmations =
-          InMemoryMatchConfirmationRepository[IO](matches, matches.create, matchDrafts)
-        ids <- IO.ref(List("match-1", "match-2"))
-        usecase = ConfirmMatch[IO](
-          heldEvents = heldEvents,
-          matches = matches,
-          matchDrafts = matchDrafts,
-          confirmations = confirmations,
-          gameTitles = gameTitles,
-          mapMasters = mapMasters,
-          seasonMasters = seasonMasters,
-          now = IO.pure(now),
-          nextId = ids.modify {
-            case head :: tail => tail -> MatchId.unsafeFromString(head)
-            case Nil => Nil -> MatchId.unsafeFromString("unexpected-match-id")
-          },
-          allowedMemberIds = IO.pure(allowedMembers),
-        )
+        ids <- IO.ref(0)
       yield Fixture(
         gameTitles,
         mapMasters,
@@ -233,9 +171,8 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
         heldEvents,
         matches,
         matchDrafts,
-        usecase,
+        ids.updateAndGet(_ + 1).map(n => MatchId.unsafeFromString(s"match-$n")),
       )
-    )
 
   private object ConfirmationConflictRepository extends MatchConfirmationRepository[IO]:
     override def confirm(

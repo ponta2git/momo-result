@@ -9,6 +9,7 @@ import momo.api.domain.SeriesPlayerRadarCommand as Command
 import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.errors.AppError
 import momo.api.repositories.SeriesPlayerRadarRepository
+import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.util.Sha256
 
 final class RequestSeriesPlayerRadarOperationSpec extends MomoCatsEffectSuite:
@@ -31,7 +32,7 @@ final class RequestSeriesPlayerRadarOperationSpec extends MomoCatsEffectSuite:
   private val command: Command.Manual = Command.Manual(
     title,
     "source",
-    SeriesPlayerRadarManualInput.from(axes, None).toOption.get
+    assertRight(SeriesPlayerRadarManualInput.from(axes, None))
   )
   private val response = Left(AppError.NotFound("operation", "fixture"))
 
@@ -93,7 +94,7 @@ final class RequestSeriesPlayerRadarOperationSpec extends MomoCatsEffectSuite:
       )
       normalized =
         command.copy(manualInput =
-          SeriesPlayerRadarManualInput.from(normalizedAxes, None).toOption.get
+          assertRight(SeriesPlayerRadarManualInput.from(normalizedAxes, None))
         )
       _ <- service.run(normalized, owner, "key")
       curve = SeriesPlayerRadarAchievementCurve((0 to 8).map(_.toDouble).toList)
@@ -101,7 +102,7 @@ final class RequestSeriesPlayerRadarOperationSpec extends MomoCatsEffectSuite:
         sourceCandidateId = Some("candidate"),
         expectedCandidateId = Some("expected"),
         expectedCurrentBasisId = Some("current"),
-        manualInput = SeriesPlayerRadarManualInput.from(axes, Some(curve)).toOption.get
+        manualInput = assertRight(SeriesPlayerRadarManualInput.from(axes, Some(curve)))
       )
       _ <- service.run(edited, owner, "key")
       recorded <- calls.get

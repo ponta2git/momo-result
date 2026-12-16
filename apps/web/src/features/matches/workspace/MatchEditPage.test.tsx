@@ -27,7 +27,7 @@ let user: ReturnType<typeof userEvent.setup>;
 async function waitForMatchEditReady() {
   const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
   await waitFor(() => expect(setup).toBeEnabled());
-  if (setup.getAttribute("aria-expanded") === "false") await userEvent.click(setup);
+  if (setup.getAttribute("aria-expanded") === "false") await user.click(setup);
   expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
 }
 
@@ -274,19 +274,11 @@ describe("MatchEditPage", () => {
         return HttpResponse.json(makeMatchDetail({ matchNoInEvent: 9 }));
       }),
     );
-    const router = createMemoryRouter(
-      [
-        { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
-        { path: "/matches/:matchId", element: <MatchDetailPage /> },
-        { path: "/outside", element: <p>別の作業</p> },
-      ],
-      { initialEntries: ["/matches/match-1"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(queryClient, "/matches/match-1", [
+      { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
+      { path: "/matches/:matchId", element: <MatchDetailPage /> },
+      { path: "/outside", element: <p>別の作業</p> },
+    ]);
     expect(await screen.findByRole("heading", { name: "第1試合の結果" })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "試合結果を編集" }));
     await waitForMatchEditReady();

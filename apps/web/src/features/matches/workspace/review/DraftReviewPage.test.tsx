@@ -1,11 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter, Link, Outlet, useLocation } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 import type { RouteObject } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { confirmedDraftMessages } from "@/features/matches/confirmedDraftNavigation";
@@ -36,19 +34,6 @@ function LocationProbe() {
   return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
 }
 
-/** The setup starts closed when its names are already cached, so open it before editing. */
-async function waitForReviewWorkspaceReady() {
-  const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
-  await waitFor(() => expect(setup).toBeEnabled());
-  if (setup.getAttribute("aria-expanded") === "false") await userEvent.click(setup);
-  expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
-}
-
-async function waitForSampleWorkspaceReady() {
-  await waitForReviewWorkspaceReady();
-  expect(screen.getByText("サンプルの読み取り結果で表示中")).toBeInTheDocument();
-}
-
 describe("DraftReviewPage", () => {
   let queryClient: QueryClient;
   let user: ReturnType<typeof userEvent.setup>;
@@ -58,6 +43,19 @@ describe("DraftReviewPage", () => {
     user = userEvent.setup();
     return installMatchMediaController(false).restore;
   });
+
+  /** The setup starts closed when its names are already cached, so open it before editing. */
+  async function waitForReviewWorkspaceReady() {
+    const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
+    await waitFor(() => expect(setup).toBeEnabled());
+    if (setup.getAttribute("aria-expanded") === "false") await user.click(setup);
+    expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
+  }
+
+  async function waitForSampleWorkspaceReady() {
+    await waitForReviewWorkspaceReady();
+    expect(screen.getByText("サンプルの読み取り結果で表示中")).toBeInTheDocument();
+  }
 
   const reviewRoute = { path: "/review/:matchSessionId", element: <DraftReviewPage /> };
   const detailRoute = { path: "/matches/:matchId", element: <p>試合詳細</p> };
@@ -851,18 +849,11 @@ describe("DraftReviewPage", () => {
 
   it("restores OCR acknowledgements on native Back even after losing operations access", async () => {
     setDevUser();
-    const router = createMemoryRouter(
-      [
-        { path: "/review/:matchSessionId", element: <DraftReviewPage /> },
-        { path: "/admin/masters", element: <p>設定管理</p> },
-      ],
-      { initialEntries: ["/review/dev-sample?sample=1"] },
-    );
-    const firstView = render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const firstView = mountReview("/review/dev-sample?sample=1", {
+      path: "/admin/masters",
+      element: <p>設定管理</p>,
+    });
+    const { router } = firstView;
     await waitForSampleWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "この値で確認済み" }));
     const reviewProgress = screen.getByText(/未確認\d+件／全\d+件/u).textContent;

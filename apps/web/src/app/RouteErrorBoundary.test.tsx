@@ -32,11 +32,12 @@ describe("RouteErrorBoundary", () => {
 
   it("offers recovery without exposing an uncaught root route error", async () => {
     const user = userEvent.setup();
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const router = createMemoryRouter([
       { ...appRoutes[0]!, element: <MaybeBroken shouldThrow={() => true} /> },
     ]);
-    render(<RouterProvider router={router} />);
+    render(<RouterProvider router={router} onError={() => undefined} />, {
+      onCaughtError: () => undefined,
+    });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("画面を表示できません");
     expect(screen.queryByText(/route failed/u)).not.toBeInTheDocument();
@@ -45,13 +46,13 @@ describe("RouteErrorBoundary", () => {
   });
 
   it("keeps the login destination and provides recovery when the development account picker cannot load", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubEnv("VITE_DEV_USER", "");
     const router = createMemoryRouter(appRoutes, { initialEntries: ["/login?next=%2Fexports"] });
     render(
       <QueryClientProvider client={createTestQueryClient()}>
-        <RouterProvider router={router} />
+        <RouterProvider router={router} onError={() => undefined} />
       </QueryClientProvider>,
+      { onCaughtError: () => undefined },
     );
     expect(await screen.findByRole("button", { name: "画面を再読み込み" })).toBeVisible();
     expect(screen.getByRole("main")).toContainElement(screen.getByRole("alert"));
@@ -60,7 +61,6 @@ describe("RouteErrorBoundary", () => {
 
   it("reloads the page when an actual React.lazy loader rejects", async () => {
     const user = userEvent.setup();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const onReset = vi.fn();
     let attempts = 0;
     const loader = vi.fn(async () => {
@@ -72,42 +72,39 @@ describe("RouteErrorBoundary", () => {
     });
     const LazyRoute = lazy(() => loadLazyModule(loader));
 
-    try {
-      render(
-        <MemoryRouter>
-          <RouteErrorBoundary onReset={onReset} pathname="/matches">
-            <Suspense fallback={<p>ルートを読み込み中</p>}>
-              <LazyRoute />
-            </Suspense>
-          </RouteErrorBoundary>
-        </MemoryRouter>,
-      );
+    render(
+      <MemoryRouter>
+        <RouteErrorBoundary onReset={onReset} pathname="/matches">
+          <Suspense fallback={<p>ルートを読み込み中</p>}>
+            <LazyRoute />
+          </Suspense>
+        </RouteErrorBoundary>
+      </MemoryRouter>,
+      { onCaughtError: () => undefined },
+    );
 
-      expect(
-        await screen.findByText("画面を構成するファイルを取得できませんでした。", {
-          exact: false,
-        }),
-      ).toBeInTheDocument();
-      expect(loader).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByText("画面を構成するファイルを取得できませんでした。", {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+    expect(loader).toHaveBeenCalledTimes(1);
 
-      await user.click(screen.getByRole("button", { name: "画面を再読み込み" }));
+    await user.click(screen.getByRole("button", { name: "画面を再読み込み" }));
 
-      expect(reloadCurrentPage).toHaveBeenCalledTimes(1);
-      expect(onReset).not.toHaveBeenCalled();
-      expect(loader).toHaveBeenCalledTimes(1);
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(reloadCurrentPage).toHaveBeenCalledTimes(1);
+    expect(onReset).not.toHaveBeenCalled();
+    expect(loader).toHaveBeenCalledTimes(1);
   });
 
   it("recovers when navigation changes the failed route", () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const view = render(
       <MemoryRouter>
         <RouteErrorBoundary pathname="/matches">
           <MaybeBroken shouldThrow={() => true} />
         </RouteErrorBoundary>
       </MemoryRouter>,
+      { onCaughtError: () => undefined },
     );
     expect(screen.getByRole("alert")).toHaveTextContent("応答を受け取れませんでした。");
 

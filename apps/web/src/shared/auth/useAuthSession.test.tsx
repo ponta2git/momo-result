@@ -37,6 +37,7 @@ function renderAuth() {
 
 describe("useAuthSession logout session cleanup", () => {
   it("clears the previous session CSRF token when logout reports 401", async () => {
+    const user = userEvent.setup();
     vi.stubEnv("DEV", false);
     server.use(
       http.get("/api/auth/me", () =>
@@ -71,7 +72,7 @@ describe("useAuthSession logout session cleanup", () => {
     expect(await screen.findByText("ぽんた")).toBeInTheDocument();
     expect(getCsrfToken()).toBe("session-csrf");
 
-    await userEvent.click(screen.getByRole("button", { name: "ログアウト" }));
+    await user.click(screen.getByRole("button", { name: "ログアウト" }));
 
     expect(await screen.findByText("ログアウト済み")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -80,6 +81,7 @@ describe("useAuthSession logout session cleanup", () => {
   });
 
   it("keeps the current session CSRF token when logout fails with 503", async () => {
+    const user = userEvent.setup();
     vi.stubEnv("DEV", false);
     server.use(
       http.get("/api/auth/me", () =>
@@ -113,7 +115,7 @@ describe("useAuthSession logout session cleanup", () => {
     expect(await screen.findByText("ぽんた")).toBeInTheDocument();
     expect(getCsrfToken()).toBe("session-csrf");
 
-    await userEvent.click(screen.getByRole("button", { name: "ログアウト" }));
+    await user.click(screen.getByRole("button", { name: "ログアウト" }));
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("ログアウト失敗"));
     expect(screen.getByText("ぽんた")).toBeInTheDocument();

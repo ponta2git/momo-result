@@ -162,7 +162,6 @@ describe("AppShell", () => {
 
   it("resets the query and route error boundary together on retry", async () => {
     const user = userEvent.setup();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const queryClient = createTestQueryClient();
     const queryKey = ["app-shell", "retry-recovery"] as const;
     let attempts = 0;
@@ -192,19 +191,16 @@ describe("AppShell", () => {
       { initialEntries: ["/"] },
     );
 
-    try {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+      { onCaughtError: () => undefined },
+    );
 
-      await user.click(await screen.findByRole("button", { name: "もう一度読み込む" }));
+    await user.click(await screen.findByRole("button", { name: "もう一度読み込む" }));
 
-      expect(await screen.findByRole("heading", { name: "再試行で復旧" })).toBeVisible();
-      expect(attempts).toBe(2);
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(await screen.findByRole("heading", { name: "再試行で復旧" })).toBeVisible();
+    expect(attempts).toBe(2);
   });
 });

@@ -67,7 +67,6 @@ export default defineConfig({
     },
     environment: "jsdom",
     exclude: [...configDefaults.exclude, "e2e/**", "scripts/**/*.test.mts"],
-    globals: true,
     pool: "threads",
     setupFiles: ["./src/test/setup.ts"],
   },

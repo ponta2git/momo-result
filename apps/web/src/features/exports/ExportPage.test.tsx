@@ -128,9 +128,9 @@ describe("ExportPage", () => {
     await screen.findByRole("region", { name: "出力条件" });
     await user.click(screen.getByRole("button", { name: "全試合をCSVでダウンロード" }));
 
-    await waitFor(() => expect(captured?.searchParams.get("format")).toBe("csv"));
-    expect(captured?.searchParams.has("matchId")).toBe(false);
     expect(await screen.findByText("ダウンロードを開始しました")).toBeInTheDocument();
+    expect(captured?.searchParams.get("format")).toBe("csv");
+    expect(captured?.searchParams.has("matchId")).toBe(false);
     expect(screen.getByText("momo-results-all.csv")).toBeInTheDocument();
     expect(anchorClick.clickedAnchors[0]?.download).toBe("momo-results-all.csv");
   });
@@ -322,7 +322,8 @@ describe("ExportPage", () => {
 
     await user.click(screen.getByRole("button", { name: "この試合をTSVでダウンロード" }));
 
-    await waitFor(() => expect(capturedExport?.searchParams.get("format")).toBe("tsv"));
+    expect(await screen.findByText("ダウンロードを開始しました")).toBeInTheDocument();
+    expect(capturedExport?.searchParams.get("format")).toBe("tsv");
     expect(capturedExport?.searchParams.get("matchId")).toBe("match-1");
     expect(capturedMatchList?.searchParams.get("status")).toBe("confirmed");
     expect(capturedMatchList?.searchParams.get("kind")).toBe("match");
@@ -1183,7 +1184,8 @@ describe("ExportPage", () => {
     const initialLocation = location.dataset["location"] ?? "";
     await user.click(screen.getByRole("button", { name: "全試合をCSVでダウンロード" }));
 
-    expect(screen.getByRole("button", { name: "作成中…" })).toBeDisabled();
+    const pendingDownload = screen.getByRole("button", { name: "作成中…" });
+    expect(pendingDownload).toBeDisabled();
     const csvTab = screen.getByRole("tab", { name: "CSV" });
     const tsvTab = screen.getByRole("tab", { name: "TSV" });
     const allScopeTab = screen.getByRole("tab", { name: "全試合" });
@@ -1191,7 +1193,6 @@ describe("ExportPage", () => {
     expect(csvTab).toHaveAttribute("aria-disabled", "true");
     expect(allScopeTab).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByText("出力ファイルを作成しています")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "作成中…" })).toBeDisabled();
     expect(screen.queryByRole("link", { name: "試合一覧へ戻る" })).not.toBeInTheDocument();
 
     await user.click(tsvTab);
@@ -1205,11 +1206,12 @@ describe("ExportPage", () => {
     expect(seasonTab).toHaveAttribute("aria-selected", "false");
     expect(location).toHaveAttribute("data-location", initialLocation);
 
-    await user.click(screen.getByRole("button", { name: "作成中…" }));
-    expect(requests).toBe(1);
+    await user.click(pendingDownload);
 
     responseGate.resolve();
     expect(await screen.findByText("ダウンロードを開始しました")).toBeInTheDocument();
+    expect(requests).toBe(1);
+    expect(anchorClick.click).toHaveBeenCalledTimes(1);
   });
 
   it("shows timeout states without leaving the spinner running", async () => {

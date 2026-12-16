@@ -108,9 +108,9 @@ async function setup({ gate, url = initialUrl }: { gate?: Promise<void>; url?: s
 }
 
 function primaryEvidenceLink() {
-  const link = screen.getAllByRole("link", { name: "物件収益の根拠を見る" })[1];
-  if (!link) throw new Error("Ponta's primary hypothesis fixture is required");
-  return link;
+  const player = screen.getByRole("heading", { level: 2, name: "ぽんた" }).closest("section");
+  if (!player) throw new Error("Ponta's playbook section is required");
+  return within(player).getByRole("link", { name: "物件収益の根拠を見る" });
 }
 
 describe("series analysis section navigation", () => {

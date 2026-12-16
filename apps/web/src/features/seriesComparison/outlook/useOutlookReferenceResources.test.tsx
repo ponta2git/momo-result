@@ -131,7 +131,7 @@ describe("useOutlookReferenceResources", () => {
       await result.current.window.retry();
     });
     await waitFor(() => expect(result.current.window.data).toEqual(available));
-    expect(result.current.window.data).toEqual(available);
+    expect(windowRequests).toBe(2);
     expect(result.current.window.hasError).toBe(false);
   });
 });

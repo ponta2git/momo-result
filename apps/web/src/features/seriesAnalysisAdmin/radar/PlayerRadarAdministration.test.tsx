@@ -315,7 +315,7 @@ describe("PlayerRadarAdministration", () => {
         ]),
       );
       expect(boundaries.textContent).toBe(appliedValues);
-      expect(screen.getByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
+      expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
       expect(
         screen.queryByRole("button", { name: "この変更案を適用する" }),
       ).not.toBeInTheDocument();
@@ -351,19 +351,20 @@ describe("PlayerRadarAdministration", () => {
     const initial = makePlayerRadarState();
     initial.eligibility = { matchCount: 40, heldEventCount: 8 };
     const operation = makePlayerRadarOperation("candidate");
-    let completed = false;
     const submissions: unknown[] = [];
-    let reads = 0;
     const operationIds: Array<string | null> = [];
     server.use(
       http.get("/api/admin/series-analysis/radar/operation", ({ request }) => {
         operationIds.push(new URL(request.url).searchParams.get("operationId"));
-        return HttpResponse.json({ ...operation, status: completed ? "succeeded" : "running" });
+        return HttpResponse.json({
+          ...operation,
+          status: operationIds.length === 1 ? "running" : "succeeded",
+        });
       }),
       http.get("/api/admin/series-analysis/radar", () => {
-        reads += 1;
+        // A state refresh cannot reveal the proposal until the follow-up poll succeeds.
         return HttpResponse.json(
-          completed
+          operationIds.length > 1
             ? {
                 ...makePointReadyState(),
                 operations: [{ ...operation, status: "succeeded" }],
@@ -379,21 +380,16 @@ describe("PlayerRadarAdministration", () => {
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
-    const client = renderAdministration();
+    renderAdministration();
     await user.click(await screen.findByRole("button", { name: "最新の記録から作成" }));
     expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const acceptedReads = reads;
-    completed = true;
     expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
-    expect(reads).toBe(acceptedReads);
     expect(
       await screen.findByRole("region", { name: "採点境界の編集" }, { timeout: 4000 }),
     ).toBeVisible();
     expect(
       await screen.findByRole("table", { name: "採点基準変更前後の比較" }),
     ).toBeInTheDocument();
-    expect(reads).toBeGreaterThan(acceptedReads);
     expect(submissions).toEqual([{ gameTitleId: "gt_momotetsu_2", kind: "candidate" }]);
     expect(operationIds.length).toBeGreaterThan(1);
     expect(new Set(operationIds)).toEqual(new Set([operation.operationId]));

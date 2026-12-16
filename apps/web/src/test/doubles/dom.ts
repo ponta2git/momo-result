@@ -54,95 +54,29 @@ export function createMockMediaStream(): MockMediaStream {
   return { stream: fake as MediaStream, track };
 }
 
-export type VideoElementSpies = {
-  play: ReturnType<typeof vi.fn>;
-  pause: ReturnType<typeof vi.fn>;
-  restore: () => void;
-};
+/** jsdom has no video playback or canvas encoder. The shared teardown restores these spies after unmount. */
+export function installCameraSpies() {
+  const video = HTMLVideoElement.prototype;
+  const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+  const pause = vi.spyOn(video, "pause").mockImplementation(() => undefined);
+  let ready = true;
+  vi.spyOn(video, "readyState", "get").mockImplementation(() => (ready ? 4 : 0));
+  vi.spyOn(video, "videoWidth", "get").mockImplementation(() => (ready ? 640 : 0));
+  vi.spyOn(video, "videoHeight", "get").mockImplementation(() => (ready ? 480 : 0));
 
-export function installVideoElementSpies(): VideoElementSpies {
-  const proto = HTMLVideoElement.prototype;
-  const originalPlay = proto.play;
-  const originalPause = proto.pause;
-  const play = vi.fn(() => Promise.resolve());
-  const pause = vi.fn();
-  proto.play = play as unknown as HTMLVideoElement["play"];
-  proto.pause = pause as unknown as HTMLVideoElement["pause"];
+  const canvas = HTMLCanvasElement.prototype;
+  const context = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
+  vi.spyOn(canvas, "getContext").mockReturnValue(context);
+  const toBlob = vi.spyOn(canvas, "toBlob").mockImplementation((callback) => {
+    callback(new Blob(["x"], { type: "image/png" }));
+  });
+
   return {
     play,
     pause,
-    restore: () => {
-      proto.play = originalPlay;
-      proto.pause = originalPause;
-    },
-  };
-}
-
-export type CanvasElementSpies = {
-  getContext: ReturnType<typeof vi.fn>;
-  toBlob: ReturnType<typeof vi.fn>;
-  drawImage: ReturnType<typeof vi.fn>;
-  restore: () => void;
-};
-
-export function installCanvasElementSpies(
-  blob: Blob = new Blob(["x"], { type: "image/png" }),
-): CanvasElementSpies {
-  const proto = HTMLCanvasElement.prototype;
-  const originalGetContext = proto.getContext;
-  const originalToBlob = proto.toBlob;
-  const drawImage = vi.fn();
-  const getContext = vi.fn(() => ({ drawImage }) as unknown as CanvasRenderingContext2D);
-  const toBlob = vi.fn((cb: BlobCallback) => {
-    cb(blob);
-  });
-  proto.getContext = getContext as unknown as HTMLCanvasElement["getContext"];
-  proto.toBlob = toBlob as unknown as HTMLCanvasElement["toBlob"];
-  return {
-    getContext,
     toBlob,
-    drawImage,
-    restore: () => {
-      proto.getContext = originalGetContext;
-      proto.toBlob = originalToBlob;
-    },
-  };
-}
-
-export type VideoReadyController = {
-  set: (ready: boolean) => void;
-  restore: () => void;
-};
-
-export function installVideoReadyController(): VideoReadyController {
-  const proto = HTMLVideoElement.prototype;
-  const originalReadyState = Object.getOwnPropertyDescriptor(proto, "readyState");
-  const originalVideoWidth = Object.getOwnPropertyDescriptor(proto, "videoWidth");
-  const originalVideoHeight = Object.getOwnPropertyDescriptor(proto, "videoHeight");
-  let ready = false;
-  Object.defineProperty(proto, "readyState", {
-    configurable: true,
-    get: () => (ready ? 4 : 0),
-  });
-  Object.defineProperty(proto, "videoWidth", {
-    configurable: true,
-    get: () => (ready ? 640 : 0),
-  });
-  Object.defineProperty(proto, "videoHeight", {
-    configurable: true,
-    get: () => (ready ? 480 : 0),
-  });
-  return {
-    set: (next: boolean) => {
+    setReady(next: boolean) {
       ready = next;
-    },
-    restore: () => {
-      if (originalReadyState) Object.defineProperty(proto, "readyState", originalReadyState);
-      else delete (proto as unknown as Record<string, unknown>)["readyState"];
-      if (originalVideoWidth) Object.defineProperty(proto, "videoWidth", originalVideoWidth);
-      else delete (proto as unknown as Record<string, unknown>)["videoWidth"];
-      if (originalVideoHeight) Object.defineProperty(proto, "videoHeight", originalVideoHeight);
-      else delete (proto as unknown as Record<string, unknown>)["videoHeight"];
     },
   };
 }

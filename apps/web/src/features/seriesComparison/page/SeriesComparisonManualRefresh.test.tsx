@@ -27,6 +27,22 @@ beforeAll(() =>
   ]),
 );
 
+function renderFlow() {
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <MemoryRouter initialEntries={["/analytics/series?view=flow"]}>
+        <SeriesComparisonPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function refreshButton() {
+  const button = await screen.findByRole("button", { name: "表示を更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+}
+
 describe("SeriesComparisonPage manual refresh", () => {
   it("keeps same-artifact content and its focused disclosure usable during refresh", async () => {
     const user = userEvent.setup();
@@ -39,34 +55,27 @@ describe("SeriesComparisonPage manual refresh", () => {
         return HttpResponse.json(makeSeriesAnalysisAggregate());
       }),
     );
-    const queryClient = createTestQueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/analytics/series?view=flow"]}>
-          <SeriesComparisonPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => {
-      expect(aggregateRequests).toBe(1);
-      expect(queryClient.isFetching()).toBe(0);
-    });
+    renderFlow();
     const disclosure = await screen.findByRole("button", {
       name: "4人の累積入賞率の推移の数値を表で見る",
     });
+    expect(aggregateRequests).toBe(1);
 
-    await user.click(screen.getByRole("button", { name: "表示を更新" }));
-    await waitFor(() => expect(aggregateRequests).toBe(2));
-    expect(screen.getByRole("button", { name: "表示を更新中" })).toBeDisabled();
-    expect(disclosure.closest("[inert]")).toBeNull();
-    await user.click(disclosure);
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    expect(disclosure).toHaveFocus();
-    const values = screen.getByRole("table", { name: "4人の累積入賞率の推移の数値" });
-    expect(within(values).getByRole("row", { name: "第12戦 75%" })).toBeInTheDocument();
+    try {
+      await user.click(await refreshButton());
+      await waitFor(() => expect(aggregateRequests).toBe(2));
+      expect(screen.getByRole("button", { name: "表示を更新中" })).toBeDisabled();
+      expect(disclosure.closest("[inert]")).toBeNull();
+      await user.click(disclosure);
+      expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      expect(disclosure).toHaveFocus();
+      const values = screen.getByRole("table", { name: "4人の累積入賞率の推移の数値" });
+      expect(within(values).getByRole("row", { name: "第12戦 75%" })).toBeInTheDocument();
+    } finally {
+      aggregateGate.resolve();
+    }
 
-    aggregateGate.resolve();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await refreshButton();
     expect(disclosure).toHaveFocus();
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
   });
@@ -94,24 +103,18 @@ describe("SeriesComparisonPage manual refresh", () => {
         );
       }),
     );
-    const queryClient = createTestQueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/analytics/series?view=flow"]}>
-          <SeriesComparisonPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderFlow();
 
     expect(await screen.findByRole("heading", { name: "累積入賞率" })).toBeInTheDocument();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(statusRequests).toBe(1);
 
-    await user.click(screen.getByRole("button", { name: "表示を更新" }));
-    expect(await screen.findByRole("button", { name: "表示を更新中" })).toBeDisabled();
-    expect(statusRequests).toBe(2);
-
-    nextStatusResponse.resolve();
+    try {
+      await user.click(await refreshButton());
+      expect(await screen.findByRole("button", { name: "表示を更新中" })).toBeDisabled();
+      await waitFor(() => expect(statusRequests).toBe(2));
+    } finally {
+      nextStatusResponse.resolve();
+    }
 
     expect(await screen.findByText("新しい戦績データを計算中です")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "累積入賞率" })).toBeInTheDocument();

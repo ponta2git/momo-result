@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use rstest::rstest;
 
 use super::*;
-use crate::ocr::contract::{OcrJobInput, parse_persisted_payload};
+use crate::ocr::contract::parse_persisted_payload;
 
 const VALID_PAYLOAD: &str =
     include_str!("../../../../../docs/schemas/fixtures/ocr-worker/valid-job-input-v2.json");
@@ -131,70 +131,57 @@ async fn bounded_reader_rejects_overrun_and_truncation() {
 }
 
 #[test]
-fn downloaded_bytes_require_matching_hash_type_and_fullhd_dimensions() {
-    let payload = payload();
+fn downloaded_bytes_must_match_claims_and_optional_checksum() {
     let bytes = png_bytes();
-    let digest = Sha256::digest(&bytes);
-    let sha256 = hex::encode(digest);
-    let metadata = DownloadMetadata {
-        content_length: i64::try_from(bytes.len()).ok(),
-        content_type: Some(String::from("image/png")),
-        stored_sha256: Some(sha256.clone()),
-        checksum_sha256: Some(BASE64_STANDARD.encode(digest)),
-    };
-    let payload = payload_with_image_claims(&payload, bytes.len(), &sha256, "image/png");
-    let claims = SourceImageClaims::try_from_payload(&payload);
-    assert!(
-        claims.is_some(),
-        "a validated payload must produce source claims"
-    );
-    let Some(claims) = claims else {
-        return;
-    };
+    let (claims, mut metadata) = image_fixture(&bytes, OcrMediaType::Png);
     let verified = verify_bytes(&claims, &metadata, bytes.clone());
     assert_eq!(verified.as_ref().map(VerifiedSourceImage::width), Ok(1));
     assert_eq!(verified.as_ref().map(VerifiedSourceImage::height), Ok(1));
 
-    let mut tampered = bytes;
-    tampered.push(0);
+    metadata.checksum_sha256 = Some(BASE64_STANDARD.encode([0_u8; 32]));
     assert_eq!(
-        verify_bytes(&claims, &metadata, tampered),
+        verify_bytes(&claims, &metadata, bytes.clone()),
         Err(OcrObjectStoreError::Integrity)
     );
-    let wrong_checksum = DownloadMetadata {
-        content_length: i64::try_from(claims.byte_length()).ok(),
-        content_type: Some(String::from(claims.media_type().wire())),
-        stored_sha256: Some(String::from(claims.sha256())),
-        checksum_sha256: Some(BASE64_STANDARD.encode([0_u8; 32])),
-    };
+
+    metadata.checksum_sha256 = None;
+    assert!(verify_bytes(&claims, &metadata, bytes.clone()).is_ok());
+    // Keep the image decodable and its length valid. Only the claimed digest differs.
+    let wrong_hash = SourceImageClaims::new(
+        claims.object_key().into(),
+        "00".repeat(32),
+        claims.byte_length(),
+        claims.media_type(),
+    )
+    .unwrap_or_else(|| panic!("valid claim with a different digest"));
     assert_eq!(
-        verify_bytes(&claims, &wrong_checksum, png_bytes()),
+        verify_bytes(&wrong_hash, &metadata, bytes),
         Err(OcrObjectStoreError::Integrity)
     );
-    let wrong_type =
-        payload_with_image_claims(&payload, png_bytes().len(), payload.sha256(), "image/jpeg");
-    let wrong_type = SourceImageClaims::try_from_payload(&wrong_type);
-    assert!(
-        wrong_type.is_some(),
-        "the alternate valid media type must produce source claims"
-    );
-    let Some(wrong_type) = wrong_type else {
-        return;
-    };
+}
+
+#[test]
+fn downloaded_bytes_must_match_the_declared_image_type() {
+    let bytes = png_bytes();
+    let (claims, metadata) = image_fixture(&bytes, OcrMediaType::Jpeg);
     assert_eq!(
-        verify_bytes(&wrong_type, &metadata, png_bytes()),
+        verify_bytes(&claims, &metadata, bytes),
         Err(OcrObjectStoreError::Integrity)
     );
-    for (width, height) in [(1921, 1), (1, 1081)] {
-        let mut over_limit = Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(width, height)
-            .write_to(&mut over_limit, ImageFormat::Png)
-            .unwrap_or_else(|error| panic!("encode oversized PNG: {error}"));
-        assert_eq!(
-            inspect_dimensions(over_limit.get_ref(), OcrMediaType::Png),
-            Err(OcrObjectStoreError::Integrity)
-        );
-    }
+}
+
+#[rstest]
+#[case::width(1921, 1)]
+#[case::height(1, 1081)]
+fn dimensions_cannot_exceed_full_hd(#[case] width: u32, #[case] height: u32) {
+    let mut over_limit = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut over_limit, ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("encode oversized PNG: {error}"));
+    assert_eq!(
+        inspect_dimensions(over_limit.get_ref(), OcrMediaType::Png),
+        Err(OcrObjectStoreError::Integrity)
+    );
 }
 
 #[test]
@@ -220,17 +207,7 @@ fn parent_header_inspection_rejects_metadata_amplification_within_the_encoded_by
         (1, 1),
         "the fixture must be a valid tiny image whose header amplifies its encoded size"
     );
-    let digest = Sha256::digest(&bytes);
-    let sha256 = hex::encode(digest);
-    let payload = payload_with_image_claims(&payload(), bytes.len(), &sha256, "image/png");
-    let claims = SourceImageClaims::try_from_payload(&payload)
-        .unwrap_or_else(|| panic!("bounded fixture claims must be valid"));
-    let metadata = DownloadMetadata {
-        content_length: i64::try_from(bytes.len()).ok(),
-        content_type: Some(String::from("image/png")),
-        stored_sha256: Some(sha256),
-        checksum_sha256: Some(BASE64_STANDARD.encode(digest)),
-    };
+    let (claims, metadata) = image_fixture(&bytes, OcrMediaType::Png);
     assert_eq!(
         verify_bytes(&claims, &metadata, bytes),
         Err(OcrObjectStoreError::Integrity),
@@ -239,48 +216,25 @@ fn parent_header_inspection_rejects_metadata_amplification_within_the_encoded_by
 }
 
 #[test]
-fn response_metadata_must_match_every_queue_claim() {
-    let payload = payload();
-    let claims = SourceImageClaims::try_from_payload(&payload);
-    assert!(
-        claims.is_some(),
-        "a validated payload must produce source claims"
-    );
-    let Some(claims) = claims else {
-        return;
-    };
-    let metadata = DownloadMetadata {
-        content_length: i64::try_from(payload.byte_length()).ok(),
-        content_type: Some(String::from(payload.media_type().wire())),
-        stored_sha256: Some(String::from(payload.sha256())),
-        checksum_sha256: None,
-    };
+fn response_metadata_matching_the_queue_claims_is_accepted() {
+    let (claims, metadata) = queue_fixture();
     assert_eq!(validate_response_metadata(&claims, &metadata), Ok(()));
-    for wrong in [
-        DownloadMetadata {
-            content_length: metadata.content_length.map(|length| length + 1),
-            content_type: metadata.content_type.clone(),
-            stored_sha256: metadata.stored_sha256.clone(),
-            checksum_sha256: None,
-        },
-        DownloadMetadata {
-            content_length: metadata.content_length,
-            content_type: Some(String::from("image/png")),
-            stored_sha256: metadata.stored_sha256.clone(),
-            checksum_sha256: None,
-        },
-        DownloadMetadata {
-            content_length: metadata.content_length,
-            content_type: metadata.content_type,
-            stored_sha256: Some("00".repeat(32)),
-            checksum_sha256: None,
-        },
-    ] {
-        assert_eq!(
-            validate_response_metadata(&claims, &wrong),
-            Err(OcrObjectStoreError::Integrity)
-        );
-    }
+}
+
+#[rstest]
+#[case::missing_length(|m: &mut DownloadMetadata| m.content_length = None)]
+#[case::missing_type(|m: &mut DownloadMetadata| m.content_type = None)]
+#[case::missing_hash(|m: &mut DownloadMetadata| m.stored_sha256 = None)]
+#[case::wrong_length(|m: &mut DownloadMetadata| m.content_length = m.content_length.map(|n| n + 1))]
+#[case::wrong_type(|m: &mut DownloadMetadata| m.content_type = Some("image/png".into()))]
+#[case::wrong_hash(|m: &mut DownloadMetadata| m.stored_sha256 = Some("00".repeat(32)))]
+fn response_metadata_must_match_every_queue_claim(#[case] change: fn(&mut DownloadMetadata)) {
+    let (claims, mut metadata) = queue_fixture();
+    change(&mut metadata);
+    assert_eq!(
+        validate_response_metadata(&claims, &metadata),
+        Err(OcrObjectStoreError::Integrity)
+    );
 }
 
 fn config(endpoint: &str) -> Result<R2ObjectStoreConfig, R2ObjectStoreConfigError> {
@@ -324,47 +278,41 @@ fn valid_config(
     }
 }
 
-fn payload() -> OcrJobInput {
-    let fields = match serde_json::from_str::<BTreeMap<String, String>>(VALID_PAYLOAD) {
-        Ok(fields) => fields,
-        Err(error) => panic!("shared OCR v2 fixture is invalid: {error}"),
+fn queue_fixture() -> (SourceImageClaims, DownloadMetadata) {
+    let fields = serde_json::from_str(VALID_PAYLOAD)
+        .unwrap_or_else(|error| panic!("shared OCR v2 fixture is invalid: {error}"));
+    let input = parse_persisted_payload(&fields)
+        .unwrap_or_else(|error| panic!("shared OCR v2 fixture violates the contract: {error}"));
+    let payload = input.payload();
+    let claims = SourceImageClaims::try_from_payload(payload)
+        .unwrap_or_else(|| panic!("a validated payload must produce source claims"));
+    let metadata = DownloadMetadata {
+        content_length: i64::try_from(payload.byte_length()).ok(),
+        content_type: Some(String::from(payload.media_type().wire())),
+        stored_sha256: Some(String::from(payload.sha256())),
+        checksum_sha256: None,
     };
-    match parse_persisted_payload(&serde_json::json!(fields)) {
-        Ok(payload) => payload.payload().clone(),
-        Err(error) => panic!("shared OCR v2 fixture violates the contract: {error}"),
-    }
+    (claims, metadata)
 }
 
-fn payload_with_image_claims(
-    payload: &OcrJobInput,
-    byte_length: usize,
-    sha256: &str,
-    media_type: &str,
-) -> OcrJobInput {
-    let fields = BTreeMap::from([
-        (String::from("schemaVersion"), String::from("2")),
-        (String::from("jobId"), String::from(payload.job_id())),
-        (String::from("draftId"), String::from(payload.draft_id())),
-        (
-            String::from("sourceImageId"),
-            String::from(payload.source_image_id()),
-        ),
-        (
-            String::from("imageObjectKey"),
-            String::from(payload.image_object_key()),
-        ),
-        (String::from("sha256"), String::from(sha256)),
-        (String::from("byteLength"), byte_length.to_string()),
-        (String::from("mediaType"), String::from(media_type)),
-        (
-            String::from("requestedScreenType"),
-            String::from(payload.requested_screen_type().wire()),
-        ),
-    ]);
-    match parse_persisted_payload(&serde_json::json!(fields)) {
-        Ok(parsed) => parsed.payload().clone(),
-        Err(error) => panic!("image claim fixture violates the contract: {error}"),
-    }
+fn image_fixture(bytes: &[u8], media_type: OcrMediaType) -> (SourceImageClaims, DownloadMetadata) {
+    let digest = Sha256::digest(bytes);
+    let sha256 = hex::encode(digest);
+    let length = u64::try_from(bytes.len()).unwrap_or_else(|error| panic!("image length: {error}"));
+    let claims = SourceImageClaims::new(
+        "source-images/test".into(),
+        sha256.clone(),
+        length,
+        media_type,
+    )
+    .unwrap_or_else(|| panic!("bounded fixture claims must be valid"));
+    let metadata = DownloadMetadata {
+        content_length: i64::try_from(length).ok(),
+        content_type: Some(media_type.wire().into()),
+        stored_sha256: Some(sha256),
+        checksum_sha256: Some(BASE64_STANDARD.encode(digest)),
+    };
+    (claims, metadata)
 }
 
 fn png_bytes() -> Vec<u8> {

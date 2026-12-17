@@ -18,7 +18,9 @@ case "$1" in
     if [[ "$2" == FETCH_HEAD && -f "${TEST_STATE}/calls" && "${DRIFT:-}" == master ]]; then sha=3; fi
     printf '%040d\n' "${sha}" ;;
   fetch) if [[ "${DRIFT:-}" == unavailable ]]; then echo 'must-not-appear' >&2; exit 1; fi ;;
-  diff) [[ ! -f "${TEST_STATE}/newer" ]] || printf 'apps/processing-worker/src/cli.rs\0' ;;
+  diff)
+    [[ "$*" == *'apps/web/**'* && "$*" == *'apps/edge/**'* ]] || exit 1
+    [[ ! -f "${TEST_STATE}/newer" ]] || printf 'apps/processing-worker/src/cli.rs\0' ;;
   merge-base|cat-file) ;;
   *) exit 1 ;;
 esac

@@ -74,7 +74,7 @@ if [[ "${automatic}" == true ]]; then
     fail 'The deployed Worker does not match the verified image and generation.'
 fi
 git merge-base --is-ancestor "${release_id}" "${master_sha}" || fail 'Worker generation is outside current master history.'
-scope="$(scripts/ci/classify-git-range.sh "${release_id}" "${master_sha}")"
+scope="$(scripts/ci/classify-git-range.sh --worker "${release_id}" "${master_sha}")"
 [[ "$(sed -n 's/^analysis_image=//p' <<< "${scope}")" == false ]] || fail 'A newer worker release must be deployed before maintenance.'
 
 requested_operation="${operation}"

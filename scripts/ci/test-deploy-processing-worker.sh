@@ -47,6 +47,9 @@ esac
 MOCK
 cat > bin/git <<'MOCK'
 #!/usr/bin/env bash
+if [[ "$1" == diff ]]; then
+  [[ "$*" == *'apps/web/**'* && "$*" == *'apps/edge/**'* ]] || exit 1
+fi
 if [[ "$1" == diff && "${FAULT:-}" == changed ]]; then printf 'fly.analysis.toml\0'; fi
 MOCK
 cat > bin/flyctl <<'MOCK'

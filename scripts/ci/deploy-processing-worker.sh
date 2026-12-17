@@ -86,7 +86,7 @@ if [[ -n "${previous_sha}" && "${staged}" == false ]] &&
   "${tool}" analysis-machine-evidence "${ANALYSIS_REGISTRY_REF}" "${previous_sha}" \
     "${previous_id}" "ocr-${previous_id#worker-}" <<< "${current_state}" >/dev/null 2>&1 &&
   git merge-base --is-ancestor "${previous_sha}" "${ANALYSIS_RELEASE_SHA}" 2>/dev/null; then
-  scope="$(scripts/ci/classify-git-range.sh "${previous_sha}" "${ANALYSIS_RELEASE_SHA}")"
+  scope="$(scripts/ci/classify-git-range.sh --worker "${previous_sha}" "${ANALYSIS_RELEASE_SHA}")"
   if [[ "$(sed -n 's/^analysis_image=//p' <<< "${scope}")" == false ]]; then
     printf '%s\n' '{"schemaVersion":1,"status":"not_needed","reason":"verified_worker_unchanged"}' \
       > "${report}/worker-deployment.json"

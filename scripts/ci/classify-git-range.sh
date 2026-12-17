@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+worker_only=false
+if [[ "${1:-}" == --worker ]]; then
+  [[ "$#" == 3 ]] || exit 2
+  shift
+  worker_only=true
+fi
+
 if [[ "$#" -lt 2 || "$#" -gt 3 ]]; then
-  echo "Usage: $0 <base-commit> <head-commit> [pr-merge-commit]" >&2
+  echo "Usage: $0 <base-commit> <head-commit> [pr-merge-commit] | --worker <deployed> <release>" >&2
   exit 2
 fi
 
@@ -26,7 +33,13 @@ if [[ "$#" == 3 ]]; then
 fi
 
 # Never publish partial decisions when Git (or the classifier) fails.
-selection="$(git diff --no-renames --name-only -z "${base}" "${target}" -- |
+changes=(git diff --no-renames --name-only -z "${base}" "${target}" --)
+if [[ "${worker_only}" == true ]]; then
+  # Web and Edge require a Worker for system tests, but neither is an input to
+  # its deployment. Preserve both sides of renames and fail closed elsewhere.
+  changes+=(':(top,exclude,glob)apps/web/**' ':(top,exclude,glob)apps/edge/**')
+fi
+selection="$("${changes[@]}" |
   "${script_dir}/classify-changes.sh")"
 [[ -n "${selection}" ]]
 printf '%s\n' "${selection}"

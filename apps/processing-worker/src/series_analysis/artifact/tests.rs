@@ -10,7 +10,10 @@ use tempfile::TempDir;
 
 use momo_analysis_core::{
     canonical::{canonicalize_value, sha256_prefixed},
-    contract::{ARTIFACT_VALIDATION_CONTRACT_ID, ArtifactManifest, ResourceManifest},
+    contract::{
+        ARTIFACT_VALIDATION_CONTRACT_ID, ArtifactManifest, CommonResource, ResourceManifest,
+        ScopeRef,
+    },
     model::{AnalysisInput, IncidentCounts, NormalizedAnalysisInput, PlayerMatchInput},
     payload,
     radar::{RadarBasis, RadarPublishedBasis},
@@ -18,7 +21,7 @@ use momo_analysis_core::{
 
 use super::{
     ArtifactBuildRequest, ArtifactError, ValidatedArtifact, build_artifact,
-    shared::{MANIFEST_FILE_NAME, nesting_depth, resource_common},
+    shared::{MANIFEST_FILE_NAME, nesting_depth},
     validate_artifact_directory,
 };
 
@@ -76,6 +79,43 @@ fn normalized(input: AnalysisInput) -> NormalizedAnalysisInput {
         .unwrap_or_else(|error| panic!("valid analysis input: {error}"))
 }
 
+fn built_artifact() -> (TempDir, ArtifactManifest) {
+    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
+    let manifest = build(input(), &request(), directory.path())
+        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    (directory, manifest)
+}
+
+fn first_resource_path(directory: &Path, manifest: &ArtifactManifest) -> std::path::PathBuf {
+    let resource = manifest
+        .resources
+        .first()
+        .unwrap_or_else(|| panic!("missing resource"));
+    directory.join(&resource.common().path)
+}
+
+// Keep integrity metadata consistent so each test reaches the intended validation rule.
+fn write_resource(directory: &Path, resource: &mut CommonResource, bytes: &[u8]) {
+    fs::write(directory.join(&resource.path), bytes)
+        .unwrap_or_else(|error| panic!("rewrite payload: {error}"));
+    resource.encoded_bytes =
+        u64::try_from(bytes.len()).unwrap_or_else(|error| panic!("payload length: {error}"));
+    resource.decoded_bytes = resource.encoded_bytes;
+    resource.checksum = sha256_prefixed(bytes);
+}
+
+fn edit_payload(directory: &Path, resource: &mut CommonResource, edit: impl FnOnce(&mut Value)) {
+    let original = fs::read(directory.join(&resource.path))
+        .unwrap_or_else(|error| panic!("read payload: {error}"));
+    let mut payload: Value =
+        serde_json::from_slice(&original).unwrap_or_else(|error| panic!("decode payload: {error}"));
+    edit(&mut payload);
+    resource.nesting_depth = nesting_depth(&payload);
+    let bytes = canonicalize_value(&payload)
+        .unwrap_or_else(|error| panic!("canonicalize payload: {error}"));
+    write_resource(directory, resource, &bytes);
+}
+
 fn rewrite_manifest(directory: &Path, manifest: &mut ArtifactManifest) {
     manifest.root_checksum = manifest
         .computed_root_checksum()
@@ -90,9 +130,7 @@ fn rewrite_manifest(directory: &Path, manifest: &mut ArtifactManifest) {
 
 #[test]
 fn builds_and_stream_validates_a_complete_artifact() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    let (directory, manifest) = built_artifact();
     let validated =
         validate(directory.path()).unwrap_or_else(|error| panic!("artifact validation: {error}"));
     assert_eq!(validated.manifest(), &manifest);
@@ -160,90 +198,82 @@ fn builds_and_stream_validates_a_complete_artifact() {
 }
 
 #[test]
-fn missing_monitoring_is_rejected_even_with_a_matching_checksum()
--> Result<(), Box<dyn std::error::Error>> {
-    let directory = TempDir::new()?;
-    let mut manifest = build(input(), &request(), directory.path())?;
+fn missing_monitoring_is_rejected_even_with_a_matching_checksum() {
+    let (directory, mut manifest) = built_artifact();
     let overall = manifest
         .resources
         .iter_mut()
         .find_map(|resource| {
             if let ResourceManifest::Aggregate { common } = resource
-                && common.scope == momo_analysis_core::contract::ScopeRef::Overall
+                && common.scope == ScopeRef::Overall
             {
                 Some(common)
             } else {
                 None
             }
         })
-        .ok_or("missing overall aggregate")?;
-    let path = directory.path().join(&overall.path);
-    let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    let radar = payload
-        .get_mut("playerRadar")
-        .and_then(Value::as_object_mut)
-        .ok_or("missing player radar")?;
-    radar
-        .remove("monitoring")
-        .ok_or("missing monitoring in fixture")?;
-    let bytes = canonicalize_value(&payload)?;
-    overall.encoded_bytes = u64::try_from(bytes.len())?;
-    overall.decoded_bytes = overall.encoded_bytes;
-    overall.nesting_depth = nesting_depth(&payload);
-    overall.checksum = sha256_prefixed(&bytes);
-    fs::write(path, bytes)?;
+        .unwrap_or_else(|| panic!("missing overall aggregate"));
+    edit_payload(directory.path(), overall, |payload| {
+        payload
+            .get_mut("playerRadar")
+            .and_then(Value::as_object_mut)
+            .and_then(|radar| radar.remove("monitoring"))
+            .unwrap_or_else(|| panic!("missing monitoring in fixture"));
+    });
     rewrite_manifest(directory.path(), &mut manifest);
-    if matches!(
+    assert!(matches!(
         validate(directory.path()),
         Err(ArtifactError::Payload(payload::PayloadError::InvalidSchema))
-    ) {
-        Ok(())
-    } else {
-        Err("expected a missing monitoring field to fail schema validation".into())
-    }
+    ));
 }
 
 #[test]
-fn reopens_and_rejects_missing_outlook_and_false_period_metadata() {
-    for corrupt_period in [false, true] {
-        let directory = TempDir::new().unwrap_or_else(|e| panic!("temp directory: {e}"));
-        let mut manifest =
-            build(input(), &request(), directory.path()).unwrap_or_else(|e| panic!("build: {e}"));
-        let position = manifest
-            .resources
-            .iter()
-            .position(|r| matches!(r, ResourceManifest::OutlookReference { .. }))
-            .unwrap_or_else(|| panic!("reference missing"));
-        if corrupt_period {
-            let Some(ResourceManifest::OutlookReference { common, .. }) =
-                manifest.resources.get_mut(position)
-            else {
-                panic!("reference identity changed")
-            };
-            let path = directory.path().join(&common.path);
-            let mut value: Value =
-                serde_json::from_slice(&fs::read(&path).unwrap_or_else(|e| panic!("read: {e}")))
-                    .unwrap_or_else(|e| panic!("decode: {e}"));
-            *value
-                .pointer_mut("/bestWindows/0/period/startedAt")
-                .unwrap_or_else(|| panic!("period missing")) =
-                Value::String("2026-08-08T00:00:00.000000Z".into());
-            let bytes = canonicalize_value(&value).unwrap_or_else(|e| panic!("encode: {e}"));
-            common.encoded_bytes = u64::try_from(bytes.len()).unwrap_or_default();
-            common.decoded_bytes = common.encoded_bytes;
-            common.checksum = sha256_prefixed(&bytes);
-            fs::write(path, bytes).unwrap_or_else(|e| panic!("write: {e}"));
-        } else {
-            let removed = manifest.resources.remove(position);
-            fs::remove_file(directory.path().join(&removed.common().path))
-                .unwrap_or_else(|e| panic!("remove: {e}"));
-        }
-        rewrite_manifest(directory.path(), &mut manifest);
-        assert!(
-            matches!(validate(directory.path()), Err(ArtifactError::Payload(_))),
-            "a checksum-consistent but incomplete or false outlook cannot be published"
-        );
-    }
+fn rejects_a_missing_outlook_reference_even_with_a_matching_checksum() {
+    let (directory, mut manifest) = built_artifact();
+    let position = manifest
+        .resources
+        .iter()
+        .position(|resource| matches!(resource, ResourceManifest::OutlookReference { .. }))
+        .unwrap_or_else(|| panic!("outlook reference missing"));
+    let removed = manifest.resources.remove(position);
+    fs::remove_file(directory.path().join(&removed.common().path))
+        .unwrap_or_else(|error| panic!("remove reference: {error}"));
+    rewrite_manifest(directory.path(), &mut manifest);
+    assert!(matches!(
+        validate(directory.path()),
+        Err(ArtifactError::Payload(
+            payload::PayloadError::ReferenceMismatch
+        ))
+    ));
+}
+
+#[test]
+fn rejects_false_period_metadata_even_with_a_matching_checksum() {
+    let (directory, mut manifest) = built_artifact();
+    let reference = manifest
+        .resources
+        .iter_mut()
+        .find_map(|resource| {
+            if let ResourceManifest::OutlookReference { common, .. } = resource {
+                Some(common)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("outlook reference missing"));
+    edit_payload(directory.path(), reference, |payload| {
+        *payload
+            .pointer_mut("/bestWindows/0/period/startedAt")
+            .unwrap_or_else(|| panic!("period missing")) =
+            Value::String("2026-08-08T00:00:00.000000Z".into());
+    });
+    rewrite_manifest(directory.path(), &mut manifest);
+    assert!(matches!(
+        validate(directory.path()),
+        Err(ArtifactError::Payload(
+            payload::PayloadError::ReferenceMismatch
+        ))
+    ));
 }
 
 #[test]
@@ -315,32 +345,21 @@ fn measures_full_batch_with_outlook() {
     fs::write(path, report.to_string()).unwrap_or_else(|e| panic!("report: {e}"));
 }
 
-#[test]
-fn rejects_an_impossible_resource_count_before_writing_payloads() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let mut bounded = request();
-    bounded.maximum_chunk_count = 1;
-    bounded.maximum_file_count = 2;
-
-    let result = build(input(), &bounded, directory.path());
-    let written = fs::read_dir(directory.path())
-        .unwrap_or_else(|error| panic!("read attempt directory: {error}"))
-        .count();
-
-    assert!(matches!(result, Err(ArtifactError::ResourceBound)));
-    assert_eq!(written, 0);
-}
-
-#[test]
-fn rejects_a_file_limit_that_cannot_fit_the_manifest_before_writing_payloads() {
+#[rstest::rstest]
+#[case::too_few_chunks(|limits: &mut ArtifactBuildRequest, count| limits.maximum_chunk_count = count - 1)]
+#[case::no_manifest_slot(|limits: &mut ArtifactBuildRequest, count| limits.maximum_file_count = count)]
+#[case::partial_chunk(|limits: &mut ArtifactBuildRequest, _| limits.maximum_chunk_bytes = 32)]
+fn rejected_builds_leave_no_partial_files(#[case] constrain: fn(&mut ArtifactBuildRequest, u64)) {
     let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
     let input = normalized(input());
-    let mut bounded = request();
-    bounded.maximum_file_count = input
-        .resource_count()
-        .unwrap_or_else(|| panic!("bounded resource count"));
-
-    let result = build_artifact(&input, &bounded, directory.path());
+    let mut limits = request();
+    constrain(
+        &mut limits,
+        input
+            .resource_count()
+            .unwrap_or_else(|| panic!("bounded resource count")),
+    );
+    let result = build_artifact(&input, &limits, directory.path());
 
     assert!(matches!(result, Err(ArtifactError::ResourceBound)));
     assert_eq!(
@@ -352,25 +371,8 @@ fn rejects_a_file_limit_that_cannot_fit_the_manifest_before_writing_payloads() {
 }
 
 #[test]
-fn removes_a_partial_chunk_when_streaming_hits_the_byte_bound() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let mut bounded = request();
-    bounded.maximum_chunk_bytes = 32;
-
-    let result = build(input(), &bounded, directory.path());
-    let written = fs::read_dir(directory.path())
-        .unwrap_or_else(|error| panic!("read attempt directory: {error}"))
-        .count();
-
-    assert!(matches!(result, Err(ArtifactError::ResourceBound)));
-    assert_eq!(written, 0);
-}
-
-#[test]
 fn rejects_an_undeclared_file() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    let (directory, _) = built_artifact();
     fs::write(directory.path().join("undeclared.json"), b"{}")
         .unwrap_or_else(|error| panic!("test file: {error}"));
     assert!(matches!(
@@ -401,18 +403,8 @@ fn artifact_identity_is_independent_of_database_row_order() {
 
 #[test]
 fn rejects_a_missing_declared_file() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
-    let path = directory.path().join(
-        &resource_common(
-            manifest
-                .resources
-                .first()
-                .unwrap_or_else(|| panic!("artifact must declare at least one resource")),
-        )
-        .path,
-    );
+    let (directory, manifest) = built_artifact();
+    let path = first_resource_path(directory.path(), &manifest);
     fs::remove_file(path).unwrap_or_else(|error| panic!("remove declared file: {error}"));
 
     assert!(matches!(
@@ -423,14 +415,8 @@ fn rejects_a_missing_declared_file() {
 
 #[test]
 fn rejects_the_total_bound_before_reading_a_resource_that_cannot_fit() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
-    let first_resource = manifest
-        .resources
-        .first()
-        .unwrap_or_else(|| panic!("artifact resource"));
-    fs::remove_file(directory.path().join(&resource_common(first_resource).path))
+    let (directory, manifest) = built_artifact();
+    fs::remove_file(first_resource_path(directory.path(), &manifest))
         .unwrap_or_else(|error| panic!("remove resource: {error}"));
     let manifest_bytes = fs::metadata(directory.path().join(MANIFEST_FILE_NAME))
         .unwrap_or_else(|error| panic!("manifest metadata: {error}"))
@@ -452,18 +438,8 @@ fn rejects_the_total_bound_before_reading_a_resource_that_cannot_fit() {
 fn rejects_a_declared_symlink() {
     use std::os::unix::fs::symlink;
 
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
-    let path = directory.path().join(
-        &resource_common(
-            manifest
-                .resources
-                .first()
-                .unwrap_or_else(|| panic!("artifact must declare at least one resource")),
-        )
-        .path,
-    );
+    let (directory, manifest) = built_artifact();
+    let path = first_resource_path(directory.path(), &manifest);
     fs::remove_file(&path).unwrap_or_else(|error| panic!("remove declared file: {error}"));
     symlink(directory.path().join(MANIFEST_FILE_NAME), &path)
         .unwrap_or_else(|error| panic!("create test symlink: {error}"));
@@ -476,39 +452,24 @@ fn rejects_a_declared_symlink() {
 
 #[test]
 fn rejects_schema_drift_even_when_checksums_are_recomputed() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let mut manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    let (directory, mut manifest) = built_artifact();
     let review = manifest
         .resources
         .iter_mut()
-        .find_map(|resource| match resource {
-            ResourceManifest::Review { common } => Some(common),
-            ResourceManifest::Achievements { .. }
-            | ResourceManifest::Aggregate { .. }
-            | ResourceManifest::Drilldown { .. }
-            | ResourceManifest::MatchContext { .. }
-            | ResourceManifest::OutlookSummary { .. }
-            | ResourceManifest::OutlookReference { .. } => None,
+        .find_map(|resource| {
+            if let ResourceManifest::Review { common } = resource {
+                Some(common)
+            } else {
+                None
+            }
         })
-        .unwrap_or_else(|| panic!("review resource"));
-    let resource_path = directory.path().join(&review.path);
-    let mut payload: Value = serde_json::from_slice(
-        &fs::read(&resource_path).unwrap_or_else(|error| panic!("read payload: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("decode payload: {error}"));
-    payload
-        .as_object_mut()
-        .unwrap_or_else(|| panic!("payload object"))
-        .insert(String::from("unexpectedField"), Value::Bool(true));
-    let bytes = canonicalize_value(&payload)
-        .unwrap_or_else(|error| panic!("canonicalize payload: {error}"));
-    fs::write(&resource_path, &bytes).unwrap_or_else(|error| panic!("rewrite payload: {error}"));
-    review.encoded_bytes =
-        u64::try_from(bytes.len()).unwrap_or_else(|error| panic!("payload length: {error}"));
-    review.decoded_bytes = review.encoded_bytes;
-    review.nesting_depth = nesting_depth(&payload);
-    review.checksum = sha256_prefixed(&bytes);
+        .unwrap_or_else(|| panic!("missing review resource"));
+    edit_payload(directory.path(), review, |payload| {
+        payload
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("payload object"))
+            .insert(String::from("unexpectedField"), Value::Bool(true));
+    });
     rewrite_manifest(directory.path(), &mut manifest);
 
     assert!(matches!(
@@ -519,38 +480,24 @@ fn rejects_schema_drift_even_when_checksums_are_recomputed() {
 
 #[test]
 fn rejects_a_dangling_context_item_reference_after_parent_reread() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let mut manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    let (directory, mut manifest) = built_artifact();
     let context = manifest
         .resources
         .iter_mut()
-        .find_map(|resource| match resource {
-            ResourceManifest::MatchContext { common, .. } => Some(common),
-            ResourceManifest::Achievements { .. }
-            | ResourceManifest::Aggregate { .. }
-            | ResourceManifest::Review { .. }
-            | ResourceManifest::OutlookSummary { .. }
-            | ResourceManifest::OutlookReference { .. }
-            | ResourceManifest::Drilldown { .. } => None,
+        .find_map(|resource| {
+            if let ResourceManifest::MatchContext { common, .. } = resource {
+                Some(common)
+            } else {
+                None
+            }
         })
-        .unwrap_or_else(|| panic!("match-context resource"));
-    let resource_path = directory.path().join(&context.path);
-    let mut payload: Value = serde_json::from_slice(
-        &fs::read(&resource_path).unwrap_or_else(|error| panic!("read payload: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("decode payload: {error}"));
-    *payload
-        .pointer_mut("/match/focusedItemIds/0")
-        .unwrap_or_else(|| panic!("focused item")) = Value::String(String::from("missing:item"));
-    let bytes = canonicalize_value(&payload)
-        .unwrap_or_else(|error| panic!("canonicalize payload: {error}"));
-    fs::write(&resource_path, &bytes).unwrap_or_else(|error| panic!("rewrite payload: {error}"));
-    context.encoded_bytes =
-        u64::try_from(bytes.len()).unwrap_or_else(|error| panic!("payload length: {error}"));
-    context.decoded_bytes = context.encoded_bytes;
-    context.nesting_depth = nesting_depth(&payload);
-    context.checksum = sha256_prefixed(&bytes);
+        .unwrap_or_else(|| panic!("missing context resource"));
+    edit_payload(directory.path(), context, |payload| {
+        *payload
+            .pointer_mut("/match/focusedItemIds/0")
+            .unwrap_or_else(|| panic!("focused item")) =
+            Value::String(String::from("missing:item"));
+    });
     rewrite_manifest(directory.path(), &mut manifest);
 
     assert!(matches!(
@@ -563,34 +510,22 @@ fn rejects_a_dangling_context_item_reference_after_parent_reread() {
 
 #[test]
 fn rejects_noncanonical_payload_even_when_checksums_are_recomputed() {
-    let directory = TempDir::new().unwrap_or_else(|error| panic!("temp directory: {error}"));
-    let mut manifest = build(input(), &request(), directory.path())
-        .unwrap_or_else(|error| panic!("artifact build: {error}"));
+    let (directory, mut manifest) = built_artifact();
     let aggregate = manifest
         .resources
         .iter_mut()
-        .find_map(|resource| match resource {
-            ResourceManifest::Aggregate { common } => Some(common),
-            ResourceManifest::Achievements { .. }
-            | ResourceManifest::Review { .. }
-            | ResourceManifest::Drilldown { .. }
-            | ResourceManifest::MatchContext { .. }
-            | ResourceManifest::OutlookSummary { .. }
-            | ResourceManifest::OutlookReference { .. } => None,
+        .find_map(|resource| {
+            if let ResourceManifest::Aggregate { common } = resource {
+                Some(common)
+            } else {
+                None
+            }
         })
-        .unwrap_or_else(|| panic!("aggregate resource"));
-    let resource_path = directory.path().join(&aggregate.path);
-    let canonical =
-        fs::read(&resource_path).unwrap_or_else(|error| panic!("read aggregate payload: {error}"));
-    let mut noncanonical = Vec::with_capacity(canonical.len() + 1);
-    noncanonical.push(b' ');
-    noncanonical.extend_from_slice(&canonical);
-    fs::write(&resource_path, &noncanonical)
-        .unwrap_or_else(|error| panic!("rewrite aggregate payload: {error}"));
-    aggregate.encoded_bytes =
-        u64::try_from(noncanonical.len()).unwrap_or_else(|error| panic!("payload length: {error}"));
-    aggregate.decoded_bytes = aggregate.encoded_bytes;
-    aggregate.checksum = sha256_prefixed(&noncanonical);
+        .unwrap_or_else(|| panic!("missing aggregate resource"));
+    let mut bytes = fs::read(directory.path().join(&aggregate.path))
+        .unwrap_or_else(|error| panic!("read aggregate payload: {error}"));
+    bytes.insert(0, b' ');
+    write_resource(directory.path(), aggregate, &bytes);
     rewrite_manifest(directory.path(), &mut manifest);
 
     assert!(matches!(

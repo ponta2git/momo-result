@@ -1,6 +1,7 @@
 /// Allocates and physically touches an anonymous mapping for the explicit memory-limit probes.
 #[cfg(unix)]
 #[must_use]
+#[expect(unsafe_code, reason = "sysconf supplies the probe page size")]
 pub(crate) fn allocate_and_touch(bytes: u64) -> i32 {
     let Ok(length) = usize::try_from(bytes) else {
         return super::RESOURCE_LIMIT_HIT_EXIT_CODE;
@@ -28,6 +29,7 @@ struct AnonymousMapping {
 
 #[cfg(unix)]
 impl AnonymousMapping {
+    #[expect(unsafe_code, reason = "the probe allocates anonymous pages via mmap")]
     fn new(length: usize) -> Option<Self> {
         // SAFETY: the arguments request a private anonymous mapping and contain no borrowed
         // pointers. A successful mapping is owned by the returned guard.
@@ -50,6 +52,7 @@ impl AnonymousMapping {
         })
     }
 
+    #[expect(unsafe_code, reason = "volatile stores force physical page allocation")]
     fn touch_pages(&self, page_size: usize) {
         let Some(pointer) = self.pointer else {
             return;
@@ -62,6 +65,7 @@ impl AnonymousMapping {
         }
     }
 
+    #[expect(unsafe_code, reason = "explicit munmap reports cleanup failures")]
     fn release(mut self) -> bool {
         let Some(pointer) = self.pointer.take() else {
             return true;
@@ -87,6 +91,7 @@ const fn anonymous_mapping_flags() -> libc::c_int {
 
 #[cfg(unix)]
 impl Drop for AnonymousMapping {
+    #[expect(unsafe_code, reason = "early returns require fallback munmap")]
     fn drop(&mut self) {
         if let Some(pointer) = self.pointer.take() {
             // SAFETY: the guard still owns this mapping; cleanup errors cannot be reported from

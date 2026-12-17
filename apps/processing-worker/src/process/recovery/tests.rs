@@ -41,6 +41,7 @@ async fn held_child(cgroup: ChildCgroup) -> io::Result<(RecoverableChild, ChildS
     Ok((child, input))
 }
 
+#[expect(unsafe_code, reason = "waitpid verifies that cleanup reaped the child")]
 fn assert_reaped(process_id: u32) -> TestResult {
     let process_id = i32::try_from(process_id)?;
     let mut status = 0;

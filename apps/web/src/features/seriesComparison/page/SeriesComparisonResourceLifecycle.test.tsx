@@ -79,7 +79,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     nextPublication = true;
     await user.click(screen.getByRole("button", { name: "表示を更新" }));
     expect(await screen.findByText("最新の戦績データを取得できません")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "表示を更新" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "表示を更新" })).toBeEnabled());
     expect(hypothesis).toBeInTheDocument();
     expect(hypothesis.closest("[inert]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
@@ -102,7 +102,9 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     await user.click(screen.getByRole("button", { name: "比較対象を変更" }));
     await selectOption(user, screen.getByRole("combobox", { name: "シーズン" }), "season_current");
     expect(await screen.findByText("戦績データを読み込めません")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "戦績データを再読み込み" })).toBeEnabled();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "戦績データを再読み込み" })).toBeEnabled(),
+    );
     expect(new URLSearchParams(router.state.location.search).get("seasonMasterId")).toBe(
       "season_current",
     );

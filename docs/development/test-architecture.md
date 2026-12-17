@@ -46,7 +46,8 @@ Edge 単体では固定の HTML・JavaScript・CSS を使う。統合時は同�
 - **DB スキーマ互換境界（`apiDbQuality`）**: 固定マイグレーション元から legacy / canonical の各境界を別プロセス・別 DB に適用して検証する。起動プローブの派生契約は `node apps/api/scripts/generate-identity-schema-contract.mjs <momo-db/drizzle>` で生成する。legacy 境界スイートは API が legacy モード受理を廃止する変更時まで維持し、[DB 利用規約](../implementation/database.md#識別子とデコード) と同時に見直す。
 - **HTTP テストの使い分け**: 軽量 HTTP テストはテスト専用の `HttpTestRuntime`（InMemory アダプタ）を明示使用する。ただし戦績分析・レーダーの保存状態は InMemory で再現せず、`PostgresHttpAppTestFixtures` で実隔離 DB（`IntegrationSuite` と直列化・事後回収を共有）上に通常の `ApiApp` を組んで検証する。
 - **Worker の純粋境界と実アダプタ分離**: 設定解釈はプロセス全体の環境変数を書き換えず入力注入の純粋関数で並列テストし、ファイルシステム・cgroup・子プロセス回収は実アダプタを通すテストへ分離する。
-- **結果通知の境界**　上限サイズの分析通知の生成・投稿分割・描画は [Worker の PostgreSQL 結合テスト](../../scripts/ci/analysis-rust-control-plane-smoke.sh) で検証する。E2E では実際に投稿された本文と保存状態、障害後の再送を照合する。
+- **通常実行から外す Worker テスト**　Cargo のワークスペースから列挙した ignored テストを[分類一覧](../../scripts/ci/worker-ignored-tests.txt)と照合する。隔離 DB で直列実行するスイート、回復 E2E で呼び出す制御処理、明示的な計測を区別する。
+- **結果通知の境界**　上限サイズの分析通知の生成・投稿分割・描画は [Worker の PostgreSQL 結合テスト](../../scripts/ci/worker-ignored-tests.sh) で検証する。E2E では実際に投稿された本文と保存状態、障害後の再送を照合する。
 
 ## システム間契約の検証境界
 
@@ -68,6 +69,6 @@ Edge 単体では固定の HTML・JavaScript・CSS を使う。統合時は同�
 
 ## CI 成果物と再試行記録
 
-- **シェルスクリプト契約テスト**: `scripts/ci/test-*.sh` は変更分類・来歴検証・結果集約を検証するパイプライン整合テストであり、実コンテナやプロバイダ接続の成功は各対象の smoke テストで別途確認する。対象スクリプトや実行入口の変更も変更分類で該当テストへ接続する。
+- **シェルスクリプト契約テスト**: `scripts/ci/test-*.sh` は変更分類・来歴検証・結果集約を検証するパイプライン整合テストであり、実コンテナやプロバイダ接続の成功は各対象の smoke テストで別途確認する。対象スクリプトや実行入口の変更も変更分類で該当テストへ接続する。[ワークフローの契約テスト](../../scripts/tools/internal/cipolicy/)では、実際の定義から変更分類・再利用ワークフロー・必須判定の接続を確認する。
 - **成果物と retry-pass の追跡**: 失敗診断に必要なログ・トレースのみを成果物として残し、カバレッジ有効時もテスト失敗とアップロード失敗を明確に区別する。再試行での成功（retry-pass）を許容するランナーでは、テスト ID・初回失敗内容・試行回数を結果から追跡可能にし、再現用トレースを保存する。
 - **非公開証跡の分離**: プロバイダ資源・費用・メモリ／時間の計測実測値・非公開 OCR データセットの結果は `private/` 側のリリース証跡に置く。

@@ -100,8 +100,8 @@ jobs:
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.web == 'true'
     uses: ./.github/workflows/web.yml
     with:
-      check_web: ${{ needs.classify.outputs.web_checks != 'false' }}
-      check_edge: ${{ needs.classify.outputs.edge_checks != 'false' }}
+      check_web: ${{ needs.classify.outputs.web_checks == 'true' }}
+      check_edge: ${{ needs.classify.outputs.edge_checks == 'true' }}
       package_edge: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
   analysis:
@@ -159,7 +159,10 @@ jobs:
       - runtime
       - system-e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,19 +170,28 @@ jobs:
       - name: Confirm required PR gates
         env:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_SELECTION: ${{ toJSON(needs.classify.outputs) }}
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           BRANCH_POLICY_RESULT: ${{ needs.branch-policy.result }}
           PUBLIC_SAFETY_RESULT: ${{ needs.public-safety.result }}
-          WORKFLOW_LINT_EXPECTED: ${{ needs.classify.outputs.workflow }}
+          PUBLIC_SAFETY_CHECKS: ${{ needs.public-safety.outputs.checks }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
-          API_EXPECTED: ${{ needs.classify.outputs.api }}
+          WORKFLOW_LINT_CHECKS: ${{ needs.workflow-lint.outputs.checks }}
           API_RESULT: ${{ needs.api.result }}
-          WEB_EXPECTED: ${{ needs.classify.outputs.web }}
+          API_CHECKS: ${{ needs.api.outputs.checks }}
           WEB_RESULT: ${{ needs.web.result }}
-          ANALYSIS_EXPECTED: ${{ needs.classify.outputs.analysis }}
+          WEB_CHECKS: ${{ needs.web.outputs.checks }}
           ANALYSIS_RESULT: ${{ needs.analysis.result }}
-          RUNTIME_EXPECTED: ${{ needs.classify.outputs.runtime }}
+          ANALYSIS_CHECKS: ${{ needs.analysis.outputs.checks }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
-          SYSTEM_E2E_EXPECTED: ${{ needs.classify.outputs.system_e2e }}
+          RUNTIME_CHECKS: ${{ needs.runtime.outputs.checks }}
           SYSTEM_E2E_RESULT: ${{ needs.system-e2e.result }}
+          SYSTEM_E2E_CHECKS: ${{ needs.system-e2e.outputs.checks }}
         run: scripts/ci/check-pr-ready.sh
+      - name: Summarize PR jobs
+        if: "!cancelled()"
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/summarize-pr-jobs.sh

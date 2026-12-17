@@ -19,6 +19,13 @@ on:
         required: false
         default: true
         type: boolean
+    outputs:
+      checks:
+        value: >-
+          actionlint=${{ jobs.actionlint.outputs.checked || 'skipped' }}
+          go-runtime=${{ jobs.go-runtime.outputs.checked || 'skipped' }}
+          go-tools=${{ jobs.go-tools.outputs.checked || 'skipped' }}
+          policy-scripts=${{ jobs.policy-scripts.outputs.checked || 'skipped' }}
 
 permissions:
   contents: read
@@ -29,6 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: inputs.actionlint
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: inputs.go_runtime
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +78,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: inputs.go_tools
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +92,8 @@ jobs:
       - name: Test Go module
         working-directory: scripts/tools
         run: |
-          go test ./...
+          # The workflow contract suite reads files outside this Go module.
+          go test -count=1 ./...
           go vet ./...
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
@@ -89,6 +103,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: inputs.policy_scripts
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

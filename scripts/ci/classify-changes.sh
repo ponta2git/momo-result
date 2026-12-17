@@ -26,7 +26,11 @@ select_all() {
 
 while IFS= read -r -d '' path; do
   [[ "${path}" == scripts/ci/* || "${path}" == scripts/ops/* ]] && policy_scripts=true
-  [[ "${path}" == .github/workflows/* || "${path}" == .github/actions/* ]] && actionlint=true
+  if [[ "${path}" == .github/workflows/* || "${path}" == .github/actions/* ]]; then
+    actionlint=true
+    policy_scripts=true
+    go_tools=true
+  fi
   [[ "${path}" == apps/runtime/* ]] && go_runtime=true
   [[ "${path}" == scripts/tools/* ]] && go_tools=true
 
@@ -122,7 +126,7 @@ while IFS= read -r -d '' path; do
       go_tools=true
       select_all
       ;;
-    scripts/ci/analysis-rust-control-plane-smoke.sh | scripts/ci/ocr-rust-control-plane-smoke.sh)
+    scripts/ci/worker-ignored-tests.sh | scripts/ci/worker-ignored-tests.txt)
       # These are the host-side PostgreSQL suites in the Worker quality job.
       analysis=true
       ;;
@@ -135,8 +139,11 @@ while IFS= read -r -d '' path; do
       # Verifies and loads the System E2E test artifacts before the runner starts.
       system_e2e=true
       ;;
-    scripts/ci/check-pr-branch-policy.sh | scripts/ci/check-pr-ready.sh | \
-      scripts/ci/classify-changes.sh | scripts/ci/classify-git-range.sh | \
+    scripts/ci/check-pr-ready.sh | scripts/ci/classify-changes.sh)
+      go_tools=true
+      ;;
+    scripts/ci/check-pr-branch-policy.sh | scripts/ci/summarize-pr-jobs.sh | \
+      scripts/ci/classify-git-range.sh | \
       scripts/ci/extract-release-notes.sh | scripts/ci/runtime-release-notes.sh)
       ;;
     scripts/ci/runtime-* | scripts/ci/start-runtime-container.sh | \
@@ -158,6 +165,10 @@ while IFS= read -r -d '' path; do
       select_all
       ;;
     scripts/ops/analysis.sh | scripts/ops/analysis-maintain.sh)
+      ;;
+    .github/actions/report-tests/*)
+      api=true
+      web_checks=true
       ;;
     .github/workflows/api.yml)
       api=true

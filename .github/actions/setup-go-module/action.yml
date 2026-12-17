@@ -1,0 +1,21 @@
+name: Set up a Go module
+description: Use the module's toolchain and dependency cache.
+inputs:
+  directory:
+    description: Module directory relative to the checkout
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      id: go
+      with:
+        go-version-file: ${{ inputs.directory }}/go.mod
+        cache-dependency-path: ${{ inputs.directory }}/go.sum
+    - name: Summarize Go cache
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      continue-on-error: true
+      env:
+        CACHE_HIT: ${{ steps.go.outputs.cache-hit }}
+      run: scripts/ci/cache-summary.sh go

@@ -3,10 +3,9 @@ description: Build the repository CI data commands once for this job.
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+    - uses: ./.github/actions/setup-go-module
       with:
-        go-version-file: scripts/tools/go.mod
-        cache-dependency-path: scripts/tools/go.sum
+        directory: scripts/tools
     - shell: bash
       working-directory: ${{ github.workspace }}
       run: |

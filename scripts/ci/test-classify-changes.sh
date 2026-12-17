@@ -79,6 +79,9 @@ fi
 # shared ancestor. Classification compares endpoint trees, not a merge base.
 git -C "${rename_repo}" checkout --quiet -b updated-base "${rename_base}"
 mkdir -p "${rename_repo}/docs"
+# An unrelated Worker update present only on the base must not select its gates.
+mkdir -p "${rename_repo}/apps/processing-worker/tests"
+printf '%s\n' base-only > "${rename_repo}/apps/processing-worker/tests/new.rs"
 printf '%s\n' base-only > "${rename_repo}/docs/base-only.md"
 git -C "${rename_repo}" add .
 git -C "${rename_repo}" commit --quiet -m updated-base
@@ -91,10 +94,10 @@ if git -C "${shallow_repo}" cat-file -e "${rename_base}^{commit}" 2>/dev/null; t
   echo "Shallow PR fixture unexpectedly includes the shared ancestor." >&2
   exit 1
 fi
+merge_sha="$(git -C "${shallow_repo}" rev-parse HEAD)"
 shallow_actual="$(
   cd "${shallow_repo}"
-  git diff --check "${updated_base}" "${rename_head}" -- &&
-    "${range_classifier}" "${updated_base}" "${rename_head}"
+  "${range_classifier}" "${updated_base}" "${rename_head}" "${merge_sha}"
 )"
 if [[ "${shallow_actual}" != "${api_runtime}" ]]; then
   echo "Shallow PR classification lost a renamed production input." >&2
@@ -104,6 +107,41 @@ if (cd "${shallow_repo}" && "${range_classifier}" "${rename_base}" "${rename_hea
   echo "Missing comparison commits must fail closed." >&2
   exit 1
 fi
+
+reject_range() {
+  local output
+  if output="$(cd "${shallow_repo}" && "${range_classifier}" "$@" 2>/dev/null)" || [[ -n "${output}" ]]; then
+    echo 'Expected an invalid range to fail without emitting a decision.' >&2
+    exit 1
+  fi
+}
+reject_range "${rename_head}" "${updated_base}" "${merge_sha}"
+reject_range "${updated_base}" "${rename_head}" "${rename_head}"
+reject_range "${updated_base}" HEAD "${merge_sha}"
+# A failing diff can emit a valid-looking list before exiting nonzero.
+mkdir -p "${test_root}/bin"
+export REAL_GIT
+REAL_GIT="$(command -v git)"
+cat > "${test_root}/bin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == diff && "$2" == --no-renames ]]; then
+  printf 'docs/partial.md\0'
+  exit 1
+fi
+exec "${REAL_GIT}" "$@"
+EOF
+chmod +x "${test_root}/bin/git"
+PATH="${test_root}/bin:${PATH}" reject_range "${updated_base}" "${rename_head}" "${merge_sha}"
+
+# A docs-only PR still has a mandatory whitespace check.
+git -C "${rename_repo}" checkout --quiet -b whitespace "${updated_base}"
+printf 'bad whitespace   \n' > "${rename_repo}/docs/new.md"
+git -C "${rename_repo}" add docs
+git -C "${rename_repo}" commit --quiet -m whitespace
+bad_sha="$(git -C "${rename_repo}" rev-parse HEAD)"
+git -C "${rename_repo}" checkout --quiet -b whitespace-merge "${updated_base}"
+git -C "${rename_repo}" merge --quiet --no-ff "${bad_sha}" -m whitespace-merge
+shallow_repo="${rename_repo}" reject_range "${updated_base}" "${bad_sha}" "$(git -C "${rename_repo}" rev-parse HEAD)"
 
 assert_case docs-only "${none}" docs/README.md
 assert_case actionlint-only "${actionlint_policy}" scripts/ci/actionlint.sh
@@ -176,7 +214,7 @@ assert_case web-edge "$(expected edge_checks web system_e2e)" apps/edge/src/inde
 assert_case web-edge-test "$(expected web edge_checks)" apps/edge/scripts/edge.test.mts
 assert_case web-edge-producer "$(expected web_checks edge_checks system_e2e workflow actionlint policy_scripts go_tools)" .github/workflows/web.yml
 assert_case runtime-tool "${runtime_go}" apps/runtime/cmd/momo-runtime-tool/main.go
-assert_case runtime-tool-go-mod "${runtime_go}" apps/runtime/go.mod
+assert_case runtime-tool-go-mod "$(expected system_e2e runtime workflow go_runtime go_tools)" apps/runtime/go.mod
 assert_case runtime-tool-go-sum "${runtime_go}" apps/runtime/go.sum
 assert_case runtime-unit "$(expected workflow go_runtime)" apps/runtime/cmd/momo-runtime-tool/main_test.go
 assert_case development-go-mod "$(expected workflow go_tools policy_scripts)" scripts/tools/go.mod
@@ -205,7 +243,7 @@ assert_case worker-assembled-fixture "${analysis_image}" apps/processing-worker/
 assert_case worker-testdata "${analysis_image}" apps/processing-worker/testdata/ocr-submission-v2.json
 assert_case browser-runner-unit "${web_only}" apps/web/scripts/e2e/ocr-fixtures.test.mts
 assert_case runner-units "$(expected web)" scripts/e2e/runtime-smoke.test.mts scripts/e2e/worker-smoke-support.test.mts
-assert_case docker-runtime "$(expected runtime system_e2e)" Dockerfile
+assert_case docker-runtime "$(expected runtime system_e2e workflow go_tools)" Dockerfile
 assert_case deployment-config "$(expected runtime system_e2e)" deploy/entrypoint.sh
 assert_case runtime-config "$(expected runtime system_e2e)" fly.toml
 assert_case browser-config "$(expected web_checks web runtime system_e2e)" apps/web/playwright.system.config.ts
@@ -223,7 +261,7 @@ assert_case workflow-lint-selects-both-modules "$(expected workflow actionlint g
 
 assert_case ci-data-command "$(expected workflow go_tools policy_scripts)" scripts/tools/cmd/ci-tool/main.go
 assert_case ci-data-validator "$(expected workflow go_tools policy_scripts)" scripts/tools/internal/cievidence/provenance.go
-assert_case ci-tool-setup "$(expected workflow actionlint go_tools policy_scripts)" .github/actions/setup-ci-tool/action.yml
+assert_case ci-tool-setup "$(expected api web_checks system_e2e workflow actionlint go_tools policy_scripts)" .github/actions/setup-ci-tool/action.yml
 assert_case ci-tool-build "${policy_only}" scripts/ci/build-ci-tool.sh
 
 assert_case ui-browser-test "${web_only}" apps/web/e2e/ui/design-system.spec.ts
@@ -239,11 +277,18 @@ assert_case e2e-artifact-validator-test "$(expected workflow go_tools policy_scr
   scripts/tools/internal/cievidence/e2e_test.go
 assert_case e2e-local-preparation "$(expected web analysis analysis_image system_e2e)" scripts/e2e/prepare.mts
 
+assert_case go-setup "$(expected api web_checks system_e2e workflow actionlint policy_scripts go_tools go_runtime)" .github/actions/setup-go-module/action.yml
+assert_case cache-diagnostic "${policy_only}" scripts/ci/cache-summary.sh
+assert_case db-setup "$(expected api system_e2e workflow actionlint policy_scripts go_tools)" .github/actions/checkout-momo-db/action.yml
+assert_case api-setup "$(expected api http4s_patch workflow actionlint policy_scripts go_tools)" .github/actions/setup-api/action.yml
+assert_case unknown-action "$(expected api web_checks edge_checks system_e2e workflow actionlint go_runtime go_tools policy_scripts)" .github/actions/new/action.yml
+assert_case integration-db-version "$(expected api workflow go_tools)" apps/api/src/test/scala/momo/api/integration/IntegrationDb.scala
+assert_case shared-worker-toolchain "$(expected system_e2e workflow go_tools)" rust-toolchain.toml
 assert_case node-setup "$(expected web_checks edge_checks system_e2e workflow actionlint policy_scripts go_tools)" .github/actions/setup-node-project/action.yml
 assert_case edge-fixture "$(expected web edge_checks)" apps/edge/fixtures/assets/app.js
-assert_case edge-lock "$(expected system_e2e edge_checks)" apps/edge/pnpm-lock.yaml
-assert_case web-lock "$(expected system_e2e web_checks)" apps/web/pnpm-lock.yaml
-assert_case mixed-locks "$(expected system_e2e web_checks edge_checks)" apps/web/pnpm-lock.yaml apps/edge/pnpm-lock.yaml
+assert_case edge-lock "$(expected workflow go_tools system_e2e edge_checks)" apps/edge/pnpm-lock.yaml
+assert_case web-lock "$(expected workflow go_tools system_e2e web_checks)" apps/web/pnpm-lock.yaml
+assert_case mixed-locks "$(expected workflow go_tools system_e2e web_checks edge_checks)" apps/web/pnpm-lock.yaml apps/edge/pnpm-lock.yaml
 assert_case distribution "$(expected system_e2e)" scripts/build/distribution.mts
 assert_case assembly-unit "$(expected web)" scripts/build/distribution.test.mts
 

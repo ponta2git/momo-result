@@ -34,6 +34,19 @@ while IFS= read -r -d '' path; do
   [[ "${path}" == apps/runtime/* ]] && go_runtime=true
   [[ "${path}" == scripts/tools/* ]] && go_tools=true
 
+  # Run the toolchain parity contracts when any of their inputs changes.
+  case "${path}" in
+    Dockerfile | apps/processing-worker/Dockerfile | rust-toolchain.toml | \
+      apps/runtime/go.mod | \
+      apps/api/build.sbt | apps/api/project/build.properties | \
+      apps/api/src/test/scala/momo/api/integration/IntegrationDb.scala | \
+      scripts/ci/apply-momo-db-migrations.sh | scripts/e2e/postgres.mts | \
+      scripts/e2e/worker-smoke-support.mts | pnpm-lock.yaml | apps/web/pnpm-lock.yaml | \
+      apps/edge/pnpm-lock.yaml)
+      go_tools=true
+      ;;
+  esac
+
   case "${path}" in
     apps/edge/*.test.* | apps/edge/fixtures/*)
       edge_checks=true
@@ -126,6 +139,8 @@ while IFS= read -r -d '' path; do
       go_tools=true
       select_all
       ;;
+    scripts/ci/cache-summary.sh)
+      ;;
     scripts/ci/worker-ignored-tests.sh | scripts/ci/worker-ignored-tests.txt)
       # These are the host-side PostgreSQL suites in the Worker quality job.
       analysis=true
@@ -170,6 +185,14 @@ while IFS= read -r -d '' path; do
       api=true
       web_checks=true
       ;;
+    .github/actions/checkout-momo-db/*)
+      api=true
+      system_e2e=true
+      ;;
+    .github/actions/setup-api/*)
+      http4s_patch=true
+      api=true
+      ;;
     .github/workflows/api.yml)
       api=true
       ;;
@@ -198,14 +221,15 @@ while IFS= read -r -d '' path; do
       ;;
     .github/workflows/workflow-lint.yml)
       go_runtime=true
-      go_tools=true
-      policy_scripts=true
       ;;
-    .github/actions/setup-ci-tool/*)
-      go_tools=true
-      policy_scripts=true
+    .github/actions/setup-go-module/* | .github/actions/setup-ci-tool/*)
+      if [[ "${path}" == .github/actions/setup-go-module/* ]]; then go_runtime=true; fi
+      # Both test reporters and all candidate producers use this action.
+      api=true
+      web_checks=true
+      system_e2e=true
       ;;
-    .github/workflows/public-safety.yml | .github/actions/*)
+    .github/workflows/public-safety.yml)
       ;;
     scripts/tools/internal/cievidence/e2e.go)
       system_e2e=true

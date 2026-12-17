@@ -61,10 +61,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go tools
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go-module
         with:
-          cache-dependency-path: apps/runtime/go.sum
-          go-version-file: apps/runtime/go.mod
+          directory: apps/runtime
       - name: Test Go module
         working-directory: apps/runtime
         run: |
@@ -85,10 +84,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go tools
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go-module
         with:
-          cache-dependency-path: scripts/tools/go.sum
-          go-version-file: scripts/tools/go.mod
+          directory: scripts/tools
       - name: Test Go module
         working-directory: scripts/tools
         run: |
@@ -110,9 +108,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go tools
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go-module
         with:
-          go-version-file: scripts/tools/go.mod
-          cache-dependency-path: scripts/tools/go.sum
+          directory: scripts/tools
       - name: Test workflow policy scripts
         run: scripts/ci/check-policy.sh

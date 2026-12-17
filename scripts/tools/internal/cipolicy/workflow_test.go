@@ -1,4 +1,4 @@
-// Package cipolicy tests the actual workflow graph, not a second copy of the classifier.
+// Package cipolicy checks the workflow graph and shared setup actions.
 package cipolicy
 
 import (
@@ -50,6 +50,24 @@ func read[T any](t *testing.T, file string) T {
 	return obj
 }
 
+// Execute the action's Bash in a disposable workspace. Pass only the fixture's
+// own environment, never credentials or local build and repository settings.
+func bashSteps(t *testing.T, dir string, defaults ...string) func(string, bool, ...string) string {
+	t.Helper()
+	base := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "RUNNER_TEMP=" + dir}, defaults...)
+	return func(script string, success bool, env ...string) string {
+		t.Helper()
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = append(base, env...)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != success {
+			t.Fatalf("expected success=%t, got %v: %s", success, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+}
+
 func workflow(t *testing.T, name string) definition {
 	return read[definition](t, ".github/workflows/"+name+".yml")
 }
@@ -65,6 +83,10 @@ func TestPRGateWiring(t *testing.T) {
 	jobs := workflow(t, "pr").Jobs
 	ready := jobs["pr-ready"]
 	expect(t, "pr-ready.if", ready.If, "always()")
+	needs, ok := ready.Needs.([]any)
+	if !ok {
+		t.Fatal("pr-ready must depend directly on every PR gate")
+	}
 	var env map[string]string
 	for _, s := range ready.Steps {
 		if s.Run == "scripts/ci/check-pr-ready.sh" && !s.Optional && s.If == "" {
@@ -74,6 +96,17 @@ func TestPRGateWiring(t *testing.T) {
 	expect(t, "classifier", env["PR_SELECTION"], "${{ toJSON(needs.classify.outputs) }}")
 	expect(t, "base", env["PR_BASE_REF"], "${{ github.event.pull_request.base.ref }}")
 	// New or renamed selectors must propagate through the actual job's outputs.
+	var changes step
+	for _, s := range jobs["classify"].Steps {
+		if s.ID == "changes" && !s.Optional {
+			changes = s
+		}
+	}
+	expect(t, "merge base", changes.Env["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
+	expect(t, "PR head", changes.Env["HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
+	if !strings.Contains(changes.Run, `classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}" "${GITHUB_SHA}"`) {
+		t.Error("classification and whitespace checks must use the tested merge")
+	}
 	cmd := exec.Command(filepath.Join(root, "scripts/ci/classify-changes.sh"))
 	out, err := cmd.Output()
 	if err != nil {
@@ -95,7 +128,7 @@ func TestPRGateWiring(t *testing.T) {
 		if id == "pr-ready" {
 			continue
 		}
-		if !slices.Contains(ready.Needs.([]any), any(id)) {
+		if !slices.Contains(needs, any(id)) {
 			t.Errorf("pr-ready missing dependency %s", id)
 		}
 		prefix := strings.ToUpper(strings.ReplaceAll(id, "-", "_"))

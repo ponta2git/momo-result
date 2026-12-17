@@ -38,17 +38,12 @@ jobs:
           # The PR merge commit's parents contain both endpoint trees for diff.
           fetch-depth: 2
           persist-credentials: false
-      - name: Check changed-file whitespace
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: git diff --check "${BASE_SHA}" "${HEAD_SHA}" --
-      - name: Classify changed paths
+      - name: Check whitespace and classify the tested merge
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+        run: scripts/ci/classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}" "${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
 
   branch-policy:
     name: Pull request branch policy

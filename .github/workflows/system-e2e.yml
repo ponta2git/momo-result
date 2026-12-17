@@ -211,8 +211,6 @@ jobs:
           context: .
           load: true
           tags: momo-system-runtime:manual
-          cache-from: type=gha,scope=momo-result-runtime-v1
-          cache-to: type=gha,mode=max,scope=momo-result-runtime-v1,ignore-error=true
       - name: Build manual session fixture
         if: github.event_name == 'workflow_dispatch'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -223,7 +221,6 @@ jobs:
           context: .
           target: e2e-session-fixture
           outputs: type=local,dest=e2e-session-fixture
-          cache-from: type=gha,scope=momo-result-runtime-v1
       - name: Bind manual session fixture to the manual Runtime
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -240,8 +237,6 @@ jobs:
           file: apps/processing-worker/Dockerfile
           load: true
           tags: momo-system-worker:manual
-          cache-from: type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-analysis-v1,ignore-error=true
       - name: Build manual controlled Worker
         if: github.event_name == 'workflow_dispatch'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -254,10 +249,6 @@ jobs:
           target: e2e-test
           load: true
           tags: momo-system-controlled-worker:manual
-          cache-from: |
-            type=gha,scope=momo-result-ocr-e2e-v1
-            type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-ocr-e2e-v1,ignore-error=true
       - name: Select already built images for the common environment
         env:
           CANDIDATE_RUNTIME: ${{ inputs.runtime_image_ref }}

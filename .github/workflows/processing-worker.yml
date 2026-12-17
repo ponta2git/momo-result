@@ -203,8 +203,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          cache-from: type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-analysis-v1,ignore-error=true
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-worker-v2' || '' }}
           context: .
           file: apps/processing-worker/Dockerfile
           load: true
@@ -343,10 +342,7 @@ jobs:
           target: e2e-test
           load: true
           tags: ${{ env.IMAGE_REF }}
-          cache-from: |
-            type=gha,scope=momo-result-ocr-e2e-v1
-            type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-ocr-e2e-v1,ignore-error=true
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-controlled-v2' || '' }}
         timeout-minutes: 20
 
       - name: Save controlled worker

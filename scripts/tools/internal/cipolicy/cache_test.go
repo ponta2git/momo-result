@@ -39,6 +39,9 @@ func TestImageCacheBoundary(t *testing.T) {
 			} else if from != "" {
 				for _, image := range []string{"runtime", "worker", "controlled"} {
 					if strings.Contains(from, "type=gha,scope=momo-"+image+"-v2") {
+						if s.With["target"] == "e2e-session-fixture" {
+							image += "-fixture"
+						}
 						imports = append(imports, image)
 					}
 				}
@@ -49,7 +52,7 @@ func TestImageCacheBoundary(t *testing.T) {
 		}
 	}
 	slices.Sort(imports)
-	if writers != 1 || !slices.Equal(imports, []string{"controlled", "runtime", "worker"}) {
-		t.Fatal("expected one dedicated cache exporter and a cache per image")
+	if writers != 1 || !slices.Equal(imports, []string{"controlled", "runtime", "runtime-fixture", "worker"}) {
+		t.Fatal("expected one dedicated exporter, a cache per image and Runtime reuse for the session fixture")
 	}
 }

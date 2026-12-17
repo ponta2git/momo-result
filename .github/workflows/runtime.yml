@@ -118,14 +118,14 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-runtime-v2' || '' }}
+          cache-from: &runtime-cache ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-runtime-v2' || '' }}
           context: .
           load: true
           tags: ${{ env.IMAGE_REF }}
         timeout-minutes: 45
 
-      # The fixture target reuses this build's compiled API, so System E2E does not compile
-      # the API on its critical path. Its layers are not exported to keep the Runtime scope intact.
+      # A cache hit on the final image may leave the intermediate API builder
+      # absent from this runner. Import the same read-only cache for the fixture.
       - name: Build System E2E session fixture
         if: inputs.package_image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -134,6 +134,7 @@ jobs:
           DOCKER_BUILD_SUMMARY: "false"
         with:
           context: .
+          cache-from: *runtime-cache
           target: e2e-session-fixture
           outputs: type=local,dest=e2e-session-fixture
         timeout-minutes: 10

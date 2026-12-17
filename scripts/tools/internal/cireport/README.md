@@ -37,8 +37,10 @@ included in stderr.
   inputs/outputs and hardlinked aliases are rejected.
 - **analysis-report-state** validates the same single-document contract before
   emitting only status, a tab, planDigest, and a newline for Shell control flow.
-  A planned state additionally requires a nonempty digest, preserving the
-  inspected-plan guard before the caller can apply it.
+  Progress counts must agree with the state and a plan must have a digest.
+  Only an immediate apply response (`--applied`) may report acceptance.
+  The caller must confirm completion with a read-only report after applying,
+  including for an operation with zero targets.
 - **analysis-summary** revalidates reports before rendering Markdown. Missing
   reports are allowed; invalid reports fail without copying their values.
   A non-success operation emits follow-up text and a fixed CI error annotation,

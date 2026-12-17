@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use rstest::rstest;
+
 use super::*;
 use crate::cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy};
 
@@ -113,7 +115,7 @@ fn publication_is_disabled_without_limit_configuration_and_rejects_unknown_modes
 }
 
 #[test]
-fn publication_requires_positive_limits() {
+fn publication_requires_a_memory_limit() {
     let mut environment = enabled_environment();
     let name = "MOMO_ANALYSIS_RUNTIME_MEMORY_LIMIT_BYTES";
     environment.remove(name);
@@ -121,18 +123,24 @@ fn publication_requires_positive_limits() {
         activation(&environment),
         Err(AnalysisConfigError::Missing { name })
     );
-    for invalid in ["0", "18446744073709551616", "-1"] {
-        environment.insert(name, String::from(invalid));
-        assert_eq!(
-            activation(&environment),
-            Err(AnalysisConfigError::InvalidPositiveInteger { name }),
-            "invalid limit {invalid} must fail closed",
-        );
-    }
+}
+
+#[rstest]
+#[case::zero("0")]
+#[case::overflow("18446744073709551616")]
+#[case::negative("-1")]
+fn publication_requires_a_positive_memory_limit(#[case] value: &str) {
+    let mut environment = enabled_environment();
+    let name = "MOMO_ANALYSIS_RUNTIME_MEMORY_LIMIT_BYTES";
+    environment.insert(name, value.into());
+    assert_eq!(
+        activation(&environment),
+        Err(AnalysisConfigError::InvalidPositiveInteger { name })
+    );
 }
 
 #[test]
-fn publication_bounds_memory_and_manifest_space_without_overflow() {
+fn publication_reserves_memory_and_manifest_space() {
     let environment = enabled_environment();
     let config = activation(&environment).expect("complete bounded configuration");
     let limits = config.execution_limits.expect("enabled execution limits");
@@ -145,33 +153,37 @@ fn publication_bounds_memory_and_manifest_space_without_overflow() {
         limits.temporary_file_count_limit.get(),
         limits.chunk_count_limit.get() + 1
     );
+}
 
-    for (name, value, expected) in [
-        (
-            "MOMO_ANALYSIS_PARENT_HEADROOM_BYTES",
-            "134217729",
-            AnalysisConfigError::UnsafeMemoryRelationship,
-        ),
-        (
-            "MOMO_ANALYSIS_PARENT_HEADROOM_BYTES",
-            "18446744073709551615",
-            AnalysisConfigError::UnsafeMemoryRelationship,
-        ),
-        (
-            "MOMO_ANALYSIS_TEMPORARY_FILE_COUNT_MAX",
-            "10000",
-            AnalysisConfigError::UnsafeFileRelationship,
-        ),
-        (
-            "MOMO_ANALYSIS_CHUNK_COUNT_MAX",
-            "18446744073709551615",
-            AnalysisConfigError::UnsafeFileRelationship,
-        ),
-    ] {
-        let mut invalid = environment.clone();
-        invalid.insert(name, String::from(value));
-        assert_eq!(activation(&invalid), Err(expected), "unsafe limit {name}");
-    }
+#[rstest]
+#[case::insufficient_headroom(
+    "MOMO_ANALYSIS_PARENT_HEADROOM_BYTES",
+    "134217729",
+    AnalysisConfigError::UnsafeMemoryRelationship
+)]
+#[case::memory_overflow(
+    "MOMO_ANALYSIS_PARENT_HEADROOM_BYTES",
+    "18446744073709551615",
+    AnalysisConfigError::UnsafeMemoryRelationship
+)]
+#[case::missing_manifest_slot(
+    "MOMO_ANALYSIS_TEMPORARY_FILE_COUNT_MAX",
+    "10000",
+    AnalysisConfigError::UnsafeFileRelationship
+)]
+#[case::chunk_count_overflow(
+    "MOMO_ANALYSIS_CHUNK_COUNT_MAX",
+    "18446744073709551615",
+    AnalysisConfigError::UnsafeFileRelationship
+)]
+fn publication_rejects_unsafe_limits(
+    #[case] name: &'static str,
+    #[case] value: &str,
+    #[case] expected: AnalysisConfigError,
+) {
+    let mut environment = enabled_environment();
+    environment.insert(name, value.into());
+    assert_eq!(activation(&environment), Err(expected));
 }
 
 #[test]
@@ -224,31 +236,27 @@ fn renewal_deadline_is_required_and_independent_of_cadence() {
     );
 }
 
-#[test]
-fn runtime_accepts_only_timing_that_preserves_lease_recovery_margin() {
-    let environment = runtime_environment();
+#[rstest]
+#[case::sufficient_margin("MOMO_ANALYSIS_LEASE_DURATION_MS", "31000", None)]
+#[case::no_margin(
+    "MOMO_ANALYSIS_LEASE_DURATION_MS",
+    "30000",
+    Some(AnalysisConfigError::UnsafeLeaseRelationship)
+)]
+#[case::long_finalization(
+    "MOMO_ANALYSIS_FINALIZATION_TIMEOUT_MS",
+    "56000",
+    Some(AnalysisConfigError::UnsafeLeaseRelationship)
+)]
+fn runtime_accepts_only_timing_that_preserves_lease_recovery_margin(
+    #[case] name: &'static str,
+    #[case] value: &str,
+    #[case] expected: Option<AnalysisConfigError>,
+) {
+    let mut environment = runtime_environment();
+    environment.insert(name, value.into());
     let cgroup = cgroup_fixture();
-    for (name, value, expected) in [
-        ("MOMO_ANALYSIS_LEASE_DURATION_MS", "31000", None),
-        (
-            "MOMO_ANALYSIS_LEASE_DURATION_MS",
-            "30000",
-            Some(AnalysisConfigError::UnsafeLeaseRelationship),
-        ),
-        (
-            "MOMO_ANALYSIS_FINALIZATION_TIMEOUT_MS",
-            "56000",
-            Some(AnalysisConfigError::UnsafeLeaseRelationship),
-        ),
-    ] {
-        let mut candidate = environment.clone();
-        candidate.insert(name, String::from(value));
-        assert_eq!(
-            runtime(&candidate, cgroup.path()).err(),
-            expected,
-            "timing {name}={value}"
-        );
-    }
+    assert_eq!(runtime(&environment, cgroup.path()).err(), expected);
 }
 
 #[test]
@@ -272,25 +280,13 @@ fn runtime_preserves_the_cgroup_safety_gate() {
 }
 
 #[test]
-fn scheduler_deadlines_default_independently_and_require_positive_overrides() {
+fn scheduler_deadlines_accept_defaults_and_explicit_overrides() {
     let environment = runtime_environment();
     let cgroup = cgroup_fixture();
     let config = runtime(&environment, cgroup.path()).expect("default scheduler deadlines");
     assert_eq!(config.recovery_interval, Duration::from_secs(30));
     assert_eq!(config.ocr_stale_after, Duration::from_secs(300));
-    for name in [
-        "MOMO_PROCESSING_RECOVERY_INTERVAL_MS",
-        "MOMO_OCR_STALE_JOB_AFTER_MS",
-    ] {
-        for value in ["0", "-1", "18446744073709551616", ""] {
-            let mut invalid = environment.clone();
-            invalid.insert(name, String::from(value));
-            assert_eq!(
-                runtime(&invalid, cgroup.path()).err(),
-                Some(AnalysisConfigError::InvalidPositiveInteger { name })
-            );
-        }
-    }
+
     let mut overridden = environment;
     overridden.insert(
         "MOMO_PROCESSING_RECOVERY_INTERVAL_MS",
@@ -301,4 +297,23 @@ fn scheduler_deadlines_default_independently_and_require_positive_overrides() {
         runtime(&overridden, cgroup.path()).expect("explicit scheduler deadlines");
     assert_eq!(overridden_config.recovery_interval, Duration::from_secs(15));
     assert_eq!(overridden_config.ocr_stale_after, Duration::from_secs(600));
+}
+
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
+#[case::overflow("18446744073709551616")]
+#[case::empty("")]
+fn scheduler_rejects_invalid_deadlines(
+    #[values("MOMO_PROCESSING_RECOVERY_INTERVAL_MS", "MOMO_OCR_STALE_JOB_AFTER_MS")]
+    name: &'static str,
+    #[case] value: &str,
+) {
+    let mut environment = runtime_environment();
+    environment.insert(name, value.into());
+    let cgroup = cgroup_fixture();
+    assert_eq!(
+        runtime(&environment, cgroup.path()).err(),
+        Some(AnalysisConfigError::InvalidPositiveInteger { name })
+    );
 }

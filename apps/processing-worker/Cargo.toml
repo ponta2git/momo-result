@@ -19,8 +19,10 @@ edition = "2024"
 rust-version = "1.98"
 publish = false
 
-# Catch arithmetic overflow in all worker crates, including production builds.
 [profile.release]
+# Optimize across crates while retaining Cargo's default parallel code generation.
+lto = "thin"
+# Catch arithmetic overflow in all worker crates, including production builds.
 overflow-checks = true
 
 # Cargo's wildcard matches only dependencies outside this workspace.

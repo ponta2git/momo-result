@@ -230,7 +230,7 @@ while IFS= read -r -d '' path; do
     .github/workflows/system-e2e.yml)
       system_e2e=true
       ;;
-    .github/workflows/worker-quality.yml)
+    .github/workflows/worker-quality.yml | .github/actions/setup-worker/*)
       analysis=true
       analysis_release=true
       ;;

@@ -21,7 +21,8 @@ case "${SCENARIO:-}" in
   {"id":3,"run_attempt":1,"name":"System E2E","conclusion":"skipped"},
   {"id":4,"run_attempt":1,"name":"Worker quality / Explore additional property cases","conclusion":"skipped"},
   {"id":5,"run_attempt":1,"name":"Worker images","conclusion":"skipped"},
-  {"id":6,"run_attempt":1,"name":"Worker quality","conclusion":"skipped"}
+  {"id":6,"run_attempt":1,"name":"Worker quality","conclusion":"skipped"},
+  {"id":7,"run_attempt":1,"name":"Worker quality / Worker release tests","conclusion":"skipped"}
 ]}
 JSON
     exit 0 ;;
@@ -63,6 +64,7 @@ expect 'Elapsed 45s · Sum of job durations 55s'
 expect 'Explore additional property cases #4 | skipped'
 expect 'Worker images #5 | skipped'
 expect 'Worker quality #6 | skipped'
+expect 'Worker release tests #7 | skipped'
 run normal
 expect 'PR jobs · attempt 2'
 expect 'Aggregate timing unavailable.'

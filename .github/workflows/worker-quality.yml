@@ -11,7 +11,7 @@ on:
       checks:
         value: >-
           analysis-worker=${{ jobs.analysis-worker.outputs.checked || 'skipped' }}
-          release=${{ jobs.analysis-worker.outputs.release }}
+          release=${{ jobs.release.outputs.checked || 'skipped' }}
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,22 @@ jobs:
           PROPTEST_RNG_SEED: ${{ github.run_id }}
           PROPTEST_CASES: "1024"
         run: cargo test --locked -p momo-analysis-core --lib
+
+  release:
+    name: Worker release tests
+    if: github.event_name != 'workflow_dispatch' && inputs.test_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      checked: ${{ job.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-worker
+      - name: Test release profile
+        working-directory: apps/processing-worker
+        run: cargo test --locked --release --workspace --lib
 
   analysis-worker:
     if: github.event_name != 'workflow_dispatch'
@@ -60,7 +76,6 @@ jobs:
 
     outputs:
       checked: ${{ job.status }}
-      release: ${{ steps.release.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,44 +85,7 @@ jobs:
         with:
           include-ocr-fixture: "true"
 
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain
-
-      - name: Install native OCR build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ca-certificates \
-            clang \
-            libclang-dev \
-            libleptonica-dev \
-            libtesseract-dev \
-            pkg-config \
-            tesseract-ocr-eng \
-            tesseract-ocr-jpn
-
-      # Runner images ship several LLVM releases. bindgen loads the newest libclang but takes
-      # header search paths from the clang on PATH; the two releases' builtin stdatomic.h then
-      # chain through include_next under one include guard, leaving atomic_int undefined for
-      # leptonica's environ.h. Use the libclang that shares the PATH clang's resource directory.
-      - name: Use the libclang that matches clang
-        run: |
-          libclang_dir="$(dirname "$(dirname "$(clang -print-resource-dir)")")"
-          ls "${libclang_dir}"/libclang*.so* > /dev/null
-          echo "LIBCLANG_PATH=${libclang_dir}" >> "${GITHUB_ENV}"
-
-      - name: Cache Cargo
-        id: cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: apps/processing-worker
-
-      - name: Summarize Cargo cache
-        working-directory: ${{ github.workspace }}
-        continue-on-error: true
-        env:
-          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
-        run: scripts/ci/cache-summary.sh cargo
+      - uses: ./.github/actions/setup-worker
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -122,11 +100,6 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace
-
-      - name: Test release profile
-        id: release
-        if: inputs.test_release
-        run: cargo test --locked --release --workspace --lib
 
       - name: Apply momo-db migrations
         env:

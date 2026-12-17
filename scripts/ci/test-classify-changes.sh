@@ -200,6 +200,7 @@ assert_case analysis-test "${analysis_only}" apps/processing-worker/tests/parent
 assert_case worker-profile "$(expected system_e2e analysis analysis_release)" apps/processing-worker/Cargo.toml
 assert_case worker-release-config "$(expected system_e2e analysis analysis_release)" apps/processing-worker/.cargo/config.toml
 assert_case worker-quality "$(expected analysis analysis_release workflow go_tools actionlint policy_scripts)" .github/workflows/worker-quality.yml
+assert_case worker-setup "$(expected analysis analysis_release workflow go_tools actionlint policy_scripts)" .github/actions/setup-worker/action.yml
 assert_case worker-with-web-test "$(expected system_e2e analysis web_checks)" apps/processing-worker/src/lib.rs apps/web/src/ui.test.ts
 assert_case analysis-source "${analysis_image}" apps/processing-worker/src/main.rs
 assert_case analysis-production-workflow \

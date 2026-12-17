@@ -195,10 +195,24 @@ func TestIndependentQualityAndImageGates(t *testing.T) {
 			t.Error("unexpected Worker quality dependency")
 		}
 	}
+	quality := workflow(t, "worker-quality").Jobs
+	release := quality["release"]
+	expect(t, "release profile", release.If, "github.event_name != 'workflow_dispatch' && inputs.test_release")
+	if release.Needs != nil || quality["analysis-worker"].Needs != nil {
+		t.Error("release tests and the normal Worker suite must run independently")
+	}
+	verified := false
+	for _, s := range release.Steps {
+		if s.Run == "cargo test --locked --release --workspace --lib" && !s.Optional && s.If == "" {
+			verified = true
+		}
+	}
+	if !verified {
+		t.Error("release profile must exercise all Worker libraries")
+	}
 	for _, c := range []struct{ workflow, job, id, condition, command string }{
 		{"web", "web", "ui", "inputs.check_ui", "playwright test"},
 		{"web", "edge", "check", "inputs.check_edge", "apps/edge check"},
-		{"worker-quality", "analysis-worker", "release", "inputs.test_release", "cargo test --locked --release --workspace --lib"},
 	} {
 		j := workflow(t, c.workflow).Jobs[c.job]
 		var target step

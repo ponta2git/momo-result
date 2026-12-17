@@ -74,15 +74,14 @@ describe("SeriesComparisonPage resource lifecycle", () => {
           : HttpResponse.json(makeSeriesAnalysisReview()),
       ),
     );
-    const { queryClient } = renderPage();
+    renderPage();
     const hypothesis = await screen.findByText("収益先行時は目的地0回で終えない。");
     nextPublication = true;
     await user.click(screen.getByRole("button", { name: "表示を更新" }));
     expect(await screen.findByText("最新の戦績データを取得できません")).toBeInTheDocument();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await waitFor(() => expect(screen.getByRole("button", { name: "表示を更新" })).toBeEnabled());
     expect(hypothesis).toBeInTheDocument();
     expect(hypothesis.closest("[inert]")).toBeNull();
-    expect(screen.getByRole("button", { name: "表示を更新" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
     expect(
       within(screen.getByRole("dialog")).getByText(/収益上位時の勝率: 60%/u),
@@ -98,12 +97,14 @@ describe("SeriesComparisonPage resource lifecycle", () => {
           : HttpResponse.json(makeSeriesAnalysisReview()),
       ),
     );
-    const { queryClient, router } = renderPage();
+    const { router } = renderPage();
     await screen.findByText("収益先行時は目的地0回で終えない。");
     await user.click(screen.getByRole("button", { name: "比較対象を変更" }));
     await selectOption(user, screen.getByRole("combobox", { name: "シーズン" }), "season_current");
     expect(await screen.findByText("戦績データを読み込めません")).toBeInTheDocument();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "戦績データを再読み込み" })).toBeEnabled(),
+    );
     expect(new URLSearchParams(router.state.location.search).get("seasonMasterId")).toBe(
       "season_current",
     );
@@ -111,7 +112,6 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(
       screen.queryByRole("button", { name: "根拠・注意・試合後の確認" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "戦績データを再読み込み" })).toBeEnabled();
   });
 
   it("waits for the first publication without requesting unavailable review or aggregate data", async () => {

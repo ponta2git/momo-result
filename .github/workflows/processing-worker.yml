@@ -14,6 +14,11 @@ on:
         default: true
         type: boolean
     outputs:
+      checks:
+        value: >-
+          analysis-worker=${{ jobs.analysis-worker.outputs.checked || 'skipped' }}
+          runtime-image=${{ jobs.runtime-image.outputs.checked || 'skipped' }}
+          controlled-worker=${{ jobs.controlled-worker.outputs.checked || 'skipped' }}
       metadata_artifact_digest:
         description: Digest of the producer-attempt candidate metadata artifact
         value: ${{ jobs.runtime-image.outputs.metadata_artifact_digest }}
@@ -63,6 +68,8 @@ jobs:
       run:
         working-directory: apps/processing-worker
 
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,18 +151,13 @@ jobs:
           MOMO_DB_BOOTSTRAP_IS_FRESH: "true"
         run: ../../scripts/ci/apply-momo-db-migrations.sh
 
-      - name: Rust Analysis PostgreSQL control-plane smoke
+      - name: Check ignored tests and run Analysis and OCR PostgreSQL suites
         env:
           ANALYSIS_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
           PROCESSING_SCHEDULER_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true"
-        run: ../../scripts/ci/analysis-rust-control-plane-smoke.sh
-
-      - name: Rust OCR PostgreSQL control-plane smoke
-        env:
           OCR_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
           ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true"
-        run: ../../scripts/ci/ocr-rust-control-plane-smoke.sh
+        run: ../../scripts/ci/worker-ignored-tests.sh
 
   runtime-image:
     name: Build, scan, and package processing image
@@ -163,6 +165,7 @@ jobs:
     timeout-minutes: 45
     if: inputs.verify_image || inputs.package_image
     outputs:
+      checked: ${{ job.status }}
       metadata_artifact_digest: ${{ steps.metadata-upload.outputs.artifact-digest }}
       metadata_artifact_id: ${{ steps.metadata-upload.outputs.artifact-id }}
       metadata_artifact_name: ${{ steps.candidate.outputs.metadata_artifact_name }}
@@ -339,6 +342,7 @@ jobs:
     timeout-minutes: 30
     if: inputs.package_image
     outputs:
+      checked: ${{ job.status }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       run_attempt: ${{ steps.candidate.outputs.run_attempt }}

@@ -16,6 +16,13 @@ on:
         type: boolean
         default: false
     outputs:
+      checks:
+        value: >-
+          scripts=${{ jobs.scripts.outputs.checked || 'skipped' }}
+          unit=${{ jobs.unit.outputs.checked || 'skipped' }}
+          web=${{ jobs.web.outputs.checked || 'skipped' }}
+          edge=${{ jobs.edge.outputs.checked || 'skipped' }}
+          distribution=${{ jobs.distribution.outputs.checked || 'skipped' }}
       edge_artifact_id:
         value: ${{ jobs.distribution.outputs.edge_artifact_id }}
       edge_artifact_digest:
@@ -31,6 +38,8 @@ jobs:
     name: Distribution and E2E scripts
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +54,8 @@ jobs:
     if: inputs.check_web
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,34 +71,20 @@ jobs:
         run: pnpm --dir apps/web test:run
         timeout-minutes: 5
       - name: Test with coverage report
+        id: tests
         if: ${{ github.event_name == 'pull_request' }}
-        run: pnpm --dir apps/web test:coverage
+        run: |
+          pnpm --dir apps/web test:coverage --reporter=default --reporter=github-actions \
+            --reporter=junit --outputFile.junit="${RUNNER_TEMP}/vitest.xml"
         timeout-minutes: 5
-      - name: Build coverage summary tool
+      - name: Report test and coverage diagnostics
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        uses: ./.github/actions/setup-ci-tool
-      - name: Summarize coverage
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        run: |
-          bash scripts/ci/ci-tool.sh coverage web \
-            --root . \
-            --out coverage-summary/web \
-            --allow-missing
-          cat coverage-summary/web/summary.md >> "${GITHUB_STEP_SUMMARY}"
-        timeout-minutes: 1
-      - name: Upload coverage report
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/report-tests
         with:
-          name: web-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/coverage/
-            coverage-summary/web/
-          if-no-files-found: ignore
-          retention-days: 30
+          app: web
+          tests: ${{ steps.tests.outcome }}
+          coverage-paths: apps/web/coverage/
 
   web:
     name: Web assets and browser
@@ -95,6 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
+      checked: ${{ job.status }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +150,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
+      checked: ${{ job.status }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,6 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      checked: ${{ job.status }}
       edge_artifact_id: ${{ steps.edge-upload.outputs.artifact-id }}
       edge_artifact_digest: ${{ steps.edge-upload.outputs.artifact-digest }}
       edge_run_attempt: ${{ steps.edge-candidate.outputs.run_attempt }}

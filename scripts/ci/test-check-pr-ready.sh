@@ -1,89 +1,70 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-checker="${repo_root}/scripts/ci/check-pr-ready.sh"
-
-run_checker() {
-  PR_BASE_REF="${PR_BASE_REF:-develop}" \
-    CLASSIFY_RESULT="${CLASSIFY_RESULT:-success}" \
-    BRANCH_POLICY_RESULT="${BRANCH_POLICY_RESULT:-success}" \
-    PUBLIC_SAFETY_RESULT="${PUBLIC_SAFETY_RESULT:-success}" \
-    WORKFLOW_LINT_EXPECTED="${WORKFLOW_LINT_EXPECTED:-false}" \
-    WORKFLOW_LINT_RESULT="${WORKFLOW_LINT_RESULT:-skipped}" \
-    API_EXPECTED="${API_EXPECTED:-false}" API_RESULT="${API_RESULT:-skipped}" \
-    WEB_EXPECTED="${WEB_EXPECTED:-false}" WEB_RESULT="${WEB_RESULT:-skipped}" \
-    ANALYSIS_EXPECTED="${ANALYSIS_EXPECTED:-false}" ANALYSIS_RESULT="${ANALYSIS_RESULT:-skipped}" \
-    RUNTIME_EXPECTED="${RUNTIME_EXPECTED:-false}" RUNTIME_RESULT="${RUNTIME_RESULT:-skipped}" \
-    SYSTEM_E2E_EXPECTED="${SYSTEM_E2E_EXPECTED:-false}" \
-    SYSTEM_E2E_RESULT="${SYSTEM_E2E_RESULT:-skipped}" \
-    "${checker}"
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+export PR_BASE_REF=develop CLASSIFY_RESULT=success BRANCH_POLICY_RESULT=success
+export PUBLIC_SAFETY_RESULT=success PUBLIC_SAFETY_CHECKS='public-safety=success'
+export WORKFLOW_LINT_RESULT=skipped API_RESULT=skipped WEB_RESULT=skipped
+export ANALYSIS_RESULT=skipped RUNTIME_RESULT=skipped SYSTEM_E2E_RESULT=skipped
+export PR_SELECTION GITHUB_STEP_SUMMARY=''
+select_paths() {
+  PR_SELECTION="$(printf '%s\0' "$@" | scripts/ci/classify-changes.sh |
+    jq -Rn '[inputs | split("=") | {key: .[0], value: .[1]}] | from_entries')"
 }
 
-run_checker >/dev/null
-API_EXPECTED=true API_RESULT=success run_checker >/dev/null
-SYSTEM_E2E_EXPECTED=true SYSTEM_E2E_RESULT=success run_checker >/dev/null
-WORKFLOW_LINT_EXPECTED=true WORKFLOW_LINT_RESULT=success run_checker >/dev/null
-if API_EXPECTED=true API_RESULT=skipped run_checker >/dev/null 2>&1; then
-  echo "Expected checker to reject a skipped required API gate." >&2
-  exit 1
-fi
-if PUBLIC_SAFETY_RESULT=failure run_checker >/dev/null 2>&1; then
-  echo "Expected checker to reject a failed always-required gate." >&2
-  exit 1
-fi
-if BRANCH_POLICY_RESULT=failure run_checker >/dev/null 2>&1; then
-  echo "Expected checker to reject a failed PR branch policy gate." >&2
-  exit 1
-fi
-if WORKFLOW_LINT_EXPECTED=true WORKFLOW_LINT_RESULT=skipped run_checker >/dev/null 2>&1; then
-  echo "Expected checker to reject skipped workflow tooling checks." >&2
-  exit 1
-fi
-API_EXPECTED=true API_RESULT=success WEB_EXPECTED=true WEB_RESULT=success \
-  ANALYSIS_EXPECTED=true ANALYSIS_RESULT=success run_checker >/dev/null
-for invalid in skipped cancelled failure; do
-  if SYSTEM_E2E_EXPECTED=true SYSTEM_E2E_RESULT="${invalid}" run_checker >/dev/null 2>&1; then
-    echo "System E2E gate accepted ${invalid} when required." >&2
+pass() {
+  env "$@" scripts/ci/check-pr-ready.sh >/dev/null
+}
+
+reject() {
+  if pass "$@" 2>/dev/null; then
+    echo "Invalid PR gate accepted: $1" >&2
     exit 1
   fi
+}
+
+select_paths docs/README.md
+pass
+reject WEB_RESULT=success
+reject PR_BASE_REF=other
+reject CLASSIFY_RESULT=failure
+reject PUBLIC_SAFETY_CHECKS=''
+select_paths .github/workflows/pr.yml apps/runtime/go.mod
+pass PR_BASE_REF=master
+reject PR_BASE_REF=master RUNTIME_RESULT=success
+for gate in BRANCH_POLICY_RESULT CLASSIFY_RESULT PUBLIC_SAFETY_RESULT; do
+  reject PR_BASE_REF=master "${gate}=failure"
 done
-# The E2E artifacts are produced inside the runtime and analysis workflows; a
-# failed, cancelled, or skipped producer cannot leave the PR gate green.
-for producer in ANALYSIS RUNTIME; do
-  for invalid in skipped cancelled failure; do
-    if (export SYSTEM_E2E_EXPECTED=true SYSTEM_E2E_RESULT=success ANALYSIS_EXPECTED=true \
-      ANALYSIS_RESULT=success RUNTIME_EXPECTED=true RUNTIME_RESULT=success "${producer}_RESULT=${invalid}"
-      run_checker >/dev/null 2>&1); then
-      echo "PR gate accepted a ${invalid} ${producer} producer for System E2E." >&2
-      exit 1
-    fi
+for change in 'del(.web_checks)' '.web_checks = "invalid"' '.analysis_image = "false"' '.unused = "false"'; do
+  reject PR_BASE_REF=master PR_SELECTION="$(jq -c "${change}" <<<"${PR_SELECTION}")"
+done
+
+select_paths apps/web/src/login.test.ts
+pass WEB_RESULT=success WEB_CHECKS='scripts=success unit=success web=success edge=skipped distribution=skipped'
+reject WEB_RESULT=success WEB_CHECKS='scripts=success unit=skipped web=success edge=skipped distribution=skipped'
+reject WEB_RESULT=success WEB_CHECKS='scripts=success unit=success web=success edge=success distribution=skipped'
+select_paths scripts/ci/check-pr-branch-policy.sh
+pass WORKFLOW_LINT_RESULT=success WORKFLOW_LINT_CHECKS='actionlint=skipped go-runtime=skipped go-tools=skipped policy-scripts=success'
+
+# Exercise all optional jobs, including each child's missing and non-success states.
+select_paths .github/workflows/pr.yml apps/runtime/go.mod
+export WORKFLOW_LINT_RESULT=success API_RESULT=success WEB_RESULT=success
+export ANALYSIS_RESULT=success RUNTIME_RESULT=success SYSTEM_E2E_RESULT=success
+export WORKFLOW_LINT_CHECKS='actionlint=success go-runtime=success go-tools=success policy-scripts=success'
+export API_CHECKS='http4s-patch=success quality=success test=success external-services=success'
+export WEB_CHECKS='scripts=success unit=success web=success edge=success distribution=success'
+export ANALYSIS_CHECKS='analysis-worker=success runtime-image=success controlled-worker=success'
+export RUNTIME_CHECKS='scope=success dockerfile-lint=success runtime-image=success'
+export SYSTEM_E2E_CHECKS='system=success'
+pass
+for gate in PUBLIC_SAFETY WORKFLOW_LINT API WEB ANALYSIS RUNTIME SYSTEM_E2E; do
+  var="${gate}_CHECKS"
+  reject "${var}="
+  for invalid in skipped cancelled failure unknown ''; do
+    reject "${gate}_RESULT=${invalid}"
+    for child in ${!var}; do
+      reject "${var}=${!var/${child}/${child%=*}=${invalid}}"
+    done
   done
 done
-if SYSTEM_E2E_EXPECTED=false SYSTEM_E2E_RESULT=success run_checker >/dev/null 2>&1; then
-  echo "System E2E gate accepted an unexpected run." >&2
-  exit 1
-fi
-if SYSTEM_E2E_EXPECTED=invalid run_checker >/dev/null 2>&1; then
-  echo "System E2E gate accepted an invalid classifier output." >&2
-  exit 1
-fi
-
-PR_BASE_REF=master SYSTEM_E2E_EXPECTED=true API_EXPECTED=true ANALYSIS_EXPECTED=true RUNTIME_EXPECTED=true \
-  run_checker >/dev/null
-for gate in BRANCH_POLICY_RESULT CLASSIFY_RESULT PUBLIC_SAFETY_RESULT; do
-  if (export PR_BASE_REF=master "${gate}=failure"; run_checker >/dev/null 2>&1); then
-    echo "Release PR accepted a failed ${gate}." >&2
-    exit 1
-  fi
-done
-if PR_BASE_REF=master RUNTIME_RESULT=failure run_checker >/dev/null 2>&1; then
-  echo "Release PR accepted an unexpectedly executed failing suite." >&2
-  exit 1
-fi
-if PR_BASE_REF=master SYSTEM_E2E_RESULT=success run_checker >/dev/null 2>&1; then
-  echo "Release PR accepted an unexpectedly executed System E2E suite." >&2
-  exit 1
-fi
-
-echo "PR readiness checker tests passed."
+echo 'PR readiness checker tests passed.'

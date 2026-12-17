@@ -9,6 +9,11 @@ on:
         default: false
         type: boolean
     outputs:
+      checks:
+        value: >-
+          scope=${{ jobs.scope.outputs.checked || 'skipped' }}
+          dockerfile-lint=${{ jobs.dockerfile-lint.outputs.checked || 'skipped' }}
+          runtime-image=${{ jobs.runtime-image.outputs.checked || 'skipped' }}
       artifact_id:
         value: ${{ jobs.runtime-image.outputs.artifact_id }}
       artifact_digest:
@@ -43,6 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
+      checked: ${{ job.status }}
       runtime: ${{ steps.changes.outputs.runtime }}
       http4s_patch: ${{ steps.changes.outputs.http4s_patch }}
     steps:
@@ -107,6 +113,8 @@ jobs:
     if: needs.scope.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,6 +135,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.runtime == 'true'
     outputs:
+      checked: ${{ job.status }}
       artifact_digest: ${{ steps.image-upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.image-upload.outputs.artifact-id }}
       artifact_name: ${{ steps.candidate.outputs.artifact_name }}

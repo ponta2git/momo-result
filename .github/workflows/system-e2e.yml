@@ -76,30 +76,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read pinned database revision
-        id: revisions
-        run: |
-          db_ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${db_ref}" =~ ^[0-9a-f]{40}$ ]]
-          printf 'db=%s\n' "${db_ref}" >> "${GITHUB_OUTPUT}"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/checkout-momo-db
+      - uses: ./.github/actions/setup-node-project
         with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.revisions.outputs.db }}
-          path: _deps/momo-db
-          sparse-checkout: drizzle
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          check-latest: true
-          cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            apps/web/pnpm-lock.yaml
-            apps/edge/pnpm-lock.yaml
-      - run: pnpm run install:all
+          directory: all
       - run: pnpm --dir apps/web exec playwright install --with-deps chromium
       - name: Build structured CI tool
         if: github.event_name != 'workflow_dispatch'

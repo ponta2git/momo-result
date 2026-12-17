@@ -75,30 +75,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read pinned momo-db revision
-        id: momo-db
-        working-directory: ${{ github.workspace }}
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/checkout-momo-db
         with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: |
-            drizzle
-            docs/examples
-          persist-credentials: false
+          include-ocr-fixture: "true"
 
       - name: Install Rust toolchain
-        run: |
-          rustup self update
-          rustup show active-toolchain
+        run: rustup show active-toolchain
 
       - name: Install native OCR build dependencies
         run: |
@@ -124,9 +106,17 @@ jobs:
           echo "LIBCLANG_PATH=${libclang_dir}" >> "${GITHUB_ENV}"
 
       - name: Cache Cargo
+        id: cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/processing-worker
+
+      - name: Summarize Cargo cache
+        working-directory: ${{ github.workspace }}
+        continue-on-error: true
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: scripts/ci/cache-summary.sh cargo
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -202,22 +192,7 @@ jobs:
           node-version: "26"
           check-latest: true
 
-      - name: Read pinned momo-db revision
-        id: runtime-momo-db
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.runtime-momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: drizzle
-          persist-credentials: false
+      - uses: ./.github/actions/checkout-momo-db
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

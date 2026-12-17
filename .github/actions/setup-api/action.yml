@@ -1,0 +1,91 @@
+name: Set up the API toolchain
+description: Install Java and sbt for the pinned fork or the API with its verified patch.
+inputs:
+  project:
+    description: Build the http4s fork or consume it in an api job
+    default: api
+  patch-artifact-id:
+    description: The single artifact ID produced by the pinned http4s build
+  patch-version:
+    description: The version reported by the pinned fork's sbt build
+runs:
+  using: composite
+  steps:
+    - name: Select sbt dependencies and check the patch reference
+      id: dependencies
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        PATCH_ID: ${{ inputs.patch-artifact-id }}
+        PATCH_VERSION: ${{ inputs.patch-version }}
+      run: |
+        case "${PROJECT}" in
+          http4s)
+            # The fork owns its own sbt version and dependencies.
+            files=(scripts/ci/build-http4s-patch.sh)
+            ;;
+          api)
+            # An empty ID would download every artifact in the run.
+            [[ "${PATCH_ID}" =~ ^[1-9][0-9]*$ && "${PATCH_VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] ||
+              { echo 'Invalid http4s patch reference.' >&2; exit 1; }
+            files=(apps/api/build.sbt 'apps/api/project/**')
+            ;;
+          *) echo 'Unknown sbt project.' >&2; exit 1 ;;
+        esac
+        {
+          echo 'paths<<EOF'
+          printf '%s\n' .http4s-ref "${files[@]}"
+          echo EOF
+        } >> "${GITHUB_OUTPUT}"
+
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      id: java
+      with:
+        distribution: temurin
+        java-version: "25"
+        check-latest: true
+        cache: sbt
+        cache-dependency-path: ${{ steps.dependencies.outputs.paths }}
+
+    - name: Summarize sbt cache
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      continue-on-error: true
+      env:
+        CACHE_HIT: ${{ steps.java.outputs.cache-hit }}
+      run: scripts/ci/cache-summary.sh sbt
+
+    - uses: sbt/setup-sbt@95665340d6dfc3a033181b5434050fc8f64a0fa3 # v1.6.0
+
+    - name: Download fixed http4s fork artifacts
+      if: inputs.project == 'api'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.patch-artifact-id }}
+        path: ${{ runner.temp }}/http4s-local
+
+    - name: Verify and install the pinned http4s modules
+      if: inputs.project == 'api'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        PATCH_VERSION: ${{ inputs.patch-version }}
+      run: |
+        patch="${RUNNER_TEMP}/http4s-local"
+        if ! cmp -s .http4s-ref "${patch}/source-sha.txt" ||
+            [[ "$(< "${patch}/version.txt")" != "${PATCH_VERSION}" ]]; then
+          echo 'The downloaded http4s patch does not match the selected revision and version.' >&2
+          exit 1
+        fi
+        for module in core server ember-core ember-server; do
+          name="http4s-${module}_3"
+          dir="${patch}/org.http4s/${name}/${PATCH_VERSION}"
+          if [[ ! -s "${dir}/jars/${name}.jar" ]] ||
+              ! grep -Fq "revision=\"${PATCH_VERSION}\"" "${dir}/ivys/ivy.xml"; then
+            echo "Missing or invalid ${name} patch module." >&2
+            exit 1
+          fi
+        done
+        mkdir -p "${HOME}/.ivy2/local"
+        cp -R "${patch}/org.http4s" "${HOME}/.ivy2/local/"
+        printf 'MOMO_HTTP4S_PATCHED_VERSION=%s\n' "${PATCH_VERSION}" >> "${GITHUB_ENV}"

@@ -167,22 +167,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read pinned momo-db revision
-        id: momo-db
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: drizzle
-          persist-credentials: false
+      - uses: ./.github/actions/checkout-momo-db
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -18,6 +18,7 @@ func provider(command string, args []string, in io.Reader, out io.Writer) error 
 		"runtime-machine-evidence": 1, "runtime-machine-id": 1, "analysis-reusable-release": 1,
 		"runtime-machine-start-id": 1, "analysis-machine-start-id": 4,
 		"analysis-machine-identity": 0, "analysis-machine-evidence": 4, "analysis-secrets": 1,
+		"candidate-manifest": 3, "verify-candidate-manifest": 4, "verify-run-artifact": 4,
 		"canonical-json": 0, "public-edge-evidence": 0}
 	n, ok := counts[command]
 	if !ok || len(args) != n {
@@ -36,6 +37,17 @@ func provider(command string, args []string, in io.Reader, out io.Writer) error 
 		return manifestArtifact(value, args[0], args[1])
 	case "analysis-secrets":
 		return secrets(value, args[0])
+	case "candidate-manifest":
+		line, err := candidateManifest(value, runIdentity{args[0], args[1], args[2]})
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(out, line)
+		return err
+	case "verify-candidate-manifest":
+		return verifyCandidateManifest(value, args[0], runIdentity{args[1], args[2], args[3]})
+	case "verify-run-artifact":
+		return verifyRunArtifact(value, args[0], args[1], args[2], args[3])
 	case "canonical-json":
 		encoder := json.NewEncoder(out)
 		encoder.SetEscapeHTML(false)
@@ -103,13 +115,7 @@ func manifestArtifact(v any, path, runID string) error {
 	if _, _, err = validateRuntimeDeployment(m, runIdentity{RunID: runID, RunAttempt: m.text("runAttempt"), Commit: m.text("commit")}); err != nil {
 		return err
 	}
-	id, name, expectedDigest := str(field(m, "manifestArtifactId")), str(field(m, "manifestArtifactName")), str(field(m, "manifestArtifactDigest"))
-	if !positiveIDPattern.MatchString(runID) || !positiveIDPattern.MatchString(id) || !digestPattern.MatchString(expectedDigest) ||
-		name == "" || number(field(v, "id")) != id || field(v, "name") != name || field(v, "digest") != expectedDigest ||
-		field(v, "expired") != false || number(field(v, "workflow_run", "id")) != runID {
-		return invalid
-	}
-	return nil
+	return verifyRunArtifact([]any{v}, runID, m.text("manifestArtifactName"), m.text("manifestArtifactId"), m.text("manifestArtifactDigest"))
 }
 
 func secrets(v any, mode string) error {

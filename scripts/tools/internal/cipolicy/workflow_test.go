@@ -89,7 +89,7 @@ func TestPRGateWiring(t *testing.T) {
 	}
 	var env map[string]string
 	for _, s := range ready.Steps {
-		if s.Run == "scripts/ci/check-pr-ready.sh" && !s.Optional && s.If == "" {
+		if s.Run == "scripts/ci/check-workflow-gates.sh pr" && !s.Optional && s.If == "" {
 			env = s.Env
 		}
 	}
@@ -153,9 +153,6 @@ func TestPRGateWiring(t *testing.T) {
 				expect(t, "exploration is opt-in", child.If, "github.event_name == 'workflow_dispatch'")
 				continue
 			}
-			if id == "runtime" && strings.Contains(child.If, "github.event_name != 'pull_request'") {
-				continue
-			}
 			expect(t, id+"."+name, child.Outputs["checked"], "${{ job.status }}")
 			if !strings.Contains(checks, name+"=${{ jobs."+name+".outputs.checked || 'skipped' }}") {
 				t.Errorf("missing %s.%s in checks", id, name)
@@ -198,10 +195,24 @@ func TestIndependentQualityAndImageGates(t *testing.T) {
 			t.Error("unexpected Worker quality dependency")
 		}
 	}
+	quality := workflow(t, "worker-quality").Jobs
+	release := quality["release"]
+	expect(t, "release profile", release.If, "github.event_name != 'workflow_dispatch' && inputs.test_release")
+	if release.Needs != nil || quality["analysis-worker"].Needs != nil {
+		t.Error("release tests and the normal Worker suite must run independently")
+	}
+	verified := false
+	for _, s := range release.Steps {
+		if s.Run == "cargo test --locked --release --workspace --lib" && !s.Optional && s.If == "" {
+			verified = true
+		}
+	}
+	if !verified {
+		t.Error("release profile must exercise all Worker libraries")
+	}
 	for _, c := range []struct{ workflow, job, id, condition, command string }{
 		{"web", "web", "ui", "inputs.check_ui", "playwright test"},
 		{"web", "edge", "check", "inputs.check_edge", "apps/edge check"},
-		{"worker-quality", "analysis-worker", "release", "inputs.test_release", "cargo test --locked --release --workspace --lib"},
 	} {
 		j := workflow(t, c.workflow).Jobs[c.job]
 		var target step
@@ -215,5 +226,53 @@ func TestIndependentQualityAndImageGates(t *testing.T) {
 		}
 		expect(t, c.id, target.If, c.condition)
 		expect(t, c.id+" result", j.Outputs[c.id], "${{ steps."+c.id+".outcome }}")
+	}
+}
+
+func TestReleaseUsesTheTestedManifest(t *testing.T) {
+	pr := workflow(t, "pr").Jobs
+	release := workflow(t, "deploy").Jobs
+	system := workflow(t, "system-e2e").Jobs["system"]
+	for _, jobs := range []map[string]job{pr, release} {
+		expect(t, "runtime", jobs["runtime"].Uses, "./.github/workflows/runtime.yml")
+		if len(jobs["system-e2e"].With) != 1 {
+			t.Fatal("system E2E requires the single set of producer outputs")
+		}
+	}
+	producers := pr["system-e2e"].With["producers"]
+	expect(t, "producers", release["system-e2e"].With["producers"], producers)
+	for _, name := range []string{"runtime", "web", "worker"} {
+		if !strings.Contains(producers, "toJSON(needs."+name+".outputs)") {
+			t.Errorf("missing producer %s", name)
+		}
+	}
+	var accept, confirm, gate step
+	for _, s := range system.Steps {
+		if s.ID == "accept" {
+			accept = s
+		}
+	}
+	expect(t, "manual boundary", accept.If, "github.event_name != 'workflow_dispatch'")
+	expect(t, "system suite", accept.Env["JOURNEYS"], "${{ steps.journeys.outcome }}")
+	expect(t, "recovery suite", accept.Env["RECOVERY"], "${{ steps.recovery.outcome }}")
+	expect(t, "tested hash", system.Outputs["verified_sha256"], "${{ steps.accept.outputs.sha256 }}")
+	for _, s := range release["release-ready"].Steps {
+		if s.ID == "confirm" {
+			confirm = s
+		}
+		if s.Run == "scripts/ci/check-workflow-gates.sh release" && !s.Optional && s.If == "" {
+			gate = s
+		}
+	}
+	expect(t, "selected again", confirm.Env["PRODUCERS"], producers)
+	expect(t, "verified", confirm.Env["VERIFIED_SHA256"], "${{ needs.system-e2e.outputs.verified_sha256 }}")
+	for _, need := range release["release-ready"].Needs.([]any) {
+		name := need.(string)
+		prefix := strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		expect(t, name, gate.Env[prefix+"_RESULT"], "${{ needs."+name+".result }}")
+		expect(t, name, gate.Env[prefix+"_CHECKS"], "${{ needs."+name+".outputs.checks }}")
+	}
+	if release["deploy"].Needs != "release-ready" {
+		t.Fatal("production must take its candidates solely from release-ready")
 	}
 }

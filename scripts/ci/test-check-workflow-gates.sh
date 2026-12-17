@@ -13,7 +13,7 @@ select_paths() {
 }
 
 pass() {
-  env "$@" scripts/ci/check-pr-ready.sh >/dev/null
+  env "$@" scripts/ci/check-workflow-gates.sh pr >/dev/null
 }
 
 reject() {
@@ -50,7 +50,7 @@ edge=(
   WEB_RESULT=success
   WEB_CHECKS='scripts=success unit=skipped web=success ui=skipped edge=success edge-check=success distribution=success'
   WORKER_RESULT=success WORKER_CHECKS='runtime-image=success controlled-worker=success'
-  RUNTIME_RESULT=success RUNTIME_CHECKS='scope=success dockerfile-lint=success runtime-image=success'
+  RUNTIME_RESULT=success RUNTIME_CHECKS='dockerfile-lint=success runtime-image=success'
   SYSTEM_E2E_RESULT=success SYSTEM_E2E_CHECKS=system=success
 )
 pass "${edge[@]}"
@@ -68,12 +68,18 @@ export API_CHECKS='http4s-patch=success quality=success test=success external-se
 export WEB_CHECKS='scripts=success unit=success web=success ui=success edge=success edge-check=success distribution=success'
 export WORKER_QUALITY_CHECKS='analysis-worker=success release=success'
 export WORKER_CHECKS='runtime-image=success controlled-worker=success'
-export RUNTIME_CHECKS='scope=success dockerfile-lint=success runtime-image=success'
+export RUNTIME_CHECKS='dockerfile-lint=success runtime-image=success'
 export SYSTEM_E2E_CHECKS='system=success'
 pass
+# The full master decision must ignore PR inputs, including a lightweight PR base.
+PR_SELECTION='' PR_BASE_REF=master scripts/ci/check-workflow-gates.sh release >/dev/null
 for gate in PUBLIC_SAFETY WORKFLOW_LINT API WEB WORKER_QUALITY WORKER RUNTIME SYSTEM_E2E; do
   var="${gate}_CHECKS"
   reject "${var}="
+  if env "${var}=" scripts/ci/check-workflow-gates.sh release >/dev/null 2>&1; then
+    echo "Release accepted missing ${gate} jobs." >&2
+    exit 1
+  fi
   for invalid in skipped cancelled failure unknown ''; do
     reject "${gate}_RESULT=${invalid}"
     for child in ${!var}; do
@@ -81,4 +87,4 @@ for gate in PUBLIC_SAFETY WORKFLOW_LINT API WEB WORKER_QUALITY WORKER RUNTIME SY
     done
   done
 done
-echo 'PR readiness checker tests passed.'
+echo 'PR and release gate tests passed.'

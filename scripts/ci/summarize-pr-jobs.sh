@@ -16,10 +16,10 @@ summarize() {
               "Go (scripts/tools)","Go (apps/runtime)","Policy scripts","Build pinned http4s patch",
               "Format, lint, and OpenAPI","Test and coverage","PostgreSQL","Distribution and E2E scripts",
               "Web unit, component, and runner tests","Web assets and browser","Edge Worker",
-              "Assemble and verify Web edge","analysis-worker","Build, scan, and package processing image",
+              "Assemble and verify Web edge","analysis-worker","Worker release tests","Build, scan, and package processing image",
               "Build and package controlled E2E worker","Lint Dockerfiles",
               "Build, scan, smoke, and package runtime image","system","Web","API","Runtime smoke",
-              "Analysis worker","System E2E","Workflow lint") then . else "Other" end;
+              "Worker quality","Worker images","Explore additional property cases","System E2E","Workflow lint") then . else "Other" end;
       def result:
         .conclusion | if IN("success","failure","cancelled","timed_out","skipped","neutral","action_required")
                       then . else "unknown" end;

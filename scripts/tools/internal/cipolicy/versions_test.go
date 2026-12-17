@@ -40,6 +40,8 @@ func TestBuildVersions(t *testing.T) {
 	expect(t, "Rust toolchain", pin(t, "rust-toolchain.toml", `^channel\s*=\s*"`+release+`"`), rust)
 	expect(t, "Worker builder", pin(t, "apps/processing-worker/Dockerfile", `^ARG RUST_IMAGE=rust:`+release+`-`), rust)
 
+	forkScala := pin(t, "scripts/ci/build-http4s-patch.sh", `HTTP4S_SCALA_VERSION:-`+release+`}`)
+	expect(t, "http4s Scala version", pin(t, "scripts/tools/internal/cievidence/provenance.go", `http4sScalaVersion\s*=\s*"`+release+`"`), forkScala)
 	java := pin(t, "apps/api/build.sbt", `^\s*"-release:(\d+)"`)
 	expect(t, "JDK", pin(t, "Dockerfile", `^ARG JAVA_JDK_IMAGE=eclipse-temurin:(\d+)-jdk-`), java)
 	expect(t, "JRE", pin(t, "Dockerfile", `^ARG JAVA_JRE_IMAGE=eclipse-temurin:(\d+)-jre-`), java)

@@ -138,6 +138,7 @@ jobs:
         run: pnpm --dir apps/web exec playwright test --config playwright.ui.config.ts
         timeout-minutes: 10
       - name: Upload browser UI evidence
+        continue-on-error: true
         if: always() && inputs.check_ui
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -1,0 +1,136 @@
+name: Load verified candidates
+description: Load the same Runtime, Edge and Worker for System E2E or release.
+inputs:
+  mode:
+    description: system additionally loads the test-only artifacts, release prepares deployment
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify the manifest against this run before selecting any downloads
+      id: manifest
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        [[ "${MODE}" == system || "${MODE}" == release ]] || exit 1
+        scripts/ci/ci-tool.sh verify-candidate-manifest "${RUNNER_TEMP}/candidate.json" \
+          "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${GITHUB_SHA}" < "${RUNNER_TEMP}/inventory.json"
+        jq -er '
+          "runtime_name=\(.runtime.name)",
+          "runtime_ref=\(.runtime.imageRef)",
+          ({runtime, worker, edge, session, controlled} | to_entries[] |
+            "\(.key)_id=\(.value.id)",
+            "\(.key)_attempt=\(.value.attempt)",
+            "\(.key)_digest=\(.value.digest)")
+        ' "${RUNNER_TEMP}/candidate.json" >> "${GITHUB_OUTPUT}"
+
+    - name: Download Web edge
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.manifest.outputs.edge_id }}
+        path: web-edge-candidate
+    - name: Download Worker metadata
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.manifest.outputs.worker_id }}
+        path: analysis-candidate-metadata
+
+    - name: Verify Web edge and the Worker image reference
+      id: worker
+      shell: bash
+      env:
+        EDGE_ATTEMPT: ${{ steps.manifest.outputs.edge_attempt }}
+        EDGE_ID: ${{ steps.manifest.outputs.edge_id }}
+        EDGE_DIGEST: ${{ steps.manifest.outputs.edge_digest }}
+        WORKER_ATTEMPT: ${{ steps.manifest.outputs.worker_attempt }}
+      run: |
+        scripts/ci/ci-tool.sh edge-candidate web-edge-candidate \
+          "${GITHUB_RUN_ID}" "${EDGE_ATTEMPT}" "${GITHUB_SHA}" "${EDGE_ID}" "${EDGE_DIGEST}"
+        scripts/ci/ci-tool.sh analysis-candidate analysis-candidate-metadata/candidate.json \
+          "${GITHUB_RUN_ID}" "${WORKER_ATTEMPT}" "${GITHUB_SHA}" --config fly.analysis.toml >> "${GITHUB_OUTPUT}"
+
+    - name: Match the Worker image archive to this run
+      shell: bash
+      env:
+        NAME: ${{ steps.worker.outputs.image_artifact_name }}
+        ID: ${{ steps.worker.outputs.image_artifact_id }}
+        DIGEST: ${{ steps.worker.outputs.image_artifact_digest }}
+      run: |
+        scripts/ci/ci-tool.sh verify-run-artifact "${GITHUB_RUN_ID}" "${NAME}" "${ID}" "${DIGEST}" \
+          < "${RUNNER_TEMP}/inventory.json"
+
+    - name: Download Runtime image
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.manifest.outputs.runtime_id }}
+        path: ${{ steps.manifest.outputs.runtime_name }}
+    - name: Download Worker image
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.worker.outputs.image_artifact_id }}
+        path: analysis-candidate-image
+    - name: Verify and load the Runtime and Worker images
+      shell: bash
+      env:
+        IMAGE_ARTIFACT_NAME: ${{ steps.manifest.outputs.runtime_name }}
+        IMAGE_REF: ${{ steps.manifest.outputs.runtime_ref }}
+        RUNTIME_CANDIDATE_RUN_ATTEMPT: ${{ steps.manifest.outputs.runtime_attempt }}
+        WORKER_REF: ${{ steps.worker.outputs.image_ref }}
+        WORKER_SHA: ${{ steps.worker.outputs.tar_sha256 }}
+      run: |
+        scripts/ci/load-runtime-image-artifact.sh
+        scripts/ci/load-analysis-candidate.sh analysis-candidate-image "${WORKER_REF}" "${WORKER_SHA}"
+
+    - name: Download controlled Worker
+      if: inputs.mode == 'system'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.manifest.outputs.controlled_id }}
+        path: e2e-controlled-worker
+    - name: Download session fixture
+      if: inputs.mode == 'system'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.manifest.outputs.session_id }}
+        path: e2e-session-fixture
+    - name: Bind the E2E fixtures to the verified image IDs
+      if: inputs.mode == 'system'
+      shell: bash
+      env:
+        IMAGE_ARTIFACT_NAME: ${{ steps.manifest.outputs.runtime_name }}
+        CONTROLLED_WORKER_DIR: e2e-controlled-worker
+        CONTROLLED_WORKER_RUN_ATTEMPT: ${{ steps.manifest.outputs.controlled_attempt }}
+        CONTROLLED_WORKER_ARTIFACT_ID: ${{ steps.manifest.outputs.controlled_id }}
+        CONTROLLED_WORKER_ARTIFACT_DIGEST: ${{ steps.manifest.outputs.controlled_digest }}
+        SESSION_FIXTURE_DIR: e2e-session-fixture
+        SESSION_FIXTURE_RUN_ATTEMPT: ${{ steps.manifest.outputs.session_attempt }}
+        SESSION_FIXTURE_ARTIFACT_ID: ${{ steps.manifest.outputs.session_id }}
+        SESSION_FIXTURE_ARTIFACT_DIGEST: ${{ steps.manifest.outputs.session_digest }}
+      run: |
+        runtime_id="$(< "${IMAGE_ARTIFACT_NAME}/image-id.txt")"
+        worker_id="$(< analysis-candidate-image/image-id.txt)"
+        fixtures="$(RUNTIME_IMAGE="${runtime_id}" scripts/ci/load-e2e-artifacts.sh)"
+        {
+          printf '%s\n' "${fixtures}"
+          printf 'MOMO_E2E_RUNTIME_IMAGE=%s\n' "${runtime_id}"
+          printf 'MOMO_E2E_WORKER_IMAGE=%s\n' "${worker_id}"
+          printf 'MOMO_E2E_EDGE_DIR=%s/web-edge-candidate/edge\n' "${GITHUB_WORKSPACE}"
+        } >> "${GITHUB_ENV}"
+
+    - name: Export release inputs after verification
+      if: inputs.mode == 'release'
+      shell: bash
+      env:
+        WORKER_REF: ${{ steps.worker.outputs.image_ref }}
+      run: |
+        jq -er --arg worker "${WORKER_REF}" '
+          "IMAGE_ARTIFACT_NAME=\(.runtime.name)",
+          "IMAGE_REF=\(.runtime.imageRef)",
+          "RUNTIME_CANDIDATE_RUN_ATTEMPT=\(.runtime.attempt)",
+          "SOURCE_ARTIFACT_ID=\(.runtime.id)",
+          "SOURCE_ARTIFACT_DIGEST=\(.runtime.digest)",
+          "EDGE_ARTIFACT_ID=\(.edge.id)",
+          "EDGE_ARTIFACT_DIGEST=\(.edge.digest)",
+          "ANALYSIS_IMAGE_REF=\($worker)"
+        ' "${RUNNER_TEMP}/candidate.json" >> "${GITHUB_ENV}"

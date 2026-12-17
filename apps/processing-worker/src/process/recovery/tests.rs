@@ -1,4 +1,4 @@
-use std::{error::Error, fs, future, io, path::PathBuf, process::Stdio, time::Duration};
+use std::{error::Error, fs, future, io, process::Stdio, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -9,37 +9,12 @@ use tokio::{
 
 use super::RecoverableChild;
 use crate::{
-    cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy, ChildCgroup},
+    cgroup::{ChildCgroup, fixture::process_cgroup},
     execution::{CleanupState, ExecutionError, ExecutionHandle, spawn_child_io},
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
 const CLEANUP_GRACE: Duration = Duration::from_secs(2);
-
-fn fixture() -> Result<(tempfile::TempDir, ChildCgroup, PathBuf), Box<dyn Error>> {
-    let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-    fs::create_dir(&directory)?;
-    // Real process wait/reap and pipe cancellation are the oracle here. Actual cgroup attachment,
-    // descendants, and hard limits remain the Linux image smoke's responsibility.
-    for (name, value) in [
-        ("cgroup.procs", ""),
-        ("cpu.cfs_quota_us", "100000"),
-        ("cpu.cfs_period_us", "100000"),
-        ("memory.limit_in_bytes", "201326592\n"),
-        ("memory.usage_in_bytes", "4096\n"),
-        ("memory.max_usage_in_bytes", "8192\n"),
-        ("memory.failcnt", "0\n"),
-        (
-            "memory.oom_control",
-            "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n",
-        ),
-    ] {
-        fs::write(directory.join(name), value)?;
-    }
-    let cgroup = ChildCgroup::open_fixture(CgroupHierarchy::V1, directory.clone(), 201_326_592)?;
-    Ok((temporary, cgroup, directory))
-}
 
 async fn held_child(cgroup: ChildCgroup) -> io::Result<(RecoverableChild, ChildStdin)> {
     let process = Command::new("/bin/sh")
@@ -88,7 +63,7 @@ fn fixture_panic() -> ! {
 
 #[tokio::test]
 async fn panic_signals_stop_and_cleanup_survives_cancelled_completion() -> TestResult {
-    let (_temporary, cgroup, _directory) = fixture()?;
+    let (_temporary, cgroup, _directory) = process_cgroup()?;
     let (stop, mut stopped) = watch::channel(false);
     let (started, startup) = oneshot::channel();
     let mut execution = ExecutionHandle::spawn(stop, CLEANUP_GRACE, async move {
@@ -132,7 +107,7 @@ async fn panic_signals_stop_and_cleanup_survives_cancelled_completion() -> TestR
 
 #[tokio::test]
 async fn abort_reclaims_the_business_child_and_its_io_task() -> TestResult {
-    let (_temporary, cgroup, _directory) = fixture()?;
+    let (_temporary, cgroup, _directory) = process_cgroup()?;
     let (stop, stopped) = watch::channel(false);
     let (started, startup) = oneshot::channel();
     let (io_dropped, io_finished) = oneshot::channel();
@@ -183,7 +158,7 @@ impl Drop for DropSignal {
 
 #[tokio::test]
 async fn verified_old_execution_cannot_signal_a_later_child() -> TestResult {
-    let (_temporary, cgroup, directory) = fixture()?;
+    let (_temporary, cgroup, directory) = process_cgroup()?;
     let (stop, stopped) = watch::channel(false);
     let mut execution = ExecutionHandle::spawn(stop, CLEANUP_GRACE, async move {
         let child = Command::new("/bin/sh")
@@ -236,7 +211,7 @@ async fn verified_old_execution_cannot_signal_a_later_child() -> TestResult {
 
 #[tokio::test]
 async fn cleanup_failure_does_not_hide_the_original_panic() -> TestResult {
-    let (_temporary, cgroup, directory) = fixture()?;
+    let (_temporary, cgroup, directory) = process_cgroup()?;
     let (stop, _stopped) = watch::channel(false);
     let (started, startup) = oneshot::channel();
     let mut execution = ExecutionHandle::spawn(stop, CLEANUP_GRACE, async move {

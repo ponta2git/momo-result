@@ -781,7 +781,7 @@ mod tests {
     use tokio::process::Command as TokioCommand;
 
     use super::{stop_remaining_process_group, terminate_process_group};
-    use crate::cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy, ChildCgroup};
+    use crate::cgroup::fixture::process_cgroup;
 
     #[test]
     fn process_group_can_be_stopped_after_its_leader_was_reaped() -> Result<(), Box<dyn Error>> {
@@ -825,22 +825,7 @@ mod tests {
     #[tokio::test]
     async fn cgroup_hard_stop_reaches_a_process_that_escaped_the_original_group_with_setsid()
     -> Result<(), Box<dyn Error>> {
-        let temporary = tempfile::tempdir()?;
-        let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-        fs::create_dir(&directory)?;
-        fs::write(directory.join("cgroup.procs"), "")?;
-        fs::write(directory.join("cpu.cfs_quota_us"), "100000")?;
-        fs::write(directory.join("cpu.cfs_period_us"), "100000")?;
-        fs::write(directory.join("memory.limit_in_bytes"), "201326592\n")?;
-        fs::write(directory.join("memory.usage_in_bytes"), "4096\n")?;
-        fs::write(directory.join("memory.max_usage_in_bytes"), "8192\n")?;
-        fs::write(directory.join("memory.failcnt"), "0\n")?;
-        fs::write(
-            directory.join("memory.oom_control"),
-            "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n",
-        )?;
-        let cgroup =
-            ChildCgroup::open_fixture(CgroupHierarchy::V1, directory.clone(), 201_326_592)?;
+        let (_temporary, cgroup, directory) = process_cgroup()?;
 
         let mut leader = TokioCommand::new("/bin/sleep")
             .arg("30")

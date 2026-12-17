@@ -56,22 +56,7 @@ fn runtime_environment() -> Environment {
 }
 
 fn cgroup_fixture() -> tempfile::TempDir {
-    let temporary = tempfile::tempdir().expect("temporary cgroup root");
-    let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-    std::fs::create_dir(&directory).expect("fixture cgroup directory");
-    for (name, value) in [
-        ("cgroup.procs", ""),
-        ("cpu.cfs_quota_us", "100000"),
-        ("cpu.cfs_period_us", "100000"),
-        ("memory.limit_in_bytes", "134217728\n"),
-        ("memory.usage_in_bytes", "0\n"),
-        ("memory.max_usage_in_bytes", "0\n"),
-        ("memory.failcnt", "0\n"),
-        ("memory.oom_control", "oom_kill 0\n"),
-    ] {
-        std::fs::write(directory.join(name), value).expect("fixture cgroup controller");
-    }
-    temporary
+    crate::cgroup::fixture::v1_root(134_217_728).expect("create child cgroup fixture")
 }
 
 fn runtime(

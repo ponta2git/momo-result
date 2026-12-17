@@ -12,7 +12,7 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v15",
+  algorithmVersion: "series-analysis-v16",
   artifactId: "artifact-current",
   artifactSchemaVersion: 11,
   gameTitleId: "gt_momotetsu_2",
@@ -966,7 +966,7 @@ export function makeSeriesAnalysisAdminOverview(): SeriesAnalysisAdminOverview {
     },
     recentJobs: [
       {
-        algorithmVersion: "series-analysis-v15",
+        algorithmVersion: "series-analysis-v16",
         attemptCount: 1,
         coalescedTriggers: [],
         elapsedMilliseconds: 1234,

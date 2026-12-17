@@ -6,8 +6,8 @@ use crate::{
     model::PlayerMatchInput,
     numeric::round_i64,
     stats::{
-        average, median_f64, median_i32, momentum_status, percentile_i32, population_stddev,
-        quality_status, rate, sample_maturity,
+        average, median_f64, median_i32, momentum_status, percentile_f64, percentile_i32,
+        population_stddev, quality_status, rate, sample_maturity,
     },
 };
 
@@ -92,9 +92,9 @@ struct AssetStyleRows<'a> {
     wins: Vec<&'a PlayerMatchInput>,
     seconds: Vec<&'a PlayerMatchInput>,
     lower_half: Vec<&'a PlayerMatchInput>,
-    win_margins: Vec<i32>,
-    second_gaps: Vec<i32>,
-    lower_half_gaps: Vec<i32>,
+    win_margins: Vec<f64>,
+    second_gaps: Vec<f64>,
+    lower_half_gaps: Vec<f64>,
 }
 
 use super::{
@@ -382,9 +382,9 @@ fn asset_style_thresholds(
     AssetStyleThresholds {
         low: percentile_i32(&grouped.assets, 0.1),
         high: percentile_i32(&grouped.assets, 0.9),
-        blowout_win: percentile_i32(&grouped.win_margins, 0.75),
-        near_miss_second: percentile_i32(&grouped.second_gaps, 0.25),
-        heavy_loss: percentile_i32(&grouped.lower_half_gaps, 0.75),
+        blowout_win: percentile_f64(&grouped.win_margins, 0.75),
+        near_miss_second: percentile_f64(&grouped.second_gaps, 0.25),
+        heavy_loss: percentile_f64(&grouped.lower_half_gaps, 0.75),
     }
 }
 
@@ -493,9 +493,9 @@ fn asset_style_base<'a>(
                     .map(|row| row.total_assets_man_yen)
                     .collect::<Vec<_>>(),
             ),
-            win_median_margin: median_i32(&grouped.win_margins),
-            second_median_gap: median_i32(&grouped.second_gaps),
-            lower_half_median_gap: median_i32(&grouped.lower_half_gaps),
+            win_median_margin: median_f64(&grouped.win_margins),
+            second_median_gap: median_f64(&grouped.second_gaps),
+            lower_half_median_gap: median_f64(&grouped.lower_half_gaps),
             blowout_win_count,
             near_miss_second_count,
             heavy_loss_count,
@@ -534,24 +534,22 @@ fn asset_style_rows<'a>(
         .copied()
         .filter(|row| row.rank >= 3)
         .collect::<Vec<_>>();
-    let winner_gap = |row: &&PlayerMatchInput| {
-        assets_by_rank
-            .get(&(row.match_id.as_str(), 1))
-            .copied()
-            .unwrap_or(row.total_assets_man_yen)
-            - row.total_assets_man_yen
+    // Both i32 inputs and their full signed difference are exact in f64.
+    let assets_at_rank = |row: &PlayerMatchInput, rank| {
+        f64::from(
+            assets_by_rank
+                .get(&(row.match_id.as_str(), rank))
+                .copied()
+                .unwrap_or(row.total_assets_man_yen),
+        )
     };
+    let winner_gap =
+        |row: &&PlayerMatchInput| assets_at_rank(row, 1) - f64::from(row.total_assets_man_yen);
     AssetStyleRows {
         assets: rows.iter().map(|row| row.total_assets_man_yen).collect(),
         win_margins: wins
             .iter()
-            .map(|row| {
-                row.total_assets_man_yen
-                    - assets_by_rank
-                        .get(&(row.match_id.as_str(), 2))
-                        .copied()
-                        .unwrap_or(row.total_assets_man_yen)
-            })
+            .map(|row| f64::from(row.total_assets_man_yen) - assets_at_rank(row, 2))
             .collect(),
         second_gaps: seconds.iter().map(winner_gap).collect(),
         lower_half_gaps: lower_half.iter().map(winner_gap).collect(),
@@ -561,15 +559,15 @@ fn asset_style_rows<'a>(
     }
 }
 
-fn threshold_count(
-    values: &[i32],
+fn threshold_count<T: Copy + Into<f64>>(
+    values: &[T],
     threshold: Option<f64>,
     compare: impl Fn(f64, f64) -> bool,
 ) -> usize {
     threshold.map_or(0, |threshold| {
         values
             .iter()
-            .filter(|value| compare(f64::from(**value), threshold))
+            .filter(|value| compare((**value).into(), threshold))
             .count()
     })
 }

@@ -11173,8 +11173,8 @@
                     "type" : "null"
                   },
                   {
-                    "maximum" : 2147483647,
-                    "minimum" : -2147483648,
+                    "maximum" : 4294967295,
+                    "minimum" : -4294967295,
                     "type" : "integer",
                     "x-momo-integerToken" : true
                   }
@@ -11642,8 +11642,8 @@
                     "type" : "null"
                   },
                   {
-                    "maximum" : 2147483647,
-                    "minimum" : -2147483648,
+                    "maximum" : 4294967295,
+                    "minimum" : -4294967295,
                     "type" : "integer",
                     "x-momo-integerToken" : true
                   }
@@ -11681,8 +11681,8 @@
                     "type" : "null"
                   },
                   {
-                    "maximum" : 2147483647,
-                    "minimum" : -2147483648,
+                    "maximum" : 4294967295,
+                    "minimum" : -4294967295,
                     "type" : "integer",
                     "x-momo-integerToken" : true
                   }

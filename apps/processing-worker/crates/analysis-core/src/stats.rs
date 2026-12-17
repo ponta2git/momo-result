@@ -185,6 +185,8 @@ pub(super) fn round(value: f64, digits: i32) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use proptest::{collection::vec, prop_assert, proptest, strategy::Strategy};
+
     use super::*;
 
     fn reference_cliffs_delta(left: &[f64], right: &[f64]) -> f64 {
@@ -215,6 +217,28 @@ mod tests {
             let actual = cliffs_delta(&left, &right);
             let expected = reference_cliffs_delta(&left, &right);
             assert!((actual - expected).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn cliffs_delta_is_zero_when_either_sample_is_empty() {
+        assert!(cliffs_delta(&[], &[1.0]).abs() < f64::EPSILON);
+        assert!(cliffs_delta(&[1.0], &[]).abs() < f64::EPSILON);
+    }
+
+    fn sample() -> impl Strategy<Value = Vec<f64>> {
+        // A narrow range exercises ties. The reference requires nonempty samples.
+        vec((-8_i32..=8).prop_map(f64::from), 1..=16)
+    }
+
+    proptest! {
+        #![proptest_config(crate::property_config())]
+
+        #[test]
+        fn cliffs_delta_matches_all_pairs(left in sample(), right in sample()) {
+            let actual = cliffs_delta(&left, &right);
+            let expected = reference_cliffs_delta(&left, &right);
+            prop_assert!((actual - expected).abs() < f64::EPSILON, "{actual} != {expected}");
         }
     }
 

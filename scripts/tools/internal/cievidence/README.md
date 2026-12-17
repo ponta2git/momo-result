@@ -9,12 +9,12 @@ nonzero exit blocks its flow.
 
 | Command | Success output / contract |
 | --- | --- |
+| `candidate-manifest` | `RUN_ID MAX_ATTEMPT COMMIT < producers.json`. Canonical one-line JSON from the `runtime`, `worker` and `web` workflow outputs. Gate results are excluded from the hash. |
+| `verify-candidate-manifest` | `FILE RUN_ID MAX_ATTEMPT COMMIT < inventory.json`. No output. Requires the exact canonical form, the tested commit and all five matching uploads. |
+| `verify-run-artifact` | `RUN_ID NAME ID DIGEST < inventory.json`. No output. Checks one upload, including the manifest archive or the Worker image selected by verified metadata. |
 | `runtime-candidate` | No output. Checks the candidate, patch, regular artifact files, actual archive/config hashes, and checkout pin. `repoRoot` supplies `fly.toml` and `.http4s-ref`. |
 | `analysis-candidate` | Existing `key=value` candidate outputs after exact identity and digest checks. |
 | `runtime-deployment` | Existing `key=value` deployment outputs. Requires schema v4 with the API image and Web edge from the same run/commit, preserving their separate producer attempts and the deployed edge version. Recorded patch revisions are not compared to the current checkout. |
-| `runtime-release-selection` | Selected artifact ID/name, producer attempt, and image reference as `key=value`. |
-| `analysis-release-selection` | No output. Checks the worker metadata artifact against its producer run/attempt and validates its digest. |
-| `e2e-artifact-selection` | No output. Checks a positive producer attempt, one positive artifact ID, and the upload digest format before downloading. |
 | `edge-candidate` | No output. Checks the complete prebuilt Worker/config/assets tree against the producer run/attempt/commit and candidate hash before system E2E or deployment. |
 | `edge-deployment` | Allowlisted Worker name/version JSON from one matching Wrangler structured deploy event; rejects ambiguous or malformed output. |
 | `e2e-candidate` | System E2E test artifact, not a release candidate. `controlled-worker` prints `image_ref`/`image_id` after archive sidecar and hash checks; `session-fixture` prints nothing after checking the JAR hash and its binding to the supplied, already verified Runtime image ID. Both check the producer run/attempt/commit and the artifact ID/digest format. |
@@ -24,6 +24,15 @@ nonzero exit blocks its flow.
 | `analysis-archive` | Verified image ID. Checks archive bytes and sidecars; the caller still owns decompression, Docker loading, and pipeline failure propagation. |
 | `image-id-match` | No output. Both IDs must be valid and equal. |
 | `file-digest-match` | No output. The actual file hash must equal the supplied bare SHA-256. |
+
+The manifest records Runtime, Web edge, Worker metadata, the controlled Worker
+and the session fixture. Producer attempts may differ on a partial rerun. The
+session fixture shares the Runtime attempt. No producer can come from a later
+attempt. The inventory is the flattened array of artifacts from all pages of the
+current run. Each selected ID and name must match exactly one non-expired upload
+with the expected run ID and archive digest. The workflow separately checks the
+hash of the manifest file verified by E2E. Each payload still requires its own
+candidate validation before use.
 
 `analysis-candidate` and `runtime-deployment` accept `--config <file>` after their
 four positional arguments. The hash comparison completes before candidate or

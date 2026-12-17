@@ -127,8 +127,17 @@ jobs:
       - name: Lint check
         run: cargo clippy --locked --workspace --all-targets
 
+      - name: Check documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps --document-private-items
+
       - name: Test
         run: cargo test --locked --workspace
+
+      - name: Test release profile before deployment
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: cargo test --locked --release --workspace --lib
 
       - name: Apply momo-db migrations
         env:

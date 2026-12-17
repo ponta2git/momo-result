@@ -1206,12 +1206,17 @@ const ASSET_ENTRIES: Schema = Schema::Array {
     item: &ASSET_ENTRY,
     maximum: 4,
 };
+// Ranks come from the recorded result. Either player may have the higher assets.
+const NULLABLE_ASSET_GAP: Schema = Schema::Nullable(&Schema::Integer {
+    minimum: -4_294_967_295,
+    maximum: 4_294_967_295,
+});
 const ASSET_STYLE_FIELDS: &[Field] = &[
     field("lowAssetThreshold", &NULLABLE_I32),
     field("highAssetThreshold", &NULLABLE_I32),
-    field("blowoutWinThreshold", &NULLABLE_I32),
-    field("nearMissSecondThreshold", &NULLABLE_I32),
-    field("heavyLossThreshold", &NULLABLE_I32),
+    field("blowoutWinThreshold", &NULLABLE_ASSET_GAP),
+    field("nearMissSecondThreshold", &NULLABLE_ASSET_GAP),
+    field("heavyLossThreshold", &NULLABLE_ASSET_GAP),
     field("entries", &ASSET_ENTRIES),
 ];
 const ASSET_STYLE: Schema = Schema::Object(ASSET_STYLE_FIELDS);

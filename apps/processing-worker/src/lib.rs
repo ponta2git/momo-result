@@ -18,10 +18,6 @@ mod job_lease;
 mod notifications;
 mod ocr;
 mod postgres;
-#[expect(
-    unsafe_code,
-    reason = "all operating-system FFI is isolated here behind checked safe APIs and documented blocks"
-)]
 mod process;
 mod resource_budget;
 mod runtime_identifier;

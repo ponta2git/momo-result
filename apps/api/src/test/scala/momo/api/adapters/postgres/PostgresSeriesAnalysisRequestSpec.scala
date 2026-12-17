@@ -23,8 +23,8 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
   private def seedTitle(id: GameTitleId): IO[Unit] =
     sql"""
       UPDATE series_analysis_release_state
-      SET algorithm_version = 'series-analysis-v15', artifact_schema_version = 11,
-          validation_contract_id = 'series-analysis-artifact-v11-full-validation-v2'
+      SET algorithm_version = 'series-analysis-v16', artifact_schema_version = 11,
+          validation_contract_id = 'series-analysis-artifact-v11-full-validation-v3'
       WHERE singleton_key = 'current'
     """.update.run.transact(transactor) *>
       new PostgresGameTitlesRepository[IO](transactor)
@@ -134,9 +134,9 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
         initial,
         (
           0L,
-          "series-analysis-v15",
+          "series-analysis-v16",
           11,
-          Some("series-analysis-artifact-v11-full-validation-v2"),
+          Some("series-analysis-artifact-v11-full-validation-v3"),
           "initial"
         )
       )
@@ -154,7 +154,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
         xa => sql"""
           UPDATE series_analysis_release_state SET algorithm_version = 'promoted-analysis',
             artifact_schema_version = 11,
-            validation_contract_id = 'series-analysis-artifact-v11-full-validation-v2'
+            validation_contract_id = 'series-analysis-artifact-v11-full-validation-v3'
           WHERE singleton_key = 'current'
         """.update.run.transact(xa),
         new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(createdTitle),
@@ -170,7 +170,7 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
         (
           "promoted-analysis",
           11,
-          Some("series-analysis-artifact-v11-full-validation-v2")
+          Some("series-analysis-artifact-v11-full-validation-v3")
         )
       )
 

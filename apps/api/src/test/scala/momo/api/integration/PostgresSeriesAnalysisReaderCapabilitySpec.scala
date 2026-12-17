@@ -28,7 +28,7 @@ final class PostgresSeriesAnalysisReaderCapabilitySpec extends IntegrationSuite:
         active,
         (
           "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v2\"]",
+          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
           false
         ),
       )
@@ -36,7 +36,7 @@ final class PostgresSeriesAnalysisReaderCapabilitySpec extends IntegrationSuite:
         draining,
         (
           "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v2\"]",
+          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
           true
         ),
       )

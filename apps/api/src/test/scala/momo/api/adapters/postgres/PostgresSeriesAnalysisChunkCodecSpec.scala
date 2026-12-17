@@ -543,7 +543,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       inputRevision = 0,
       algorithmVersion = "series-analysis-v1",
       artifactSchemaVersion = 11,
-      validationContractId = Some("series-analysis-artifact-v11-full-validation-v2"),
+      validationContractId = Some("series-analysis-artifact-v11-full-validation-v3"),
       publishedAt = Instant.parse("2026-08-09T00:00:00Z"),
       scopeKind = Some(scope.kind),
       payload = Some(payload),
@@ -558,7 +558,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v15",
+    "series-analysis-v16",
     11,
     Instant.parse("2026-08-09T00:00:00Z"),
   )

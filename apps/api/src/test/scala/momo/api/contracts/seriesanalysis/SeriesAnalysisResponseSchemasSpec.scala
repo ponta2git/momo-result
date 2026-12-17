@@ -109,7 +109,7 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
       "artifactId" -> Json.fromString("artifact-fixture"),
       "gameTitleId" -> Json.fromString("title-fixture"),
       "inputRevision" -> Json.fromString("1"),
-      "algorithmVersion" -> Json.fromString("series-analysis-v15"),
+      "algorithmVersion" -> Json.fromString("series-analysis-v16"),
       "artifactSchemaVersion" -> Json.fromInt(version),
       "publishedAt" -> Json.fromString("2026-01-01T00:00:00Z"),
       "radarBasisCreatedAt" -> Json.Null,

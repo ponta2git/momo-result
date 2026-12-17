@@ -20,7 +20,7 @@ import matchContextFixture from "../../../../../docs/schemas/fixtures/series-ana
 import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v4.json";
 
 const artifact = {
-  algorithmVersion: "series-analysis-v15",
+  algorithmVersion: "series-analysis-v16",
   artifactId: "artifact-1",
   artifactSchemaVersion: 11,
   gameTitleId: "title-1",
@@ -119,6 +119,21 @@ describe("series analysis artifact response decoder", () => {
         }),
       ).rejects.toThrow(`Invalid series analysis ${kind} response.`);
     }
+  });
+
+  it("accepts the full signed asset gap range and rejects impossible gaps", async () => {
+    const response = artifactResponse(aggregateFixture);
+    const profiles = response["assetStyleProfiles"];
+    if (!isObject(profiles)) throw new Error("Missing asset style profiles.");
+    profiles["blowoutWinThreshold"] = 4_294_967_295;
+    profiles["nearMissSecondThreshold"] = -4_294_967_295;
+    profiles["heavyLossThreshold"] = 2_200_000_000;
+    await expect(decodeSeriesAnalysisArtifact("aggregateV5", response)).resolves.toBe(response);
+
+    profiles["heavyLossThreshold"] = 4_294_967_296;
+    await expect(decodeSeriesAnalysisArtifact("aggregateV5", response)).rejects.toThrow(
+      "Invalid series analysis aggregateV5 response.",
+    );
   });
 
   it("requires owner comparison data in an aggregate", async () => {

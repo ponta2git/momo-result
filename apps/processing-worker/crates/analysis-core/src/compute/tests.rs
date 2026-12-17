@@ -650,6 +650,40 @@ fn nonpositive_values_do_not_change_positive_asset_bin_boundaries() {
     assert_eq!(positive_bins(&first), positive_bins(&second));
 }
 
+#[test]
+fn asset_style_preserves_gaps_larger_than_i32() {
+    let player_matches = (1..=4)
+        .zip([i32::MAX, i32::MIN + 2, i32::MIN + 1, i32::MIN])
+        .map(|(player, assets)| {
+            let mut entry = row(1, player);
+            entry.total_assets_man_yen = assets;
+            entry
+        })
+        .collect();
+    let resources = compute_all(&AnalysisInput {
+        game_title_id: String::from("title-1"),
+        input_revision: 1,
+        player_matches,
+    });
+    let aggregate = overall_aggregate(&resources);
+    crate::payload::validate_computed(aggregate).expect("valid aggregate with full-range gaps");
+    let styles = field(&aggregate.payload, "/assetStyleProfiles");
+    assert_eq!(field(styles, "/blowoutWinThreshold"), 4_294_967_293_i64);
+    assert_eq!(field(styles, "/nearMissSecondThreshold"), 4_294_967_293_i64);
+    assert_eq!(field(styles, "/heavyLossThreshold"), 4_294_967_295_i64);
+    for (index, metric, gap) in [
+        (0, "winMedianMargin", 4_294_967_293.0),
+        (1, "secondMedianGap", 4_294_967_293.0),
+        (2, "lowerHalfMedianGap", 4_294_967_294.0),
+        (3, "lowerHalfMedianGap", 4_294_967_295.0),
+    ] {
+        assert_eq!(
+            field(styles, &format!("/entries/{index}/metrics/{metric}")),
+            gap
+        );
+    }
+}
+
 fn revenue_histogram(values: [i32; 4]) -> Value {
     let player_matches = (1..=4)
         .zip(values)

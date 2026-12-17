@@ -161,12 +161,9 @@ while IFS= read -r -d '' path; do
       go_tools=true
       select_all
       ;;
-    scripts/ci/deploy-processing-worker.sh)
-      # A change to the arguments used to start a Worker must prevent reuse.
-      analysis_image=true
-      go_tools=true
-      ;;
-    scripts/ci/deploy-runtime.sh | scripts/ci/push-candidate-image.sh | scripts/ci/release-edge.sh)
+    scripts/ci/deploy-runtime.sh | scripts/ci/deploy-processing-worker.sh | \
+      scripts/ci/push-candidate-image.sh | scripts/ci/release-edge.sh)
+      # Deployment inputs must exercise the whole candidate and prevent Worker reuse.
       system_e2e=true
       go_tools=true
       ;;

@@ -1,0 +1,9 @@
+name: Prepare production tools
+description: Build the local verifiers and install the pinned deployment client.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-ci-tool
+    - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+      with:
+        version: 0.5.33

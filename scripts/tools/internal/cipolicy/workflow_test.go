@@ -16,12 +16,22 @@ import (
 const root = "../../../.."
 
 type step struct {
-	ID, Uses, Run, If string
-	Env, With         map[string]string
-	Optional          bool `yaml:"continue-on-error"`
+	ID, Name, Uses, Run, If string
+	Env, With               map[string]string
+	Optional                bool `yaml:"continue-on-error"`
+}
+
+type lock struct {
+	Queue  string
+	Group  string
+	Cancel bool `yaml:"cancel-in-progress"`
 }
 
 type job struct {
+	Name          string
+	Concurrency   lock
+	Environment   struct{ Name string }
+	Permissions   map[string]string
 	If, Uses      string
 	Needs         any
 	With, Outputs map[string]string
@@ -29,7 +39,8 @@ type job struct {
 }
 
 type definition struct {
-	On struct {
+	Concurrency lock
+	On          struct {
 		Call struct {
 			Outputs map[string]struct{ Value string }
 		} `yaml:"workflow_call"`

@@ -170,6 +170,15 @@ assert_case range-classifier "${policy_only}" scripts/ci/classify-git-range.sh
 assert_case migration-source \
   "$(expected api web analysis analysis_image runtime workflow policy_scripts system_e2e)" \
   scripts/ci/resolve-momo-db-migrations.sh
+assert_case worker-deployment "$(expected analysis_image workflow policy_scripts go_tools)" scripts/ci/deploy-processing-worker.sh
+assert_case workflow-linter-config "$(expected workflow actionlint policy_scripts go_tools)" .github/actionlint.yaml
+assert_case production-setup "$(expected workflow actionlint policy_scripts go_tools)" .github/actions/setup-production/action.yml
+for script in deploy-runtime push-candidate-image release-edge; do
+  assert_case "release-${script}" "$(expected system_e2e workflow policy_scripts go_tools)" "scripts/ci/${script}.sh"
+done
+for script in require-current-release release-receipt deployment-summary publish-runtime-release; do
+  assert_case "release-${script}" "$(expected workflow policy_scripts go_tools)" "scripts/ci/${script}.sh"
+done
 assert_case release-notes-renderer "${policy_only}" scripts/ci/runtime-release-notes.sh
 assert_case image-validator \
   "$(expected runtime workflow policy_scripts)" \

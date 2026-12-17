@@ -18,7 +18,10 @@ case "${SCENARIO:-}" in
    "created_at":"2026-06-02T00:00:00Z","started_at":"2026-06-02T00:00:05Z","completed_at":"2026-06-02T00:00:30Z"},
   {"id":2,"run_attempt":1,"name":"Web","conclusion":"success",
    "created_at":"2026-06-02T00:00:10Z","started_at":"2026-06-02T00:00:15Z","completed_at":"2026-06-02T00:00:45Z"},
-  {"id":3,"run_attempt":1,"name":"System E2E","conclusion":"skipped"}
+  {"id":3,"run_attempt":1,"name":"System E2E","conclusion":"skipped"},
+  {"id":4,"run_attempt":1,"name":"Worker quality / Explore additional property cases","conclusion":"skipped"},
+  {"id":5,"run_attempt":1,"name":"Worker images","conclusion":"skipped"},
+  {"id":6,"run_attempt":1,"name":"Worker quality","conclusion":"skipped"}
 ]}
 JSON
     exit 0 ;;
@@ -57,6 +60,9 @@ run() {
 expect() { grep -Fq "$1" "${GITHUB_STEP_SUMMARY}" || { echo "Missing $1" >&2; exit 1; }; }
 GITHUB_RUN_ATTEMPT=1 run first
 expect 'Elapsed 45s · Sum of job durations 55s'
+expect 'Explore additional property cases #4 | skipped'
+expect 'Worker images #5 | skipped'
+expect 'Worker quality #6 | skipped'
 run normal
 expect 'PR jobs · attempt 2'
 expect 'Aggregate timing unavailable.'

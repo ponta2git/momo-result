@@ -438,13 +438,11 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn covers_only_the_complete_current_writer_generation() {
+    #[tokio::test(start_paused = true)]
+    async fn covers_only_the_complete_current_writer_generation() {
         let monitor = WakeMonitor::new();
-        monitor.0.send_modify(|state| {
-            state.writers = 2;
-            state.settle_after = Instant::now();
-        });
+        monitor.0.send_modify(|state| state.writers = 2);
+        time::advance(SETTLE).await;
         monitor.change(Some(true), false);
         monitor.scanned(monitor.scan_ticket());
         assert!(!monitor.healthy(), "the second writer has not connected");
@@ -463,28 +461,46 @@ mod tests {
         );
         monitor.change(Some(false), true);
         monitor.change(Some(true), true);
+        let early = monitor.scan_ticket();
+        time::advance(SETTLE).await;
+        monitor.scanned(early);
+        assert!(
+            !monitor.healthy(),
+            "a scan started before settlement is stale"
+        );
         monitor.scanned(monitor.scan_ticket());
-        assert!(!monitor.healthy(), "an old transaction may still settle");
+        assert!(
+            monitor.healthy(),
+            "a scan starting at the boundary covers the new generation"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::empty("")]
+    #[case::empty_entry("localhost,")]
+    #[case::duplicate_default_port("localhost,localhost:9091")]
+    #[case::public_domain("example.org")]
+    #[case::public_address("8.8.8.8:80")]
+    #[case::credentials("user@localhost")]
+    #[case::path("localhost/path")]
+    #[case::query("localhost?query")]
+    #[case::scheme("http://host")]
+    fn writer_list_rejects_invalid_entries(#[case] hosts: &str) {
+        assert!(writer_urls(hosts).is_err());
     }
 
     #[test]
-    fn writer_list_rejects_paths_credentials_and_duplicates() {
-        assert!(
-            writer_urls("node1.internal,node2.internal:9092").is_ok(),
-            "two independent writers are valid"
+    fn writer_list_distinguishes_ports_and_bounds_fan_out() {
+        assert!(writer_urls("node1.internal,node2.internal:9092").is_ok());
+        assert!(writer_urls("localhost,localhost:9092").is_ok());
+        let mut hosts = (1..=32)
+            .map(|n| format!("node{n}.internal"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            writer_urls(&hosts.join(",")).map(|urls| urls.len()).ok(),
+            Some(32)
         );
-        for hosts in [
-            "",
-            "a,",
-            "localhost,localhost:9091",
-            "example.org",
-            "8.8.8.8:80",
-            "user@host",
-            "host/path",
-            "a?secret",
-            "http://host",
-        ] {
-            assert!(writer_urls(hosts).is_err(), "invalid private host roster");
-        }
+        hosts.push("extra.internal".into());
+        assert!(writer_urls(&hosts.join(",")).is_err());
     }
 }

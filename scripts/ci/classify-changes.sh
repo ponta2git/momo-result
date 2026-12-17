@@ -139,7 +139,7 @@ while IFS= read -r -d '' path; do
       go_tools=true
       select_all
       ;;
-    scripts/ci/cache-summary.sh)
+    scripts/ci/cache-summary.sh | scripts/ci/image-cache-targets.sh)
       ;;
     scripts/ci/worker-ignored-tests.sh | scripts/ci/worker-ignored-tests.txt)
       # These are the host-side PostgreSQL suites in the Worker quality job.
@@ -229,7 +229,7 @@ while IFS= read -r -d '' path; do
       web_checks=true
       system_e2e=true
       ;;
-    .github/workflows/public-safety.yml)
+    .github/workflows/public-safety.yml | .github/workflows/image-cache.yml)
       ;;
     scripts/tools/internal/cievidence/e2e.go)
       system_e2e=true

@@ -278,6 +278,8 @@ assert_case e2e-artifact-validator-test "$(expected workflow go_tools policy_scr
 assert_case e2e-local-preparation "$(expected web analysis analysis_image system_e2e)" scripts/e2e/prepare.mts
 
 assert_case go-setup "$(expected api web_checks system_e2e workflow actionlint policy_scripts go_tools go_runtime)" .github/actions/setup-go-module/action.yml
+assert_case cache-only "$(expected workflow actionlint policy_scripts go_tools)" .github/workflows/image-cache.yml
+assert_case cache-targets "${policy_only}" scripts/ci/image-cache-targets.sh
 assert_case cache-diagnostic "${policy_only}" scripts/ci/cache-summary.sh
 assert_case db-setup "$(expected api system_e2e workflow actionlint policy_scripts go_tools)" .github/actions/checkout-momo-db/action.yml
 assert_case api-setup "$(expected api http4s_patch workflow actionlint policy_scripts go_tools)" .github/actions/setup-api/action.yml

@@ -190,8 +190,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          cache-from: type=gha,scope=momo-result-runtime-v1
-          cache-to: type=gha,mode=max,scope=momo-result-runtime-v1,ignore-error=true
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-runtime-v2' || '' }}
           context: .
           load: true
           tags: ${{ env.IMAGE_REF }}
@@ -206,7 +205,6 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          cache-from: type=gha,scope=momo-result-runtime-v1
           context: .
           target: e2e-session-fixture
           outputs: type=local,dest=e2e-session-fixture

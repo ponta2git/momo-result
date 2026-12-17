@@ -101,6 +101,10 @@ jobs:
     with:
       package_edge: true
 
+  worker-quality:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/worker-quality.yml
+
   analysis-candidate:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/processing-worker.yml
@@ -386,6 +390,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     needs:
+      - worker-quality
       - analysis-candidate
       - workflow-lint
       - public-safety

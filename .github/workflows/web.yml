@@ -4,7 +4,15 @@ on:
   workflow_call:
     inputs:
       check_web:
-        description: Run Web quality checks and browser tests
+        description: Run Web quality checks and unit tests
+        type: boolean
+        default: true
+      check_scripts:
+        description: Test the integration scripts and shared toolchain
+        type: boolean
+        default: true
+      check_ui:
+        description: Run browser contracts against the built Web assets
         type: boolean
         default: true
       check_edge:
@@ -21,7 +29,9 @@ on:
           scripts=${{ jobs.scripts.outputs.checked || 'skipped' }}
           unit=${{ jobs.unit.outputs.checked || 'skipped' }}
           web=${{ jobs.web.outputs.checked || 'skipped' }}
+          ui=${{ jobs.web.outputs.ui || 'skipped' }}
           edge=${{ jobs.edge.outputs.checked || 'skipped' }}
+          edge-check=${{ jobs.edge.outputs.check || 'skipped' }}
           distribution=${{ jobs.distribution.outputs.checked || 'skipped' }}
       edge_artifact_id:
         value: ${{ jobs.distribution.outputs.edge_artifact_id }}
@@ -35,6 +45,7 @@ permissions:
 
 jobs:
   scripts:
+    if: inputs.check_scripts
     name: Distribution and E2E scripts
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -93,6 +104,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       checked: ${{ job.status }}
+      ui: ${{ steps.ui.outcome }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,17 +126,19 @@ jobs:
         if: inputs.check_web
         timeout-minutes: 5
       - run: pnpm --dir apps/web build
+        if: inputs.check_ui || inputs.package_edge
         timeout-minutes: 5
       - name: Install browser for UI contracts
-        if: inputs.check_web
+        if: inputs.check_ui
         run: pnpm --dir apps/web exec playwright install --with-deps chromium
         timeout-minutes: 10
       - name: Verify browser UI contracts
-        if: inputs.check_web
+        id: ui
+        if: inputs.check_ui
         run: pnpm --dir apps/web exec playwright test --config playwright.ui.config.ts
         timeout-minutes: 10
       - name: Upload browser UI evidence
-        if: always() && inputs.check_web
+        if: always() && inputs.check_ui
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: browser-ui-${{ github.run_id }}-${{ github.run_attempt }}
@@ -151,6 +165,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       checked: ${{ job.status }}
+      check: ${{ steps.check.outcome }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,7 +175,12 @@ jobs:
         with:
           directory: apps/edge
       # The standalone check builds the same Worker once before exercising it.
-      - run: pnpm --dir apps/edge ${{ inputs.check_edge && 'check' || 'build' }}
+      - run: pnpm --dir apps/edge check
+        id: check
+        if: inputs.check_edge
+        timeout-minutes: 5
+      - run: pnpm --dir apps/edge build
+        if: ${{ !inputs.check_edge }}
         timeout-minutes: 5
       - name: Upload Edge bundle
         id: upload

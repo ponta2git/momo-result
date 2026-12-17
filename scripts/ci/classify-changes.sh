@@ -4,8 +4,11 @@ set -euo pipefail
 api=false
 web=false
 web_checks=false
+web_ui=false
+root_checks=false
 edge_checks=false
 analysis=false
+analysis_release=false
 analysis_image=false
 runtime=false
 # Assembled system inputs are independent of each application quality gate.
@@ -20,7 +23,9 @@ workflow=false
 select_all() {
   api=true
   web_checks=true
+  web_ui=true
   edge_checks=true
+  analysis=true
   system_e2e=true
 }
 
@@ -56,6 +61,7 @@ while IFS= read -r -d '' path; do
       system_e2e=true
       ;;
     apps/api/openapi.yaml)
+      web_ui=true
       system_e2e=true
       api=true
       web_checks=true
@@ -77,20 +83,33 @@ while IFS= read -r -d '' path; do
       web_checks=true
       system_e2e=true
       ;;
-    apps/web/e2e/ui/* | apps/web/playwright.ui.config.ts | \
-      apps/web/src/test/* | apps/web/src/*.test.* | apps/web/src/*.spec.* | \
+    apps/web/scripts/check-built-theme.mts | apps/web/e2e/ui/* | apps/web/playwright.ui.config.ts | apps/web/src/test/*)
+      # UI contracts share the factories, MSW fixtures and deferred responses.
+      web_checks=true
+      web_ui=true
+      ;;
+    apps/web/src/*.test.* | apps/web/src/*.spec.* | \
       apps/web/scripts/* | apps/web/oxlint.config.ts | apps/web/vitest.config.*)
       web_checks=true
       ;;
     apps/web/*)
       web_checks=true
+      web_ui=true
       system_e2e=true
       ;;
     apps/processing-worker/tests/*)
       analysis=true
       ;;
-    apps/processing-worker/* | fly.analysis.toml | rust-toolchain.toml)
+    apps/processing-worker/Cargo.toml | apps/processing-worker/*/Cargo.toml | \
+      apps/processing-worker/Cargo.lock | apps/processing-worker/.cargo/* | \
+      apps/processing-worker/Dockerfile | rust-toolchain.toml)
+      analysis=true
+      analysis_release=true
+      system_e2e=true
+      ;;
+    apps/processing-worker/* | fly.analysis.toml)
       # The assembled worker imports fixtures from src/**/tests.rs too.
+      analysis=true
       system_e2e=true
       ;;
     Dockerfile | deploy/* | fly.toml)
@@ -110,6 +129,7 @@ while IFS= read -r -d '' path; do
       system_e2e=true
       ;;
     .momo-db-ref | scripts/ci/apply-momo-db-migrations.sh | scripts/ci/resolve-momo-db-migrations.sh)
+      analysis=true
       system_e2e=true
       api=true
       ;;
@@ -123,18 +143,20 @@ while IFS= read -r -d '' path; do
       ;;
     scripts/build/*.test.mts | scripts/e2e/*.test.mts | tsconfig.json)
       # Root script tests need neither application builds nor container images.
-      web=true
+      root_checks=true
       ;;
     scripts/build/* | scripts/e2e/* | pnpm-lock.yaml | pnpm-workspace.yaml)
       system_e2e=true
       ;;
     package.json)
       web_checks=true
+      web_ui=true
       edge_checks=true
       system_e2e=true
       policy_scripts=true
       ;;
     mise.toml)
+      analysis_release=true
       go_runtime=true
       go_tools=true
       select_all
@@ -175,6 +197,8 @@ while IFS= read -r -d '' path; do
       [[ "${path}" == scripts/ci/public-repo-safety-check.sh ]] || actionlint=true
       ;;
     scripts/ci/*)
+      actionlint=true
+      analysis_release=true
       go_runtime=true
       go_tools=true
       select_all
@@ -186,6 +210,7 @@ while IFS= read -r -d '' path; do
       web_checks=true
       ;;
     .github/actions/checkout-momo-db/*)
+      analysis=true
       api=true
       system_e2e=true
       ;;
@@ -197,12 +222,17 @@ while IFS= read -r -d '' path; do
       api=true
       ;;
     .github/workflows/web.yml | .github/actions/setup-node-project/*)
+      web_ui=true
       web_checks=true
       edge_checks=true
       system_e2e=true
       ;;
     .github/workflows/system-e2e.yml)
       system_e2e=true
+      ;;
+    .github/workflows/worker-quality.yml)
+      analysis=true
+      analysis_release=true
       ;;
     .github/workflows/processing-worker.yml)
       # Also produces the controlled E2E worker.
@@ -217,6 +247,7 @@ while IFS= read -r -d '' path; do
     .github/workflows/runtime-release.yml)
       ;;
     .github/workflows/pr.yml)
+      analysis_release=true
       select_all
       ;;
     .github/workflows/workflow-lint.yml)
@@ -245,6 +276,9 @@ while IFS= read -r -d '' path; do
       ;;
     *)
       # Unknown paths fail closed by exercising every release-relevant gate.
+      analysis_release=true
+      policy_scripts=true
+      actionlint=true
       go_runtime=true
       go_tools=true
       select_all
@@ -252,15 +286,14 @@ while IFS= read -r -d '' path; do
   esac
 done
 
-# The web workflow hosts independent checks and both system-test producers.
-if [[ "${web_checks}" == true || "${edge_checks}" == true || "${system_e2e}" == true ]]; then
-  web=true
-fi
-
+# The assembled suite requires all producers, not every app's host tests.
 if [[ "${system_e2e}" == true ]]; then
   runtime=true
-  analysis=true
   analysis_image=true
+  root_checks=true
+fi
+if [[ "${web_checks}" == true || "${edge_checks}" == true || "${root_checks}" == true ]]; then
+  web=true
 fi
 
 if [[ "${actionlint}" == true || "${go_runtime}" == true || "${go_tools}" == true || "${policy_scripts}" == true ]]; then
@@ -270,8 +303,11 @@ fi
 printf 'api=%s\n' "${api}"
 printf 'web=%s\n' "${web}"
 printf 'web_checks=%s\n' "${web_checks}"
+printf 'web_ui=%s\n' "${web_ui}"
+printf 'root_checks=%s\n' "${root_checks}"
 printf 'edge_checks=%s\n' "${edge_checks}"
 printf 'analysis=%s\n' "${analysis}"
+printf 'analysis_release=%s\n' "${analysis_release}"
 printf 'analysis_image=%s\n' "${analysis_image}"
 printf 'runtime=%s\n' "${runtime}"
 printf 'system_e2e=%s\n' "${system_e2e}"

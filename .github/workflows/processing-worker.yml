@@ -1,4 +1,4 @@
-name: Processing worker
+name: Worker images
 
 on:
   workflow_call:
@@ -8,15 +8,9 @@ on:
         required: false
         default: false
         type: boolean
-      verify_image:
-        description: Build and exercise the production worker image
-        required: false
-        default: true
-        type: boolean
     outputs:
       checks:
         value: >-
-          analysis-worker=${{ jobs.analysis-worker.outputs.checked || 'skipped' }}
           runtime-image=${{ jobs.runtime-image.outputs.checked || 'skipped' }}
           controlled-worker=${{ jobs.controlled-worker.outputs.checked || 'skipped' }}
       metadata_artifact_digest:
@@ -45,115 +39,10 @@ permissions:
   contents: read
 
 jobs:
-  analysis-worker:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_DB: momo_result
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - "5432:5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d momo_result"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/momo_result
-    defaults:
-      run:
-        working-directory: apps/processing-worker
-
-    outputs:
-      checked: ${{ job.status }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/checkout-momo-db
-        with:
-          include-ocr-fixture: "true"
-
-      - name: Install Rust toolchain
-        run: rustup show active-toolchain
-
-      - name: Install native OCR build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ca-certificates \
-            clang \
-            libclang-dev \
-            libleptonica-dev \
-            libtesseract-dev \
-            pkg-config \
-            tesseract-ocr-eng \
-            tesseract-ocr-jpn
-
-      # Runner images ship several LLVM releases. bindgen loads the newest libclang but takes
-      # header search paths from the clang on PATH; the two releases' builtin stdatomic.h then
-      # chain through include_next under one include guard, leaving atomic_int undefined for
-      # leptonica's environ.h. Use the libclang that shares the PATH clang's resource directory.
-      - name: Use the libclang that matches clang
-        run: |
-          libclang_dir="$(dirname "$(dirname "$(clang -print-resource-dir)")")"
-          ls "${libclang_dir}"/libclang*.so* > /dev/null
-          echo "LIBCLANG_PATH=${libclang_dir}" >> "${GITHUB_ENV}"
-
-      - name: Cache Cargo
-        id: cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: apps/processing-worker
-
-      - name: Summarize Cargo cache
-        working-directory: ${{ github.workspace }}
-        continue-on-error: true
-        env:
-          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
-        run: scripts/ci/cache-summary.sh cargo
-
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Lint check
-        run: cargo clippy --locked --workspace --all-targets
-
-      - name: Check documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --no-deps --document-private-items
-
-      - name: Test
-        run: cargo test --locked --workspace
-
-      - name: Test release profile before deployment
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-        run: cargo test --locked --release --workspace --lib
-
-      - name: Apply momo-db migrations
-        env:
-          MOMO_DB_BOOTSTRAP_IS_FRESH: "true"
-        run: ../../scripts/ci/apply-momo-db-migrations.sh
-
-      - name: Check ignored tests and run Analysis and OCR PostgreSQL suites
-        env:
-          ANALYSIS_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          PROCESSING_SCHEDULER_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          OCR_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true"
-        run: ../../scripts/ci/worker-ignored-tests.sh
-
   runtime-image:
     name: Build, scan, and package processing image
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: inputs.verify_image || inputs.package_image
     outputs:
       checked: ${{ job.status }}
       metadata_artifact_digest: ${{ steps.metadata-upload.outputs.artifact-digest }}

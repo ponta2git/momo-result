@@ -46,6 +46,7 @@ Edge 単体では固定の HTML・JavaScript・CSS を使う。統合時は同�
 - **DB スキーマ互換境界（`apiDbQuality`）**: 固定マイグレーション元から legacy / canonical の各境界を別プロセス・別 DB に適用して検証する。起動プローブの派生契約は `node apps/api/scripts/generate-identity-schema-contract.mjs <momo-db/drizzle>` で生成する。legacy 境界スイートは API が legacy モード受理を廃止する変更時まで維持し、[DB 利用規約](../implementation/database.md#識別子とデコード) と同時に見直す。
 - **HTTP テストの使い分け**: 軽量 HTTP テストはテスト専用の `HttpTestRuntime`（InMemory アダプタ）を明示使用する。ただし戦績分析・レーダーの保存状態は InMemory で再現せず、`PostgresHttpAppTestFixtures` で実隔離 DB（`IntegrationSuite` と直列化・事後回収を共有）上に通常の `ApiApp` を組んで検証する。
 - **Worker の純粋境界と実アダプタ分離**: 設定解釈はプロセス全体の環境変数を書き換えず入力注入の純粋関数で並列テストし、ファイルシステム・cgroup・子プロセス回収は実アダプタを通すテストへ分離する。
+- **Worker のプロパティテスト**　通常は [分析コアの共通設定](../../apps/processing-worker/crates/analysis-core/src/lib.rs) の固定シードを使う。[追加探索](../../.github/workflows/worker-quality.yml) を手動で起動すると、実行 ID をシードにして生成件数を増やす。同じ実行を再試行すれば同じ入力を検証でき、新たに起動すれば別の入力を探索できる。手元で再現するときは、同じコミットの `apps/processing-worker` で実行時の `PROPTEST_RNG_SEED` と `PROPTEST_CASES` を指定して `cargo test --locked -p momo-analysis-core --lib` を実行する。
 - **通常実行から外す Worker テスト**　Cargo のワークスペースから列挙した ignored テストを[分類一覧](../../scripts/ci/worker-ignored-tests.txt)と照合する。隔離 DB で直列実行するスイート、回復 E2E で呼び出す制御処理、明示的な計測を区別する。
 - **結果通知の境界**　上限サイズの分析通知の生成・投稿分割・描画は [Worker の PostgreSQL 結合テスト](../../scripts/ci/worker-ignored-tests.sh) で検証する。E2E では実際に投稿された本文と保存状態、障害後の再送を照合する。
 

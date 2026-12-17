@@ -22,6 +22,19 @@ pub mod radar;
 mod stats;
 
 #[cfg(test)]
+fn property_config() -> proptest::test_runner::Config {
+    use proptest::test_runner::{Config, RngSeed};
+
+    Config {
+        cases: 128,
+        rng_seed: RngSeed::Fixed(0),
+        // Promote minimized failures to explicit regression tests instead of writing seed files.
+        failure_persistence: None,
+        ..Config::default()
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::panic,
     reason = "fixture setup must abort immediately with a precise message when checked-in vectors drift"

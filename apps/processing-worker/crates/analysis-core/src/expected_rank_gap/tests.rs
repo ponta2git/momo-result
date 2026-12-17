@@ -287,9 +287,8 @@ fn insufficient_matches_have_no_target_but_invalid_data_aborts_calculation() {
     assert_eq!(two.status, Quality::NoTarget);
     assert_eq!(two.reason_codes, vec!["insufficient_matches"]);
     let all = owned.iter().collect::<Vec<_>>();
-    let all_members = members();
-    let first_three = all_members.get(..3).unwrap_or_default();
-    let three_members = analyze("title", &all, first_three, &levels);
+    let first_three = ["a", "b", "c"].map(String::from);
+    let three_members = analyze("title", &all, &first_three, &levels);
     assert!(
         three_members.is_none(),
         "invalid data must abort calculation"
@@ -308,8 +307,10 @@ fn null_scope(seed: u64, match_count: usize) -> Vec<PlayerMatchInput> {
             let mut spec = [(0, 0, 0, 0); PLAYER_COUNT];
             for (slot, cell) in spec.iter_mut().enumerate() {
                 let pick = |values: [usize; PLAYER_COUNT]| {
-                    i32::try_from(*values.get(slot).unwrap_or(&0))
-                        .unwrap_or_else(|_| panic!("small index"))
+                    values
+                        .get(slot)
+                        .and_then(|value| i32::try_from(*value).ok())
+                        .unwrap_or_else(|| panic!("invalid shuffled slot {slot}"))
                 };
                 *cell = (
                     pick(ranks) + 1,

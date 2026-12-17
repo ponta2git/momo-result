@@ -4,40 +4,46 @@
     reason = "static contract fixtures must be valid before exercising completion validation"
 )]
 
+use rstest::rstest;
 use serde_json::{Value as JsonValue, json};
 
 use super::*;
 use crate::ocr::contract::OcrMediaType;
 
 #[test]
-fn control_configuration_requires_a_lease_safety_margin() {
+fn control_configuration_accepts_a_lease_safety_margin() {
     assert!(
         OcrControlConfig::new(
             String::from("ocr-worker-1"),
-            Duration::from_mins(1),
+            Duration::from_secs(11),
             Duration::from_secs(10),
             Duration::from_secs(5),
         )
         .is_ok()
     );
-    assert!(
+}
+
+#[rstest]
+#[case::invalid_id("bad worker", 60, 10, 5)]
+#[case::no_margin("ocr-worker-1", 10, 10, 5)]
+#[case::short_lease("ocr-worker-1", 9, 10, 5)]
+#[case::no_finalization_time("ocr-worker-1", 60, 0, 5)]
+#[case::no_retry_delay("ocr-worker-1", 60, 10, 0)]
+fn control_configuration_rejects_unsafe_settings(
+    #[case] worker: &str,
+    #[case] lease: u64,
+    #[case] finalization: u64,
+    #[case] retry: u64,
+) {
+    assert!(matches!(
         OcrControlConfig::new(
-            String::from("bad worker"),
-            Duration::from_mins(1),
-            Duration::from_secs(10),
-            Duration::from_secs(5),
-        )
-        .is_err()
-    );
-    assert!(
-        OcrControlConfig::new(
-            String::from("ocr-worker-1"),
-            Duration::from_secs(10),
-            Duration::from_secs(10),
-            Duration::from_secs(5),
-        )
-        .is_err()
-    );
+            worker.into(),
+            Duration::from_secs(lease),
+            Duration::from_secs(finalization),
+            Duration::from_secs(retry),
+        ),
+        Err(OcrControlError::InvalidConfiguration)
+    ));
 }
 
 #[test]
@@ -108,35 +114,27 @@ fn completion_requires_the_claimed_screen_and_its_exact_profile() {
     assert_invalid_completion(&claim, &missing_profile);
 }
 
-#[test]
-fn completion_requires_coherent_payload_discriminators_and_profile() {
-    let claim = valid_claim(RequestedScreenType::TotalAssets);
-
-    for (field, mismatch) in [
-        ("requested_screen_type", json!("revenue")),
-        ("detected_screen_type", json!("revenue")),
-        ("profile_id", json!("full-hd-revenue-v1")),
-    ] {
-        let mut completion = valid_completion(RequestedScreenType::TotalAssets);
-        replace_json_pointer(
-            &mut completion.output.payload,
-            &format!("/{field}"),
-            mismatch,
-        );
-        assert_invalid_completion(&claim, &completion);
-    }
-
-    let mut wrong_parser = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut wrong_parser.output.payload,
-        "/category_payload/parser",
-        json!("revenue"),
-    );
-    assert_invalid_completion(&claim, &wrong_parser);
+#[rstest]
+#[case::requested_screen("/requested_screen_type", json!("revenue"))]
+#[case::detected_screen("/detected_screen_type", json!("revenue"))]
+#[case::profile("/profile_id", json!("full-hd-revenue-v1"))]
+#[case::parser("/category_payload/parser", json!("revenue"))]
+#[case::amount("/category_payload/rows/0/amount_man_yen", json!(999))]
+#[case::missing_source("/players/0/total_assets_man_yen/raw_text", JsonValue::Null)]
+#[case::high_confidence("/players/0/total_assets_man_yen/confidence", json!(1.1))]
+#[case::low_confidence("/players/0/total_assets_man_yen/confidence", json!(-0.1))]
+#[case::forged_order("/players/0/play_order", ocr_field(&json!(1), &json!("player-1"), &json!(1.0)))]
+#[case::duplicate_order("/category_payload/player_order/slots/1/play_order", json!(1))]
+#[case::unknown_member("/players/0/member_id", json!("member-forged"))]
+fn completion_rejects_incoherent_payload_fields(#[case] pointer: &str, #[case] value: JsonValue) {
+    let screen = RequestedScreenType::TotalAssets;
+    let mut completion = valid_completion(screen);
+    replace_json_pointer(&mut completion.output.payload, pointer, value);
+    assert_invalid_completion(&valid_claim(screen), &completion);
 }
 
 #[test]
-fn completion_requires_closed_typed_and_observationally_coherent_payloads() {
+fn completion_requires_closed_payload_and_player_objects() {
     let claim = valid_claim(RequestedScreenType::TotalAssets);
 
     let mut open_payload = valid_completion(RequestedScreenType::TotalAssets);
@@ -166,30 +164,6 @@ fn completion_requires_closed_typed_and_observationally_coherent_payloads() {
         .expect("first player fixture is an object")
         .insert(String::from("unexpected"), JsonValue::Null);
     assert_invalid_completion(&claim, &open_player);
-
-    let mut incoherent_amount = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut incoherent_amount.output.payload,
-        "/category_payload/rows/0/amount_man_yen",
-        json!(999),
-    );
-    assert_invalid_completion(&claim, &incoherent_amount);
-
-    let mut missing_observation_source = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut missing_observation_source.output.payload,
-        "/players/0/total_assets_man_yen/raw_text",
-        JsonValue::Null,
-    );
-    assert_invalid_completion(&claim, &missing_observation_source);
-
-    let mut invalid_confidence = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut invalid_confidence.output.payload,
-        "/players/0/total_assets_man_yen/confidence",
-        json!(1.1),
-    );
-    assert_invalid_completion(&claim, &invalid_confidence);
 }
 
 #[test]
@@ -295,33 +269,8 @@ fn completion_byte_bound_counts_all_columns_and_json_escapes_exactly() {
 }
 
 #[test]
-fn completion_cross_checks_player_order_member_ids_and_warning_references() {
+fn completion_requires_member_ids_to_match_known_aliases() {
     let claim = valid_claim(RequestedScreenType::TotalAssets);
-
-    let mut forged_play_order = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut forged_play_order.output.payload,
-        "/players/0/play_order",
-        ocr_field(&json!(1), &json!("player-1"), &json!(1.0)),
-    );
-    assert_invalid_completion(&claim, &forged_play_order);
-
-    let mut duplicate_category_order = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut duplicate_category_order.output.payload,
-        "/category_payload/player_order/slots/1/play_order",
-        json!(1),
-    );
-    assert_invalid_completion(&claim, &duplicate_category_order);
-
-    let mut unknown_member = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut unknown_member.output.payload,
-        "/players/0/member_id",
-        json!("member-forged"),
-    );
-    assert_invalid_completion(&claim, &unknown_member);
-
     let hints: OcrHints = serde_json::from_value(json!({
         "knownPlayerAliases": [
             {"memberId": "member-known", "aliases": ["player-1"]},
@@ -344,7 +293,11 @@ fn completion_cross_checks_player_order_member_ids_and_warning_references() {
         json!("member-other"),
     );
     assert!(validate_completion(&claim, &hints, &mismatched_member).is_err());
+}
 
+#[test]
+fn completion_rejects_a_warning_bound_to_the_wrong_player() {
+    let claim = valid_claim(RequestedScreenType::TotalAssets);
     let mut wrong_warning_path = completion_with_missing_amount_warning();
     replace_json_pointer(
         &mut wrong_warning_path.output.warnings,
@@ -361,7 +314,7 @@ fn completion_cross_checks_player_order_member_ids_and_warning_references() {
 }
 
 #[test]
-fn completion_requires_exact_finite_nonnegative_sensible_timings() {
+fn completion_requires_exact_timing_keys() {
     let claim = valid_claim(RequestedScreenType::TotalAssets);
 
     let mut missing_key = valid_completion(RequestedScreenType::TotalAssets);
@@ -381,38 +334,18 @@ fn completion_requires_exact_finite_nonnegative_sensible_timings() {
         .expect("timing fixture is an object")
         .insert(String::from("unexpected"), json!(0.0));
     assert_invalid_completion(&claim, &extra_key);
+}
 
-    let mut negative = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut negative.output.timings_milliseconds,
-        "/decode",
-        json!(-1.0),
-    );
-    assert_invalid_completion(&claim, &negative);
-
-    let mut non_numeric = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut non_numeric.output.timings_milliseconds,
-        "/decode",
-        json!("1.0"),
-    );
-    assert_invalid_completion(&claim, &non_numeric);
-
-    let mut inconsistent_total = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut inconsistent_total.output.timings_milliseconds,
-        "/total",
-        json!(3.0),
-    );
-    assert_invalid_completion(&claim, &inconsistent_total);
-
-    let mut beyond_parent_elapsed = valid_completion(RequestedScreenType::TotalAssets);
-    replace_json_pointer(
-        &mut beyond_parent_elapsed.output.timings_milliseconds,
-        "/total",
-        json!(8.0),
-    );
-    assert_invalid_completion(&claim, &beyond_parent_elapsed);
+#[rstest]
+#[case::negative_phase("/decode", json!(-1.0))]
+#[case::non_numeric_phase("/decode", json!("1.0"))]
+#[case::below_phase_sum("/total", json!(3.0))]
+#[case::beyond_parent_elapsed("/total", json!(8.0))]
+fn completion_rejects_invalid_timing_values(#[case] pointer: &str, #[case] value: JsonValue) {
+    let screen = RequestedScreenType::TotalAssets;
+    let mut completion = valid_completion(screen);
+    replace_json_pointer(&mut completion.output.timings_milliseconds, pointer, value);
+    assert_invalid_completion(&valid_claim(screen), &completion);
 }
 
 fn valid_claim(requested_screen_type: RequestedScreenType) -> ClaimedOcrJob {

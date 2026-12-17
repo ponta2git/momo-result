@@ -173,6 +173,8 @@ pub(crate) enum OcrRuntimeConfigError {
 mod tests {
     use std::{cell::Cell, collections::BTreeMap};
 
+    use rstest::rstest;
+
     use super::*;
 
     #[test]
@@ -236,39 +238,56 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn retry_budgets_allow_no_retry_but_reject_unbounded_or_malformed_limits() {
-        for name in [
-            "MOMO_OCR_MAXIMUM_FAILURE_RETRIES",
-            "MOMO_OCR_MAXIMUM_LEASE_RECOVERIES",
-        ] {
-            assert_eq!(retry_limit(&mut |_| None, name).ok(), Some(None));
-            for (value, expected) in [("0", 0), ("1", 1), ("10", 10)] {
-                let mut values = complete_values();
-                values.insert(name, value);
-                let result = build(&values);
-                assert!(
-                    matches!(&result, Ok(OcrConsumerRuntimeConfig::Enabled(_))),
-                    "bounded retry limit {name}={value}"
-                );
-                if let Ok(OcrConsumerRuntimeConfig::Enabled(config)) = result {
-                    let actual = if name == "MOMO_OCR_MAXIMUM_FAILURE_RETRIES" {
-                        config.control.maximum_failure_retries
-                    } else {
-                        config.control.maximum_lease_recoveries
-                    };
-                    assert_eq!(actual, expected);
-                }
-            }
-            for value in ["-1", "11", "2147483648", "", "retry"] {
-                let mut values = complete_values();
-                values.insert(name, value);
-                assert!(matches!(
-                    build(&values),
-                    Err(OcrRuntimeConfigError::InvalidRetryLimit { .. })
-                ));
-            }
-        }
+    const FAILURE_RETRIES: &str = "MOMO_OCR_MAXIMUM_FAILURE_RETRIES";
+    const LEASE_RECOVERIES: &str = "MOMO_OCR_MAXIMUM_LEASE_RECOVERIES";
+
+    #[rstest]
+    fn absent_retry_limit_returns_no_override(
+        #[values(FAILURE_RETRIES, LEASE_RECOVERIES)] name: &'static str,
+    ) {
+        assert!(matches!(retry_limit(&mut |_| None, name), Ok(None)));
+    }
+
+    #[rstest]
+    #[case::disable_retries(FAILURE_RETRIES, "0", (0, 1))]
+    #[case::one_failure(FAILURE_RETRIES, "1", (1, 1))]
+    #[case::max_failures(FAILURE_RETRIES, "10", (10, 1))]
+    #[case::disable_recoveries(LEASE_RECOVERIES, "0", (1, 0))]
+    #[case::one_recovery(LEASE_RECOVERIES, "1", (1, 1))]
+    #[case::max_recoveries(LEASE_RECOVERIES, "10", (1, 10))]
+    fn retry_limit_only_changes_the_selected_budget(
+        #[case] name: &'static str,
+        #[case] value: &'static str,
+        #[case] expected: (i32, i32),
+    ) {
+        let mut values = complete_values();
+        values.insert(name, value);
+        let budgets = match build(&values) {
+            Ok(OcrConsumerRuntimeConfig::Enabled(config)) => Some((
+                config.control.maximum_failure_retries,
+                config.control.maximum_lease_recoveries,
+            )),
+            _ => None,
+        };
+        assert_eq!(budgets, Some(expected));
+    }
+
+    #[rstest]
+    #[case::negative("-1")]
+    #[case::above_maximum("11")]
+    #[case::overflow("2147483648")]
+    #[case::empty("")]
+    #[case::malformed("retry")]
+    fn invalid_retry_limit_identifies_the_setting(
+        #[values(FAILURE_RETRIES, LEASE_RECOVERIES)] name: &'static str,
+        #[case] value: &'static str,
+    ) {
+        let mut values = complete_values();
+        values.insert(name, value);
+        assert!(matches!(
+            build(&values),
+            Err(OcrRuntimeConfigError::InvalidRetryLimit { name: invalid }) if invalid == name
+        ));
     }
 
     fn build(

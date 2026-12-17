@@ -270,10 +270,20 @@ mod tests {
     }
 
     #[test]
-    fn static_money_patterns_are_validated_as_code_invariants() {
-        assert!(MONEY_PATTERN.is_match("1万円"));
-        assert!(PARTIAL_OKU_PATTERN.is_match("1億2345"));
-        assert!(DIGIT_FALLBACK_PATTERN.is_match("12345"));
-        assert!(MINUS_ONE_HUNDREDS_PATTERN.is_match("-] 00万"));
+    fn partial_amounts_and_digit_fallback_respect_digit_boundaries() {
+        for (text, expected) in [
+            ("1万円", Some(1)),
+            ("1億23", None),
+            ("1億234", Some(10_234)),
+            ("1億2345", Some(12_345)),
+            ("1234", None),
+            ("12345", Some(1_234)),
+            ("123456", Some(12_345)),
+            ("1234567", Some(12_345)),
+            ("12345678", Some(123_456)),
+            ("123456789", None),
+        ] {
+            assert_eq!(parse_money_man_yen(text), expected, "{text}");
+        }
     }
 }

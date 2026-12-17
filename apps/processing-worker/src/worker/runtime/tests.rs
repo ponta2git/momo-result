@@ -65,9 +65,8 @@ async fn wake_during_a_scan_skips_the_next_sleep_once() {
     ));
 }
 
-#[tokio::test]
-async fn stop_signals_siblings_without_dropping_the_in_flight_operation() {
-    let (external, mut runtime) = runtime();
+// Hold the operation across the stop notification. Only the controller can release it.
+async fn assert_in_flight_operation_drains(runtime: &mut Runtime, trigger_stop: impl FnOnce()) {
     let mut stopped = runtime.stopped.clone();
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
@@ -82,7 +81,7 @@ async fn stop_signals_siblings_without_dropping_the_in_flight_operation() {
     });
     let controller = async {
         start.await.unwrap();
-        external.send_replace(true);
+        trigger_stop();
         stopped.wait_for(|value| *value).await.unwrap();
         assert!(!dropped.load(Ordering::SeqCst));
         release.send(()).unwrap();
@@ -96,13 +95,21 @@ async fn stop_signals_siblings_without_dropping_the_in_flight_operation() {
     assert_eq!(result.unwrap(), 41);
     assert!(dropped.load(Ordering::SeqCst));
     assert!(runtime.stopping());
+}
+
+#[tokio::test]
+async fn stop_signals_siblings_without_dropping_the_in_flight_operation() {
+    let (external, mut runtime) = runtime();
+    assert_in_flight_operation_drains(&mut runtime, || {
+        external.send_replace(true);
+    })
+    .await;
     assert!(finish(&mut runtime, &mut None).await.is_ok());
 }
 
 #[tokio::test]
 async fn transport_error_is_observed_while_a_durable_operation_waits() {
     let (_external, mut runtime) = runtime();
-    let mut stopped = runtime.stopped.clone();
     let (fail, failure) = oneshot::channel();
     runtime.transport = Some(ExecutionHandle::spawn(
         runtime.stop.clone(),
@@ -112,31 +119,7 @@ async fn transport_error_is_observed_while_a_durable_operation_waits() {
             Err(WorkerError::UnexpectedExit)
         },
     ));
-    let (started, start) = oneshot::channel();
-    let (release, released) = oneshot::channel();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let operation_dropped = Arc::clone(&dropped);
-
-    let operation = runtime.operation(async move {
-        let _guard = Dropped(operation_dropped);
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
-    });
-    let controller = async {
-        start.await.unwrap();
-        fail.send(()).unwrap();
-        stopped.wait_for(|value| *value).await.unwrap();
-        assert!(!dropped.load(Ordering::SeqCst));
-        release.send(()).unwrap();
-    };
-    let (result, ()) = time::timeout(Duration::from_secs(2), async {
-        tokio::join!(operation, controller)
-    })
-    .await
-    .expect("listener failure must stop siblings during a dependency wait");
-
-    result.unwrap();
+    assert_in_flight_operation_drains(&mut runtime, || fail.send(()).unwrap()).await;
     assert!(runtime.transport.is_none());
     assert!(matches!(
         finish(&mut runtime, &mut None).await,
@@ -151,7 +134,6 @@ async fn transport_error_is_observed_while_a_durable_operation_waits() {
 )]
 async fn attempt_panic_stops_siblings_and_keeps_the_original_failure() {
     let (_external, mut runtime) = runtime();
-    let mut stopped = runtime.stopped.clone();
     let (panic_now, panic_requested) = oneshot::channel();
     runtime.active = Some(ExecutionHandle::spawn(
         runtime.stop.clone(),
@@ -161,31 +143,7 @@ async fn attempt_panic_stops_siblings_and_keeps_the_original_failure() {
             panic!("controlled attempt panic");
         },
     ));
-    let (started, start) = oneshot::channel();
-    let (release, released) = oneshot::channel();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let operation_dropped = Arc::clone(&dropped);
-
-    let operation = runtime.operation(async move {
-        let _guard = Dropped(operation_dropped);
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
-    });
-    let controller = async {
-        start.await.unwrap();
-        panic_now.send(()).unwrap();
-        stopped.wait_for(|value| *value).await.unwrap();
-        assert!(!dropped.load(Ordering::SeqCst));
-        release.send(()).unwrap();
-    };
-    let (result, ()) = time::timeout(Duration::from_secs(2), async {
-        tokio::join!(operation, controller)
-    })
-    .await
-    .expect("attempt panic must stop siblings during a dependency wait");
-
-    result.unwrap();
+    assert_in_flight_operation_drains(&mut runtime, || panic_now.send(()).unwrap()).await;
     let deadline = runtime
         .deadline
         .expect("panic must start the common deadline");
@@ -237,13 +195,12 @@ async fn operation_panic_is_finalized_through_the_common_stop_path() {
     assert_eq!(runtime.deadline, deadline);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_waiting_operation_is_dropped_when_the_common_graceful_deadline_expires() {
     let (_external, mut runtime) = runtime();
-    runtime.timeout = Duration::from_millis(100);
-    runtime.cleanup_grace = Duration::from_millis(50);
     runtime.request_stop();
-    let deadline = runtime.deadline;
+    let deadline = runtime.deadline.expect("shutdown deadline");
+    let graceful_until = deadline - runtime.cleanup_grace;
     let dropped = Arc::new(AtomicBool::new(false));
     let operation_dropped = Arc::clone(&dropped);
 
@@ -255,15 +212,14 @@ async fn a_waiting_operation_is_dropped_when_the_common_graceful_deadline_expire
         .await;
 
     assert!(matches!(result, Err(WorkerError::ShutdownDrainTimeout)));
+    assert!((graceful_until..deadline).contains(&time::Instant::now()));
     assert!(dropped.load(Ordering::SeqCst));
-    assert_eq!(runtime.deadline, deadline);
+    assert_eq!(runtime.deadline, Some(deadline));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forced_listener_stop_is_joined_within_the_original_shutdown_budget() {
     let (_external, mut runtime) = runtime();
-    runtime.timeout = Duration::from_millis(100);
-    runtime.cleanup_grace = Duration::from_millis(50);
     let (started, start) = oneshot::channel();
     let dropped = Arc::new(AtomicBool::new(false));
     let listener_dropped = Arc::clone(&dropped);

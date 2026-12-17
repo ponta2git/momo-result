@@ -1,9 +1,9 @@
-use std::{error::Error, fs, io, os::unix::net::UnixStream, process::Stdio, time::Duration};
+use std::{error::Error, io, os::unix::net::UnixStream, process::Stdio, time::Duration};
 
 use tokio::process::{ChildStdin, Command};
 
 use super::{AnalysisChildOutcome, ManagedAnalysisChild, ProcessError};
-use crate::cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy, ChildCgroup};
+use crate::cgroup::fixture::process_cgroup;
 
 #[tokio::test]
 async fn closed_liveness_channel_waits_for_actual_child_exit() -> Result<(), Box<dyn Error>> {
@@ -57,27 +57,7 @@ async fn closed_liveness_channel_remains_bounded_and_allows_verified_cleanup()
 
 fn child_with_closed_liveness()
 -> Result<(tempfile::TempDir, ManagedAnalysisChild, ChildStdin), Box<dyn Error>> {
-    let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-    fs::create_dir(&directory)?;
-    // These controller files isolate the socket/exit race. Actual cgroup membership and hard
-    // limits remain the production image smoke's oracle; this fixture uses a real Unix child.
-    for (name, value) in [
-        ("cgroup.procs", ""),
-        ("cpu.cfs_quota_us", "100000"),
-        ("cpu.cfs_period_us", "100000"),
-        ("memory.limit_in_bytes", "201326592\n"),
-        ("memory.usage_in_bytes", "4096\n"),
-        ("memory.max_usage_in_bytes", "8192\n"),
-        ("memory.failcnt", "0\n"),
-        (
-            "memory.oom_control",
-            "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n",
-        ),
-    ] {
-        fs::write(directory.join(name), value)?;
-    }
-    let cgroup = ChildCgroup::open_fixture(CgroupHierarchy::V1, directory, 201_326_592)?;
+    let (temporary, cgroup, _) = process_cgroup()?;
     let (parent_liveness, peer) = UnixStream::pair()?;
     parent_liveness.set_nonblocking(true)?;
     drop(peer);

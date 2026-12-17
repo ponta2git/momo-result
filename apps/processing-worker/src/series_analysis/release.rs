@@ -1151,37 +1151,34 @@ mod tests {
     fn release_audit_requires_the_exact_desired_validation_contract() {
         let mut row = valid_title_audit_row();
         row.validation_contract_id = None;
-        let mut violations = Vec::new();
-
-        inspect_title(&row, false, false, &mut violations);
-
-        assert_eq!(violations.len(), 1);
-        assert_eq!(
-            violations.first().map(|violation| violation.code),
-            Some("desired_validation_contract_mismatch")
-        );
+        assert_single_violation(&row, "desired_validation_contract_mismatch");
     }
 
-    #[test]
-    fn release_audit_requires_the_current_desired_algorithm_and_schema_without_a_pointer() {
+    fn without_current_artifact() -> TitleAuditRow {
         let mut row = valid_title_audit_row();
-        row.algorithm_version = String::from("legacy-algorithm");
-        row.artifact_schema_version = 1;
         row.current_artifact_id = None;
         row.current_status = None;
         row.current_input_revision = None;
         row.current_algorithm_version = None;
         row.current_artifact_schema_version = None;
         row.current_validation_contract_id = None;
-        let mut violations = Vec::new();
+        row.declared_aggregate_count = None;
+        row.declared_review_count = None;
+        row.declared_drilldown_count = None;
+        row.declared_context_count = None;
+        row.actual_aggregate_count = 0;
+        row
+    }
 
-        inspect_title(&row, false, false, &mut violations);
-
-        assert_eq!(violations.len(), 1);
-        assert_eq!(
-            violations.first().map(|violation| violation.code),
-            Some("desired_version_mismatch")
-        );
+    #[rstest::rstest]
+    #[case::algorithm(|row: &mut TitleAuditRow| row.algorithm_version = "legacy-algorithm".into())]
+    #[case::schema(|row: &mut TitleAuditRow| row.artifact_schema_version += 1)]
+    fn release_audit_checks_desired_version_without_current_artifact(
+        #[case] change: fn(&mut TitleAuditRow),
+    ) {
+        let mut row = without_current_artifact();
+        change(&mut row);
+        assert_single_violation(&row, "desired_version_mismatch");
     }
 
     #[test]
@@ -1215,43 +1212,64 @@ mod tests {
         );
     }
 
-    #[test]
-    fn release_audit_rejects_a_non_published_or_unsupported_previous_artifact() {
+    #[rstest::rstest]
+    #[case::previous_status(
+        |row: &mut TitleAuditRow| row.previous_status = Some("staging".into()),
+        "previous_publication_invalid"
+    )]
+    #[case::previous_schema(
+        |row: &mut TitleAuditRow| row.previous_artifact_schema_version = Some(999),
+        "previous_publication_invalid"
+    )]
+    #[case::current_status(
+        |row: &mut TitleAuditRow| row.current_status = Some("staging".into()),
+        "current_version_mismatch"
+    )]
+    #[case::stale_input(
+        |row: &mut TitleAuditRow| row.current_input_revision = Some(row.input_revision - 1),
+        "current_version_mismatch"
+    )]
+    #[case::current_algorithm(
+        |row: &mut TitleAuditRow| row.current_algorithm_version = Some("legacy-algorithm".into()),
+        "current_version_mismatch"
+    )]
+    #[case::current_schema(
+        |row: &mut TitleAuditRow| row.current_artifact_schema_version = Some(999),
+        "current_version_mismatch"
+    )]
+    #[case::missing_review(
+        |row: &mut TitleAuditRow| row.declared_review_count = Some(1),
+        "chunk_count_mismatch"
+    )]
+    #[case::invalid_metadata(
+        |row: &mut TitleAuditRow| row.invalid_chunk_count = 1,
+        "chunk_metadata_invalid"
+    )]
+    fn release_audit_identifies_the_inconsistent_publication(
+        #[case] change: fn(&mut TitleAuditRow),
+        #[case] expected: &str,
+    ) {
         let mut row = valid_title_audit_row();
-        row.previous_status = Some(String::from("staging"));
-        row.previous_artifact_schema_version = Some(999);
+        change(&mut row);
+        assert_single_violation(&row, expected);
+    }
+
+    #[track_caller]
+    fn assert_single_violation(row: &TitleAuditRow, expected: &str) {
         let mut violations = Vec::new();
-
-        inspect_title(&row, false, false, &mut violations);
-
-        assert_eq!(
-            violations
-                .iter()
-                .map(|violation| violation.code)
-                .collect::<Vec<_>>(),
-            vec!["previous_publication_invalid"]
-        );
+        inspect_title(row, false, false, &mut violations);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations.first().map(|v| v.code), Some(expected));
     }
 
     #[test]
     fn release_audit_does_not_require_attestation_without_a_public_pointer() {
-        let mut row = valid_title_audit_row();
-        row.current_artifact_id = None;
-        row.current_status = None;
-        row.current_input_revision = None;
-        row.current_algorithm_version = None;
-        row.current_artifact_schema_version = None;
-        row.current_validation_contract_id = None;
+        let mut row = without_current_artifact();
         row.previous_artifact_id = None;
         row.previous_status = None;
         row.previous_artifact_schema_version = None;
         row.previous_validation_contract_id = None;
         row.confirmed_match_count = 0;
-        row.declared_aggregate_count = None;
-        row.declared_review_count = None;
-        row.declared_drilldown_count = None;
-        row.declared_context_count = None;
-        row.actual_aggregate_count = 0;
         let mut violations = Vec::new();
 
         inspect_title(&row, false, false, &mut violations);

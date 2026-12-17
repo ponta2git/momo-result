@@ -63,10 +63,11 @@ fn oversized_snapshot_is_discarded_and_releases_admission() -> Result<(), Box<dy
         ),
         "bounded serialization cannot grow past its reservation"
     );
-    assert!(
-        sink.reserve(MAXIMUM_WIRE_BYTES).is_ok(),
-        "failed preparation must release its bytes"
-    );
+    // A single new reservation can fit even if the failed one leaked its permits.
+    let _full_capacity = (0..MAXIMUM_PENDING)
+        .map(|_| sink.reserve(MAXIMUM_BYTES / MAXIMUM_PENDING))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_error| "failed preparation must release both byte and count permits")?;
     Ok(())
 }
 
@@ -93,94 +94,123 @@ async fn post_uses_frozen_channel_and_nonce_and_distinguishes_ambiguous_receipts
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/api/v10", listener.local_addr()?);
     let client = DiscordClient::new("fixture", "111", "https://example.test", Some(&base))?;
-    let server = async {
-        for (status, response_headers, body) in [
-            ("200 OK", "", Some(r#"{"id":"34567"}"#)),
-            (
-                "200 OK",
-                "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 1.2501\r\n",
-                Some(r#"{"id":"34568"}"#),
-            ),
-            ("429 Too Many Requests", "", Some(r#"{"retry_after":1.5}"#)),
-            (
-                "429 Too Many Requests",
-                "Retry-After: 3\r\n",
-                Some(r#"{"retry_after":0.75}"#),
-            ),
-            (
-                "429 Too Many Requests",
-                "Retry-After: 99999999999\r\n",
-                Some(r#"{"retry_after":0}"#),
-            ),
-            (
-                "429 Too Many Requests",
-                CONFLICTING_RESET,
-                Some(r#"{"retry_after":3.5}"#),
-            ),
-            ("429 Too Many Requests", CONFLICTING_RESET, None),
-            (
-                "429 Too Many Requests",
-                CONFLICTING_RESET,
-                Some(r#"{"retry_after":12}"#),
-            ),
-            ("200 OK", "", Some("{}")),
-            ("502 Bad Gateway", "", Some("")),
-            ("403 Forbidden", "", Some("")),
-        ] {
-            let (mut socket, _) = listener.accept().await?;
-            let mut headers = Vec::new();
-            while !headers.ends_with(b"\r\n\r\n") {
-                headers.push(socket.read_u8().await?);
-            }
-            let request = std::str::from_utf8(&headers)?;
-            assert!(request.starts_with("POST /api/v10/channels/222/messages HTTP/1.1"));
-            let length = request
-                .lines()
-                .find_map(|l| {
-                    l.split_once(':')
-                        .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                })
-                .ok_or("content-length")?
-                .1
-                .trim()
-                .parse()?;
-            let mut bytes = vec![0; length];
-            socket.read_exact(&mut bytes).await?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-            assert_eq!(
-                value,
-                serde_json::json!({"content":"hello","nonce":"same","enforce_nonce":true,"flags":4,"allowed_mentions":{"parse":[],"roles":[],"users":[],"replied_user":false}})
-            );
-            // None closes the connection after the headers while the client is waiting for a byte.
-            let response_length = body.map_or(1, str::len);
-            let body = body.unwrap_or_default();
-            socket.write_all(format!("HTTP/1.1 {status}\r\n{response_headers}Content-Length: {response_length}\r\nConnection: close\r\n\r\n{body}").as_bytes()).await?;
-        }
-        Ok::<(), Box<dyn std::error::Error>>(())
-    };
-    let posts = async {
-        for expected in [
+    for (status, headers, body, expected) in [
+        (
+            "200 OK",
+            "",
+            Some(r#"{"id":"34567"}"#),
             PostOutcome::Delivered {
                 message_id: "34567".into(),
                 retry_after: None,
             },
+        ),
+        (
+            "200 OK",
+            "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 1.2501\r\n",
+            Some(r#"{"id":"34568"}"#),
             PostOutcome::Delivered {
                 message_id: "34568".into(),
                 retry_after: Some(Duration::from_millis(1251)),
             },
+        ),
+        (
+            "429 Too Many Requests",
+            "",
+            Some(r#"{"retry_after":1.5}"#),
             PostOutcome::RateLimited(Duration::from_millis(1500)),
+        ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 3\r\n",
+            Some(r#"{"retry_after":0.75}"#),
             PostOutcome::RateLimited(Duration::from_secs(3)),
+        ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 99999999999\r\n",
+            Some(r#"{"retry_after":0}"#),
             PostOutcome::RateLimited(Duration::from_secs(1)),
+        ),
+        (
+            "429 Too Many Requests",
+            CONFLICTING_RESET,
+            Some(r#"{"retry_after":3.5}"#),
             PostOutcome::RateLimited(Duration::from_millis(10_250)),
+        ),
+        (
+            "429 Too Many Requests",
+            CONFLICTING_RESET,
+            None,
             PostOutcome::RateLimited(Duration::from_millis(10_250)),
+        ),
+        (
+            "429 Too Many Requests",
+            CONFLICTING_RESET,
+            Some(r#"{"retry_after":12}"#),
             PostOutcome::RateLimited(Duration::from_secs(12)),
-            PostOutcome::Uncertain,
-            PostOutcome::Uncertain,
-            PostOutcome::Rejected,
-        ] {
-            assert_eq!(client.post("222", "hello", "same").await, expected);
-        }
-    };
-    let (requests, ()) = tokio::join!(server, posts);
-    requests
+        ),
+        ("200 OK", "", Some("{}"), PostOutcome::Uncertain),
+        ("200 OK", "", None, PostOutcome::Uncertain),
+        ("400 Bad Request", "", Some(""), PostOutcome::InvalidPayload),
+        ("502 Bad Gateway", "", Some(""), PostOutcome::Uncertain),
+        ("403 Forbidden", "", Some(""), PostOutcome::Rejected),
+    ] {
+        // Bound accept() as well as the client if a regression prevents sending.
+        let (served, outcome) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+            tokio::join!(
+                serve_post(&listener, status, headers, body),
+                client.post("222", "hello", "same")
+            )
+        })
+        .await?;
+        served?;
+        assert_eq!(outcome, expected, "{status}, body: {body:?}");
+    }
+    Ok(())
+}
+
+async fn serve_post(
+    listener: &TcpListener,
+    status: &str,
+    response_headers: &str,
+    body: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut socket, _) = listener.accept().await?;
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+        headers.push(socket.read_u8().await?);
+    }
+    let mut lines = std::str::from_utf8(&headers)?.lines();
+    assert_eq!(
+        lines.next(),
+        Some("POST /api/v10/channels/222/messages HTTP/1.1")
+    );
+    let request_length = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+        .ok_or("missing content-length")?
+        .1
+        .trim()
+        .parse()?;
+    let mut bytes = vec![0; request_length];
+    socket.read_exact(&mut bytes).await?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "content": "hello",
+            "nonce": "same",
+            "enforce_nonce": true,
+            "flags": 4,
+            "allowed_mentions": {"parse": [], "roles": [], "users": [], "replied_user": false}
+        })
+    );
+    // None advertises one byte but closes the connection immediately after the headers.
+    let length = body.map_or(1, str::len);
+    let body = body.unwrap_or_default();
+    let response = format!(
+        "HTTP/1.1 {status}\r\n{response_headers}Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    );
+    socket.write_all(response.as_bytes()).await?;
+    Ok(())
 }

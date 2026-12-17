@@ -124,7 +124,7 @@ jobs:
     name: Runtime smoke
     needs: classify
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.runtime == 'true'
-    uses: ./.github/workflows/deploy.yml
+    uses: ./.github/workflows/runtime.yml
     with:
       package_image: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
@@ -132,25 +132,15 @@ jobs:
     name: System E2E
     needs: [classify, runtime, worker, web]
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.system_e2e == 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/system-e2e.yml
     with:
-      edge_artifact_id: ${{ needs.web.outputs.edge_artifact_id }}
-      edge_artifact_digest: ${{ needs.web.outputs.edge_artifact_digest }}
-      edge_run_attempt: ${{ needs.web.outputs.edge_run_attempt }}
-      runtime_artifact_id: ${{ needs.runtime.outputs.artifact_id }}
-      runtime_artifact_digest: ${{ needs.runtime.outputs.artifact_digest }}
-      runtime_artifact_name: ${{ needs.runtime.outputs.artifact_name }}
-      runtime_image_ref: ${{ needs.runtime.outputs.image_ref }}
-      runtime_run_attempt: ${{ needs.runtime.outputs.run_attempt }}
-      worker_metadata_id: ${{ needs.worker.outputs.metadata_artifact_id }}
-      worker_metadata_digest: ${{ needs.worker.outputs.metadata_artifact_digest }}
-      worker_metadata_name: ${{ needs.worker.outputs.metadata_artifact_name }}
-      worker_run_attempt: ${{ needs.worker.outputs.producer_run_attempt }}
-      controlled_worker_artifact_id: ${{ needs.worker.outputs.controlled_worker_artifact_id }}
-      controlled_worker_artifact_digest: ${{ needs.worker.outputs.controlled_worker_artifact_digest }}
-      controlled_worker_run_attempt: ${{ needs.worker.outputs.controlled_worker_run_attempt }}
-      session_fixture_artifact_id: ${{ needs.runtime.outputs.session_fixture_artifact_id }}
-      session_fixture_artifact_digest: ${{ needs.runtime.outputs.session_fixture_artifact_digest }}
+      producers: >-
+        {"runtime":${{ toJSON(needs.runtime.outputs) }},
+         "worker":${{ toJSON(needs.worker.outputs) }},
+         "web":${{ toJSON(needs.web.outputs) }}}
 
   pr-ready:
     name: pr-ready
@@ -197,7 +187,7 @@ jobs:
           RUNTIME_CHECKS: ${{ needs.runtime.outputs.checks }}
           SYSTEM_E2E_RESULT: ${{ needs.system-e2e.result }}
           SYSTEM_E2E_CHECKS: ${{ needs.system-e2e.outputs.checks }}
-        run: scripts/ci/check-pr-ready.sh
+        run: scripts/ci/check-workflow-gates.sh pr
       - name: Summarize PR jobs
         if: "!cancelled()"
         continue-on-error: true

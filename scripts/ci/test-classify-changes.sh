@@ -41,7 +41,7 @@ analysis_image="$(expected system_e2e analysis analysis_image)"
 runtime_go="$(expected system_e2e runtime workflow go_runtime)"
 go_only="$(expected workflow go_tools)"
 http4s_ref="$(expected system_e2e api runtime http4s_patch)"
-http4s_builder="$(expected system_e2e api runtime http4s_patch workflow policy_scripts)"
+http4s_builder="$(expected system_e2e api runtime http4s_patch workflow policy_scripts go_tools)"
 all="$(expected web_ui web_checks edge_checks system_e2e api web analysis analysis_image runtime)"
 orchestrator="$(expected analysis_release web_ui web_checks edge_checks system_e2e api web analysis analysis_image runtime workflow actionlint policy_scripts go_tools)"
 actionlint_policy="$(expected workflow actionlint policy_scripts)"
@@ -162,7 +162,7 @@ assert_case unknown-ops-script \
   scripts/ops/new-operation.sh
 assert_case policy-fixture "${policy_only}" scripts/ci/test-validate-runtime-deployment.sh
 assert_case job-diagnostics "${policy_only}" scripts/ci/summarize-pr-jobs.sh
-assert_case required-gate "$(expected workflow go_tools policy_scripts)" scripts/ci/check-pr-ready.sh
+assert_case required-gate "$(expected workflow go_tools policy_scripts)" scripts/ci/check-workflow-gates.sh
 assert_case test-report "$(expected api web web_checks workflow actionlint policy_scripts go_tools)" .github/actions/report-tests/action.yml
 assert_case release-policy "${policy_only}" scripts/ci/check-pr-branch-policy.sh
 assert_case release-notes-extractor "${policy_only}" scripts/ci/extract-release-notes.sh
@@ -233,6 +233,10 @@ assert_case runtime-memory-smoke \
 assert_case runtime-release-workflow \
   "$(expected workflow actionlint policy_scripts go_tools)" \
   .github/workflows/runtime-release.yml
+assert_case runtime-build "$(expected system_e2e workflow actionlint policy_scripts go_tools)" .github/workflows/runtime.yml
+assert_case candidate-loader "$(expected system_e2e workflow actionlint policy_scripts go_tools)" .github/actions/load-candidates/action.yml
+assert_case candidate-manifest "$(expected system_e2e workflow policy_scripts)" scripts/ci/candidate-manifest.sh
+assert_case manifest-validator "$(expected system_e2e workflow go_tools policy_scripts)" scripts/tools/internal/cievidence/manifest.go
 assert_case deploy-workflow \
   "$(expected system_e2e runtime workflow actionlint policy_scripts go_tools)" \
   .github/workflows/deploy.yml

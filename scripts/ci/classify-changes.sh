@@ -42,7 +42,7 @@ while IFS= read -r -d '' path; do
   # Run the toolchain parity contracts when any of their inputs changes.
   case "${path}" in
     Dockerfile | apps/processing-worker/Dockerfile | rust-toolchain.toml | \
-      apps/runtime/go.mod | \
+      apps/runtime/go.mod | scripts/ci/build-http4s-patch.sh | \
       apps/api/build.sbt | apps/api/project/build.properties | \
       apps/api/src/test/scala/momo/api/integration/IntegrationDb.scala | \
       scripts/ci/apply-momo-db-migrations.sh | scripts/e2e/postgres.mts | \
@@ -172,11 +172,11 @@ while IFS= read -r -d '' path; do
       analysis=true
       analysis_image=true
       ;;
-    scripts/ci/load-e2e-artifacts.sh)
+    scripts/ci/load-e2e-artifacts.sh | scripts/ci/candidate-manifest.sh | .github/actions/load-candidates/*)
       # Verifies and loads the System E2E test artifacts before the runner starts.
       system_e2e=true
       ;;
-    scripts/ci/check-pr-ready.sh | scripts/ci/classify-changes.sh)
+    scripts/ci/check-workflow-gates.sh | scripts/ci/classify-changes.sh)
       go_tools=true
       ;;
     scripts/ci/check-pr-branch-policy.sh | scripts/ci/summarize-pr-jobs.sh | \
@@ -240,8 +240,8 @@ while IFS= read -r -d '' path; do
       ;;
     .github/workflows/analysis-production.yml)
       ;;
-    .github/workflows/deploy.yml)
-      # Also produces the System E2E session fixture.
+    .github/workflows/runtime.yml | .github/workflows/deploy.yml)
+      # Exercise the release candidates without running the production workflow.
       system_e2e=true
       ;;
     .github/workflows/runtime-release.yml)
@@ -262,7 +262,7 @@ while IFS= read -r -d '' path; do
       ;;
     .github/workflows/public-safety.yml | .github/workflows/image-cache.yml)
       ;;
-    scripts/tools/internal/cievidence/e2e.go)
+    scripts/tools/internal/cievidence/e2e.go | scripts/tools/internal/cievidence/manifest.go)
       system_e2e=true
       policy_scripts=true
       ;;

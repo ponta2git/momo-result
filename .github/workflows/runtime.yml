@@ -1,0 +1,287 @@
+name: Runtime
+
+on:
+  workflow_call:
+    inputs:
+      package_image:
+        description: Package the verified candidate for the system E2E consumer
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      checks:
+        value: >-
+          dockerfile-lint=${{ jobs.dockerfile-lint.outputs.checked || 'skipped' }}
+          runtime-image=${{ jobs.runtime-image.outputs.checked || 'skipped' }}
+      artifact_id:
+        value: ${{ jobs.runtime-image.outputs.artifact_id }}
+      artifact_digest:
+        value: ${{ jobs.runtime-image.outputs.artifact_digest }}
+      artifact_name:
+        value: ${{ jobs.runtime-image.outputs.artifact_name }}
+      image_ref:
+        value: ${{ jobs.runtime-image.outputs.image_ref }}
+      run_attempt:
+        value: ${{ jobs.runtime-image.outputs.run_attempt }}
+      session_fixture_artifact_digest:
+        description: Digest of the System E2E session fixture built with the runtime candidate
+        value: ${{ jobs.runtime-image.outputs.session_fixture_artifact_digest }}
+      session_fixture_artifact_id:
+        description: ID of the System E2E session fixture built with the runtime candidate
+        value: ${{ jobs.runtime-image.outputs.session_fixture_artifact_id }}
+
+permissions:
+  contents: read
+
+env:
+  CI_DUMMY_ORIGIN_LOCK_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  IMAGE_ARTIFACT_NAME: runtime-image-${{ github.run_id }}-${{ github.run_attempt }}
+  IMAGE_REF: registry.fly.io/momo-result:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  dockerfile-lint:
+    name: Lint Dockerfiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      checked: ${{ job.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+        with:
+          version: v0.77.0
+
+      - name: Report and gate Dockerfile findings
+        run: scripts/ci/dockerfile-lint.sh
+
+  runtime-image:
+    name: Build, scan, smoke, and package runtime image
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      checked: ${{ job.status }}
+      artifact_digest: ${{ steps.image-upload.outputs.artifact-digest }}
+      artifact_id: ${{ steps.image-upload.outputs.artifact-id }}
+      artifact_name: ${{ steps.candidate.outputs.artifact_name }}
+      image_ref: ${{ steps.candidate.outputs.image_ref }}
+      run_attempt: ${{ steps.candidate.outputs.run_attempt }}
+      session_fixture_artifact_digest: ${{ steps.fixture-upload.outputs.artifact-digest }}
+      session_fixture_artifact_id: ${{ steps.fixture-upload.outputs.artifact-id }}
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: momo_result
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d momo_result"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/momo_result
+      DEV_MEMBER_IDS: member_ponta,member_akane_mami,member_otaka,member_eu
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/checkout-momo-db
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          check-latest: true
+
+      - name: Apply momo-db migrations
+        env:
+          MOMO_DB_BOOTSTRAP_IS_FRESH: "true"
+          MOMO_DB_BOOTSTRAP_PROFILE: web-e2e
+        run: scripts/ci/apply-momo-db-migrations.sh
+        timeout-minutes: 5
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build runtime image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-runtime-v2' || '' }}
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_REF }}
+        timeout-minutes: 45
+
+      # The fixture target reuses this build's compiled API, so System E2E does not compile
+      # the API on its critical path. Its layers are not exported to keep the Runtime scope intact.
+      - name: Build System E2E session fixture
+        if: inputs.package_image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          target: e2e-session-fixture
+          outputs: type=local,dest=e2e-session-fixture
+        timeout-minutes: 10
+
+      - name: Scan runtime image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ env.IMAGE_REF }}
+          version: v0.77.0
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+        env:
+          TRIVY_DISABLE_VEX_NOTICE: "true"
+
+      - name: Validate runtime executables
+        run: scripts/ci/validate-runtime-image.sh
+        env:
+          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
+
+      - name: Build structured CI tool
+        continue-on-error: true
+        uses: ./.github/actions/setup-ci-tool
+
+      - name: Start runtime container
+        run: scripts/ci/start-runtime-container.sh
+        env:
+          IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT: "100"
+          IMAGE_UPLOAD_STORAGE_MIN_FREE_BYTES: "1"
+          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
+          MUTATION_RATE_LIMIT_PER_MINUTE: "240"
+          MUTATION_ATTEMPT_RATE_LIMIT_PER_MINUTE: "720"
+          # The isolated memory probe must exercise accepted reads, not rate-limit responses.
+          READ_API_RATE_LIMIT_PER_MINUTE: "3600"
+          RUNTIME_CPU_LIMIT: "2"
+          RUNTIME_MEMORY_LIMIT: "512m"
+        timeout-minutes: 3
+
+      - name: Release DB contract preflight
+        run: docker exec momo-result-runtime /opt/momo-result/bin/momo-runtime-tool preflight
+        timeout-minutes: 1
+
+      - name: Runtime HTTP smoke
+        run: node scripts/e2e/runtime-smoke.mts
+        env:
+          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
+        timeout-minutes: 2
+
+      - name: Runtime memory headroom smoke
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: scripts/ci/runtime-memory-smoke.sh
+        env:
+          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
+        timeout-minutes: 3
+
+      - name: Graceful runtime shutdown smoke
+        run: scripts/ci/runtime-shutdown-smoke.sh
+        timeout-minutes: 2
+
+      - name: Capture safe runtime diagnostics
+        if: failure()
+        run: >-
+          docker logs momo-result-runtime 2>&1 |
+          scripts/ci/ci-tool.sh runtime-logs > runtime-container-summary.json || true
+
+      - name: Upload safe runtime diagnostics
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runtime-container-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-container-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop runtime container
+        if: always()
+        run: docker rm -f momo-result-runtime || true
+
+      - name: Record runtime image identity
+        if: inputs.package_image
+        run: |
+          mkdir -p "${IMAGE_ARTIFACT_NAME}"
+          printf "%s\n" "${IMAGE_REF}" > "${IMAGE_ARTIFACT_NAME}/image-ref.txt"
+          docker image inspect "${IMAGE_REF}" --format '{{.Id}}' > "${IMAGE_ARTIFACT_NAME}/image-id.txt"
+          http4s_repository="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
+            /opt/momo-result/contracts/http4s-patch/repository.txt)"
+          http4s_source_sha="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
+            /opt/momo-result/contracts/http4s-patch/source-sha.txt)"
+          http4s_version="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
+            /opt/momo-result/contracts/http4s-patch/version.txt)"
+          http4s_scala_version="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
+            /opt/momo-result/contracts/http4s-patch/scala-version.txt)"
+          scripts/ci/ci-tool.sh create-http4s-patch \
+            --repository "${http4s_repository}" --scala-version "${http4s_scala_version}" \
+            --source-sha "${http4s_source_sha}" --version "${http4s_version}" \
+            > "${IMAGE_ARTIFACT_NAME}/http4s-patch.json"
+
+      - name: Save runtime image
+        if: inputs.package_image
+        run: |
+          docker save "${IMAGE_REF}" | gzip -1 > "${IMAGE_ARTIFACT_NAME}/momo-result-image.tar.gz"
+          sha256sum "${IMAGE_ARTIFACT_NAME}/momo-result-image.tar.gz" \
+            > "${IMAGE_ARTIFACT_NAME}/image-tar.sha256"
+        timeout-minutes: 10
+
+      - name: Record runtime candidate provenance
+        if: inputs.package_image
+        id: candidate
+        run: |
+          scripts/ci/ci-tool.sh create-runtime-candidate \
+            --artifact-dir "${IMAGE_ARTIFACT_NAME}" --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" --commit "${GITHUB_SHA}" \
+            --image-ref "${IMAGE_REF}" > "${IMAGE_ARTIFACT_NAME}/candidate.json"
+          {
+            printf 'artifact_name=%s\n' "${IMAGE_ARTIFACT_NAME}"
+            printf 'image_ref=%s\n' "${IMAGE_REF}"
+            printf 'run_attempt=%s\n' "${GITHUB_RUN_ATTEMPT}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload runtime image
+        if: inputs.package_image
+        id: image-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.IMAGE_ARTIFACT_NAME }}
+          path: ${{ env.IMAGE_ARTIFACT_NAME }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Bind session fixture to the runtime candidate
+        if: inputs.package_image
+        run: |
+          runtime_image_id="$(< "${IMAGE_ARTIFACT_NAME}/image-id.txt")"
+          node scripts/e2e/record-session-fixture.mts e2e-session-fixture "${runtime_image_id}"
+          scripts/ci/ci-tool.sh create-e2e-candidate --kind session-fixture \
+            --artifact-dir e2e-session-fixture --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" --commit "${GITHUB_SHA}" \
+            --runtime-image-id "${runtime_image_id}" > e2e-session-fixture/candidate.json
+
+      - name: Upload session fixture
+        if: inputs.package_image
+        id: fixture-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-session-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-session-fixture/
+          if-no-files-found: error
+          retention-days: 7

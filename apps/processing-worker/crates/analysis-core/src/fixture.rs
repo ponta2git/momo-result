@@ -135,22 +135,15 @@ fn shared_boundary_fixture_matches_normalized_input_and_overall_checksum() {
         normalized.scope_count(),
         fixture_count(&fixture, "/expected/scopeCount")
     );
-    assert!(
-        normalized
-            .player_matches()
-            .get(..4)
-            .unwrap_or_default()
-            .iter()
-            .all(|row| row.match_id == "match-00-00")
-    );
-    assert!(
-        normalized
-            .player_matches()
-            .get(4..8)
-            .unwrap_or_default()
-            .iter()
-            .all(|row| row.match_id == "match-00-01")
-    );
+    for (range, match_id) in [(0..4, "match-00-00"), (4..8, "match-00-01")] {
+        assert!(
+            normalized
+                .player_matches()
+                .get(range)
+                .is_some_and(|rows| rows.iter().all(|row| row.match_id == match_id)),
+            "expected four rows for {match_id} in normalized order"
+        );
+    }
     let zero_denominator = normalized
         .player_matches()
         .iter()
@@ -166,13 +159,11 @@ fn shared_boundary_fixture_matches_normalized_input_and_overall_checksum() {
     assert_eq!(negative_assets.total_assets_man_yen, -500);
 
     let resources = compute_all(&input);
+    let expected_resources = fixture_count(&fixture, "/expected/resourceCount");
+    assert_eq!(resources.len(), expected_resources);
     assert_eq!(
         normalized.resource_count(),
-        Some(u64::try_from(fixture_count(&fixture, "/expected/resourceCount")).unwrap_or(0))
-    );
-    assert_eq!(
-        resources.len(),
-        fixture_count(&fixture, "/expected/resourceCount")
+        u64::try_from(expected_resources).ok()
     );
     let overall = resources
         .iter()

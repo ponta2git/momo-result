@@ -177,7 +177,7 @@ func TestCommandUsageAndHelp(t *testing.T) {
 		}
 		code, out, _ = run(t, command, nil, "")
 		expectedCode := 2
-		if command == "analysis-machine-identity" || command == "canonical-json" || command == "public-edge-evidence" {
+		if strings.HasPrefix(usages[command], "< ") {
 			expectedCode = 1
 		}
 		if code != expectedCode || out != "" {

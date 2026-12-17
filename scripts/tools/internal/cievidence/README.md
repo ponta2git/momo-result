@@ -16,6 +16,8 @@ nonzero exit blocks its flow.
 | `analysis-candidate` | Existing `key=value` candidate outputs after exact identity and digest checks. |
 | `runtime-deployment` | Existing `key=value` deployment outputs. Requires schema v4 with the API image and Web edge from the same run/commit, preserving their separate producer attempts and the deployed edge version. Recorded patch revisions are not compared to the current checkout. |
 | `edge-candidate` | No output. Checks the complete prebuilt Worker/config/assets tree against the producer run/attempt/commit and candidate hash before system E2E or deployment. |
+| `release-receipt` | Canonical fleet receipt for the selected commit, run, maximum deployment attempt and tested manifest hash. A reused Worker retains its actual generation. |
+| `serving-edge-version` | Version ID only, when the Edge deployment has a single version receiving all traffic. |
 | `edge-deployment` | Allowlisted Worker name/version JSON from one matching Wrangler structured deploy event; rejects ambiguous or malformed output. |
 | `e2e-candidate` | System E2E test artifact, not a release candidate. `controlled-worker` prints `image_ref`/`image_id` after archive sidecar and hash checks; `session-fixture` prints nothing after checking the JAR hash and its binding to the supplied, already verified Runtime image ID. Both check the producer run/attempt/commit and the artifact ID/digest format. |
 | `postdeploy-evidence` | `{"schemaVersion":1,"status":"ok"}`. Requires one document within the existing size limit and every required check. Requires runtime smoke schema v2. Failure uses the existing structured error classification. |

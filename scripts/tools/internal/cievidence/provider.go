@@ -19,7 +19,7 @@ func provider(command string, args []string, in io.Reader, out io.Writer) error 
 		"runtime-machine-start-id": 1, "analysis-machine-start-id": 4,
 		"analysis-machine-identity": 0, "analysis-machine-evidence": 4, "analysis-secrets": 1,
 		"candidate-manifest": 3, "verify-candidate-manifest": 4, "verify-run-artifact": 4,
-		"canonical-json": 0, "public-edge-evidence": 0}
+		"canonical-json": 0, "public-edge-evidence": 0, "serving-edge-version": 0, "release-receipt": 4}
 	n, ok := counts[command]
 	if !ok || len(args) != n {
 		return flag.ErrHelp
@@ -29,6 +29,19 @@ func provider(command string, args []string, in io.Reader, out io.Writer) error 
 		return err
 	}
 	switch command {
+	case "release-receipt":
+		return releaseReceipt(objectMap(value), runIdentity{args[0], args[1], args[2]}, args[3], out)
+	case "serving-edge-version":
+		versions, ok := field(value, "versions").([]any)
+		if !ok || len(versions) != 1 || !objectMap(versions[0]).numberEquals("percentage", 100) {
+			return edgeInvalid
+		}
+		version := str(field(versions[0], "version_id"))
+		if !edgeVersionPattern.MatchString(version) {
+			return edgeInvalid
+		}
+		_, err := fmt.Fprintln(out, version)
+		return err
 	case "resolve-pushed-image":
 		return pushedImage(value, args[0], out)
 	case "resolve-deployment-run":

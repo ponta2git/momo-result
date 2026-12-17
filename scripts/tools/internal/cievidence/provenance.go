@@ -24,6 +24,13 @@ func (i runIdentity) valid() bool {
 	return positiveIDPattern.MatchString(i.RunID) && positiveIDPattern.MatchString(i.RunAttempt) && commitPattern.MatchString(i.Commit)
 }
 
+// Decimal attempt numbers are positive and never have leading zeroes. Compare
+// without a machine-width conversion or floating point rounding.
+func (i runIdentity) includes(attempt string) bool {
+	return positiveIDPattern.MatchString(attempt) &&
+		(len(attempt) < len(i.RunAttempt) || (len(attempt) == len(i.RunAttempt) && attempt <= i.RunAttempt))
+}
+
 func (i runIdentity) imageRef(repository string) string {
 	return repository + ":" + i.Commit + "-" + i.RunID + "-" + i.RunAttempt
 }

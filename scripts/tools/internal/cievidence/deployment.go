@@ -73,3 +73,19 @@ func deployment(args []string, out io.Writer, root string) error {
 	}
 	return encode(out, m)
 }
+
+// The receipt describes the observed production fleet. A reused Worker can
+// retain an older verified generation. A newly deployed Worker cannot.
+func releaseReceipt(r object, current runIdentity, manifest string, out io.Writer) error {
+	if !current.valid() || !shaPattern.MatchString(manifest) ||
+		!r.keys("schemaVersion", "commit", "runId", "attempt", "manifest", "runtime", "edge", "worker", "generation", "action") ||
+		!r.numberEquals("schemaVersion", 1) || !r.equals("commit", current.Commit) || !r.equals("runId", current.RunID) ||
+		!current.includes(r.text("attempt")) || !r.equals("manifest", manifest) ||
+		!immutableImage(r.text("runtime"), "momo-result") || !immutableImage(r.text("worker"), "momo-result-analysis") ||
+		!edgeVersionPattern.MatchString(r.text("edge")) || !commitPattern.MatchString(r.text("generation")) ||
+		!(r.equals("action", "reused") || (r.equals("action", "deployed") && r.equals("generation", current.Commit))) {
+		return invalid
+	}
+	// This is a single GitHub Actions output, not a formatted evidence file.
+	return json.NewEncoder(out).Encode(r)
+}

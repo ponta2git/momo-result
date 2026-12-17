@@ -339,6 +339,8 @@ fn input_contains_negative_zero(input: &str) -> bool {
     reason = "checked-in canonicalization vectors are mandatory test preconditions"
 )]
 mod tests {
+    use proptest::{collection::btree_map, prop_assert, prop_assert_eq, proptest};
+
     use super::*;
 
     const VECTORS: &str = include_str!(
@@ -386,6 +388,24 @@ mod tests {
             parse_canonical_json(&canonical).unwrap_or_else(|error| {
                 panic!("canonical output was rejected for {name}: {error}")
             });
+        }
+    }
+
+    proptest! {
+        #![proptest_config(crate::property_config())]
+
+        #[test]
+        fn canonical_objects_round_trip_and_reject_trailing_whitespace(
+            fields in btree_map(".{0,8}", (".{0,16}", i32::MIN..=i32::MAX), 1..=6),
+        ) {
+            let value = serde_json::to_value(fields)?;
+            let mut bytes = canonicalize_value(&value)?;
+            let decoded = parse_canonical_json(&bytes)?;
+            prop_assert_eq!(&decoded, &value);
+            prop_assert_eq!(canonicalize_value(&decoded)?, &bytes[..]);
+
+            bytes.push(b' ');
+            prop_assert!(matches!(parse_canonical_json(&bytes), Err(CanonicalError::NonCanonical)));
         }
     }
 

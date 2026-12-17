@@ -31,7 +31,7 @@ select_all() {
 
 while IFS= read -r -d '' path; do
   [[ "${path}" == scripts/ci/* || "${path}" == scripts/ops/* ]] && policy_scripts=true
-  if [[ "${path}" == .github/workflows/* || "${path}" == .github/actions/* ]]; then
+  if [[ "${path}" == .github/workflows/* || "${path}" == .github/actions/* || "${path}" == .github/actionlint.yaml ]]; then
     actionlint=true
     policy_scripts=true
     go_tools=true
@@ -161,6 +161,16 @@ while IFS= read -r -d '' path; do
       go_tools=true
       select_all
       ;;
+    scripts/ci/deploy-runtime.sh | scripts/ci/deploy-processing-worker.sh | \
+      scripts/ci/push-candidate-image.sh | scripts/ci/release-edge.sh)
+      # Deployment inputs must exercise the whole candidate and prevent Worker reuse.
+      system_e2e=true
+      go_tools=true
+      ;;
+    scripts/ci/require-current-release.sh | scripts/ci/release-receipt.sh | \
+      scripts/ci/deployment-summary.sh | scripts/ci/publish-runtime-release.sh)
+      go_tools=true
+      ;;
     scripts/ci/cache-summary.sh | scripts/ci/image-cache-targets.sh)
       ;;
     scripts/ci/worker-ignored-tests.sh | scripts/ci/worker-ignored-tests.txt)
@@ -238,7 +248,7 @@ while IFS= read -r -d '' path; do
       # Also produces the controlled E2E worker.
       system_e2e=true
       ;;
-    .github/workflows/analysis-production.yml)
+    .github/workflows/analysis-production.yml | .github/actions/setup-production/* | .github/actionlint.yaml)
       ;;
     .github/workflows/runtime.yml | .github/workflows/deploy.yml)
       # Exercise the release candidates without running the production workflow.

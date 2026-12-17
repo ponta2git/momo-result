@@ -76,6 +76,40 @@ if [[ "${rename_actual}" != "${api_runtime}" ]]; then
   exit 1
 fi
 
+# Worker deployment and maintenance compare the same immutable generation.
+# An assembled application must still build and test all images on every PR.
+(
+  cd "${rename_repo}"
+  mkdir -p apps/web/src apps/edge/src apps/processing-worker/src
+  echo input > apps/processing-worker/src/original.rs
+  git add .
+  git commit --quiet -m worker-input
+  prior="$(git rev-parse HEAD)"
+  echo web > apps/web/src/ui.tsx
+  git add .
+  git commit --quiet -m web-only
+  web_input="$(git rev-parse HEAD)"
+  echo edge > apps/edge/src/handler.ts
+  git add .
+  git commit --quiet -m edge-only
+  frontend="$(git rev-parse HEAD)"
+  "${range_classifier}" "${prior}" "${frontend}" | grep -Fx 'analysis_image=true' >/dev/null
+  "${range_classifier}" --worker "${prior}" "${frontend}" | grep -Fx 'analysis_image=false' >/dev/null
+  "${range_classifier}" --worker "${prior}" "${web_input}" | grep -Fx 'analysis_image=false' >/dev/null
+  "${range_classifier}" --worker "${web_input}" "${frontend}" | grep -Fx 'analysis_image=false' >/dev/null
+  echo config > fly.analysis.toml
+  git add .
+  git commit --quiet -m config
+  "${range_classifier}" --worker "${prior}" "$(git rev-parse HEAD)" | grep -Fx 'analysis_image=true' >/dev/null
+  git mv apps/processing-worker/src/original.rs apps/web/src/moved.rs
+  git commit --quiet -m moved
+  "${range_classifier}" --worker "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" | grep -Fx 'analysis_image=true' >/dev/null
+  echo unknown > future-input
+  git add .
+  git commit --quiet -m unknown
+  "${range_classifier}" --worker "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" | grep -Fx 'analysis_image=true' >/dev/null
+)
+
 # Match the PR checkout: a synthetic merge plus its two parents, without their
 # shared ancestor. Classification compares endpoint trees, not a merge base.
 git -C "${rename_repo}" checkout --quiet -b updated-base "${rename_base}"
@@ -116,6 +150,7 @@ reject_range() {
     exit 1
   fi
 }
+reject_range --worker "${updated_base}" "${rename_head}" "${merge_sha}"
 reject_range "${rename_head}" "${updated_base}" "${merge_sha}"
 reject_range "${updated_base}" "${rename_head}" "${rename_head}"
 reject_range "${updated_base}" HEAD "${merge_sha}"
@@ -132,6 +167,7 @@ fi
 exec "${REAL_GIT}" "$@"
 EOF
 chmod +x "${test_root}/bin/git"
+PATH="${test_root}/bin:${PATH}" reject_range --worker "${updated_base}" "${rename_head}"
 PATH="${test_root}/bin:${PATH}" reject_range "${updated_base}" "${rename_head}" "${merge_sha}"
 
 # A docs-only PR still has a mandatory whitespace check.
@@ -170,6 +206,14 @@ assert_case range-classifier "${policy_only}" scripts/ci/classify-git-range.sh
 assert_case migration-source \
   "$(expected api web analysis analysis_image runtime workflow policy_scripts system_e2e)" \
   scripts/ci/resolve-momo-db-migrations.sh
+assert_case workflow-linter-config "$(expected workflow actionlint policy_scripts go_tools)" .github/actionlint.yaml
+assert_case production-setup "$(expected workflow actionlint policy_scripts go_tools)" .github/actions/setup-production/action.yml
+for script in deploy-runtime deploy-processing-worker push-candidate-image release-edge; do
+  assert_case "release-${script}" "$(expected system_e2e workflow policy_scripts go_tools)" "scripts/ci/${script}.sh"
+done
+for script in require-current-release release-receipt deployment-summary publish-runtime-release; do
+  assert_case "release-${script}" "$(expected workflow policy_scripts go_tools)" "scripts/ci/${script}.sh"
+done
 assert_case release-notes-renderer "${policy_only}" scripts/ci/runtime-release-notes.sh
 assert_case image-validator \
   "$(expected runtime workflow policy_scripts)" \

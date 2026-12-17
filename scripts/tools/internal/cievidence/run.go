@@ -11,6 +11,8 @@ import (
 )
 
 var usages = map[string]string{
+	"release-receipt":           "RUN_ID MAX_ATTEMPT COMMIT MANIFEST_SHA256 < receipt.json",
+	"serving-edge-version":      "< deployments-status.json",
 	"candidate-manifest":        "RUN_ID MAX_ATTEMPT COMMIT < producers.json",
 	"verify-candidate-manifest": "FILE RUN_ID MAX_ATTEMPT COMMIT < inventory.json",
 	"verify-run-artifact":       "RUN_ID NAME ID DIGEST < inventory.json",

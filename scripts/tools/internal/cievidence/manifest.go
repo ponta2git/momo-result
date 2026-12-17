@@ -49,10 +49,7 @@ func assembleManifest(current runIdentity, selection map[string]artifactSelectio
 		if err != nil || !source.valid() || !positiveIDPattern.MatchString(ref.id) || ids[ref.id] {
 			return nil, invalid
 		}
-		// Both attempts are positive decimal strings with no leading zero.
-		// A partial rerun can reuse older artifacts, never a future attempt.
-		max := current.RunAttempt
-		if len(ref.attempt) > len(max) || (len(ref.attempt) == len(max) && ref.attempt > max) {
+		if !current.includes(ref.attempt) {
 			return nil, invalid
 		}
 		ids[ref.id] = true

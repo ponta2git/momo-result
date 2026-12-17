@@ -63,7 +63,7 @@ func help(command string) string {
 	case "analysis-summary":
 		return "analysis-summary <report-json> <success|failure|cancelled|skipped>\nWrites Markdown from validated maintenance fields. Missing reports are allowed; unsuccessful operations print follow-up instructions and a fixed CI error annotation without changing the operation result."
 	case "analysis-report-state":
-		return "analysis-report-state <report-json>\nValidates one maintenance report and writes status, a tab, planDigest, and a newline. Planned work requires a nonempty digest. No other input fields are emitted."
+		return "analysis-report-state <report-json> [--applied]\nValidates progress and writes status, a tab, planDigest, and a newline. Planned work requires a nonempty digest. Use --applied only for the immediate apply response. Confirm completion with a subsequent read-only report."
 	default:
 		return "Commands: coverage, junit, runtime-logs, analysis-report, analysis-report-state, analysis-summary"
 	}

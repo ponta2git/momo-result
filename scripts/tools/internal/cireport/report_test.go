@@ -265,7 +265,7 @@ func TestIOErrorsDoNotExposeContent(t *testing.T) {
 }
 
 func TestHelpAndUsage(t *testing.T) {
-	for _, command := range []string{"coverage", "runtime-logs", "analysis-report", "analysis-report-state", "analysis-summary"} {
+	for _, command := range []string{"coverage", "junit", "runtime-logs", "analysis-report", "analysis-report-state", "analysis-summary"} {
 		if code, out, _ := invoke(command, []string{"--help"}, ""); code != 0 || !strings.Contains(out, command) {
 			t.Fatal(command)
 		}

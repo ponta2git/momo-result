@@ -1,0 +1,68 @@
+name: Report test and coverage diagnostics
+description: Keep the required test outcome separate from optional PR reports.
+inputs:
+  app:
+    description: api or web
+    required: true
+  tests:
+    description: Outcome of the required instrumented test step
+    required: true
+  generation:
+    description: Outcome of a separate coverage generator, if any
+    default: integrated
+  coverage-paths:
+    description: Coverage report paths only. Do not upload JUnit files or runner logs.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-ci-tool
+      continue-on-error: true
+
+    - name: Summarize test cases and coverage
+      id: summary
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      continue-on-error: true
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        case "${APP}" in
+          api) reports=(apps/api/target/out/jvm/scala-*/momo-result-api/test-reports/TEST-*.xml) ;;
+          web) reports=("${RUNNER_TEMP}/vitest.xml") ;;
+          *) exit 2 ;;
+        esac
+        {
+          scripts/ci/ci-tool.sh junit "${reports[@]}" || echo 'Test counts unavailable.'
+          if ! scripts/ci/ci-tool.sh coverage "${APP}" --out "coverage-summary/${APP}" --allow-missing; then
+            echo 'Coverage summary unavailable.'
+            exit 1
+          fi
+          cat "coverage-summary/${APP}/summary.md"
+        } >> "${GITHUB_STEP_SUMMARY}"
+
+    - name: Upload coverage report
+      id: upload
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.app }}-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          ${{ inputs.coverage-paths }}
+          coverage-summary/${{ inputs.app }}/
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Record test and diagnostic outcomes
+      shell: bash
+      env:
+        TESTS: ${{ inputs.tests }}
+        GENERATION: ${{ inputs.generation }}
+        SUMMARY: ${{ steps.summary.outcome }}
+        UPLOAD: ${{ steps.upload.outcome }}
+      run: |
+        {
+          echo '| Required tests | Coverage generation | Summary | Diagnostic upload |'
+          echo '|---|---|---|---|'
+          printf '| %s | %s | %s | %s |\n' "${TESTS}" "${GENERATION}" "${SUMMARY}" "${UPLOAD}"
+        } >> "${GITHUB_STEP_SUMMARY}"

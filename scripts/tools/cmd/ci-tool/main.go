@@ -29,7 +29,7 @@ func run(args []string) int {
 	}
 	command, rest := args[0], args[1:]
 	switch command {
-	case "coverage", "runtime-logs", "analysis-report", "analysis-summary", "analysis-report-state":
+	case "coverage", "junit", "runtime-logs", "analysis-report", "analysis-summary", "analysis-report-state":
 		return cireport.Run(command, rest, os.Stdin, os.Stdout, os.Stderr, root)
 	default:
 		return cievidence.Run(command, rest, os.Stdin, os.Stdout, os.Stderr, root)

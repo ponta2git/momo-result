@@ -54,4 +54,10 @@ printf '{broken' > "${web}"
 run 1 web --allow-missing
 check '.status == "invalid" and .metrics == {}'
 if grep -Fq '| statements |' "${out}/summary.md"; then exit 1; fi
+
+# A failed test still has a usable diagnostic report. Never substitute a
+# successful parser exit for the result of the required test command.
+printf '%s\n' '<testsuite tests="1"><testcase><failure/></testcase></testsuite>' > "${root}/tests.xml"
+bash "${script_dir}/ci-tool.sh" junit "${root}/tests.xml" | grep -Fq '1 failed'
+if bash "${script_dir}/ci-tool.sh" junit "${root}/missing.xml" > /dev/null 2>&1; then exit 1; fi
 echo 'coverage summary contracts passed'

@@ -7,6 +7,9 @@ use crate::cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy};
 
 type Environment = BTreeMap<&'static str, String>;
 
+const RECOVERY_INTERVAL: &str = "MOMO_PROCESSING_RECOVERY_INTERVAL_MS";
+const OCR_STALE_AFTER: &str = "MOMO_OCR_STALE_JOB_AFTER_MS";
+
 fn enabled_environment() -> Environment {
     [
         (PUBLICATION_MODE_ENV, "enabled"),
@@ -156,7 +159,7 @@ fn publication_reserves_memory_and_manifest_space() {
 }
 
 #[rstest]
-#[case::insufficient_headroom(
+#[case::headroom_exceeds_budget(
     "MOMO_ANALYSIS_PARENT_HEADROOM_BYTES",
     "134217729",
     AnalysisConfigError::UnsafeMemoryRelationship
@@ -288,11 +291,8 @@ fn scheduler_deadlines_accept_defaults_and_explicit_overrides() {
     assert_eq!(config.ocr_stale_after, Duration::from_secs(300));
 
     let mut overridden = environment;
-    overridden.insert(
-        "MOMO_PROCESSING_RECOVERY_INTERVAL_MS",
-        String::from("15000"),
-    );
-    overridden.insert("MOMO_OCR_STALE_JOB_AFTER_MS", String::from("600000"));
+    overridden.insert(RECOVERY_INTERVAL, String::from("15000"));
+    overridden.insert(OCR_STALE_AFTER, String::from("600000"));
     let overridden_config =
         runtime(&overridden, cgroup.path()).expect("explicit scheduler deadlines");
     assert_eq!(overridden_config.recovery_interval, Duration::from_secs(15));
@@ -305,8 +305,7 @@ fn scheduler_deadlines_accept_defaults_and_explicit_overrides() {
 #[case::overflow("18446744073709551616")]
 #[case::empty("")]
 fn scheduler_rejects_invalid_deadlines(
-    #[values("MOMO_PROCESSING_RECOVERY_INTERVAL_MS", "MOMO_OCR_STALE_JOB_AFTER_MS")]
-    name: &'static str,
+    #[values(RECOVERY_INTERVAL, OCR_STALE_AFTER)] name: &'static str,
     #[case] value: &str,
 ) {
     let mut environment = runtime_environment();

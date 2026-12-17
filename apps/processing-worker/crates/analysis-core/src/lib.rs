@@ -28,7 +28,7 @@ fn property_config() -> proptest::test_runner::Config {
     Config {
         cases: 128,
         rng_seed: RngSeed::Fixed(0),
-        // Keep minimized counterexamples as explicit regression tests.
+        // Promote minimized failures to explicit regression tests instead of writing seed files.
         failure_persistence: None,
         ..Config::default()
     }

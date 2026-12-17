@@ -242,14 +242,14 @@ mod tests {
     const LEASE_RECOVERIES: &str = "MOMO_OCR_MAXIMUM_LEASE_RECOVERIES";
 
     #[rstest]
-    fn absent_retry_limit_keeps_default(
+    fn absent_retry_limit_returns_no_override(
         #[values(FAILURE_RETRIES, LEASE_RECOVERIES)] name: &'static str,
     ) {
         assert!(matches!(retry_limit(&mut |_| None, name), Ok(None)));
     }
 
     #[rstest]
-    #[case::disable_failures(FAILURE_RETRIES, "0", (0, 1))]
+    #[case::disable_retries(FAILURE_RETRIES, "0", (0, 1))]
     #[case::one_failure(FAILURE_RETRIES, "1", (1, 1))]
     #[case::max_failures(FAILURE_RETRIES, "10", (10, 1))]
     #[case::disable_recoveries(LEASE_RECOVERIES, "0", (1, 0))]

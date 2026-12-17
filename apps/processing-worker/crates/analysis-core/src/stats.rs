@@ -226,7 +226,7 @@ mod tests {
         assert!(cliffs_delta(&[1.0], &[]).abs() < f64::EPSILON);
     }
 
-    fn sample() -> impl Strategy<Value = Vec<f64>> {
+    fn nonempty_sample() -> impl Strategy<Value = Vec<f64>> {
         // A narrow range exercises ties. The reference requires nonempty samples.
         vec((-8_i32..=8).prop_map(f64::from), 1..=16)
     }
@@ -235,7 +235,7 @@ mod tests {
         #![proptest_config(crate::property_config())]
 
         #[test]
-        fn cliffs_delta_matches_all_pairs(left in sample(), right in sample()) {
+        fn cliffs_delta_matches_all_pairs(left in nonempty_sample(), right in nonempty_sample()) {
             let actual = cliffs_delta(&left, &right);
             let expected = reference_cliffs_delta(&left, &right);
             prop_assert!((actual - expected).abs() < f64::EPSILON, "{actual} != {expected}");

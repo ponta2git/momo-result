@@ -21,8 +21,11 @@ jobs:
       api: ${{ steps.changes.outputs.api }}
       web: ${{ steps.changes.outputs.web }}
       web_checks: ${{ steps.changes.outputs.web_checks }}
+      web_ui: ${{ steps.changes.outputs.web_ui }}
+      root_checks: ${{ steps.changes.outputs.root_checks }}
       edge_checks: ${{ steps.changes.outputs.edge_checks }}
       analysis: ${{ steps.changes.outputs.analysis }}
+      analysis_release: ${{ steps.changes.outputs.analysis_release }}
       analysis_image: ${{ steps.changes.outputs.analysis_image }}
       runtime: ${{ steps.changes.outputs.runtime }}
       system_e2e: ${{ steps.changes.outputs.system_e2e }}
@@ -96,16 +99,25 @@ jobs:
     uses: ./.github/workflows/web.yml
     with:
       check_web: ${{ needs.classify.outputs.web_checks == 'true' }}
+      check_ui: ${{ needs.classify.outputs.web_ui == 'true' }}
+      check_scripts: ${{ needs.classify.outputs.root_checks == 'true' }}
       check_edge: ${{ needs.classify.outputs.edge_checks == 'true' }}
       package_edge: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
-  analysis:
-    name: Analysis worker
+  worker-quality:
+    name: Worker quality
     needs: classify
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.analysis == 'true'
+    uses: ./.github/workflows/worker-quality.yml
+    with:
+      test_release: ${{ needs.classify.outputs.analysis_release == 'true' }}
+
+  worker:
+    name: Worker images
+    needs: classify
+    if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.analysis_image == 'true'
     uses: ./.github/workflows/processing-worker.yml
     with:
-      verify_image: ${{ needs.classify.outputs.analysis_image == 'true' }}
       package_image: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
   runtime:
@@ -118,7 +130,7 @@ jobs:
 
   system-e2e:
     name: System E2E
-    needs: [classify, runtime, analysis, web]
+    needs: [classify, runtime, worker, web]
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.system_e2e == 'true'
     uses: ./.github/workflows/system-e2e.yml
     with:
@@ -130,13 +142,13 @@ jobs:
       runtime_artifact_name: ${{ needs.runtime.outputs.artifact_name }}
       runtime_image_ref: ${{ needs.runtime.outputs.image_ref }}
       runtime_run_attempt: ${{ needs.runtime.outputs.run_attempt }}
-      worker_metadata_id: ${{ needs.analysis.outputs.metadata_artifact_id }}
-      worker_metadata_digest: ${{ needs.analysis.outputs.metadata_artifact_digest }}
-      worker_metadata_name: ${{ needs.analysis.outputs.metadata_artifact_name }}
-      worker_run_attempt: ${{ needs.analysis.outputs.producer_run_attempt }}
-      controlled_worker_artifact_id: ${{ needs.analysis.outputs.controlled_worker_artifact_id }}
-      controlled_worker_artifact_digest: ${{ needs.analysis.outputs.controlled_worker_artifact_digest }}
-      controlled_worker_run_attempt: ${{ needs.analysis.outputs.controlled_worker_run_attempt }}
+      worker_metadata_id: ${{ needs.worker.outputs.metadata_artifact_id }}
+      worker_metadata_digest: ${{ needs.worker.outputs.metadata_artifact_digest }}
+      worker_metadata_name: ${{ needs.worker.outputs.metadata_artifact_name }}
+      worker_run_attempt: ${{ needs.worker.outputs.producer_run_attempt }}
+      controlled_worker_artifact_id: ${{ needs.worker.outputs.controlled_worker_artifact_id }}
+      controlled_worker_artifact_digest: ${{ needs.worker.outputs.controlled_worker_artifact_digest }}
+      controlled_worker_run_attempt: ${{ needs.worker.outputs.controlled_worker_run_attempt }}
       session_fixture_artifact_id: ${{ needs.runtime.outputs.session_fixture_artifact_id }}
       session_fixture_artifact_digest: ${{ needs.runtime.outputs.session_fixture_artifact_digest }}
 
@@ -150,7 +162,8 @@ jobs:
       - workflow-lint
       - api
       - web
-      - analysis
+      - worker-quality
+      - worker
       - runtime
       - system-e2e
     runs-on: ubuntu-latest
@@ -176,8 +189,10 @@ jobs:
           API_CHECKS: ${{ needs.api.outputs.checks }}
           WEB_RESULT: ${{ needs.web.result }}
           WEB_CHECKS: ${{ needs.web.outputs.checks }}
-          ANALYSIS_RESULT: ${{ needs.analysis.result }}
-          ANALYSIS_CHECKS: ${{ needs.analysis.outputs.checks }}
+          WORKER_QUALITY_RESULT: ${{ needs.worker-quality.result }}
+          WORKER_QUALITY_CHECKS: ${{ needs.worker-quality.outputs.checks }}
+          WORKER_RESULT: ${{ needs.worker.result }}
+          WORKER_CHECKS: ${{ needs.worker.outputs.checks }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           RUNTIME_CHECKS: ${{ needs.runtime.outputs.checks }}
           SYSTEM_E2E_RESULT: ${{ needs.system-e2e.result }}

@@ -116,13 +116,14 @@ func TestPRGateWiring(t *testing.T) {
 		key, _, _ := strings.Cut(line, "=")
 		expect(t, key, jobs["classify"].Outputs[key], "${{ steps.changes.outputs."+key+" }}")
 	}
-	flags := map[string]string{"workflow-lint": "workflow", "api": "api", "web": "web", "analysis": "analysis", "runtime": "runtime", "system-e2e": "system_e2e"}
+	flags := map[string]string{"workflow-lint": "workflow", "api": "api", "web": "web", "worker-quality": "analysis", "worker": "analysis_image", "runtime": "runtime", "system-e2e": "system_e2e"}
 	inputs := map[string]map[string]string{
-		"api":           {"test_http4s_patch": "http4s_patch"},
-		"web":           {"check_web": "web_checks", "check_edge": "edge_checks", "package_edge": "system_e2e"},
-		"analysis":      {"verify_image": "analysis_image", "package_image": "system_e2e"},
-		"runtime":       {"package_image": "system_e2e"},
-		"workflow-lint": {"actionlint": "actionlint", "go_runtime": "go_runtime", "go_tools": "go_tools", "policy_scripts": "policy_scripts"},
+		"api":            {"test_http4s_patch": "http4s_patch"},
+		"web":            {"check_web": "web_checks", "check_scripts": "root_checks", "check_ui": "web_ui", "check_edge": "edge_checks", "package_edge": "system_e2e"},
+		"worker-quality": {"test_release": "analysis_release"},
+		"worker":         {"package_image": "system_e2e"},
+		"runtime":        {"package_image": "system_e2e"},
+		"workflow-lint":  {"actionlint": "actionlint", "go_runtime": "go_runtime", "go_tools": "go_tools", "policy_scripts": "policy_scripts"},
 	}
 	for id, j := range jobs {
 		if id == "pr-ready" {
@@ -148,6 +149,10 @@ func TestPRGateWiring(t *testing.T) {
 		called := read[definition](t, j.Uses)
 		checks := called.On.Call.Outputs["checks"].Value
 		for name, child := range called.Jobs {
+			if id == "worker-quality" && name == "properties" {
+				expect(t, "exploration is opt-in", child.If, "github.event_name == 'workflow_dispatch'")
+				continue
+			}
 			if id == "runtime" && strings.Contains(child.If, "github.event_name != 'pull_request'") {
 				continue
 			}
@@ -174,5 +179,41 @@ func TestRequiredTestsAreIndependentOfReporting(t *testing.T) {
 		if !maps.Equal(flags, map[string]bool{"tests": true, "report": true}) {
 			t.Errorf("%s: required tests and optional reporting must be independent", file)
 		}
+	}
+}
+
+func TestIndependentQualityAndImageGates(t *testing.T) {
+	// The system suite can start as soon as all producers finish. The gates
+	// still wait for the independent host suites before any merge or deployment.
+	pr, deploy := workflow(t, "pr").Jobs, workflow(t, "deploy").Jobs
+	for _, pair := range []struct {
+		job    job
+		wanted bool
+	}{
+		{pr["system-e2e"], false}, {pr["pr-ready"], true},
+		{deploy["system-e2e"], false}, {deploy["release-ready"], true},
+	} {
+		needs, ok := pair.job.Needs.([]any)
+		if !ok || slices.Contains(needs, any("worker-quality")) != pair.wanted {
+			t.Error("unexpected Worker quality dependency")
+		}
+	}
+	for _, c := range []struct{ workflow, job, id, condition, command string }{
+		{"web", "web", "ui", "inputs.check_ui", "playwright test"},
+		{"web", "edge", "check", "inputs.check_edge", "apps/edge check"},
+		{"worker-quality", "analysis-worker", "release", "inputs.test_release", "cargo test --locked --release --workspace --lib"},
+	} {
+		j := workflow(t, c.workflow).Jobs[c.job]
+		var target step
+		for _, s := range j.Steps {
+			if s.ID == c.id {
+				target = s
+			}
+		}
+		if target.Optional || !strings.Contains(target.Run, c.command) {
+			t.Errorf("%s: missing required command", c.id)
+		}
+		expect(t, c.id, target.If, c.condition)
+		expect(t, c.id+" result", j.Outputs[c.id], "${{ steps."+c.id+".outcome }}")
 	}
 }

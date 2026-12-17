@@ -14,7 +14,7 @@ case "${PR_BASE_REF:?}" in
 esac
 
 # Check the complete decision before using it, including on lightweight release PRs.
-keys='api web web_checks edge_checks analysis analysis_image runtime system_e2e http4s_patch workflow actionlint go_runtime go_tools policy_scripts'
+keys='api web web_checks web_ui root_checks edge_checks analysis analysis_release analysis_image runtime system_e2e http4s_patch workflow actionlint go_runtime go_tools policy_scripts'
 selected="$(jq -er --arg keys "${keys}" '
   if (keys == ($keys | split(" ") | sort)) and all(.[]; . == "true" or . == "false")
   then [to_entries[] | select(.value == "true") | .key] | join(" ")
@@ -29,10 +29,11 @@ for tool in actionlint go_runtime go_tools policy_scripts; do
   if enabled "${tool}"; then enabled workflow || fail 'missing workflow checks'; fi
 done
 if enabled http4s_patch; then enabled api || fail 'missing patch consumer'; fi
-if enabled web_checks || enabled edge_checks; then enabled web || fail 'missing frontend checks'; fi
-if enabled analysis_image; then enabled analysis || fail 'missing Worker checks'; fi
+if enabled web_ui; then enabled web_checks || fail 'missing Web UI consumer'; fi
+if enabled web_checks || enabled edge_checks || enabled root_checks; then enabled web || fail 'missing frontend checks'; fi
+if enabled analysis_release; then enabled analysis || fail 'missing Worker checks'; fi
 if enabled system_e2e; then
-  if ! enabled web || ! enabled runtime || ! enabled analysis_image; then fail 'missing E2E producer'; fi
+  if ! enabled root_checks || ! enabled runtime || ! enabled analysis_image; then fail 'missing E2E producer'; fi
 fi
 
 # A successful reusable workflow can still contain skipped jobs. Compare the
@@ -67,8 +68,10 @@ gate() {
 gate PUBLIC_SAFETY always public-safety
 gate WORKFLOW_LINT workflow actionlint:actionlint go-runtime:go_runtime go-tools:go_tools policy-scripts:policy_scripts
 gate API api http4s-patch quality test external-services
-gate WEB web scripts unit:web_checks 'web:web_checks system_e2e' 'edge:edge_checks system_e2e' distribution:system_e2e
-gate ANALYSIS analysis analysis-worker runtime-image:analysis_image controlled-worker:system_e2e
+gate WEB web scripts:root_checks unit:web_checks 'web:web_checks system_e2e' ui:web_ui \
+  'edge:edge_checks system_e2e' edge-check:edge_checks distribution:system_e2e
+gate WORKER_QUALITY analysis analysis-worker release:analysis_release
+gate WORKER analysis_image runtime-image controlled-worker:system_e2e
 gate RUNTIME runtime scope dockerfile-lint runtime-image
 gate SYSTEM_E2E system_e2e system
 echo 'All required PR gates passed.'

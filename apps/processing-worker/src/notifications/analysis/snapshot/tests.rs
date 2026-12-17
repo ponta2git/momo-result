@@ -3,6 +3,8 @@
     reason = "fixture errors propagate while assertions report the violated payload bound"
 )]
 
+use rstest::rstest;
+
 use super::*;
 use crate::notifications::analysis::types::{MatchIdentity, MatchPlayer};
 
@@ -58,51 +60,24 @@ fn unicode_code_points_allow_the_exact_name_display_and_note_bounds() {
     assert_eq!(validate(&snapshot, &changes), Ok(()));
 }
 
-#[test]
-fn one_excess_code_point_rejects_each_text_field_without_shortening() -> Result<(), &'static str> {
-    for field in [
-        "title",
-        "map",
-        "match_season",
-        "summary_season",
-        "owner",
-        "member",
-        "player",
-        "note",
-    ] {
-        let (mut snapshot, changes) = fixture();
-        let text = match field {
-            "title" => &mut snapshot.game_title_name,
-            "map" => &mut snapshot.matches.first_mut().ok_or("match")?.map_name,
-            "match_season" => &mut snapshot.matches.first_mut().ok_or("match")?.season_name,
-            "summary_season" => snapshot.seasons.values_mut().next().ok_or("season")?,
-            "owner" => &mut snapshot.matches.first_mut().ok_or("match")?.owner_name,
-            "member" => snapshot.members.values_mut().next().ok_or("member")?,
-            "player" => {
-                &mut snapshot
-                    .matches
-                    .first_mut()
-                    .ok_or("match")?
-                    .players
-                    .first_mut()
-                    .ok_or("player")?
-                    .display_name
-            }
-            "note" => snapshot
-                .matches
-                .first_mut()
-                .ok_or("match")?
-                .note
-                .as_mut()
-                .ok_or("note")?,
-            _ => return Err("unknown field"),
-        };
-        text.push('𠮷');
-        assert_eq!(
-            validate(&snapshot, &changes),
-            Err(SkipReason::PayloadBound),
-            "the whole notification must be skipped for oversized {field}"
-        );
-    }
+struct TextField(fn(&mut Snapshot) -> Option<&mut String>);
+
+#[rstest]
+#[case::title(TextField(|s| Some(&mut s.game_title_name)))]
+#[case::map(TextField(|s| Some(&mut s.matches.first_mut()?.map_name)))]
+#[case::match_season(TextField(|s| Some(&mut s.matches.first_mut()?.season_name)))]
+#[case::summary_season(TextField(|s| s.seasons.values_mut().next()))]
+#[case::owner(TextField(|s| Some(&mut s.matches.first_mut()?.owner_name)))]
+#[case::member(TextField(|s| s.members.values_mut().next()))]
+#[case::player(TextField(|s| Some(&mut s.matches.first_mut()?.players.first_mut()?.display_name)))]
+#[case::note(TextField(|s| s.matches.first_mut()?.note.as_mut()))]
+fn one_excess_code_point_rejects_each_text_field_without_shortening(
+    #[case] TextField(field): TextField,
+) -> Result<(), &'static str> {
+    let (mut snapshot, changes) = fixture();
+    field(&mut snapshot)
+        .ok_or("missing fixture field")?
+        .push('𠮷');
+    assert_eq!(validate(&snapshot, &changes), Err(SkipReason::PayloadBound));
     Ok(())
 }

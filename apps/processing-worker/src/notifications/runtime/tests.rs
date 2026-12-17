@@ -5,6 +5,8 @@
 
 use std::{error::Error, time::Duration};
 
+use futures_util::FutureExt as _;
+
 use super::*;
 use crate::notifications::{
     NotificationEnvelope, NotificationKind, NotificationRejection, PreparedNotification,
@@ -13,7 +15,6 @@ type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
 #[test]
 fn uncertain_receipts_wake_the_dispatcher_to_look_for_a_committed_row() {
-    use futures_util::FutureExt as _;
     let wake = Notify::new();
     for error in [store::StoreError::Database, store::StoreError::Deadline] {
         assert!(observe_receipt(&wake, Err(error)).is_err());
@@ -74,23 +75,24 @@ async fn sender_panic_closes_admission_without_failing_business() -> TestResult 
 async fn last_dispatch_survives_cancelled_observation_and_drains() -> TestResult {
     let (sink, mut rx) = NotificationSink::channel();
     let reserved = prepared(&sink)?;
+    let expected = reserved.payload()?;
     let (seen, recorded) = tokio::sync::oneshot::channel();
     let mut handle = NotificationHandle::spawn(async move {
         if let Some(queued) = rx.recv().await {
             drop(seen.send(queued.body().to_vec()));
         }
     });
-    assert!(
-        time::timeout(Duration::from_millis(10), handle.completed())
-            .await
-            .is_err()
-    );
+    // Cancel the first observation while the receiver still waits for dispatch.
+    assert!(handle.completed().now_or_never().is_none());
     reserved.dispatch();
     drop(sink);
     let deadline = Instant::now() + Duration::from_secs(2);
     handle.drain_until(deadline, deadline).await;
     assert!(handle.is_finished());
-    assert!(!recorded.await?.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&recorded.await?)?,
+        expected
+    );
     Ok(())
 }
 

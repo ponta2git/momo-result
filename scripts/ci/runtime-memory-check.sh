@@ -60,7 +60,7 @@ if (( actual_limit_bytes != expected_limit_bytes || actual_peak_bytes == 0 )); t
   echo "Runtime container did not report the expected memory limit and a positive peak." >&2
   exit 1
 fi
-if (( limit_event_count != 0 )); then
+if (( limit_event_count != 0 || actual_peak_bytes >= expected_limit_bytes )); then
   echo "Runtime container reached its cgroup memory limit." >&2
   exit 1
 fi

@@ -52,9 +52,15 @@ run_probe() {
 
 FAKE_CGROUP_VERSION=2 run_probe
 FAKE_CGROUP_VERSION=1 run_probe
+FAKE_MEMORY_PEAK=402653184 run_probe
 # The mixed workload checks the hard limit and events without the list-only peak budget.
 PATH="${test_dir}/bin:${PATH}" FAKE_MEMORY_PEAK=402653185 \
   "${repo_root}/scripts/ci/runtime-memory-check.sh" fixture 536870912
+if PATH="${test_dir}/bin:${PATH}" FAKE_MEMORY_PEAK=536870912 \
+  "${repo_root}/scripts/ci/runtime-memory-check.sh" fixture 536870912 2>/dev/null; then
+  echo "Mixed workload accepted a peak at the hard limit." >&2
+  exit 1
+fi
 
 assert_rejected() {
   local name="$1"

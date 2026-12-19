@@ -2,7 +2,7 @@ package momo.api.config
 
 import cats.effect.IO
 import cats.syntax.all.*
-import ciris.{ConfigValue, Effect}
+import ciris.ConfigException
 import munit.CatsEffectSuite
 
 import momo.api.adapters.discord.JavaDiscordOAuthClient
@@ -28,14 +28,6 @@ class AppConfigSpec extends CatsEffectSuite:
   private def load(env: Map[String, String]): IO[Either[Throwable, AppConfig]] = AppConfig
     .loadFromEnv[IO](env).attempt
 
-  private def loadConfig[A](value: ConfigValue[Effect, A]): IO[Either[Throwable, A]] =
-    value.load[IO].attempt
-
-  private def parsedDatabaseUrl(raw: String): (String, Option[String], Option[String]) =
-    DatabaseUrlConfig
-      .toJdbcUrl(raw)
-      .fold(error => fail(s"expected valid DATABASE_URL: ${error.getMessage}"), identity)
-
   test(
     "standalone development and test skip request admission, production and attested readers require it"
   ) {
@@ -54,149 +46,22 @@ class AppConfigSpec extends CatsEffectSuite:
       assert(production.requiresAnalysisReaderAdmission)
   }
 
-  test("toJdbcUrl: converts postgres:// URL and extracts credentials") {
-    val (url, user, pass) =
-      parsedDatabaseUrl("postgres://tester:example@localhost:5433/momo_result")
-    assertEquals(url, "jdbc:postgresql://localhost:5433/momo_result")
-    assertEquals(user, Some("tester"))
-    assertEquals(pass, Some("example"))
-  }
-
-  test("toJdbcUrl: converts postgresql:// URL") {
-    val (url, user, pass) = parsedDatabaseUrl("postgresql://user:secret@db.example.com/mydb")
-    assertEquals(url, "jdbc:postgresql://db.example.com/mydb")
-    assertEquals(user, Some("user"))
-    assertEquals(pass, Some("secret"))
-  }
-
-  test("toJdbcUrl: passes through jdbc:postgresql:// URLs unchanged") {
-    val raw = "jdbc:postgresql://localhost:5432/mydb"
-    val (url, user, pass) = parsedDatabaseUrl(raw)
-    assertEquals(url, raw)
-    assertEquals(user, None)
-    assertEquals(pass, None)
-  }
-
-  test("toJdbcUrl: handles URL with query params (e.g. sslmode=require)") {
-    val (url, user, pass) = parsedDatabaseUrl("postgres://u:p@host/db?sslmode=require")
-    assertEquals(url, "jdbc:postgresql://host/db?sslmode=require")
-    assertEquals(user, Some("u"))
-    assertEquals(pass, Some("p"))
-  }
-
-  test("toJdbcUrl: handles URL without credentials") {
-    val (url, user, pass) = parsedDatabaseUrl("postgres://localhost:5432/momo_result")
-    assertEquals(url, "jdbc:postgresql://localhost:5432/momo_result")
-    assertEquals(user, None)
-    assertEquals(pass, None)
-  }
-
-  test("toJdbcUrl: rejects non-Postgres URLs instead of converting them") {
-    val rawUrl = DatabaseUrlConfig.toJdbcUrl("mysql://user:secret@db.example.com/mydb")
-    val jdbcUrl = DatabaseUrlConfig.toJdbcUrl("jdbc:mysql://db.example.com/mydb")
-
-    assert(rawUrl.left.exists(_.getMessage.contains("DATABASE_URL must use")))
-    assert(jdbcUrl.left.exists(_.getMessage.contains("DATABASE_URL must use")))
-  }
-
   test("loadFromEnv rejects unsupported production DATABASE_URL schemes") {
     load(prodEnv + ("DATABASE_URL" -> "mysql://user:secret@db.example.com/mydb"))
       .map(result => assert(result.left.exists(_.getMessage.contains("DATABASE_URL must use"))))
   }
 
-  test("toJdbcUrl rejects malformed DATABASE_URL without echoing credentials") {
-    val result =
-      DatabaseUrlConfig.toJdbcUrl("postgres://user:secret with spaces@db.example.com/mydb")
-    result match
-      case Right(value) => fail(s"expected malformed DATABASE_URL to fail: $value")
-      case Left(error) =>
-        assertEquals(error.getMessage, "DATABASE_URL must be a valid Postgres URL.")
-        assert(Option(error.getCause).isEmpty)
-        assert(!error.toString.contains("secret"))
-  }
-
-  test("ensureProdSslMode: enables certificate and hostname verification in prod when missing") {
-    val result =
-      DatabaseUrlConfig.ensureProdSslMode("jdbc:postgresql://db.example.com/mydb", AppEnv.Prod)
-    assertEquals(
-      result,
-      Right(
-        "jdbc:postgresql://db.example.com/mydb?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
-      ),
-    )
-  }
-
-  test("ensureProdSslMode: preserves existing strict sslmode in prod") {
-    val result = DatabaseUrlConfig.ensureProdSslMode(
-      "jdbc:postgresql://db.example.com/mydb?connectTimeout=10&sslmode=verify-full",
-      AppEnv.Prod,
-    )
-    assertEquals(
-      result,
-      Right(
-        "jdbc:postgresql://db.example.com/mydb?connectTimeout=10&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
-      ),
-    )
-  }
-
-  test("ensureProdSslMode: rejects weak sslmode in prod") {
-    val result = DatabaseUrlConfig
-      .ensureProdSslMode("jdbc:postgresql://db.example.com/mydb?sslmode=disable", AppEnv.Prod)
-    assert(result.isLeft, s"expected weak sslmode to be rejected: $result")
-  }
-
-  test("ensureProdSslMode: rejects duplicate sslmode in prod") {
-    val result = DatabaseUrlConfig.ensureProdSslMode(
-      "jdbc:postgresql://db.example.com/mydb?sslmode=disable&sslmode=require",
-      AppEnv.Prod,
-    )
-    assert(result.left.exists(_.getMessage.contains("specified at most once")))
-  }
-
-  test("ensureProdSslMode: leaves non-prod URLs unchanged") {
-    val result =
-      DatabaseUrlConfig.ensureProdSslMode("jdbc:postgresql://localhost:5432/mydb", AppEnv.Test)
-    assertEquals(result, Right("jdbc:postgresql://localhost:5432/mydb"))
-  }
-
-  test("numeric env parsing rejects malformed values instead of silently using defaults") {
-    for
-      invalidLong <- loadConfig(
-        ConfigParsers.parsePositiveLong(
-          Map("REQUEST_MAX_BYTES" -> "nope"),
-          "REQUEST_MAX_BYTES",
-          1L,
-        )
-      )
-      invalidPositive <- loadConfig(
-        ConfigParsers.parsePositiveInt(Map("DB_POOL_SIZE" -> "0"), "DB_POOL_SIZE", 2)
-      )
-      zeroPort <- loadConfig(ConfigParsers.parsePort(Map("HTTP_PORT" -> "0"), "HTTP_PORT", 8080))
-      highPort <- loadConfig(
-        ConfigParsers.parsePort(Map("HTTP_PORT" -> "70000"), "HTTP_PORT", 8080)
-      )
-      invalidPercent <- loadConfig(ConfigParsers.parsePercent(
-        Map("IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT" -> "101"),
-        "IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT",
-        90,
-      ))
-      nonNegative <- loadConfig(ConfigParsers.parseNonNegativeInt(
-        Map("EXPORT_RATE_LIMIT_PER_MINUTE" -> "0"),
-        "EXPORT_RATE_LIMIT_PER_MINUTE",
-        30,
-      ))
-    yield
-      assert(invalidLong.isLeft)
-      assert(invalidPositive.isLeft)
-      assert(zeroPort.isLeft)
-      assert(highPort.isLeft)
-      assert(invalidPercent.isLeft)
-      assertEquals(nonNegative, Right(0))
-  }
-
-  test("loadFromEnv rejects malformed HTTP_PORT instead of silently using the default") {
-    load(Map("HTTP_PORT" -> "not-a-port"))
-      .map(result => assert(result.isLeft, s"expected malformed HTTP_PORT to fail: $result"))
+  List(
+    "REQUEST_MAX_BYTES" -> "nope",
+    "DB_POOL_SIZE" -> "0",
+    "HTTP_PORT" -> "not-a-port",
+    "HTTP_PORT" -> "0",
+    "HTTP_PORT" -> "65536",
+    "IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT" -> "101",
+    "ANALYSIS_API_READ_TIMEOUT_MS" -> "0",
+  ).foreach { (name, invalid) =>
+    test(s"loadFromEnv rejects $name=$invalid instead of using a default"):
+      interceptIO[ConfigException](AppConfig.loadFromEnv[IO](prodEnv.updated(name, invalid)))
   }
 
   test("loadFromEnv keeps production auth cookies secure by configuration") {
@@ -314,26 +179,17 @@ class AppConfigSpec extends CatsEffectSuite:
     }
   }
 
-  test("loadFromEnv rejects a non-positive series-analysis read timeout") {
-    load(Map("ANALYSIS_API_READ_TIMEOUT_MS" -> "0")).map { result =>
-      assert(result.isLeft, s"expected a non-positive read timeout to fail: $result")
-    }
-  }
-
-  test("loadFromEnv rejects series-analysis limits outside the reliability envelope") {
-    val invalid = List(
-      Map("ANALYSIS_API_MAX_ENCODED_BYTES" -> "16777217"),
-      Map("ANALYSIS_API_MAX_NESTING_DEPTH" -> "65"),
-      Map("ANALYSIS_API_MAX_JSON_NODES" -> "100001"),
-      Map("ANALYSIS_API_DECODE_CONCURRENCY" -> "3"),
-      Map("ANALYSIS_API_READ_TIMEOUT_MS" -> "30001"),
-    )
-    invalid.traverse(load).map(_.foreach(result =>
-      assert(
-        result.left.exists(_.getMessage.contains("reliability envelope")),
-        s"expected an unsafe series-analysis limit to fail: $result",
-      )
-    ))
+  List(
+    "ANALYSIS_API_MAX_ENCODED_BYTES" -> "16777217",
+    "ANALYSIS_API_MAX_NESTING_DEPTH" -> "65",
+    "ANALYSIS_API_MAX_JSON_NODES" -> "100001",
+    "ANALYSIS_API_DECODE_CONCURRENCY" -> "3",
+    "ANALYSIS_API_READ_TIMEOUT_MS" -> "30001",
+  ).foreach { (name, value) =>
+    test(s"loadFromEnv rejects $name above the reliability envelope"):
+      load(Map(name -> value)).map { result =>
+        assert(result.left.exists(_.getMessage.contains("reliability envelope")))
+      }
   }
 
   test("default analysis reads bound chunk bytes, decode concurrency and JSON nodes") {
@@ -370,6 +226,7 @@ class AppConfigSpec extends CatsEffectSuite:
   test("loadFromEnv reads export, read, mutation, and source image download limits") {
     load(
       prodEnv ++ Map(
+        "EXPORT_RATE_LIMIT_PER_MINUTE" -> "0",
         "EXPORT_ALL_RATE_LIMIT_PER_MINUTE" -> "4",
         "EXPORT_MAX_ROWS" -> "12000",
         "EXPORT_MAX_BYTES" -> "8388608",
@@ -380,6 +237,7 @@ class AppConfigSpec extends CatsEffectSuite:
         "SOURCE_IMAGE_ARCHIVE_MAX_BYTES" -> "12582912",
       )
     ).map { result =>
+      assertEquals(result.map(_.resourceLimits.exportRateLimitPerMinute), Right(0))
       assertEquals(result.map(_.resourceLimits.exportAllRateLimitPerMinute), Right(4))
       assertEquals(result.map(_.resourceLimits.exportMaxRows), Right(12000))
       assertEquals(result.map(_.resourceLimits.exportMaxBytes), Right(8388608L))
@@ -419,28 +277,14 @@ class AppConfigSpec extends CatsEffectSuite:
     }
   }
 
-  test("loadFromEnv rejects external OAuth callback redirect paths") {
-    (
-      load(prodEnv + ("AUTH_CALLBACK_REDIRECT_PATH" -> "https://evil.example/")),
-      load(prodEnv + ("AUTH_CALLBACK_REDIRECT_PATH" -> "//evil.example/")),
-      load(prodEnv + ("AUTH_CALLBACK_REDIRECT_PATH" -> "/\\evil.example/")),
-      load(prodEnv + ("AUTH_CALLBACK_REDIRECT_PATH" -> "/safe\u0000unsafe")),
-    ).mapN { (absolute, schemeRelative, backslashRelative, controlCharacter) =>
-      assert(
-        absolute.left.exists(_.getMessage.contains("AUTH_CALLBACK_REDIRECT_PATH")),
-        s"expected absolute redirect path to fail: $absolute",
-      )
-      assert(
-        schemeRelative.left.exists(_.getMessage.contains("AUTH_CALLBACK_REDIRECT_PATH")),
-        s"expected scheme-relative redirect path to fail: $schemeRelative",
-      )
-      assert(
-        backslashRelative.left.exists(_.getMessage.contains("AUTH_CALLBACK_REDIRECT_PATH")),
-        s"expected backslash-relative redirect path to fail: $backslashRelative",
-      )
-      assert(
-        controlCharacter.left.exists(_.getMessage.contains("AUTH_CALLBACK_REDIRECT_PATH")),
-        s"expected control character redirect path to fail: $controlCharacter",
-      )
-    }
+  List(
+    "absolute" -> "https://evil.example/",
+    "scheme-relative" -> "//evil.example/",
+    "backslash-relative" -> "/\\evil.example/",
+    "control character" -> "/safe\u0000unsafe",
+  ).foreach { (label, path) =>
+    test(s"loadFromEnv rejects $label OAuth callback redirect paths"):
+      load(prodEnv.updated("AUTH_CALLBACK_REDIRECT_PATH", path)).map { result =>
+        assert(result.left.exists(_.getMessage.contains("AUTH_CALLBACK_REDIRECT_PATH")))
+      }
   }

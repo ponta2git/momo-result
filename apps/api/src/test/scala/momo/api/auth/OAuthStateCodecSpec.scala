@@ -25,13 +25,69 @@ final class OAuthStateCodecSpec extends MomoCatsEffectSuite:
 
   test("new states carry a signed format version and preserve their payload") {
     for
-      state <- codec.create(silent = true, redirectPath = Some("/matches"))
+      state <- codec.create(silent = true, redirectPath = Some("/exports?format=tsv#latest"))
       payload = Base64Url.decode(state.takeWhile(_ != '.'))
         .map(bytes => String(bytes, StandardCharsets.UTF_8))
       result <- codec.validate(state)
+      altered = state.updated(state.length - 1, if state.endsWith("x") then 'y' else 'x')
+      tampered <- codec.validate(altered)
     yield
+      assertEquals(tampered, None)
       assert(payload.exists(_.startsWith("v2:")))
-      assertEquals(result, Some(codec.Payload(true, Some("/matches"), now.plusSeconds(300))))
+      assertEquals(
+        result,
+        Some(codec.Payload(true, Some("/exports?format=tsv#latest"), now.plusSeconds(300)))
+      )
+  }
+
+  test("signed states expire at the exact end of their lifetime"):
+    val deadline = now.plusSeconds(300)
+    for
+      state <- codec.create(silent = false, redirectPath = None)
+      valid <-
+        OAuthStateCodec[IO](key, 5.minutes, IO.pure(deadline.minusSeconds(1))).validate(state)
+      expired <- OAuthStateCodec[IO](key, 5.minutes, IO.pure(deadline)).validate(state)
+    yield
+      assert(valid.nonEmpty)
+      assertEquals(expired, None)
+
+  test("external redirects are discarded without losing the rest of the payload"):
+    for
+      state <- codec.create(silent = true, redirectPath = Some("https://example.com/"))
+      validated <- codec.validate(state)
+    yield assertEquals(validated, Some(codec.Payload(true, None, now.plusSeconds(300))))
+
+  test("rejects alternate encodings of the same signed payload") {
+    for
+      state <- codec.create(silent = false, redirectPath = None)
+      separator = state.indexOf('.')
+      payload = state.take(separator)
+      padding = "=" * ((4 - payload.length % 4) % 4)
+      _ = assert(padding.nonEmpty)
+      _ = assertEquals(
+        Base64Url.decode(payload + padding).map(_.toList),
+        Base64Url.decode(payload).map(_.toList)
+      )
+      aliased <- codec.validate(payload + padding + state.drop(separator))
+      valid <- codec.validate(state)
+    yield
+      assertEquals(aliased, None)
+      assert(valid.nonEmpty)
+  }
+
+  test("bounds redirect UTF-8 bytes so issued state remains a usable cookie") {
+    val boundaryPath = "/" + ("あ" * 341)
+    for
+      state <- codec.create(silent = false, redirectPath = Some(boundaryPath))
+      valid <- codec.validate(state)
+      oversized <- codec.create(silent = false, redirectPath = Some(boundaryPath + "a"))
+      fallback <- codec.validate(oversized)
+      rejected <- codec.validate("a" * 10000)
+    yield
+      assertEquals(valid, Some(codec.Payload(false, Some(boundaryPath), now.plusSeconds(300))))
+      assert(state.length < 4096)
+      assertEquals(fallback, Some(codec.Payload(false, None, now.plusSeconds(300))))
+      assertEquals(rejected, None)
   }
 
   test("previous and unknown formats are rejected even with a valid signature and future expiry") {

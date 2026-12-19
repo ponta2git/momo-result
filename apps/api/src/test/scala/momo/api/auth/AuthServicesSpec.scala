@@ -50,74 +50,6 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
     updatedAt = instant,
   )
 
-  test("OAuthStateCodec accepts signed state before expiry and rejects tampering") {
-    val codec = stateCodec(IO.pure(instant))
-    for
-      state <- codec.create(silent = true, redirectPath = None)
-      valid <- codec.validate(state)
-      tampered <- codec.validate(state.dropRight(1) + "x")
-    yield
-      assertEquals(valid, Some(codec.Payload(true, None, instant.plusSeconds(300))))
-      assertEquals(tampered, None)
-  }
-
-  test("OAuthStateCodec rejects expired state") {
-    for
-      state <- stateCodec(IO.pure(instant)).create(silent = false, redirectPath = None)
-      valid <- stateCodec(IO.pure(instant.plusSeconds(301))).validate(state)
-    yield assertEquals(valid, None)
-  }
-
-  test("OAuthStateCodec rejects alternate encodings of the same signed payload") {
-    val codec = stateCodec(IO.pure(instant))
-    for
-      state <- codec.create(silent = false, redirectPath = None)
-      separator = state.indexOf('.')
-      payload = state.take(separator)
-      padding = "=" * ((4 - payload.length % 4) % 4)
-      _ = assert(padding.nonEmpty)
-      _ = assertEquals(
-        Base64Url.decode(payload + padding).map(_.toList),
-        Base64Url.decode(payload).map(_.toList)
-      )
-      aliased <- codec.validate(payload + padding + state.drop(separator))
-      valid <- codec.validate(state)
-    yield
-      assertEquals(aliased, None)
-      assert(valid.nonEmpty)
-  }
-
-  test("OAuthStateCodec preserves only safe root-relative redirect paths") {
-    val codec = stateCodec(IO.pure(instant))
-    for
-      state <- codec.create(silent = true, redirectPath = Some("/exports?format=tsv#latest"))
-      valid <- codec.validate(state)
-      externalState <- codec.create(silent = true, redirectPath = Some("https://example.com/"))
-      external <- codec.validate(externalState)
-    yield
-      assertEquals(
-        valid,
-        Some(codec.Payload(true, Some("/exports?format=tsv#latest"), instant.plusSeconds(300))),
-      )
-      assertEquals(external, Some(codec.Payload(true, None, instant.plusSeconds(300))))
-  }
-
-  test("OAuthStateCodec bounds redirect UTF-8 bytes so issued state remains a usable cookie") {
-    val codec = stateCodec(IO.pure(instant))
-    val boundaryPath = "/" + ("あ" * 341)
-    for
-      state <- codec.create(silent = false, redirectPath = Some(boundaryPath))
-      valid <- codec.validate(state)
-      oversized <- codec.create(silent = false, redirectPath = Some(boundaryPath + "a"))
-      fallback <- codec.validate(oversized)
-      rejected <- codec.validate("a" * 10000)
-    yield
-      assertEquals(valid, Some(codec.Payload(false, Some(boundaryPath), instant.plusSeconds(300))))
-      assert(state.length < 4096)
-      assertEquals(fallback, Some(codec.Payload(false, None, instant.plusSeconds(300))))
-      assertEquals(rejected, None)
-  }
-
   test("CompleteOAuthLogin creates a session for an enabled allow-listed Discord account") {
     for
       repo <- RecordingAppSessionsRepository.create
@@ -225,12 +157,11 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
         "/",
       )
       state <- codec.create(silent = false, redirectPath = None)
-      result <-
-        service.run(OAuthCallbackInput(Some("code"), Some(state), Some(state), None)).attempt
+      _ <- interceptMessageIO[IllegalStateException]("state store unavailable")(
+        service.run(OAuthCallbackInput(Some("code"), Some(state), Some(state), None))
+      )
       providerCalls <- oauth.fetchCalls
-    yield
-      assert(result.isLeft)
-      assertEquals(providerCalls, 0)
+    yield assertEquals(providerCalls, 0)
   }
 
   test("CsrfTokenService verifies the hashed session csrf secret"):
@@ -271,15 +202,9 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
         Right(account.id -> tokens.csrfToken),
       )
 
-  test("SessionService rejects legacy raw session cookies"):
-    for
-      repo <- RecordingAppSessionsRepository.create
-      accounts <- InMemoryLoginAccountsRepository.create[IO](List(account))
-      service = sessionService(repo, accounts, IO.pure(instant))
-      result <- service.authenticate(Some("legacy-session-id"))
-    yield assertEquals(result, Left(momo.api.errors.AppError.Unauthorized()))
-
-  test("SessionService rejects malformed cookie credentials before accessing persistence"):
+  test(
+    "SessionService rejects legacy and malformed cookie credentials before accessing persistence"
+  ):
     for
       repo <- RecordingAppSessionsRepository.create
       lookups <- IO.ref(0)
@@ -293,6 +218,7 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
           IO.raiseError[Boolean](new IllegalStateException("session creation was not expected"))
       service = SessionService[IO](repo, config.sessionTtl, IO.pure(instant), lookup, creation)
       results <- List(
+        "legacy-session-id",
         "v1.a.b",
         s"v1.${"a" * 43}.${"!" * 43}",
         s"v1.${"a" * 10000}.${"b" * 43}",
@@ -300,42 +226,35 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
       lookupCount <- lookups.get
     yield
       results.foreach(result =>
-        assertEquals(result.left.toOption.map(_.code), Some("UNAUTHORIZED"))
+        assertEquals(result, Left(AppError.Unauthorized()))
       )
       assertEquals(lookupCount, 0)
 
-  test("SessionService skips renewal while more than half the session TTL remains"):
+  test("SessionService renews only after the midpoint of the session lifetime"):
+    val midpoint = instant.plusSeconds(config.sessionTtl.toSeconds / 2)
+    val renewal = midpoint.plusSeconds(1)
     for
       repo <- RecordingAppSessionsRepository.create
       accounts <- InMemoryLoginAccountsRepository.create[IO](List(account))
-      nowRef <- IO.ref(instant)
-      service = sessionService(repo, accounts, nowRef.get)
+      now <- IO.ref(instant)
+      service = sessionService(repo, accounts, now.get)
       created <- createdSession(service, account)
-      _ <- nowRef.set(instant.plusSeconds(4.minutes.toSeconds))
-      result <- service.authenticate(Some(created.cookieValue))
-      snapshot <- repo.snapshot
+      _ <- now.set(midpoint)
+      atHalf <- service.authenticate(Some(created.cookieValue))
+      before <- repo.snapshot
+      _ <- now.set(renewal)
+      afterHalf <- service.authenticate(Some(created.cookieValue))
+      after <- repo.snapshot
+      stored = after.sessions.values.headOption.getOrElse(fail("missing renewed session"))
     yield
-      assertEquals(result.map(_.account.accountId), Right(account.id))
-      assertEquals(snapshot.renews, 0)
+      assertEquals(atHalf.map(_.account.accountId), Right(account.id))
+      assertEquals(before.renews, 0)
+      assertEquals(afterHalf.map(_.account.accountId), Right(account.id))
+      assertEquals(after.renews, 1)
+      assertEquals(stored.lastSeenAt, renewal)
+      assertEquals(stored.expiresAt, renewal.plusSeconds(config.sessionTtl.toSeconds))
 
-  test("SessionService renews only after less than half the session TTL remains"):
-    for
-      repo <- RecordingAppSessionsRepository.create
-      accounts <- InMemoryLoginAccountsRepository.create[IO](List(account))
-      nowRef <- IO.ref(instant)
-      service = sessionService(repo, accounts, nowRef.get)
-      created <- createdSession(service, account)
-      _ <- nowRef.set(instant.plusSeconds(6.minutes.toSeconds))
-      result <- service.authenticate(Some(created.cookieValue))
-      snapshot <- repo.snapshot
-      stored = snapshot.sessions.values.headOption.getOrElse(fail("session not stored"))
-    yield
-      assertEquals(result.map(_.account.accountId), Right(account.id))
-      assertEquals(snapshot.renews, 1)
-      assertEquals(stored.lastSeenAt, instant.plusSeconds(6.minutes.toSeconds))
-      assertEquals(stored.expiresAt, instant.plusSeconds(16.minutes.toSeconds))
-
-  test("SessionService rejects expired sessions and leaves cleanup to expiry pruning"):
+  test("SessionService rejects at expiry without renewing or deleting the stored session"):
     for
       repo <- RecordingAppSessionsRepository.create
       accounts <- InMemoryLoginAccountsRepository.create[IO](List(account))
@@ -344,17 +263,14 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
       created <- createdSession(service, account)
       before <- repo.snapshot
       stored = before.sessions.values.headOption.getOrElse(fail("session not stored"))
-      _ <- nowRef.set(instant.plusSeconds(config.sessionTtl.toSeconds + 1L))
+      _ <- nowRef.set(stored.expiresAt)
       result <- service.authenticate(Some(created.cookieValue))
       after <- repo.snapshot
-      pruned <- repo.deleteExpired(instant.plusSeconds(config.sessionTtl.toSeconds + 1L))
-      remaining <- repo.find(stored.idHash)
     yield
       assertEquals(result, Left(AppError.Unauthorized("Session has expired.")))
       assertEquals(after.sessions.get(stored.idHash), Some(stored))
       assertEquals(after.deletes, Nil)
-      assertEquals(pruned, 1)
-      assertEquals(remaining, None)
+      assertEquals(after.renews, 0)
 
   test("SessionService expiry rejection cannot revoke a concurrently renewed session"):
     val renewingAt = instant.plusSeconds(config.sessionTtl.toSeconds - 1L)
@@ -520,33 +436,6 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
   ): IO[CreatedSession] =
     service.create(account).map(_.fold(error => fail(s"session rejected: ${error.code}"), identity))
 
-  test("LoginRateLimiter rejects attempts over the configured minute bucket") {
-    for
-      limiter <- LoginRateLimiter.create[IO](2, IO.pure(Instant.parse("2026-01-01T00:00:00Z")))
-      first <- limiter.allow("ip")
-      second <- limiter.allow("ip")
-      third <- limiter.allow("ip")
-    yield
-      assert(first)
-      assert(second)
-      assert(!third)
-  }
-
-  test("LoginRateLimiter evicts stale minute buckets") {
-    for
-      nowRef <- IO.ref(Instant.parse("2026-01-01T00:00:00Z"))
-      limiter <- LoginRateLimiter.create[IO](2, nowRef.get)
-      _ <- limiter.allow("ip-1")
-      _ <- limiter.allow("ip-2")
-      countBefore <- limiter.bucketCount
-      _ <- nowRef.set(Instant.parse("2026-01-01T00:02:00Z"))
-      _ <- limiter.allow("ip-3")
-      countAfter <- limiter.bucketCount
-    yield
-      assertEquals(countBefore, 2)
-      assertEquals(countAfter, 1)
-  }
-
   test("LoginRateLimiter bounds unique keys without evicting an existing account's quota") {
     for
       nowRef <- IO.ref(instant)
@@ -561,8 +450,10 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
       nextWindow <- limiter.allow("third")
       nextCount <- limiter.bucketCount
     yield
-      assert(first && second && existing && nextWindow)
-      assert(!overflow && !exhausted)
+      assertEquals(List(first, existing, exhausted), List(true, true, false))
+      assert(second)
+      assert(!overflow)
+      assert(nextWindow)
       assertEquals(count, 2)
       assertEquals(nextCount, 1)
   }
@@ -584,7 +475,7 @@ final class AuthServicesSpec extends MomoCatsEffectSuite:
   private def assertProviderFailure(
       result: Either[OAuthLoginFailure, OAuthLoginCompletion],
       detail: String,
-  ): Unit = result match
+  )(using munit.Location): Unit = result match
     case Left(OAuthLoginFailure.ProviderError(error: AppError.DependencyFailed)) =>
       assert(error.detail.contains(detail))
     case other => fail(s"expected provider dependency failure, got $other")

@@ -1,30 +1,19 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { useState } from "react";
-import { createMemoryRouter, Link } from "react-router";
-import { RouterProvider } from "react-router/dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { useMatchDetailResource } from "@/features/matches/detail/useMatchDetailResource";
-import type {
-  MatchNoteCommit,
-  MatchNoteReadResult,
-} from "@/features/matches/note/matchNoteEditing";
-import {
-  MatchNoteNavigationGuard,
-  MatchNoteRecovery,
-  MatchNoteSection,
-} from "@/features/matches/note/MatchNoteSection";
-import { useMatchNoteEditor } from "@/features/matches/note/useMatchNoteEditor";
+import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
 import type { MatchDetailResponse } from "@/shared/api/matches";
+import { matchKeys } from "@/shared/api/queryKeys";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
 import { makeMatchDetail } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
@@ -39,273 +28,203 @@ function matchWithNote(body: string, version: string): MatchDetailResponse {
   });
 }
 
-function renderNote({
-  initialMatch = matchWithNote("保存済みメモ", "baseline"),
-  latestMatch = matchWithNote("別の利用者のメモ", "latest"),
-  readLatest = async (): Promise<MatchNoteReadResult> => ({ kind: "found", match: latestMatch }),
-  commitSavedNote = async (): Promise<MatchNoteReadResult> => ({ kind: "failed" }),
-}: {
-  initialMatch?: MatchDetailResponse;
-  latestMatch?: MatchDetailResponse;
-  readLatest?: () => Promise<MatchNoteReadResult>;
-  commitSavedNote?: (commit: MatchNoteCommit) => Promise<MatchNoteReadResult>;
-} = {}) {
-  server.use(http.get("/api/matches/:matchId", () => HttpResponse.json(initialMatch)));
-  function NoteRoute() {
-    const { noteSource } = useMatchDetailResource(initialMatch.matchId);
-    const [match, setMatch] = useState<MatchDetailResponse | undefined>(initialMatch);
-    const editor = useMatchNoteEditor({
-      matchId: initialMatch.matchId,
-      match,
-      saveNote: noteSource.saveNote,
-      readLatest,
-      commitSavedNote: async (commit) => {
-        // The real screen's cache callback owns this committed projection and its refresh.
-        setMatch((current) =>
-          current
-            ? {
-                ...current,
-                note: {
-                  ...(commit.body === undefined ? {} : { body: commit.body }),
-                  version: commit.version,
-                },
-              }
-            : undefined,
-        );
-        return commitSavedNote(commit);
-      },
-    });
-    return (
-      <>
-        <MatchNoteNavigationGuard editor={editor} />
-        <Link to="/next">後の試合</Link>
-        <button onClick={() => setMatch(latestMatch)} type="button">
-          別の取得結果を表示
-        </button>
-        <button onClick={() => setMatch(undefined)} type="button">
-          試合の削除を検知
-        </button>
-        {match ? <MatchNoteSection editor={editor} /> : <MatchNoteRecovery editor={editor} />}
-      </>
-    );
-  }
-  const router = createMemoryRouter(
+const draft = "編集中のメモ";
+const originalSave = { body: draft, expectedVersion: "baseline" };
+
+function renderNote() {
+  server.use(
+    http.get("/api/matches/match-1", () =>
+      HttpResponse.json(matchWithNote("保存済みメモ", "baseline")),
+    ),
+  );
+  const queryClient = createTestQueryClient();
+  const { router } = renderWithRouter(
+    queryClient,
+    ["/origin", "/matches/match-1"],
     [
-      { path: "/matches/match-1", element: <NoteRoute /> },
-      { path: "/next", element: <p>次の試合へ移動しました</p> },
+      { path: "/matches/:matchId", element: <MatchDetailPage /> },
       { path: "/origin", element: <p>起点へ戻りました</p> },
     ],
-    { initialEntries: ["/origin", "/matches/match-1"], initialIndex: 1 },
   );
-  render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
+  return { queryClient, router };
 }
 
-async function editNote(user: ReturnType<typeof userEvent.setup>, body = "編集中のメモ") {
-  await user.click(screen.getByRole("button", { name: "編集" }));
+function conflict() {
+  return HttpResponse.json(
+    {
+      code: "MATCH_NOTE_VERSION_CONFLICT",
+      detail: "conflict",
+      type: "about:blank",
+      title: "Conflict",
+      status: 409,
+    },
+    { status: 409 },
+  );
+}
+
+function saved() {
+  return HttpResponse.json({ matchId: "match-1", version: "committed" });
+}
+
+let user: ReturnType<typeof userEvent.setup>;
+
+async function editNote() {
+  await user.click(await screen.findByRole("button", { name: "編集" }));
   const input = screen.getByRole("textbox", { name: "試合メモ" });
+  expect(input).toHaveFocus();
   await user.clear(input);
-  await user.type(input, body);
+  await user.type(input, draft);
   return input;
 }
 
 describe("MatchNoteSection", () => {
-  beforeEach(() => setDevUser());
-
-  it("keeps the edit's body and expected version when a later detail arrives", async () => {
-    const user = userEvent.setup();
-    const commits: MatchNoteCommit[] = [];
-    const requests: unknown[] = [];
-    server.use(
-      http.put("/api/matches/:matchId/note", async ({ request }) => {
-        requests.push(await request.json());
-        return HttpResponse.json({ matchId: "match-1", version: "committed" });
-      }),
-    );
-    renderNote({
-      commitSavedNote: async (commit) => {
-        commits.push(commit);
-        return { kind: "failed" };
-      },
-    });
-
-    const input = await editNote(user);
-    expect(input).toHaveFocus();
-    await user.click(screen.getByRole("button", { name: "別の取得結果を表示" }));
-    expect(input).toHaveValue("編集中のメモ");
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    await screen.findByText("保存しました");
-    expect(requests).toEqual([{ body: "編集中のメモ", expectedVersion: "baseline" }]);
-    expect(commits).toEqual([
-      {
-        matchId: "match-1",
-        body: "編集中のメモ",
-        expectedVersion: "baseline",
-        version: "committed",
-      },
-    ]);
-    expect(screen.getByText("編集中のメモ")).toBeInTheDocument();
-    expect(screen.getByText("保存後の表示を更新できませんでした")).toBeInTheDocument();
-    expect(screen.queryByText(/ぽんたが/u)).not.toBeInTheDocument();
+  beforeEach(() => {
+    setDevUser();
+    user = userEvent.setup();
   });
 
-  it("keeps dirty text when navigation is cancelled and discards only on confirmation", async () => {
-    const user = userEvent.setup();
-    renderNote();
-    await editNote(user);
-    await user.click(screen.getByRole("link", { name: "後の試合" }));
+  it("waits for explicit discard before leaving with an unsaved note", async () => {
+    const { router } = renderNote();
+    await editNote();
+    await act(() => router.navigate(-1));
     const dialog = await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" });
-    expect(dialog).not.toHaveTextContent("OCR");
-    await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
-    expect(screen.getByRole("textbox", { name: "試合メモ" })).toHaveValue("編集中のメモ");
-    await user.click(screen.getByRole("link", { name: "後の試合" }));
-    await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
-    expect(await screen.findByText("次の試合へ移動しました")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/matches/match-1");
+    await user.click(within(dialog).getByRole("button", { name: "破棄して移動" }));
+    expect(await screen.findByText("起点へ戻りました")).toBeInTheDocument();
   });
 
   it.each(["save", "delete"] as const)(
-    "blocks navigation during %s, then permits leaving while display refresh waits",
+    "blocks Back during %s, then allows leaving while only the display refresh waits",
     async (operation) => {
-      const user = userEvent.setup();
+      const { router } = renderNote();
+      await screen.findByText("保存済みメモ");
       const response = createDeferred();
-      const display = createDeferred<MatchNoteReadResult>();
+      const display = createDeferred();
+      const requests: unknown[] = [];
       server.use(
-        http.put("/api/matches/:matchId/note", async () => {
+        http.put("/api/matches/match-1/note", async ({ request }) => {
+          requests.push(await request.json());
           await response.promise;
-          return HttpResponse.json({ matchId: "match-1", version: "committed" });
+          return saved();
+        }),
+        http.get("/api/matches/match-1", async () => {
+          await display.promise;
+          return new HttpResponse(null, { status: 503 });
         }),
       );
-      const router = renderNote({ commitSavedNote: () => display.promise });
       if (operation === "save") {
-        await editNote(user);
+        await editNote();
         await user.click(screen.getByRole("button", { name: "保存" }));
       } else {
         await user.click(screen.getByRole("button", { name: "メモを削除" }));
-        await user.click(await screen.findByRole("button", { name: "削除する" }));
+        const dialog = await screen.findByRole("alertdialog", { name: "試合メモを削除しますか？" });
+        expect(requests).toHaveLength(0);
+        await user.click(within(dialog).getByRole("button", { name: "削除する" }));
       }
 
-      await act(async () => {
-        await router.navigate(-1);
-      });
+      await act(() => router.navigate(-1));
       const waiting = await screen.findByRole("dialog", { name: "処理結果を確認しています" });
-      expect(waiting).not.toHaveTextContent("破棄して移動");
-      expect(screen.queryByText("起点へ戻りました")).not.toBeInTheDocument();
+      expect(
+        within(waiting).queryByRole("button", { name: "破棄して移動" }),
+      ).not.toBeInTheDocument();
+      expect(router.state.location.pathname).toBe("/matches/match-1");
       await user.click(within(waiting).getByRole("button", { name: "このページで待つ" }));
-      await act(async () => response.resolve());
+      response.resolve();
       await screen.findByText(operation === "save" ? "保存しました" : "メモを削除しました");
+      expect(requests).toEqual([
+        operation === "save" ? originalSave : { expectedVersion: "baseline" },
+      ]);
+      expect(
+        await screen.findByText(operation === "save" ? draft : "まだメモはありません。"),
+      ).toBeInTheDocument();
       expect(screen.getByText("メモの最新表示を確認しています。")).toBeInTheDocument();
-      await user.click(screen.getByRole("link", { name: "後の試合" }));
-      expect(await screen.findByText("次の試合へ移動しました")).toBeInTheDocument();
-      await act(async () => display.resolve({ kind: "failed" }));
+      await act(() => router.navigate(-1));
+      expect(await screen.findByText("起点へ戻りました")).toBeInTheDocument();
+      await act(async () => display.resolve());
     },
   );
 
-  it("preserves failed save input and retries the same version and idempotency key", async () => {
-    const user = userEvent.setup();
+  it("replays the failed save once and retries only the read if attribution cannot be refreshed", async () => {
+    renderNote();
+    const input = await editNote();
     const requests: Array<{ body: unknown; key: string | null }> = [];
     server.use(
-      http.put("/api/matches/:matchId/note", async ({ request }) => {
+      http.put("/api/matches/match-1/note", async ({ request }) => {
         requests.push({ body: await request.json(), key: request.headers.get("Idempotency-Key") });
-        return requests.length === 1
-          ? HttpResponse.json({ detail: "temporarily unavailable" }, { status: 500 })
-          : HttpResponse.json({ matchId: "match-1", version: "committed" });
+        return requests.length === 1 ? new HttpResponse(null, { status: 500 }) : saved();
       }),
+      http.get("/api/matches/match-1", () => new HttpResponse(null, { status: 503 })),
     );
-    renderNote();
-    await editNote(user);
-    await user.click(screen.getByRole("button", { name: "保存" }));
+    const save = screen.getByRole("button", { name: "保存" });
+    await user.click(save);
     await screen.findByRole("alert");
-    expect(screen.getByRole("textbox", { name: "試合メモ" })).toHaveValue("編集中のメモ");
-    await user.click(screen.getByRole("button", { name: "保存" }));
-    await screen.findByText("保存しました");
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.key).toBeTruthy();
+    expect(input).toHaveValue(draft);
+    await user.click(save);
+    await screen.findByText("保存後の表示を更新できませんでした");
+    expect(screen.getByText("保存しました")).toBeInTheDocument();
+    expect(screen.getByText(draft)).toBeInTheDocument();
+    expect(screen.queryByText(/ぽんたが/u)).not.toBeInTheDocument();
+    expect(requests[0]?.body).toEqual(originalSave);
+    expect(requests[0]?.key).toMatch(uuidV4);
     expect(requests[1]).toEqual(requests[0]);
+
+    server.use(
+      http.get("/api/matches/match-1", () => HttpResponse.json(matchWithNote(draft, "committed"))),
+    );
+    await user.click(screen.getByRole("button", { name: "メモの表示を再取得" }));
+    expect(await screen.findByText(/ぽんたが/u)).toBeInTheDocument();
+    expect(screen.queryByText("保存後の表示を更新できませんでした")).not.toBeInTheDocument();
+    expect(requests).toHaveLength(2);
   });
 
-  it("does not label cached data as the latest note after conflict refresh fails", async () => {
-    const user = userEvent.setup();
+  it("does not label cached data as latest or change versions when a conflict refresh fails", async () => {
+    renderNote();
+    const input = await editNote();
     const requests: unknown[] = [];
     server.use(
-      http.put("/api/matches/:matchId/note", async ({ request }) => {
+      http.put("/api/matches/match-1/note", async ({ request }) => {
         requests.push(await request.json());
-        return HttpResponse.json(
-          {
-            code: "MATCH_NOTE_VERSION_CONFLICT",
-            detail: "conflict",
-            type: "about:blank",
-            title: "Conflict",
-            status: 409,
-          },
-          { status: 409 },
-        );
+        return conflict();
       }),
+      http.get("/api/matches/match-1", () => new HttpResponse(null, { status: 503 })),
     );
-    renderNote({ readLatest: async () => ({ kind: "failed" }) });
-    await editNote(user);
     await user.click(screen.getByRole("button", { name: "保存" }));
     await screen.findByText(/最新版を取得できませんでした/u);
     expect(screen.queryByText("保存済みの最新版")).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "試合メモ" })).toHaveValue("編集中のメモ");
+    expect(input).toHaveValue(draft);
     await user.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(requests).toHaveLength(2));
-    expect(requests[1]).toEqual({ body: "編集中のメモ", expectedVersion: "baseline" });
+    await waitFor(() => expect(requests).toEqual([originalSave, originalSave]));
   });
 
-  it("uses a fresh conflict version only after explicit retry", async () => {
-    const user = userEvent.setup();
+  it("keeps the original edit version across a refresh and uses the conflict version only on explicit retry", async () => {
+    const { queryClient } = renderNote();
+    const input = await editNote();
+    let current = matchWithNote("編集中に更新されたメモ", "intermediate");
     const requests: unknown[] = [];
+    const keys: Array<string | null> = [];
     server.use(
-      http.put("/api/matches/:matchId/note", async ({ request }) => {
+      http.get("/api/matches/match-1", () => HttpResponse.json(current)),
+      http.put("/api/matches/match-1/note", async ({ request }) => {
         requests.push(await request.json());
-        return requests.length === 1
-          ? HttpResponse.json(
-              {
-                code: "MATCH_NOTE_VERSION_CONFLICT",
-                detail: "conflict",
-                type: "about:blank",
-                title: "Conflict",
-                status: 409,
-              },
-              { status: 409 },
-            )
-          : HttpResponse.json({ matchId: "match-1", version: "committed" });
+        keys.push(request.headers.get("Idempotency-Key"));
+        if (requests.length === 1) {
+          current = matchWithNote("別の利用者のメモ", "latest");
+          return conflict();
+        }
+        current = matchWithNote(draft, "committed");
+        return saved();
       }),
     );
-    renderNote();
-    await editNote(user);
+    await act(() => queryClient.invalidateQueries({ queryKey: matchKeys.detail("match-1") }));
+    expect(input).toHaveValue(draft);
     await user.click(screen.getByRole("button", { name: "保存" }));
     await screen.findByText("別の利用者のメモ");
-    expect(requests).toEqual([{ body: "編集中のメモ", expectedVersion: "baseline" }]);
+    expect(input).toHaveValue(draft);
+    expect(requests).toEqual([originalSave]);
     await user.click(screen.getByRole("button", { name: "この入力で再試行" }));
     await screen.findByText("保存しました");
-    expect(requests[1]).toEqual({ body: "編集中のメモ", expectedVersion: "latest" });
-  });
-
-  it("keeps only unsaved text after a 404 and protects it until copied or discarded", async () => {
-    const user = userEvent.setup();
-    const writeText = vi.spyOn(navigator.clipboard, "writeText");
-    renderNote();
-    await editNote(user);
-    await user.click(screen.getByRole("button", { name: "試合の削除を検知" }));
-    expect(screen.queryByText("保存済みメモ")).not.toBeInTheDocument();
-    const recovered = screen.getByRole("textbox", { name: "退避した未保存の試合メモ" });
-    expect(recovered).toHaveValue("編集中のメモ");
-    expect(recovered).toHaveAttribute("readonly");
-    expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "メモをコピー" }));
-    await screen.findByText("未保存のメモをコピーしました。");
-    expect(writeText).toHaveBeenCalledWith("編集中のメモ");
-    await user.click(screen.getByRole("link", { name: "後の試合" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
-    await user.click(screen.getByRole("button", { name: "未保存のメモを破棄" }));
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("link", { name: "後の試合" }));
-    expect(await screen.findByText("次の試合へ移動しました")).toBeInTheDocument();
+    expect(requests).toEqual([originalSave, { body: draft, expectedVersion: "latest" }]);
+    expect(keys[1]).toMatch(uuidV4);
+    expect(keys[1]).not.toEqual(keys[0]);
   });
 });

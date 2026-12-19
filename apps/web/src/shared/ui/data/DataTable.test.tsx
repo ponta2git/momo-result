@@ -21,11 +21,11 @@ describe("DataTable", () => {
       />,
     );
     const table = screen.getByRole("table", { name: "試合結果" });
-    const scrollArea = table.parentElement!;
-    const scrollWidth = vi.spyOn(scrollArea, "scrollWidth", "get").mockReturnValue(800);
-    vi.spyOn(scrollArea, "clientWidth", "get").mockReturnValue(400);
-    const scrollHeight = vi.spyOn(scrollArea, "scrollHeight", "get").mockReturnValue(200);
-    vi.spyOn(scrollArea, "clientHeight", "get").mockReturnValue(200);
+    // jsdom has no layout. Simulate overflow before the scroll region becomes discoverable.
+    const scrollWidth = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(800);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(400);
+    const scrollHeight = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(200);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
 
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
     act(() => notifyResize(table));
@@ -39,14 +39,14 @@ describe("DataTable", () => {
     expect(region).toHaveAccessibleDescription("表は上下左右にスクロールできます。");
 
     scrollWidth.mockReturnValue(400);
-    act(() => notifyResize(scrollArea));
+    act(() => notifyResize(region));
     expect(region).toHaveAccessibleDescription("表は上下にスクロールできます。");
 
     scrollHeight.mockReturnValue(200);
-    act(() => notifyResize(scrollArea));
+    act(() => notifyResize(region));
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
-    expect(scrollArea).not.toHaveAttribute("tabindex");
-    expect(scrollArea).not.toHaveAttribute("aria-describedby");
+    expect(region).not.toHaveAttribute("tabindex");
+    expect(region).not.toHaveAttribute("aria-describedby");
   });
 
   it("keeps an overflowing region keyboard accessible when its scroll hint is disabled", async () => {
@@ -131,10 +131,8 @@ describe("DataTable", () => {
     );
 
     expect(screen.getByRole("table", { name: "試合結果" })).toBeInTheDocument();
-    expect(screen.getByRole("rowheader", { name: "いーゆー" }).parentElement).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(screen.getByRole("rowheader", { name: "いーゆー" })).toBeVisible();
+    expect(screen.getByRole("row", { name: /いーゆー/u, busy: true })).toBeVisible();
     expect(screen.getByRole("columnheader", { name: "総資産" })).toHaveAttribute(
       "aria-sort",
       "descending",

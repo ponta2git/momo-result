@@ -23,6 +23,11 @@ describe("heldEventListSearchParams", () => {
     expect(hasHeldEventListConditions(search)).toBe(false);
   });
 
+  it("rejects partially numeric paging values instead of reading their numeric prefix", () => {
+    const search = parseHeldEventListSearchParams(new URLSearchParams("page=2abc&pageSize=50x"));
+    expect(buildHeldEventListApiQuery(search)).toMatchObject({ page: 1, pageSize: 10 });
+  });
+
   it("round-trips a full search in canonical order", () => {
     const query =
       "gameTitleId=game-1&seasonMasterId=season-1&mapMasterId=map-1" +
@@ -78,17 +83,16 @@ describe("heldEventListSearchParams", () => {
   });
 
   it("shares one URL and request for equivalent average-rank values", () => {
-    const searches = ["2", "2.0", "2.00"].map((value) => ({
-      ...defaultHeldEventListSearch,
-      metric: {
-        memberId: "",
-        metric: "average_rank" as const,
-        range: "gte" as const,
-        value,
-      },
-    }));
-
-    for (const search of searches) {
+    for (const value of ["2", "2.0", "2.00"]) {
+      const search = {
+        ...defaultHeldEventListSearch,
+        metric: {
+          memberId: "",
+          metric: "average_rank" as const,
+          range: "gte" as const,
+          value,
+        },
+      };
       expect(heldEventListSearchSignature(search)).toBe("metric=average_rank&metricValue=2");
       expect(buildHeldEventListApiQuery(search)).toEqual({
         metric: "average_rank",

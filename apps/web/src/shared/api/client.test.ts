@@ -1,17 +1,15 @@
-// @vitest-environment jsdom
-
 import { describe, expect, it, vi } from "vitest";
 
 import { getAuthMe } from "@/shared/api/auth";
 import { apiDownload, apiRequest, resolveDevUser } from "@/shared/api/client";
-import { setDevUser } from "@/test/auth";
-import { fetchCallsOf, installFetchMock } from "@/test/doubles/dom";
+import { makeSession, setDevUser } from "@/test/auth";
+import { installFetchMock } from "@/test/doubles/dom";
+import type { FetchMock } from "@/test/doubles/dom";
 
-function requireInit(init: RequestInit | undefined): RequestInit {
-  if (!init) {
-    throw new Error("Expected fetch init");
-  }
-  return init;
+function headersAt(fetchMock: FetchMock, index = 0) {
+  const init = fetchMock.mock.calls[index]?.[1];
+  if (!init) throw new Error(`Missing request options for call ${index + 1}`);
+  return new Headers(init.headers);
 }
 
 describe("apiRequest", () => {
@@ -30,11 +28,8 @@ describe("apiRequest", () => {
     await apiRequest("/api/example");
     await apiRequest("/api/example", { method: "POST", body: { ok: true } });
 
-    const calls = fetchCallsOf(fetchMock);
-    const getInit = requireInit(calls[0]?.[1]);
-    const postInit = requireInit(calls[1]?.[1]);
-    const getHeaders = getInit.headers as Headers;
-    const postHeaders = postInit.headers as Headers;
+    const getHeaders = headersAt(fetchMock);
+    const postHeaders = headersAt(fetchMock, 1);
 
     expect(getHeaders.get("X-Momo-Account-Id")).toBe("account_ponta");
     expect(getHeaders.has("X-CSRF-Token")).toBe(false);
@@ -43,86 +38,50 @@ describe("apiRequest", () => {
     expect(postHeaders.get("Content-Type")).toBe("application/json");
   });
 
-  it("uses csrf token returned from auth state for non-dev mutations", async () => {
-    const fetchMock = installFetchMock()
-      .mockResolvedValueOnce(
-        Response.json({
-          accountId: "account_ponta",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-          csrfToken: "csrf-1",
-        }),
-      )
-      .mockResolvedValueOnce(Response.json({ ok: true }));
+  it.each([
+    { failure: "unauthorized", status: 401, code: "UNAUTHORIZED" },
+    { failure: "forbidden", status: 403, code: "FORBIDDEN" },
+    { failure: "offline", status: undefined, code: undefined },
+  ])(
+    "sends the session header until a refresh rejects the principal ($failure)",
+    async ({ status, code }) => {
+      const session = makeSession();
+      const fetchMock = installFetchMock()
+        .mockResolvedValueOnce(Response.json(session))
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+      const mutation = { method: "POST", body: { ok: true } } as const;
+      await getAuthMe();
+      await apiRequest("/api/example", mutation);
+      const before = headersAt(fetchMock, 1);
+      expect(before.has("X-Momo-Account-Id")).toBe(false);
+      expect(before.get("X-CSRF-Token") === session.csrfToken).toBe(true);
 
-    await getAuthMe();
-    await apiRequest("/api/example", { method: "POST", body: { ok: true } });
-
-    const calls = fetchCallsOf(fetchMock);
-    const postInit = requireInit(calls[1]?.[1]);
-    const postHeaders = postInit.headers as Headers;
-
-    expect(postHeaders.has("X-Momo-Account-Id")).toBe(false);
-    expect(postHeaders.get("X-CSRF-Token")).toBe("csrf-1");
-  });
-
-  it("clears cached csrf token when auth state refresh fails", async () => {
-    const fetchMock = installFetchMock()
-      .mockResolvedValueOnce(
-        Response.json({
-          accountId: "account_ponta",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-          csrfToken: "csrf-1",
-        }),
-      )
-      .mockResolvedValueOnce(
-        Response.json(
-          {
-            type: "about:blank",
-            title: "Unauthorized",
-            status: 401,
-            detail: "Authentication is required.",
-            code: "UNAUTHORIZED",
-          },
-          { status: 401 },
-        ),
-      )
-      .mockResolvedValueOnce(Response.json({ ok: true }));
-
-    await getAuthMe();
-    await expect(getAuthMe()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await apiRequest("/api/example", { method: "POST", body: { ok: true } });
-
-    const calls = fetchCallsOf(fetchMock);
-    const postHeaders = requireInit(calls[2]?.[1]).headers as Headers;
-    expect(postHeaders.has("X-CSRF-Token")).toBe(false);
-  });
-
-  it("keeps cached csrf token when auth state refresh has a transient failure", async () => {
-    const fetchMock = installFetchMock()
-      .mockResolvedValueOnce(
-        Response.json({
-          accountId: "account_ponta",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-          csrfToken: "csrf-1",
-        }),
-      )
-      .mockRejectedValueOnce(new Error("network down"))
-      .mockResolvedValueOnce(Response.json({ ok: true }));
-
-    await getAuthMe();
-    await expect(getAuthMe()).rejects.toMatchObject({ detail: "応答を受け取れませんでした。" });
-    await apiRequest("/api/example", { method: "POST", body: { ok: true } });
-
-    const calls = fetchCallsOf(fetchMock);
-    const postHeaders = requireInit(calls[2]?.[1]).headers as Headers;
-    expect(postHeaders.get("X-CSRF-Token")).toBe("csrf-1");
-  });
+      if (status) {
+        fetchMock.mockResolvedValueOnce(
+          Response.json(
+            {
+              type: "about:blank",
+              status,
+              code,
+              title: "Rejected",
+              detail: "Authentication is required.",
+            },
+            { status },
+          ),
+        );
+      } else {
+        fetchMock.mockRejectedValueOnce(new Error("network down"));
+      }
+      await expect(getAuthMe()).rejects.toMatchObject(
+        status ? { status, code } : { detail: "応答を受け取れませんでした。" },
+      );
+      fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+      await apiRequest("/api/example", mutation);
+      const after = headersAt(fetchMock, 3);
+      if (status) expect(after.has("X-CSRF-Token")).toBe(false);
+      else expect(after.get("X-CSRF-Token") === session.csrfToken).toBe(true);
+    },
+  );
 
   it("rejects cross-origin API requests before attaching auth headers", async () => {
     setDevUser();
@@ -137,15 +96,18 @@ describe("apiRequest", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("preserves fetch cancellation instead of presenting it as an API failure", async () => {
+  it.each([
+    { kind: "JSON", run: (signal: AbortSignal) => apiRequest("/api/example", { signal }) },
+    {
+      kind: "download",
+      run: (signal: AbortSignal) => apiDownload("/api/exports/matches?format=csv", { signal }),
+    },
+  ])("preserves $kind cancellation instead of reporting a failure", async ({ run }) => {
     const cancellation = new DOMException("The operation was aborted.", "AbortError");
-    installFetchMock(async () => {
-      throw cancellation;
-    });
-
-    await expect(apiRequest("/api/example", { signal: new AbortController().signal })).rejects.toBe(
-      cancellation,
-    );
+    const fetchMock = installFetchMock().mockRejectedValueOnce(cancellation);
+    const controller = new AbortController();
+    await expect(run(controller.signal)).rejects.toBe(cancellation);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
   });
 
   it("normalizes same-origin absolute API URLs to paths", async () => {
@@ -153,8 +115,7 @@ describe("apiRequest", () => {
 
     await apiRequest(`${window.location.origin}/api/example`);
 
-    const calls = fetchCallsOf(fetchMock);
-    expect(calls[0]?.[0]).toBe("/api/example");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/example");
   });
 
   it("adds idempotency keys only when callers opt in", async () => {
@@ -169,15 +130,9 @@ describe("apiRequest", () => {
     await apiRequest("/api/uploads/images", { method: "POST", formData: new FormData() });
     await apiRequest("/api/auth/logout", { method: "POST" });
 
-    const calls = fetchCallsOf(fetchMock);
-    const implicitHeaders = requireInit(calls[0]?.[1]).headers as Headers;
-    const explicitHeaders = requireInit(calls[1]?.[1]).headers as Headers;
-    const uploadHeaders = requireInit(calls[2]?.[1]).headers as Headers;
-    const logoutHeaders = requireInit(calls[3]?.[1]).headers as Headers;
-    expect(implicitHeaders.has("Idempotency-Key")).toBe(false);
-    expect(explicitHeaders.get("Idempotency-Key")).toBe("operation-key-1");
-    expect(uploadHeaders.has("Idempotency-Key")).toBe(false);
-    expect(logoutHeaders.has("Idempotency-Key")).toBe(false);
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key")),
+    ).toEqual([null, "operation-key-1", null, null]);
   });
 
   it("preserves the request and caller's key on explicit retry without retrying a mutation automatically", async () => {
@@ -198,7 +153,7 @@ describe("apiRequest", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await expect(apiRequest("/api/matches", options)).resolves.toEqual({ matchId: "match-1" });
 
-    const calls = fetchCallsOf(fetchMock);
+    const calls = fetchMock.mock.calls;
     expect(calls).toHaveLength(2);
     for (const [path, init] of calls) {
       expect(path).toBe("/api/matches");
@@ -221,8 +176,7 @@ describe("apiRequest", () => {
       idempotency: { key: "upload-key-1" },
     });
 
-    const calls = fetchCallsOf(fetchMock);
-    const headers = requireInit(calls[0]?.[1]).headers as Headers;
+    const headers = headersAt(fetchMock);
     expect(headers.get("Idempotency-Key")).toBe("upload-key-1");
     expect(headers.has("Content-Type")).toBe(false);
   });
@@ -241,11 +195,8 @@ describe("apiRequest", () => {
 
     const result = await apiDownload("/api/exports/matches?format=csv");
 
-    const calls = fetchCallsOf(fetchMock);
-    const init = requireInit(calls[0]?.[1]);
-    expect(init.credentials).toBe("include");
-    const headers = init.headers as Headers;
-    expect(headers.get("X-Momo-Account-Id")).toBe("account_ponta");
+    expect(fetchMock.mock.calls[0]?.[1]?.credentials).toBe("include");
+    expect(headersAt(fetchMock).get("X-Momo-Account-Id")).toBe("account_ponta");
     expect(result.fileName).toBe("momo-results-all.csv");
     expect(result.contentType).toContain("text/csv");
     await expect(result.blob.text()).resolves.toBe("a,b\n");
@@ -286,19 +237,6 @@ describe("apiRequest", () => {
       detail: "入力内容を確認してください。",
       code: "VALIDATION_FAILED",
     });
-  });
-
-  it("preserves download cancellation instead of presenting it as an API failure", async () => {
-    const cancellation = new DOMException("The operation was aborted.", "AbortError");
-    installFetchMock(async () => {
-      throw cancellation;
-    });
-
-    await expect(
-      apiDownload("/api/exports/matches?format=csv", {
-        signal: new AbortController().signal,
-      }),
-    ).rejects.toBe(cancellation);
   });
 
   it("rejects protocol-relative download URLs", async () => {

@@ -1,10 +1,8 @@
-import { focusManager, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter, Outlet, useLocation } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HeldEventDetailPage } from "@/features/heldEvents/detail/HeldEventDetailPage";
@@ -20,11 +18,13 @@ import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
-function renderPage() {
+function renderPage(history: string | string[] = "/held-events/held-1") {
   setDevUser();
-  renderWithRouter(queryClient, "/held-events/held-1", [
+  return renderWithRouter(queryClient, history, [
     { path: "/held-events/:heldEventId", element: <HeldEventDetailPage /> },
-  ]);
+    { path: "/held-events", element: <p>開催履歴の起点</p> },
+    { path: "/matches/:matchId", element: <p>試合結果の起点</p> },
+  ]).router;
 }
 
 let queryClient: QueryClient;
@@ -50,41 +50,6 @@ function missingEvent() {
     },
     { status: 404 },
   );
-}
-
-function LocationProbe() {
-  const location = useLocation();
-  return (
-    <output aria-label="現在のURL">{`${location.pathname}${location.search}${location.hash}`}</output>
-  );
-}
-
-function renderNavigationPage(path: string | string[]) {
-  setDevUser();
-  const router = createMemoryRouter(
-    [
-      {
-        element: (
-          <>
-            <LocationProbe />
-            <Outlet />
-          </>
-        ),
-        children: [
-          { path: "/held-events/:heldEventId", element: <HeldEventDetailPage /> },
-          { path: "/held-events", element: <p>開催履歴の起点</p> },
-          { path: "/matches/:matchId", element: <p>試合結果の起点</p> },
-        ],
-      },
-    ],
-    { initialEntries: Array.isArray(path) ? path : [path] },
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
 }
 
 describe("HeldEventDetailPage", () => {
@@ -116,12 +81,12 @@ describe("HeldEventDetailPage", () => {
       }),
     );
     const origin = "/held-events?page=2&pageSize=5#records";
-    const router = renderNavigationPage([origin, "/held-events/held-1"]);
+    const router = renderPage([origin, "/held-events/held-1"]);
 
     await user.click(await screen.findByRole("link", { name: /次の開催/u }));
     const secondUrl = "/held-events/held-2";
     expect(await screen.findByRole("heading", { name: "2026/01/02 09:00" })).toHaveFocus();
-    expect(screen.getByLabelText("現在のURL")).toHaveTextContent(secondUrl);
+    expect(router.state.location.pathname).toBe(secondUrl);
     expect(screen.getByRole("link", { name: "手入力" })).toHaveAttribute(
       "href",
       "/matches/new?heldEventId=held-2",
@@ -139,7 +104,11 @@ describe("HeldEventDetailPage", () => {
     });
     expect(await screen.findByRole("heading", { name: "2026/01/02 09:00" })).toBeInTheDocument();
     await act(async () => router.navigate(-2));
-    expect(screen.getByLabelText("現在のURL")).toHaveTextContent(origin);
+    expect(router.state.location).toMatchObject({
+      pathname: "/held-events",
+      search: "?page=2&pageSize=5",
+      hash: "#records",
+    });
     expect(screen.getByText("開催履歴の起点")).toBeInTheDocument();
   });
 
@@ -187,7 +156,7 @@ describe("HeldEventDetailPage", () => {
         );
       }),
     );
-    const router = renderNavigationPage("/held-events/held-1");
+    const router = renderPage();
     expect(await screen.findByRole("link", { name: /次の開催/u })).toBeInTheDocument();
     // A page left open from an earlier night points to the newest event before anything else.
     expect(screen.getByText("この開催より新しい開催があります")).toBeInTheDocument();
@@ -205,9 +174,7 @@ describe("HeldEventDetailPage", () => {
     await user.type(within(dialog).getByLabelText(/開催日時/u), "2026-01-15T22:30");
     await user.click(within(dialog).getByRole("button", { name: "開催を作成" }));
 
-    await waitFor(() =>
-      expect(screen.getByLabelText("現在のURL")).toHaveTextContent("/held-events/held-created"),
-    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/held-events/held-created"));
     expect(await screen.findByRole("heading", { name: "第1試合を記録" })).toBeVisible();
     expect(screen.getByRole("link", { name: "OCR取り込み" })).toHaveAttribute(
       "href",
@@ -232,7 +199,7 @@ describe("HeldEventDetailPage", () => {
         ),
       ),
     );
-    renderNavigationPage("/held-events/held-1");
+    renderPage();
     expect(await screen.findByText(/前後の開催を利用できません/u)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "開催履歴へ" })).toHaveAttribute(
       "href",
@@ -269,7 +236,7 @@ describe("HeldEventDetailPage", () => {
         );
       }),
     );
-    const router = renderNavigationPage("/held-events/held-1");
+    const router = renderPage();
     expect(await screen.findByRole("link", { name: /次の開催/u })).toHaveAttribute(
       "href",
       "/held-events/held-old",
@@ -285,7 +252,7 @@ describe("HeldEventDetailPage", () => {
     expect(paused).not.toHaveAttribute("href");
     expect(screen.getByRole("link", { name: "手入力" })).toBeInTheDocument();
     await user.click(paused);
-    expect(screen.getByLabelText("現在のURL")).toHaveTextContent("/held-events/held-1");
+    expect(router.state.location.pathname).toBe("/held-events/held-1");
     await act(async () => {
       gate.resolve();
     });
@@ -324,7 +291,7 @@ describe("HeldEventDetailPage", () => {
       }),
     );
     const path = "/held-events/held-1";
-    const router = renderNavigationPage(path);
+    const router = renderPage(path);
     expect(await screen.findByRole("link", { name: /次の開催/u })).toBeInTheDocument();
     phase = "missing";
     await user.click(screen.getByRole("button", { name: "開催詳細を更新" }));

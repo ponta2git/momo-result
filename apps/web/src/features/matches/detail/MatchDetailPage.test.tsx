@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { Outlet, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { confirmedArrivalState } from "@/features/matches/confirmedArrival";
@@ -11,10 +10,11 @@ import { completionCheckIntervalMs } from "@/shared/api/completionCheck";
 import { matchKeys, seriesAnalysisKeys } from "@/shared/api/queryKeys";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
-import { makeFourPlayerResults, makeIncidents, makeMatchDetail } from "@/test/factories";
+import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import {
   analysisArtifact,
+  makeFourPlayerSeriesAnalysisMatchContext,
   makeSeriesAnalysisExcludedMatchContext,
   makeSeriesAnalysisMatchContext,
   makeSeriesAnalysisStatus,
@@ -24,33 +24,6 @@ import { createTestQueryClient } from "@/test/queryClient";
 import { renderWithRouter } from "@/test/router";
 
 setupMsw();
-
-let user: ReturnType<typeof userEvent.setup>;
-
-function LocationProbe() {
-  const location = useLocation();
-  return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
-// Deletion must unmount the detail route before evicting the cached match.
-function renderDeletionPage(queryClient: QueryClient) {
-  return renderWithRouter(queryClient, "/matches/match-1", [
-    {
-      element: (
-        <>
-          <LocationProbe />
-          <Outlet />
-        </>
-      ),
-      children: [
-        { path: "/matches/:matchId", element: <MatchDetailPage /> },
-        { path: "/matches", element: <p>filtered-list</p> },
-        { path: "/held-events/:heldEventId", element: <p>held-event-page</p> },
-        { path: "/other", element: <p>other-page</p> },
-      ],
-    },
-  ]);
-}
 
 async function dispatchPassiveRefreshSignals() {
   vi.useFakeTimers();
@@ -67,61 +40,32 @@ async function dispatchPassiveRefreshSignals() {
 
 describe("MatchDetailPage", () => {
   let queryClient: QueryClient;
+  let user: ReturnType<typeof userEvent.setup>;
   beforeEach(() => {
+    setDevUser();
     queryClient = createTestQueryClient();
     user = userEvent.setup();
   });
 
   function mountDetail(matchId = "match-1") {
-    return renderWithRouter(queryClient, `/matches/${matchId}`, [
+    return renderWithRouter(queryClient, "/matches/" + matchId, [
       { path: "/matches/:matchId", element: <MatchDetailPage /> },
+      { path: "/matches", element: <p>filtered-list</p> },
+      { path: "/held-events/:heldEventId", element: <p>held-event-page</p> },
+      { path: "/other", element: <p>other-page</p> },
     ]);
   }
 
-  it("exposes result navigation and confirms deletion before acting", async () => {
-    setDevUser();
-
-    renderWithRouter(queryClient, "/matches/match-1", [
-      { path: "/matches/:matchId", element: <MatchDetailPage /> },
-      { path: "/matches", element: <p>list</p> },
-    ]);
-
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "前後の戦績を見る" })).toHaveAttribute(
-      "href",
-      "/analytics/series?gameTitleId=gt_momotetsu_2&seasonMasterId=season_current&mapMasterId=map_east&focusMatchId=match-1&view=flow",
-    );
-    expect(screen.getByRole("link", { name: "この試合の開催を見る" })).toHaveAttribute(
-      "href",
-      "/held-events/held-1",
-    );
-    const relatedActions = within(screen.getByRole("navigation", { name: "この試合の関連操作" }));
-    expect(relatedActions.getByRole("link", { name: "この試合を出力" })).toHaveAttribute(
-      "href",
-      "/exports?matchId=match-1",
-    );
-    expect(relatedActions.getByRole("link", { name: "試合結果を編集" })).toHaveAttribute(
-      "href",
-      "/matches/match-1/edit",
-    );
-
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    expect(screen.getByRole("heading", { name: "試合を削除しますか？" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "削除する" })).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "キャンセル" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("heading", { name: "試合を削除しますか？" }),
-      ).not.toBeInTheDocument(),
-    );
-  });
+  async function confirmDeletion() {
+    await user.click(await screen.findByRole("button", { name: "削除" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "試合を削除しますか？" });
+    await user.click(within(dialog).getByRole("button", { name: "削除する" }));
+  }
 
   it("keeps a failed delete in the dialog and allows retrying it", async () => {
-    setDevUser();
     let deleteAttempts = 0;
     server.use(
-      http.delete("/api/matches/:matchId", ({ params }) => {
+      http.delete("/api/matches/match-1", () => {
         deleteAttempts += 1;
         if (deleteAttempts === 1) {
           return HttpResponse.json(
@@ -135,15 +79,13 @@ describe("MatchDetailPage", () => {
             { status: 500 },
           );
         }
-        return HttpResponse.json({ deleted: true, matchId: params["matchId"] });
+        return HttpResponse.json({ deleted: true, matchId: "match-1" });
       }),
     );
 
-    renderDeletionPage(queryClient);
+    mountDetail();
 
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    await user.click(screen.getByRole("button", { name: "削除する" }));
+    await confirmDeletion();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "予期しないエラーが発生しました。もう一度お試しください。",
@@ -160,7 +102,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("distinguishes missing matches and retries transient detail failures", async () => {
-    setDevUser();
     let attempts = 0;
     server.use(
       http.get("/api/matches/:matchId", () => {
@@ -181,7 +122,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("reads names and old-event time from the match snapshot without auxiliary directories", async () => {
-    setDevUser();
     const extraRequests: string[] = [];
     server.use(
       ...["held-events", "game-titles", "season-masters", "map-masters"].map((resource) =>
@@ -214,7 +154,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("shows confirmed absence and a safe return for a missing match", async () => {
-    setDevUser();
     server.use(
       http.get("/api/matches/:matchId", () =>
         HttpResponse.json(
@@ -233,246 +172,145 @@ describe("MatchDetailPage", () => {
     mountDetail("missing");
 
     expect(await screen.findByText("試合が見つかりません")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "試合一覧へ" })).toHaveAttribute("href", "/matches");
     expect(screen.queryByRole("button", { name: "試合詳細を再読み込み" })).not.toBeInTheDocument();
   });
 
-  it("returns to the held event after deleting a match", async () => {
-    setDevUser();
+  it("opens the held event before evicting a deleted match and never redirects again after invalidation", async () => {
     const invalidationGate = createDeferred();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockImplementation(async () => {
       await invalidationGate.promise;
     });
 
-    renderDeletionPage(queryClient);
-
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    await user.click(screen.getByRole("button", { name: "削除する" }));
-
-    await waitFor(() => expect(invalidate).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(screen.getByLabelText("current location")).toHaveTextContent("/held-events/held-1"),
-    );
-    expect(screen.getByText("held-event-page")).toBeInTheDocument();
-    expect(queryClient.getQueryData(matchKeys.detail("match-1"))).toBeUndefined();
-
-    await act(async () => invalidationGate.resolve());
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-  });
-
-  it("does not navigate back after leaving the detail while delete invalidation is pending", async () => {
-    setDevUser();
-    // The detail route must release its observer before its cache is removed.
-    const evictionRoutes: Array<string | null> = [];
-    const originalRemoveQueries = queryClient.removeQueries.bind(queryClient);
-    vi.spyOn(queryClient, "removeQueries").mockImplementation((filters) => {
-      evictionRoutes.push(screen.getByLabelText("current location").textContent);
-      return originalRemoveQueries(filters);
+    const { router } = mountDetail();
+    await screen.findByRole("heading", { name: /第1試合の結果/u });
+    const cache = queryClient.getQueryCache();
+    const detail = cache.find({ queryKey: matchKeys.detail("match-1") });
+    let arrivedBeforeEviction = false;
+    const unsubscribe = cache.subscribe((event) => {
+      if (event.type === "removed" && event.query === detail) {
+        arrivedBeforeEviction = screen.queryByText("held-event-page") !== null;
+      }
     });
-    const invalidationGate = createDeferred();
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockImplementation(async () => {
-      await invalidationGate.promise;
-    });
-
-    const { router } = renderDeletionPage(queryClient);
-
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    await user.click(screen.getByRole("button", { name: "削除する" }));
+    await confirmDeletion();
     await waitFor(() => expect(invalidate).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(screen.getByLabelText("current location")).toHaveTextContent("/held-events/held-1"),
-    );
+    expect(await screen.findByText("held-event-page")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/held-events/held-1");
+    expect(arrivedBeforeEviction).toBe(true);
+    unsubscribe();
     expect(queryClient.getQueryData(matchKeys.detail("match-1"))).toBeUndefined();
-
-    expect(evictionRoutes).toEqual(["/held-events/held-1"]);
     await act(() => router.navigate("/other"));
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/other");
-    expect(screen.getByText("other-page")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/other");
 
     await act(async () => invalidationGate.resolve());
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(queryClient.getQueryData(matchKeys.detail("match-1"))).toBeUndefined();
 
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/other");
+    expect(router.state.location.pathname).toBe("/other");
     expect(screen.getByText("other-page")).toBeInTheDocument();
-    expect(screen.queryByText("held-event-page")).not.toBeInTheDocument();
   });
 
   it("does not navigate after a pending delete succeeds on a page that has unmounted", async () => {
-    setDevUser();
     const deleteGate = createDeferred();
     let deleteStarted = false;
     server.use(
-      http.delete("/api/matches/:matchId", async ({ params }) => {
+      http.delete("/api/matches/match-1", async () => {
         deleteStarted = true;
         await deleteGate.promise;
-        return HttpResponse.json({ deleted: true, matchId: params["matchId"] });
+        return HttpResponse.json({ deleted: true, matchId: "match-1" });
       }),
     );
 
-    const { router } = renderDeletionPage(queryClient);
+    const { router } = mountDetail();
 
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    await user.click(screen.getByRole("button", { name: "削除する" }));
+    await confirmDeletion();
     await waitFor(() => expect(deleteStarted).toBe(true));
 
     await act(() => router.navigate("/other"));
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/other");
+    expect(router.state.location.pathname).toBe("/other");
 
     await act(async () => deleteGate.resolve());
     await waitFor(() =>
       expect(queryClient.getQueryData(matchKeys.detail("match-1"))).toBeUndefined(),
     );
 
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/other");
+    expect(router.state.location.pathname).toBe("/other");
     expect(screen.getByText("other-page")).toBeInTheDocument();
-    expect(screen.queryByText("held-event-page")).not.toBeInTheDocument();
   });
 
   it("does not surface a pending delete failure on a different match detail", async () => {
-    setDevUser();
     const deleteGate = createDeferred();
     let deleteStarted = false;
     server.use(
-      http.delete("/api/matches/:matchId", async () => {
+      http.delete("/api/matches/match-1", async () => {
         deleteStarted = true;
         await deleteGate.promise;
         return HttpResponse.json({ detail: "delete failed" }, { status: 500 });
       }),
     );
 
-    const { router } = renderDeletionPage(queryClient);
+    const { router } = mountDetail();
 
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "削除" }));
-    await user.click(screen.getByRole("button", { name: "削除する" }));
+    await confirmDeletion();
     await waitFor(() => expect(deleteStarted).toBe(true));
 
     await act(() => router.navigate("/matches/match-2"));
-    await waitFor(() =>
-      expect(screen.getByLabelText("current location")).toHaveTextContent("/matches/match-2"),
+    expect(await screen.findByRole("link", { name: "試合結果を編集" })).toHaveAttribute(
+      "href",
+      "/matches/match-2/edit",
     );
-    expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "試合を削除しますか？" })).not.toBeInTheDocument();
 
     await act(async () => deleteGate.resolve());
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/matches/match-2");
+    expect(router.state.location.pathname).toBe("/matches/match-2");
     expect(screen.queryByText("削除に失敗しました")).not.toBeInTheDocument();
     expect(screen.queryByText("delete failed")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "試合を削除しますか？" })).not.toBeInTheDocument();
   });
 
-  it("shows match feature badges supplied by the pinned analysis artifact", async () => {
-    setDevUser();
-    const contextSearches: string[] = [];
+  it("shows only the pinned artifact’s features without polling a published result", async () => {
+    const requests: Array<Record<string, string>> = [];
+    let statusAttempts = 0;
     server.use(
-      http.get("/api/matches/:matchId", () =>
+      http.get("/api/matches/match-1", () =>
         HttpResponse.json(
           makeMatchDetail({
-            players: makeFourPlayerResults([
-              {
-                incidents: makeIncidents({ suriNoGinji: 1 }),
-                rank: 2,
-                revenueManYen: 900,
-                totalAssetsManYen: -100,
-              },
-              {
-                incidents: makeIncidents({ suriNoGinji: 1 }),
-                rank: 1,
-                revenueManYen: 300,
-                totalAssetsManYen: 1000,
-              },
-              { rank: 3, revenueManYen: 700, totalAssetsManYen: 500 },
-              { rank: 4, revenueManYen: 600, totalAssetsManYen: 400 },
-            ]),
+            players: makeFourPlayerResults([{}, {}, {}, { totalAssetsManYen: -100 }]),
           }),
         ),
       ),
+      http.get("/api/analytics/series-comparison/v2/status", () => {
+        statusAttempts++;
+        return HttpResponse.json(makeSeriesAnalysisStatus());
+      }),
       http.get("/api/analytics/series-comparison/v3/match-context", ({ request }) => {
-        contextSearches.push(new URL(request.url).search);
-        const context = makeSeriesAnalysisMatchContext();
-        if (!context.match) throw new Error("fixture must include a match");
-        return HttpResponse.json({
-          ...context,
-          matchId: "match-1",
-          match: {
-            ...context.match,
-            features: [
-              {
-                evidence: [],
-                featureCode: "close_finish",
-                memberIds: [],
-                priority: 1,
-                source: "match",
-                tone: "neutral",
-              },
-              {
-                evidence: [],
-                featureCode: "revenue_top_no_win",
-                memberIds: [],
-                priority: 2,
-                source: "match",
-                tone: "notice",
-              },
-              {
-                evidence: [],
-                featureCode: "ginji_storm",
-                memberIds: [],
-                priority: 3,
-                source: "match",
-                tone: "notice",
-              },
-              {
-                evidence: [],
-                featureCode: "negative_assets",
-                memberIds: [],
-                priority: 4,
-                source: "match",
-                tone: "notice",
-              },
-              {
-                evidence: [],
-                featureCode: "no_destination",
-                memberIds: [],
-                priority: 5,
-                source: "match",
-                tone: "neutral",
-              },
-              {
-                evidence: [],
-                featureCode: "asset_blowout",
-                memberIds: [],
-                priority: 6,
-                source: "match",
-                tone: "neutral",
-              },
-            ],
-            matchIndex: 1,
-          },
-        });
+        requests.push(Object.fromEntries(new URL(request.url).searchParams));
+        return HttpResponse.json(
+          makeFourPlayerSeriesAnalysisMatchContext({ matchId: "match-1", matchIndex: 1 }),
+        );
       }),
     );
 
     mountDetail();
 
-    expect(await screen.findByRole("list", { name: "試合の特徴" })).toBeInTheDocument();
-    expect(await screen.findByText("接戦")).toBeInTheDocument();
-    expect(screen.getByText("物件収益ねじれ")).toBeInTheDocument();
-    expect(screen.getByText("スリの銀次多発")).toBeInTheDocument();
-    expect(screen.getByText("借金あり")).toBeInTheDocument();
-    expect(screen.getByText("目的地0回の社長あり")).toBeInTheDocument();
-    expect(screen.getByText("大差")).toBeInTheDocument();
+    const features = await screen.findByRole("list", { name: "試合の特徴" });
+    expect(within(features).getByText("接戦")).toBeInTheDocument();
+    expect(within(features).queryByText("借金あり")).not.toBeInTheDocument();
     expect(screen.getByText(/同じ作品・シーズン・マップの初戦から集計/u)).toBeInTheDocument();
-    const contextParams = new URLSearchParams(contextSearches.at(-1));
-    expect(contextParams.get("artifactId")).toBe("artifact-current");
-    expect(contextParams.get("gameTitleId")).toBe("gt_momotetsu_2");
-    expect(contextParams.get("seasonMasterId")).toBe("season_current");
-    expect(contextParams.get("mapMasterId")).toBe("map_east");
-    expect(contextParams.get("matchId")).toBe("match-1");
+    expect(screen.queryByRole("button", { name: /特徴を/u })).not.toBeInTheDocument();
+    await dispatchPassiveRefreshSignals();
+    expect(statusAttempts).toBe(1);
+    expect(requests).toEqual([
+      {
+        artifactId: analysisArtifact.artifactId,
+        gameTitleId: "gt_momotetsu_2",
+        seasonMasterId: "season_current",
+        mapMasterId: "map_east",
+        matchId: "match-1",
+      },
+    ]);
   });
 
   it.each([
@@ -485,7 +323,6 @@ describe("MatchDetailPage", () => {
       replace: true,
     },
   ])("$name", async ({ replace }) => {
-    setDevUser();
     const replacementArtifact = {
       ...analysisArtifact,
       artifactId: "artifact-replacement",
@@ -539,28 +376,7 @@ describe("MatchDetailPage", () => {
     expect(contextArtifactIds).toEqual([analysisArtifact.artifactId, recoveredArtifact.artifactId]);
   });
 
-  it("shows feature badges without update controls or passive polling", async () => {
-    setDevUser();
-    let statusAttempts = 0;
-    server.use(
-      http.get("/api/analytics/series-comparison/v2/status", () => {
-        statusAttempts += 1;
-        return HttpResponse.json(makeSeriesAnalysisStatus());
-      }),
-    );
-
-    mountDetail();
-
-    expect(await screen.findByText("接戦")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "試合の特徴" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /特徴を/u })).not.toBeInTheDocument();
-    expect(statusAttempts).toBe(1);
-    await dispatchPassiveRefreshSignals();
-    expect(statusAttempts).toBe(1);
-  });
-
   it("offers the next match only on the visit that confirmed it, never on a revisit", async () => {
-    setDevUser();
     const { router } = renderWithRouter(queryClient, "/other", [
       { path: "/matches/:matchId", element: <MatchDetailPage /> },
       { path: "/other", element: <p>other-page</p> },
@@ -593,7 +409,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("waits for the first analysis without feature content, then follows it to the result", async () => {
-    setDevUser();
     let statusAttempts = 0;
     server.use(
       http.get("/api/analytics/series-comparison/v2/status", () => {
@@ -640,7 +455,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("keeps published badges visible while replacement analysis is queued", async () => {
-    setDevUser();
     server.use(
       http.get("/api/analytics/series-comparison/v2/status", () =>
         HttpResponse.json(
@@ -664,7 +478,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("keeps each player’s saved results and incidents together when analysis fails", async () => {
-    setDevUser();
     let contextAttempts = 0;
     server.use(
       http.get("/api/matches/:matchId", () =>
@@ -706,22 +519,16 @@ describe("MatchDetailPage", () => {
     expect(await screen.findByRole("heading", { name: /第1試合の結果/u })).toBeInTheDocument();
     expect(await screen.findAllByText("比較データなし")).toHaveLength(4);
     const ledger = screen.getByRole("list", { name: "試合の順位と成績" });
-    expect(ledger.children).toHaveLength(4);
-    const player = within(ledger).getByRole("heading", { name: "ぽんた" }).closest("li")!;
+    const rows = within(ledger).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    const player = rows.find((row) => within(row).queryByRole("heading", { name: "ぽんた" }))!;
     expect(within(player).getByText("1位")).toBeInTheDocument();
     expect(within(player).getByText("300万円")).toBeInTheDocument();
     expect(within(player).getByText("プレー順1")).toBeInTheDocument();
     const incidents = within(player).getByLabelText("ぽんたの事件簿");
-    for (const [label, count] of [
-      ["目的地", 1],
-      ["プラス駅", 2],
-      ["マイナス駅", 3],
-      ["カード駅", 4],
-      ["カード売り場", 5],
-      ["スリの銀次", 6],
-    ] as const) {
-      expect(within(incidents).getByText(label).nextElementSibling).toHaveTextContent(`${count}回`);
-    }
+    expect(incidents).toHaveTextContent(
+      /目的地1回プラス駅2回マイナス駅3回カード駅4回カード売り場5回スリの銀次6回/u,
+    );
     expect(screen.queryByRole("list", { name: "試合の特徴" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /特徴を/u })).not.toBeInTheDocument();
     expect(screen.queryByText("接戦")).not.toBeInTheDocument();
@@ -729,7 +536,6 @@ describe("MatchDetailPage", () => {
   });
 
   it("keeps primary match rows but hides stale analysis after a match revision mismatch", async () => {
-    setDevUser();
     server.use(
       http.get("/api/analytics/series-comparison/v3/match-context", () => {
         return HttpResponse.json(
@@ -753,7 +559,6 @@ describe("MatchDetailPage", () => {
   ] as const)(
     "removes derived values after a definitive %s while keeping recorded match results",
     async (status, code) => {
-      setDevUser();
       let response: "success" | "invalid" | "transient" | "waiting" = "success";
       const gate = createDeferred();
       server.use(

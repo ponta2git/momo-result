@@ -1,301 +1,84 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import type { GridPosition, ScoreGridKeyArgs, ScoreGridKeyboardEvent } from "./ScoreGridKeyboard";
+import type { GridPosition, ScoreGridKeyboardEvent } from "./ScoreGridKeyboard";
 import { handleScoreGridKeydown } from "./ScoreGridKeyboard";
 
-type EventOverrides = Partial<Omit<ScoreGridKeyboardEvent, "preventDefault">> & {
-  preventDefault?: ScoreGridKeyboardEvent["preventDefault"];
-};
+type Key = Pick<ScoreGridKeyboardEvent, "key"> & Partial<ScoreGridKeyboardEvent>;
 
-function createKeyboardEvent(overrides: EventOverrides = {}) {
-  return {
-    ctrlKey: false,
-    key: "Enter",
-    metaKey: false,
-    nativeEvent: {},
-    preventDefault: vi.fn(),
-    shiftKey: false,
-    ...overrides,
-  } satisfies ScoreGridKeyboardEvent;
-}
-
-function cellId(position: GridPosition): string {
-  return `r${position.row}c${position.col}`;
-}
-
-function buildArgs(
-  overrides: Partial<Omit<ScoreGridKeyArgs, "event" | "getCellId">> & {
-    event?: EventOverrides;
-  } = {},
-) {
-  const { event: eventOverrides, ...argsOverrides } = overrides;
-  const event = createKeyboardEvent(eventOverrides);
-  const onFocusCell = vi.fn();
-  const onRevertCell = vi.fn();
-  const onSubmitFocus = vi.fn();
-  const args = {
-    colCount: 3,
-    event,
-    getCellId: cellId,
-    onFocusCell,
-    onRevertCell,
-    onSubmitFocus,
-    position: { col: 1, row: 1 },
+// Two result columns advance down the players, then two incident columns advance across.
+function press(event: Key, position?: GridPosition) {
+  let prevented = false;
+  const actions: string[] = [];
+  handleScoreGridKeydown({
     rowCount: 3,
-    ...argsOverrides,
-  } satisfies ScoreGridKeyArgs;
-
-  return { args, event, onFocusCell, onRevertCell, onSubmitFocus };
+    colCount: 4,
+    horizontalEnterFromCol: 2,
+    position: position ?? { row: 1, col: 1 },
+    event: {
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      nativeEvent: {},
+      preventDefault: () => {
+        prevented = true;
+      },
+      ...event,
+    },
+    getCellId: ({ row, col }) => `r${row}c${col}`,
+    onFocusCell: (id) => actions.push(id),
+    onRevertCell: () => actions.push("revert"),
+    onSubmitFocus: () => actions.push("submit"),
+  });
+  return { prevented, actions };
 }
 
-describe("handleScoreGridKeydown", () => {
+describe("score grid keyboard navigation", () => {
   it.each([
-    {
-      event: { key: "Enter" },
-      expectedCellId: "r2c1",
-      name: "moves Enter down within the same column",
-      position: { col: 1, row: 1 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      expectedCellId: "r0c1",
-      name: "moves Shift+Enter up within the same column",
-      position: { col: 1, row: 1 },
-    },
-    {
-      event: { key: "Enter" },
-      expectedCellId: "r0c2",
-      name: "wraps Enter from the bottom row to the next column",
-      position: { col: 1, row: 2 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      expectedCellId: "r2c0",
-      name: "wraps Shift+Enter from the top row to the previous column",
-      position: { col: 1, row: 0 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    expectedCellId: string;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, expectedCellId, position }) => {
-    const context = buildArgs({ event, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).toHaveBeenCalledExactlyOnceWith(expectedCellId);
-  });
-
-  it.each([
-    {
-      event: { key: "Enter" },
-      name: "stops Enter at the last cell",
-      position: { col: 2, row: 2 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      name: "stops Shift+Enter at the first cell",
-      position: { col: 0, row: 0 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, position }) => {
-    const context = buildArgs({ event, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      event: { key: "Enter" },
-      expectedCellId: "r1c3",
-      name: "moves Enter horizontally inside configured columns",
-      position: { col: 2, row: 1 },
-    },
-    {
-      event: { key: "Enter" },
-      expectedCellId: "r2c2",
-      name: "wraps Enter to the first horizontal column on the next row",
-      position: { col: 3, row: 1 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      expectedCellId: "r1c2",
-      name: "moves Shift+Enter horizontally backward",
-      position: { col: 3, row: 1 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      expectedCellId: "r0c3",
-      name: "wraps Shift+Enter to the last horizontal column on the previous row",
-      position: { col: 2, row: 1 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    expectedCellId: string;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, expectedCellId, position }) => {
-    const context = buildArgs({ colCount: 4, event, horizontalEnterFromCol: 2, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).toHaveBeenCalledExactlyOnceWith(expectedCellId);
-  });
-
-  it("uses vertical Enter behavior before the horizontal range", () => {
-    const context = buildArgs({
-      colCount: 4,
-      event: { key: "Enter" },
-      horizontalEnterFromCol: 2,
-      position: { col: 1, row: 1 },
+    { row: 1, col: 1, forward: "r2c1", backward: "r0c1" },
+    { row: 2, col: 1, forward: "r0c2", backward: "r1c1" },
+    { row: 0, col: 1, forward: "r1c1", backward: "r2c0" },
+    { row: 1, col: 2, forward: "r1c3", backward: "r0c3" },
+    { row: 1, col: 3, forward: "r2c2", backward: "r1c2" },
+  ])("moves Enter and Shift+Enter from r$row c$col", ({ row, col, forward, backward }) => {
+    expect(press({ key: "Enter" }, { row, col })).toEqual({ prevented: true, actions: [forward] });
+    expect(press({ key: "Enter", shiftKey: true }, { row, col })).toEqual({
+      prevented: true,
+      actions: [backward],
     });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).toHaveBeenCalledExactlyOnceWith("r2c1");
   });
 
   it.each([
-    {
-      event: { key: "Enter" },
-      name: "stops horizontal Enter at the last row",
-      position: { col: 3, row: 2 },
-    },
-    {
-      event: { key: "Enter", shiftKey: true },
-      name: "stops horizontal Shift+Enter at the first row",
-      position: { col: 2, row: 0 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, position }) => {
-    const context = buildArgs({ colCount: 4, event, horizontalEnterFromCol: 2, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
+    { row: 0, col: 0, shiftKey: true },
+    { row: 0, col: 2, shiftKey: true },
+    { row: 2, col: 3, shiftKey: false },
+  ])("suppresses form submission at the boundary r$row c$col", ({ row, col, shiftKey }) => {
+    expect(press({ key: "Enter", shiftKey }, { row, col })).toEqual({
+      prevented: true,
+      actions: [],
+    });
   });
 
   it.each([
-    {
-      event: { key: "ArrowUp" },
-      expectedCellId: "r0c1",
-      name: "moves ArrowUp within the same column",
-      position: { col: 1, row: 1 },
-    },
-    {
-      event: { key: "ArrowDown" },
-      expectedCellId: "r2c1",
-      name: "moves ArrowDown within the same column",
-      position: { col: 1, row: 1 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    expectedCellId: string;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, expectedCellId, position }) => {
-    const context = buildArgs({ event, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).toHaveBeenCalledExactlyOnceWith(expectedCellId);
+    { event: { key: "ArrowUp" }, action: "r0c1" },
+    { event: { key: "ArrowDown" }, action: "r2c1" },
+    { event: { key: "Enter" }, action: "r2c1" },
+    { event: { key: "Enter", metaKey: true }, action: "submit" },
+    { event: { key: "Enter", ctrlKey: true }, action: "submit" },
+    { event: { key: "Escape" }, action: "revert" },
+  ])("handles $event exclusively outside IME composition", ({ event, action }) => {
+    expect(press(event)).toEqual({ prevented: true, actions: [action] });
+    expect(press({ ...event, nativeEvent: { isComposing: true } })).toEqual({
+      prevented: false,
+      actions: [],
+    });
   });
 
   it.each([
-    {
-      event: { key: "ArrowUp" },
-      name: "ignores ArrowUp at the first row",
-      position: { col: 1, row: 0 },
-    },
-    {
-      event: { key: "ArrowDown" },
-      name: "ignores ArrowDown at the last row",
-      position: { col: 1, row: 2 },
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    name: string;
-    position: GridPosition;
-  }>)("$name", ({ event, position }) => {
-    const context = buildArgs({ event, position });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).not.toHaveBeenCalled();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      event: { key: "Enter", metaKey: true },
-      name: "moves focus to submit on Command+Enter",
-    },
-    {
-      event: { ctrlKey: true, key: "Enter" },
-      name: "moves focus to submit on Control+Enter",
-    },
-  ] satisfies Array<{
-    event: EventOverrides;
-    name: string;
-  }>)("$name", ({ event }) => {
-    const context = buildArgs({ event });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onSubmitFocus).toHaveBeenCalledOnce();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
-  });
-
-  it("reverts the current cell on Escape", () => {
-    const context = buildArgs({ event: { key: "Escape" } });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).toHaveBeenCalledOnce();
-    expect(context.onRevertCell).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { key: "Enter" },
-    { key: "Enter", ctrlKey: true },
-    { key: "Enter", metaKey: true },
-    { key: "Escape" },
-    { key: "ArrowUp" },
-    { key: "ArrowDown" },
-  ])("does not handle composing text input ($key, $ctrlKey, $metaKey)", (event) => {
-    const context = buildArgs({ event: { ...event, nativeEvent: { isComposing: true } } });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).not.toHaveBeenCalled();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
-    expect(context.onRevertCell).not.toHaveBeenCalled();
-    expect(context.onSubmitFocus).not.toHaveBeenCalled();
-  });
-
-  it("ignores unrelated keys", () => {
-    const context = buildArgs({ event: { key: "Tab" } });
-
-    handleScoreGridKeydown(context.args);
-
-    expect(context.event.preventDefault).not.toHaveBeenCalled();
-    expect(context.onFocusCell).not.toHaveBeenCalled();
+    { key: "ArrowUp", row: 0 },
+    { key: "ArrowDown", row: 2 },
+    { key: "Tab", row: 1 },
+  ])("leaves $key on row $row to the browser", ({ key, row }) => {
+    expect(press({ key }, { col: 1, row })).toEqual({ prevented: false, actions: [] });
   });
 });

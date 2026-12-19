@@ -18,6 +18,7 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 import { renderWithRouter } from "@/test/router";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
@@ -34,6 +35,7 @@ async function waitForMatchEditReady() {
 describe("MatchEditPage", () => {
   let queryClient: QueryClient;
   beforeEach(() => {
+    setDevUser();
     queryClient = createTestQueryClient();
     user = userEvent.setup();
   });
@@ -45,7 +47,6 @@ describe("MatchEditPage", () => {
   }
 
   it("loads the match and titles in parallel without requesting OCR aliases or the event directory", async () => {
-    setDevUser();
     const directoryGate = createDeferred();
     const requested = new Set<string>();
     server.use(
@@ -81,7 +82,6 @@ describe("MatchEditPage", () => {
   });
 
   it("keeps save unavailable until the saved match has loaded", async () => {
-    setDevUser();
     const responseGate = createDeferred();
     server.use(
       http.get("/api/matches/:matchId", async ({ params }) => {
@@ -106,7 +106,6 @@ describe("MatchEditPage", () => {
   });
 
   it("loads the next match instead of retaining edited state when the route id changes", async () => {
-    setDevUser();
     const secondMatchGate = createDeferred();
     server.use(
       http.get("/api/matches/:matchId", async ({ params }) => {
@@ -148,7 +147,6 @@ describe("MatchEditPage", () => {
   });
 
   it("recovers the saved values through the edit-load retry before enabling save", async () => {
-    setDevUser();
     let unavailable = true;
     server.use(
       http.get("/api/matches/:matchId", () => {
@@ -172,8 +170,6 @@ describe("MatchEditPage", () => {
   });
 
   it("distinguishes a missing match from a retryable edit load failure", async () => {
-    setDevUser();
-    queryClient.setDefaultOptions({ queries: { retry: false } });
     server.use(
       http.get("/api/matches/:matchId", () =>
         HttpResponse.json(
@@ -198,7 +194,6 @@ describe("MatchEditPage", () => {
   it.each(["loader", "component"] as const)(
     "keeps save unavailable until the destination %s is ready",
     async (delayKind) => {
-      setDevUser();
       const destinationGate = createDeferred();
       let destinationStarted = false;
       let saveCount = 0;
@@ -252,7 +247,6 @@ describe("MatchEditPage", () => {
   );
 
   it("preserves a failed edit, retries the same operation, and reads the saved match through its cached detail", async () => {
-    setDevUser();
     // A fresh cache must still be invalidated by the write; staleTime: 0 would conceal that break.
     queryClient.setQueryDefaults(matchKeys.resource("match-1"), { staleTime: Infinity });
     const response = createDeferred();
@@ -316,12 +310,11 @@ describe("MatchEditPage", () => {
     expect(router.state.location.pathname).toBe("/matches/match-1");
     expect(submissions).toHaveLength(2);
     expect(submissions[1]).toEqual(submissions[0]);
-    expect(operationKeys[0]).toBeTruthy();
+    expect(operationKeys[0]).toMatch(uuidV4);
     expect(operationKeys[1]).toBe(operationKeys[0]);
   });
 
   it("recovers incomplete input only for the same match even when saved values are identical", async () => {
-    setDevUser();
     server.use(
       http.get("/api/matches/:matchId", ({ params }) =>
         HttpResponse.json(makeMatchDetail({ matchId: String(params["matchId"]) })),

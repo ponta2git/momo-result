@@ -2,197 +2,86 @@
 import { describe, expect, it } from "vitest";
 
 import { matchDetailToMatchForm } from "@/features/matches/workspace/matchDetailToMatchForm";
-import type { MatchDetailResponse } from "@/shared/api/matches";
-import { makeFourPlayerResults, makeIncidents, makeMatchDetail } from "@/test/factories";
-
-function detail(overrides: Partial<MatchDetailResponse> = {}): MatchDetailResponse {
-  return makeMatchDetail({ matchNoInEvent: 2, ...overrides });
-}
-
-const incidents = makeIncidents({
-  destination: 1,
-  plusStation: 2,
-  minusStation: 3,
-  cardStation: 4,
-  cardShop: 5,
-  suriNoGinji: 6,
-});
+import { toUpdateMatchRequest } from "@/features/matches/workspace/matchFormToRequest";
+import {
+  makeFourPlayerResults,
+  makeIncidents,
+  makeMatchDetail,
+  zeroIncidents,
+} from "@/test/factories";
 
 describe("matchDetailToMatchForm", () => {
-  it("populates top-level form fields from the detail response", () => {
-    const values = matchDetailToMatchForm(
-      detail({
-        players: makeFourPlayerResults([
-          {
-            memberId: "member_ponta",
-            rank: 1,
-            totalAssetsManYen: 100,
-            revenueManYen: 10,
-            incidents,
-          },
-          {
-            memberId: "member_akane_mami",
-            rank: 2,
-            totalAssetsManYen: 90,
-            revenueManYen: 9,
-            incidents,
-          },
-          { memberId: "member_otaka", rank: 3, totalAssetsManYen: 80, revenueManYen: 8, incidents },
-          { memberId: "member_eu", rank: 4, totalAssetsManYen: 70, revenueManYen: 7, incidents },
-        ]),
-      }),
-    );
-
-    expect(values.gameTitleId).toBe("gt_momotetsu_2");
-    expect(values.heldEventId).toBe("held-1");
-    expect(values.mapMasterId).toBe("map_east");
-    expect(values.matchNoInEvent).toBe(2);
-    expect(values.ownerMemberId).toBe("member_ponta");
-    expect(values.seasonMasterId).toBe("season_current");
-    expect(values.playedAt).toBe("2026-04-04T12:34:56.000Z");
-  });
-
-  it("sorts players by playOrder ascending", () => {
-    const values = matchDetailToMatchForm(
-      detail({
-        players: [
-          {
-            memberId: "member_otaka",
-            playOrder: 3,
-            rank: 1,
-            totalAssetsManYen: 100,
-            revenueManYen: 10,
-            incidents,
-          },
-          {
-            memberId: "member_eu",
-            playOrder: 1,
-            rank: 4,
-            totalAssetsManYen: 70,
-            revenueManYen: 7,
-            incidents,
-          },
-          {
-            memberId: "member_ponta",
-            playOrder: 4,
-            rank: 2,
-            totalAssetsManYen: 90,
-            revenueManYen: 9,
-            incidents,
-          },
-          {
-            memberId: "member_akane_mami",
-            playOrder: 2,
-            rank: 3,
-            totalAssetsManYen: 80,
-            revenueManYen: 8,
-            incidents,
-          },
-        ],
-      }),
-    );
-
-    expect(values.players.map((player) => player.playOrder)).toEqual([1, 2, 3, 4]);
-    expect(values.players.map((player) => player.memberId)).toEqual([
-      "member_eu",
-      "member_akane_mami",
-      "member_otaka",
-      "member_ponta",
+  it("keeps the saved result, version and OCR references with the correct players in play order", () => {
+    const players = makeFourPlayerResults([
+      {
+        memberId: "member_eu",
+        rank: 4,
+        totalAssetsManYen: -1234,
+        revenueManYen: 567,
+        incidents: makeIncidents({
+          destination: 1,
+          plusStation: 2,
+          minusStation: 3,
+          cardStation: 4,
+          cardShop: 5,
+          suriNoGinji: 6,
+        }),
+      },
+      { memberId: "member_akane_mami", rank: 3 },
+      { memberId: "member_otaka", rank: 1 },
+      { memberId: "member_ponta", rank: 2 },
     ]);
-  });
+    const detail = makeMatchDetail({
+      version: "17",
+      matchNoInEvent: 2,
+      ownerMemberId: "member_eu",
+      playedAt: "2026-04-04T12:40:00.000Z",
+      players: [players[2]!, players[0]!, players[3]!, players[1]!],
+      totalAssetsDraftId: "draft-ta",
+      revenueDraftId: "draft-rev",
+      incidentLogDraftId: "draft-incident",
+    });
 
-  it("forwards player asset/revenue/incident values verbatim", () => {
-    const values = matchDetailToMatchForm(
-      detail({
-        players: makeFourPlayerResults([
-          {
-            memberId: "member_ponta",
-            rank: 1,
-            totalAssetsManYen: 1234,
-            revenueManYen: 567,
-            incidents,
-          },
-          {
-            memberId: "member_akane_mami",
-            rank: 2,
-            totalAssetsManYen: 90,
-            revenueManYen: 9,
-            incidents,
-          },
-          { memberId: "member_otaka", rank: 3, totalAssetsManYen: 80, revenueManYen: 8, incidents },
-          { memberId: "member_eu", rank: 4, totalAssetsManYen: 70, revenueManYen: 7, incidents },
-        ]),
-      }),
-    );
-
-    expect(values.players[0]!.totalAssetsManYen).toBe(1234);
-    expect(values.players[0]!.revenueManYen).toBe(567);
-    expect(values.players[0]!.incidents).toEqual(incidents);
-  });
-
-  it("pads to 4 players using the existing workspace input slot order", () => {
-    const values = matchDetailToMatchForm(
-      detail({
-        players: [
-          {
-            memberId: "member_ponta",
-            playOrder: 1,
-            rank: 1,
-            totalAssetsManYen: 100,
-            revenueManYen: 10,
-            incidents,
-          },
-          {
-            memberId: "member_akane_mami",
-            playOrder: 2,
-            rank: 2,
-            totalAssetsManYen: 90,
-            revenueManYen: 9,
-            incidents,
-          },
-        ],
-      }),
-    );
-
-    expect(values.players).toHaveLength(4);
-    expect(values.players.map((player) => player.memberId)).toEqual([
-      "member_ponta",
-      "member_akane_mami",
-      "member_otaka",
-      "member_eu",
-    ]);
-    expect(values.players[2]!.playOrder).toBe(3);
-    expect(values.players[2]!.rank).toBe(3);
-    expect(values.players[2]!.totalAssetsManYen).toBe(0);
-    expect(values.players[2]!.revenueManYen).toBe(0);
-    expect(values.players[2]!.incidents).toEqual({
-      destination: 0,
-      plusStation: 0,
-      minusStation: 0,
-      cardStation: 0,
-      cardShop: 0,
-      suriNoGinji: 0,
+    const values = matchDetailToMatchForm(detail);
+    expect(values.players).toEqual(players);
+    expect(toUpdateMatchRequest(values)).toMatchObject({
+      expectedVersion: "17",
+      gameTitleId: detail.gameTitleId,
+      heldEventId: detail.heldEventId,
+      mapMasterId: detail.mapMasterId,
+      matchNoInEvent: 2,
+      ownerMemberId: "member_eu",
+      seasonMasterId: detail.seasonMasterId,
+      playedAt: detail.playedAt,
+      draftIds: { totalAssets: "draft-ta", revenue: "draft-rev", incidentLog: "draft-incident" },
+      players,
     });
   });
 
-  it("only includes draftIds keys whose corresponding fields are present", () => {
-    const onlyTotalAssets = matchDetailToMatchForm(detail({ totalAssetsDraftId: "draft-ta" }));
-    expect(onlyTotalAssets.draftIds).toEqual({ totalAssets: "draft-ta" });
-
-    const allThree = matchDetailToMatchForm(
-      detail({
-        totalAssetsDraftId: "draft-ta",
-        revenueDraftId: "draft-rev",
-        incidentLogDraftId: "draft-incident",
-      }),
+  it("fills absent player slots and keeps only the OCR reference present in the saved match", () => {
+    const players = makeFourPlayerResults().slice(0, 2);
+    const values = matchDetailToMatchForm(
+      makeMatchDetail({ players, totalAssetsDraftId: "draft-ta" }),
     );
-    expect(allThree.draftIds).toEqual({
-      totalAssets: "draft-ta",
-      revenue: "draft-rev",
-      incidentLog: "draft-incident",
-    });
-
-    const none = matchDetailToMatchForm(detail());
-    expect(none.draftIds).toEqual({});
+    expect(values.draftIds).toStrictEqual({ totalAssets: "draft-ta" });
+    expect(values.players).toEqual([
+      ...players,
+      {
+        memberId: "member_otaka",
+        playOrder: 3,
+        rank: 3,
+        totalAssetsManYen: 0,
+        revenueManYen: 0,
+        incidents: zeroIncidents(),
+      },
+      {
+        memberId: "member_eu",
+        playOrder: 4,
+        rank: 4,
+        totalAssetsManYen: 0,
+        revenueManYen: 0,
+        incidents: zeroIncidents(),
+      },
+    ]);
   });
 });

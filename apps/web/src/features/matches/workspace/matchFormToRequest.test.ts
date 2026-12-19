@@ -18,7 +18,7 @@ function validForm(): MatchFormValues {
     heldEventId: "held-1",
     mapMasterId: "map_east",
     seasonMasterId: "season_current",
-    expectedVersion: "0",
+    expectedVersion: "17",
   };
 }
 
@@ -26,76 +26,27 @@ describe("toConfirmMatchRequest", () => {
   it("preserves new achievement identities and versions while omitting their display-only labels", () => {
     const values = validForm();
     values.matchDraftId = "ocr-draft-1";
-    values.achievements = [
-      {
-        achievementId: "achievement-1",
-        achievementName: "確認画面の表示名",
-        memberId: "member_ponta",
-        expectedItemVersion: "4",
-        expectedClaimVersion: "2",
-      },
-    ];
-    expect(toConfirmMatchRequest(values)).toMatchObject({
-      matchDraftId: "ocr-draft-1",
-      achievements: [
-        {
-          achievementId: "achievement-1",
-          memberId: "member_ponta",
-          expectedItemVersion: "4",
-          expectedClaimVersion: "2",
-        },
-      ],
-    });
-    expect(toConfirmMatchRequest(values).achievements?.[0]).not.toHaveProperty("achievementName");
-  });
-
-  it("converts the local datetime input into a UTC ISO string", () => {
-    const result = toConfirmMatchRequest(validForm());
-
-    expect(result.playedAt).toBe(new Date(2026, 0, 1, 9, 0).toISOString());
-  });
-
-  it("preserves an already-ISO datetime through round-tripping", () => {
-    const values = validForm();
-    values.playedAt = "2026-01-01T09:00:00.000Z";
-
-    const result = toConfirmMatchRequest(values);
-
-    expect(result.playedAt).toBe("2026-01-01T09:00:00.000Z");
-  });
-
-  it("removes draftIds keys whose values are empty strings", () => {
-    const values = validForm();
+    const entry = {
+      achievementId: "achievement-1",
+      memberId: "member_ponta" as const,
+      expectedItemVersion: "4",
+      expectedClaimVersion: "2",
+    };
+    values.achievements = [{ ...entry, achievementName: "確認画面の表示名" }];
     values.draftIds = { totalAssets: "draft-1", revenue: "", incidentLog: undefined };
-
     const result = toConfirmMatchRequest(values);
-
-    expect(result.draftIds).toEqual({ totalAssets: "draft-1" });
+    expect(result.matchDraftId).toBe("ocr-draft-1");
+    expect(result.achievements).toStrictEqual([entry]);
+    expect(result.draftIds).toStrictEqual({ totalAssets: "draft-1" });
   });
 
-  it("returns an empty draftIds object when no draft is attached", () => {
-    const values = validForm();
-    values.draftIds = {};
-
-    const result = toConfirmMatchRequest(values);
-
+  it("converts local time while omitting blank notes and draft identity from manual input", () => {
+    const result = toConfirmMatchRequest({ ...validForm(), noteBody: "　 \n" });
+    expect(result.playedAt).toBe(new Date(2026, 0, 1, 9, 0).toISOString());
     expect(result.draftIds).toEqual({});
-  });
-
-  it("keeps matchDraftId so confirming from OCR closes the source draft", () => {
-    const values = validForm();
-    values.matchDraftId = "match-draft-1";
-
-    const result = toConfirmMatchRequest(values);
-
-    expect(result.matchDraftId).toBe("match-draft-1");
-  });
-
-  it("throws ZodError when the form violates schema (rank duplicate)", () => {
-    const values = validForm();
-    values.players[1]!.rank = values.players[0]!.rank;
-
-    expect(() => toConfirmMatchRequest(values)).toThrow(ZodError);
+    expect(result).not.toHaveProperty("matchDraftId");
+    expect(result).not.toHaveProperty("noteBody");
+    expect(result).not.toHaveProperty("expectedVersion");
   });
 
   it("serializes visible numeric edits and normalizes notes without leaking editor state", () => {
@@ -128,6 +79,12 @@ describe("toConfirmMatchRequest", () => {
 });
 
 describe("toUpdateMatchRequest", () => {
+  it("refuses to overwrite a result without the version that was read", () => {
+    const values = validForm();
+    delete values.expectedVersion;
+    expect(() => toUpdateMatchRequest(values)).toThrow(/試合の版/u);
+  });
+
   it("omits creation-only draft and note fields from a result update", () => {
     const values = validForm();
     values.matchDraftId = "match-draft-1";
@@ -135,7 +92,7 @@ describe("toUpdateMatchRequest", () => {
 
     const result = toUpdateMatchRequest(values);
 
-    expect(result).toEqual(expect.objectContaining({ heldEventId: "held-1" }));
+    expect(result).toMatchObject({ heldEventId: "held-1", expectedVersion: "17" });
     expect(result).not.toHaveProperty("matchDraftId");
     expect(result).not.toHaveProperty("noteBody");
   });

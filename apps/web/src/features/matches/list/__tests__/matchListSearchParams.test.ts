@@ -10,13 +10,13 @@ import {
 } from "@/features/matches/list/matchListSearchParams";
 
 describe("matchListSearchParams", () => {
-  it("parses defaults when query values are missing or invalid", () => {
+  it("trims identifiers, ignores unknown parameters and falls back on invalid conditions", () => {
     const search = parseMatchListSearchParams(
       new URLSearchParams(
-        "status=confirmed&sort=updated_desc&pageSize=10&from=2026-02-30&to=nope&record=broken&recordValue=1",
+        "unknown=1&gameTitleId=%20game-1%20&status=confirmed&sort=updated_desc&pageSize=10&from=2026-02-30&to=nope&record=broken&recordValue=1",
       ),
     );
-    expect(search).toEqual(defaultMatchListSearch);
+    expect(search).toEqual({ ...defaultMatchListSearch, gameTitleId: "game-1" });
   });
 
   it("round-trips a full search in canonical order", () => {

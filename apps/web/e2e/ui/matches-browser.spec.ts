@@ -74,17 +74,16 @@ test("waits for the member aliases and assigns OCR results after a failed read i
 }) => {
   await installUiAuth(page);
   const review = makeMatchDraftReviewResponse("alias-review");
-  const payload = {
-    ...draftPayload,
-    players: draftPayload.players.map((player, index) => {
-      const name = index === 0 ? "青チーム社長" : null;
-      return {
-        ...player,
-        member_id: null,
-        raw_player_name: { ...player.raw_player_name, raw_text: name, value: name },
-      };
-    }),
-  };
+  const players = [];
+  for (const [index, player] of draftPayload.players.entries()) {
+    const name = index === 0 ? "青チーム社長" : null;
+    players.push({
+      ...player,
+      member_id: null,
+      raw_player_name: { ...player.raw_player_name, raw_text: name, value: name },
+    });
+  }
+  const payload = { ...draftPayload, players };
   review.sourceImages = [];
   for (const draft of review.ocrDrafts ?? []) draft.payloadJson = payload;
   await page.route("**/api/match-drafts/alias-review/review", (route) =>

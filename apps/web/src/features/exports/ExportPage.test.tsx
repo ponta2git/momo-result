@@ -277,6 +277,7 @@ describe("ExportPage conditions", () => {
 
   it("retains the linked match and fragment when switching to TSV and excludes drafts from the picker", async () => {
     const lists: Array<Record<string, string>> = [];
+    delete confirmedMatch().playedAt;
     server.use(
       http.get("/api/matches", ({ request }) => {
         lists.push(Object.fromEntries(new URL(request.url).searchParams));
@@ -299,7 +300,9 @@ describe("ExportPage conditions", () => {
     );
     expect(screen.getByRole("tabpanel", { name: "試合" })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "試合を変更" }));
-    expect(screen.getByRole("radio", { checked: true })).toHaveAccessibleName(/第1試合/u);
+    expect(screen.getByRole("radio", { checked: true })).toHaveAccessibleName(
+      /開催日時未設定.*第1試合/u,
+    );
     expect(screen.getAllByRole("radio")).toHaveLength(1);
     expect(lists).toEqual([
       { status: "confirmed", kind: "match", pageSize: "20", sort: "held_desc" },

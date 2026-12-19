@@ -275,6 +275,7 @@ assert_case runtime-db-contract "${runtime_go}" contracts/runtime-db-contract.js
 assert_case runtime-memory-smoke \
   "$(expected runtime workflow policy_scripts)" \
   scripts/ci/runtime-memory-smoke.sh
+assert_case runtime-memory-check "$(expected system_e2e workflow policy_scripts)" scripts/ci/runtime-memory-check.sh
 assert_case runtime-release-workflow \
   "$(expected workflow actionlint policy_scripts go_tools)" \
   .github/workflows/runtime-release.yml

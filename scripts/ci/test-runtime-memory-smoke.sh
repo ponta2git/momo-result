@@ -32,7 +32,7 @@ case "${path}" in
     printf '%s\n' "${FAKE_MEMORY_EVENTS:-0}"
     ;;
   *memory.events)
-    printf '%s\n' "${FAKE_MEMORY_EVENTS:-0}"
+    printf 'max 0\noom 0\n%s\n' "${FAKE_MEMORY_EVENTS_REPORT-oom_kill ${FAKE_MEMORY_EVENTS:-0}}"
     ;;
   *)
     printf '%s' "${FAKE_CGROUP_VERSION:-2}"
@@ -52,6 +52,9 @@ run_probe() {
 
 FAKE_CGROUP_VERSION=2 run_probe
 FAKE_CGROUP_VERSION=1 run_probe
+# The mixed workload checks the hard limit and events without the list-only peak budget.
+PATH="${test_dir}/bin:${PATH}" FAKE_MEMORY_PEAK=402653185 \
+  "${repo_root}/scripts/ci/runtime-memory-check.sh" fixture 536870912
 
 assert_rejected() {
   local name="$1"
@@ -65,7 +68,11 @@ assert_rejected() {
 export test_dir PATH probe
 assert_rejected unexpected-limit FAKE_MEMORY_LIMIT=268435456
 assert_rejected headroom-exhausted FAKE_MEMORY_PEAK=402653185
+assert_rejected missing-peak FAKE_MEMORY_PEAK=0
 assert_rejected cgroup-limit-event FAKE_MEMORY_EVENTS=1
+assert_rejected cgroup-v1-limit-event FAKE_CGROUP_VERSION=1 FAKE_MEMORY_EVENTS=1
+assert_rejected incomplete-events FAKE_MEMORY_EVENTS_REPORT=''
+assert_rejected invalid-events FAKE_MEMORY_EVENTS_REPORT='oom_kill unknown'
 assert_rejected request-failure FAKE_CURL_EXIT=1
 
 echo "Runtime memory smoke tests passed."

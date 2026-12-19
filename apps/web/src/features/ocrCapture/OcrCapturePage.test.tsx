@@ -134,9 +134,7 @@ describe("OcrCapturePage", () => {
     const unloading = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(unloading);
     expect(unloading.defaultPrevented).toBe(true);
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     expect(
       await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
     ).toBeVisible();
@@ -298,8 +296,8 @@ describe("OcrCapturePage", () => {
 
     await selectOption(user, await screen.findByLabelText("操作用アカウント"), "account_ponta");
 
-    expect(await screen.findByLabelText(/作品/u)).toBeEnabled();
     await waitForSetup();
+    expect(screen.getByRole("combobox", { name: "作品" })).toBeEnabled();
     expect(authRequests).toBe(1);
   });
 

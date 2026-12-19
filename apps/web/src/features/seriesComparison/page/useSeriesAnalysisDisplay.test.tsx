@@ -217,7 +217,7 @@ describe("useSeriesAnalysisDisplay", () => {
     expect(result.current.focus.data?.matchId).toBe("match-12");
 
     rerender({ ...focusedSelection, focusMatchId: "match-13", view: "flow" });
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         queryClient.getQueryData(
           seriesAnalysisKeys.matchContext({
@@ -226,14 +226,14 @@ describe("useSeriesAnalysisDisplay", () => {
             matchId: "match-13",
           }),
         ),
-      ).toMatchObject({ kind: "available" }),
-    );
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(result.current.resource.data?.artifact.artifactId).toBe(analysisArtifact.artifactId);
-    expect(result.current.resource.bundle?.view).toBe("flow");
-    expect(result.current.focus.data).toBeUndefined();
-    expect(result.current.focus.hasError).toBe(true);
-    expect(result.current.resource.shielded).toBe(false);
+      ).toMatchObject({ kind: "available" });
+      expect(queryClient.isFetching()).toBe(0);
+      expect(result.current.resource.data?.artifact.artifactId).toBe(analysisArtifact.artifactId);
+      expect(result.current.resource.bundle?.view).toBe("flow");
+      expect(result.current.focus.data).toBeUndefined();
+      expect(result.current.focus.hasError).toBe(true);
+      expect(result.current.resource.shielded).toBe(false);
+    });
   });
 
   it.each([

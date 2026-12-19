@@ -220,8 +220,8 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       expect(statusRequests).toBe(3);
       expect(aggregateRequests).toBe(3);
       expect(queryClient.isFetching()).toBe(0);
+      expect(screen.getByText("最新の戦績データを取得できません")).toBeInTheDocument();
     });
-    expect(screen.getByText("最新の戦績データを取得できません")).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "推移" }));
     await waitFor(() => {

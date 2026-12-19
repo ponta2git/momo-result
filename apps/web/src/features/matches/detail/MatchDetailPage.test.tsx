@@ -11,6 +11,7 @@ import { matchKeys, seriesAnalysisKeys } from "@/shared/api/queryKeys";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { setupMsw } from "@/test/msw/lifecycle";
 import {
   analysisArtifact,
@@ -91,10 +92,7 @@ describe("MatchDetailPage", () => {
       "予期しないエラーが発生しました。もう一度お試しください。",
     );
     expect(screen.getByRole("heading", { name: "試合を削除しますか？" })).toBeInTheDocument();
-    const retry = screen.getByRole("button", { name: "削除する" });
-    expect(retry).toBeEnabled();
-
-    await user.click(retry);
+    await user.click(await findEnabledButton("削除する"));
 
     expect(await screen.findByText("held-event-page")).toBeInTheDocument();
     expect(deleteAttempts).toBe(2);

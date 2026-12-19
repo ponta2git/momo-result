@@ -21,6 +21,7 @@ import { createDeferred } from "@/test/deferred";
 import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeHeldEventResponse, makeMatchDetail } from "@/test/factories";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { draftPayload } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -43,10 +44,9 @@ describe("DraftReviewPage", () => {
 
   /** The setup starts closed when its names are already cached, so open it before editing. */
   async function waitForReviewWorkspaceReady() {
-    const setup = await screen.findByRole("button", { name: /^条件を(?:変更|閉じる)$/u });
-    await waitFor(() => expect(setup).toBeEnabled());
+    const setup = await findEnabledButton(/^条件を(?:変更|閉じる)$/u);
     if (setup.getAttribute("aria-expanded") === "false") await user.click(setup);
-    expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
+    await findEnabledButton("開催（必須）を変更");
   }
 
   async function waitForSampleWorkspaceReady() {
@@ -55,10 +55,8 @@ describe("DraftReviewPage", () => {
   }
 
   async function confirmReview() {
-    const open = screen.getByRole("button", { name: "確定前の確認へ進む" });
-    await waitFor(() => expect(open).toBeEnabled());
-    await user.click(open);
-    await user.click(await screen.findByRole("button", { name: "確定する" }));
+    await user.click(await findEnabledButton("確定前の確認へ進む"));
+    await user.click(await findEnabledButton("確定する"));
   }
 
   const reviewRoute = { path: "/review/:matchSessionId", element: <DraftReviewPage /> };
@@ -445,7 +443,7 @@ describe("DraftReviewPage", () => {
 
     const dialog = screen.getByRole("alertdialog", { name: "確定前の記録を削除しますか？" });
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "削除する" })).toBeEnabled();
+    await findEnabledButton("削除する", within(dialog));
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
     expect(
       await screen.findByRole("heading", { name: "確定前の記録を削除できませんでした" }),
@@ -662,7 +660,7 @@ describe("DraftReviewPage", () => {
         screen.getByText(/2026\/01\/02 09:00 — 確定済み0試合・未確定下書き0件/u),
       ).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: "開催（必須）を変更" }));
+    await user.click(await findEnabledButton("開催（必須）を変更"));
     expect(screen.getByRole("radio", { checked: true })).toHaveAttribute("value", "held-created");
     expect(
       screen.getByText(

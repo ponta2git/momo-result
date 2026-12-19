@@ -18,6 +18,7 @@ import {
   makeHeldEventListItem,
   makeHeldEventResponse,
 } from "@/test/factories";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
@@ -648,8 +649,7 @@ describe("HeldEventsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "保存済みの状態が変わっています。内容を確認して、もう一度実行してください。",
     );
-    expect(screen.getByRole("button", { name: "削除する" })).toBeInTheDocument();
-
+    await findEnabledButton("削除する");
     await user.click(screen.getByRole("button", { name: "キャンセル" }));
 
     await waitFor(() => expect(screen.queryByText("開催を削除しますか？")).not.toBeInTheDocument());

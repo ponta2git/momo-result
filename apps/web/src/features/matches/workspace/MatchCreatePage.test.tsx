@@ -22,6 +22,7 @@ import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { makeHeldEventRecordContext, makeHeldEventListItem } from "@/test/factories/heldEvents";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -35,7 +36,7 @@ setupMsw();
 let user: ReturnType<typeof userEvent.setup>;
 
 async function waitForMatchCreateReady() {
-  expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
+  await findEnabledButton("開催（必須）を変更");
 }
 
 describe("MatchCreatePage", () => {
@@ -411,9 +412,7 @@ describe("MatchCreatePage", () => {
     ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/matches/new");
     expect(screen.getByRole("textbox", { name: "試合メモ（任意）" })).toHaveValue("保持する入力");
-    act(() => {
-      void router.navigate("/outside");
-    });
+    await act(() => router.navigate("/outside"));
     expect(
       await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
     ).toBeVisible();
@@ -763,9 +762,9 @@ describe("MatchCreatePage", () => {
     expect(notice).toHaveTextContent("開催を追加できませんでした");
     expect(notice).toHaveTextContent("試合条件も変更していません");
     expect(notice).toHaveTextContent("もう一度作成してください");
-    expect(screen.getByRole("button", { name: "作成して選択" })).toBeEnabled();
+    const retry = await findEnabledButton("作成して選択");
     failCreation = false;
-    await user.click(screen.getByRole("button", { name: "作成して選択" }));
+    await user.click(retry);
     await waitFor(() => expect(reads).toEqual(["held-created"]));
     expect(screen.getByLabelText("試合番号")).toHaveValue("1");
   });

@@ -15,6 +15,7 @@ import { adminAccountKeys } from "@/shared/api/queryKeys";
 import { getAuthorization } from "@/shared/auth/authorizationQueryAdapter";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -41,9 +42,7 @@ function renderPage() {
 }
 
 async function openCreateDialog() {
-  const trigger = await screen.findByRole("button", { name: "アカウントを追加" });
-  await waitFor(() => expect(trigger).toBeEnabled());
-  await user.click(trigger);
+  await user.click(await findEnabledButton("アカウントを追加"));
   const dialog = screen.getByRole("dialog", { name: "アカウントを追加" });
   const form = within(dialog);
   return {
@@ -74,6 +73,7 @@ describe("AccountSettingsPanel", () => {
     await user.type(form.displayName, "監査ユーザー");
     await selectOption(user, form.roleSelect, "admin");
     await user.click(form.submit);
+    await waitFor(() => expect(form.dialog).not.toBeInTheDocument());
 
     const row = within(await screen.findByRole("row", { name: /監査ユーザー/u }));
     expect(row.getByText("999000111222333444")).toBeVisible();
@@ -128,10 +128,12 @@ describe("AccountSettingsPanel", () => {
     expect(loginEnabled).not.toBeChecked();
     expect(roleSelect).toHaveTextContent("運用担当");
 
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    const retry = await findEnabledButton("追加", within(dialog));
+    await user.click(retry);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
     const row = within(await screen.findByRole("row", { name: /再送ユーザー/u }));
     expect(row.getByText("運用担当")).toBeVisible();
-    expect(row.getByRole("button", { name: "ログイン許可" })).toBeEnabled();
+    await findEnabledButton("ログイン許可", row);
     expect(submissions).toHaveLength(2);
     expect(submissions[0]?.key).toMatch(uuidV4);
     expect(submissions[1]).toEqual(submissions[0]);
@@ -142,7 +144,6 @@ describe("AccountSettingsPanel", () => {
       loginEnabled: false,
       playerMemberId: "member_ponta",
     });
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
 
     const next = await openCreateDialog();
     expect(next.discordId).toHaveValue("");

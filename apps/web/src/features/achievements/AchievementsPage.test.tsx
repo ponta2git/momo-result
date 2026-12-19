@@ -185,9 +185,7 @@ describe("AchievementsPage", () => {
     await selectMatch(editor);
     const search = router.state.location.search;
 
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     const warning = await screen.findByRole("alertdialog", {
       name: "未保存の変更を破棄しますか？",
     });
@@ -195,9 +193,7 @@ describe("AchievementsPage", () => {
     expect(router.state.location.search).toBe(search);
     expect(within(editor).getByLabelText("選択した試合")).toHaveTextContent(/21:34・第1試合/u);
 
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
     expect(
       await screen.findByRole("button", { name: "手入力のテスト実績の記録を見る" }),

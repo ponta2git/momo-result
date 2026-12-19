@@ -17,6 +17,7 @@ import { adminAccountKeys, masterKeys, notificationSettingsKeys } from "@/shared
 import { authQueryOptions } from "@/shared/auth/authQueries";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { mswState, now } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -101,6 +102,10 @@ async function findMasterPanel(name: string) {
   return within(section);
 }
 
+async function submitCreation(scope: Pick<typeof screen, "getByRole"> = screen) {
+  await user.click(await findEnabledButton("追加", scope));
+}
+
 async function openGameTitleCreateDialog() {
   await user.click(screen.getByRole("button", { name: "作品を追加" }));
   return screen.findByRole("dialog", { name: "作品を追加" });
@@ -157,9 +162,11 @@ describe("MastersPage", () => {
     const alias = screen.getByRole("textbox", { name: "別名" });
     await selectOption(user, player, "member_ponta");
     await user.type(alias, "再送別名");
-    await user.click(screen.getByRole("button", { name: "追加" }));
-    await waitFor(() => expect(submissions).toHaveLength(1));
+    // The Action suspends on the held POST. Flush its pending state before navigating back.
+    const add = await findEnabledButton("追加");
+    await act(async () => add.click());
     try {
+      await waitFor(() => expect(submissions).toHaveLength(1));
       expect(alias).toBeDisabled();
       expect(
         screen.getByText(/設定の追加・保存・削除の結果を確認しています/u, {
@@ -171,20 +178,20 @@ describe("MastersPage", () => {
       });
       expect(router.state.location.pathname).toBe("/admin/masters");
     } finally {
-      response.resolve();
+      await act(async () => response.resolve());
     }
     expect(await screen.findByRole("alert")).not.toBeEmptyDOMElement();
     expect(router.state.location.pathname).toBe("/admin/masters");
     expect(
       screen.queryByRole("dialog", { name: "処理結果を確認しています" }),
     ).not.toBeInTheDocument();
-    expect(alias).toBeEnabled();
+    await waitFor(() => expect(alias).toBeEnabled());
     expect(alias).toHaveValue("再送別名");
     expect(player).toHaveTextContent("ぽんた");
-    await user.click(screen.getByRole("button", { name: "追加" }));
+    await submitCreation();
     expect(await screen.findByText("別名を追加しました")).toBeVisible();
-    expect(screen.getByText("再送別名")).toBeVisible();
     await waitFor(() => {
+      expect(screen.getByText("再送別名")).toBeVisible();
       expect(screen.getByRole("button", { name: "追加" })).toBeEnabled();
       expect(screen.getByRole("textbox", { name: /別名/u })).toHaveValue("");
     });
@@ -227,7 +234,7 @@ describe("MastersPage", () => {
       await selectTitle("桃太郎電鉄2");
       expect(input()).toHaveValue("元の作品の入力");
 
-      await user.click(panel.getByRole("button", { name: "追加" }));
+      await submitCreation(panel);
       await waitFor(() => expect(submissions).toHaveLength(1));
       expect(input()).toBeDisabled();
       expect(panel.getByRole("button", { name: "追加中" })).toBeDisabled();
@@ -242,7 +249,7 @@ describe("MastersPage", () => {
       expect(panel.queryByText("元の作品の入力")).not.toBeInTheDocument();
       expect(input()).toHaveValue("元の作品の入力");
 
-      await user.click(panel.getByRole("button", { name: "追加" }));
+      await submitCreation(panel);
       await waitFor(() => expect(submissions).toHaveLength(2));
       await selectTitle("別の作品");
       retry.resolve();
@@ -555,7 +562,7 @@ describe("MastersPage", () => {
     expect(await screen.findByText("NO11")).toBeVisible();
     server.use(http.get("/api/member-aliases", () => HttpResponse.error(), { once: true }));
     await user.type(screen.getByRole("textbox", { name: "別名" }), "ポン太");
-    await user.click(screen.getByRole("button", { name: "追加" }));
+    await submitCreation();
 
     expect(await screen.findByText("最新の別名を取得できません")).toBeInTheDocument();
     expect(screen.getByText("NO11")).toBeInTheDocument();
@@ -581,7 +588,7 @@ describe("MastersPage", () => {
     const layout = within(dialog).getByRole("combobox", { name: "読み取り方式" });
     await user.type(name, "再送作品");
     await selectOption(user, layout, "world");
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    await submitCreation(within(dialog));
     expect(
       await screen.findByRole("radio", { name: "再送作品（追加中）", hidden: true }),
     ).toBeDisabled();
@@ -594,7 +601,8 @@ describe("MastersPage", () => {
     ).not.toBeInTheDocument();
     expect(name).toHaveValue("再送作品");
     expect(layout).toHaveTextContent("ワールド");
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    await submitCreation(within(dialog));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(await screen.findByRole("radio", { name: "再送作品" })).toBeChecked();
     expect(submissions[0]).toEqual({
       key: expect.stringMatching(uuidV4),
@@ -605,7 +613,8 @@ describe("MastersPage", () => {
     const nextDialog = await openGameTitleCreateDialog();
     expect(within(nextDialog).getByRole("textbox", { name: "作品名" })).toHaveValue("");
     await user.type(within(nextDialog).getByRole("textbox", { name: "作品名" }), "次の作品");
-    await user.click(within(nextDialog).getByRole("button", { name: "追加" }));
+    await submitCreation(within(nextDialog));
+    await waitFor(() => expect(nextDialog).not.toBeInTheDocument());
     expect(await screen.findByRole("radio", { name: "次の作品" })).toBeChecked();
     expect(screen.getAllByRole("radio", { name: "再送作品" })).toHaveLength(1);
     expect(submissions).toHaveLength(3);
@@ -619,7 +628,8 @@ describe("MastersPage", () => {
     server.use(http.get("/api/game-titles", () => HttpResponse.error(), { once: true }));
     const dialog = await openGameTitleCreateDialog();
     await user.type(within(dialog).getByRole("textbox", { name: "作品名" }), "保存済み作品");
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    await submitCreation(within(dialog));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(await screen.findByText("最新の作品を取得できません")).toBeInTheDocument();
     expect(await screen.findByRole("radio", { name: "保存済み作品" })).toBeChecked();
     expect(screen.getByText("作品を追加しました")).toBeInTheDocument();
@@ -660,7 +670,7 @@ describe("MastersPage", () => {
     expect(await screen.findByRole("radio", { name: "桃太郎電鉄2" })).toBeChecked();
     const dialog = await openGameTitleCreateDialog();
     await user.type(within(dialog).getByRole("textbox", { name: "作品名" }), "桃鉄DX");
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    await submitCreation(within(dialog));
 
     const pendingChoice = await screen.findByRole("radio", {
       name: "桃鉄DX（追加中）",

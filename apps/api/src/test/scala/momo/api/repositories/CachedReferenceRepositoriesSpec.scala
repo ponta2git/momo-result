@@ -9,18 +9,34 @@ import cats.effect.{Deferred, IO, Ref}
 import cats.syntax.all.*
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.adapters.inmemory.InMemoryMemberAliasesRepository
+import momo.api.adapters.inmemory.{InMemoryGameTitlesRepository, InMemoryMemberAliasesRepository}
 import momo.api.domain.ids.*
 import momo.api.domain.{GameTitle, MemberAlias}
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 
 final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
   private val now = Instant.parse("2026-01-01T00:00:00Z")
   private val memberId = MemberId.unsafeFromString("ponta")
   private val titleId = GameTitleId.unsafeFromString("momotetsu2")
   private val title = GameTitle(titleId, "桃鉄2", "momotetsu2", 1, now)
+  private val renamed = title.copy(name = "桃鉄2改")
   private val aliasId = MemberAliasId.unsafeFromString("alias-1")
   private val alias = MemberAlias(aliasId, memberId, "ぽんた", now)
+
+  private def titleStore: IO[InMemoryGameTitlesRepository[IO]] =
+    InMemoryGameTitlesRepository.create[IO].flatTap(
+      _.createWithNextDisplayOrder(title).map(assertRight)
+    )
+
+  private def afterWrite(
+      store: GameTitlesRepository[IO],
+      afterCommit: IO[Unit]
+  ): GameTitlesRepository[IO] =
+    new GameTitlesRepository[IO]:
+      export store.{list, find, createWithNextDisplayOrder, delete}
+      def update(value: GameTitle): IO[Either[AppError, Unit]] =
+        store.update(value).flatTap(_.traverse_(_ => afterCommit))
 
   test("member ID lookup remains available when the complete catalog cannot be loaded"):
     val unavailable = new IllegalStateException("catalog unavailable")
@@ -52,14 +68,11 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
 
   test("a cached title refreshes after its lifetime even without a local write"):
     TestControl.executeEmbed {
-      val renamed = title.copy(name = "桃鉄2改")
       for
-        rows <- Ref.of[IO, List[GameTitle]](List(title))
-        calls <- Ref.of[IO, Int](0)
-        delegate = CountingGameTitlesRepository(rows, calls)
+        delegate <- titleStore
         cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
         first <- cached.list
-        _ <- rows.set(List(renamed))
+        _ <- delegate.update(renamed).map(assertRight)
         before <- IO.sleep(59.minutes) *> cached.list
         after <- IO.sleep(2.minutes) *> cached.list
       yield
@@ -91,83 +104,81 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       assertEquals(count, 2)
 
   test("game title writes invalidate cached rows"):
-    val renamed = title.copy(name = "桃鉄2改")
     for
-      rows <- Ref.of[IO, List[GameTitle]](List(title))
-      listCalls <- Ref.of[IO, Int](0)
-      delegate = CountingGameTitlesRepository(rows, listCalls)
-      cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
-      first <- cached.list.map(_.headOption)
-      _ <- cached.list.map(_.headOption)
-      beforeWriteCalls <- listCalls.get
-      _ <- cached.update(renamed)
-      second <- cached.list.map(_.headOption)
-      afterWriteCalls <- listCalls.get
+      store <- titleStore
+      cached <- CachedReferenceRepositories.gameTitles[IO](store, 1.hour)
+      first <- cached.list
+      _ <- cached.update(renamed).map(assertRight)
+      second <- cached.list
     yield
-      assertEquals(first.map(_.name), Some("桃鉄2"))
-      assertEquals(beforeWriteCalls, 1)
-      assertEquals(second.map(_.name), Some("桃鉄2改"))
-      assertEquals(afterWriteCalls, 2)
+      assertEquals(first, List(title))
+      assertEquals(second, List(renamed))
 
   test("a reload racing with a successful write cannot restore stale rows"):
-    val renamed = title.copy(name = "桃鉄2改")
     for
-      rows <- Ref.of[IO, List[GameTitle]](List(title))
-      listCalls <- Ref.of[IO, Int](0)
+      store <- titleStore
       snapshotTaken <- Deferred[IO, Unit]
       releaseSnapshot <- Deferred[IO, Unit]
-      delegate = RacingGameTitlesRepository(rows, listCalls, snapshotTaken, releaseSnapshot)
+      delegate = new GameTitlesRepository[IO]:
+        export store.{find, createWithNextDisplayOrder, update, delete}
+        def list = store.list.flatTap(_ => snapshotTaken.complete(()) *> releaseSnapshot.get)
       cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
-      (found, updated) <- (
-        cached.list.map(_.headOption),
-        (snapshotTaken.get *> cached.update(renamed)).flatTap(_ => releaseSnapshot.complete(())),
+      (found, _) <- (
+        cached.list,
+        snapshotTaken.get *> cached.update(renamed).map(assertRight) *>
+          releaseSnapshot.complete(()),
       ).parTupled
-      calls <- listCalls.get
+      again <- cached.list
     yield
-      assertEquals(updated, Right(()))
-      assertEquals(found.map(_.name), Some("桃鉄2改"))
-      assertEquals(calls, 2)
+      assertEquals(found, List(renamed))
+      assertEquals(again, found)
 
   test("a rejected write keeps the current cache entry"):
-    val rejection = AppError.Conflict("duplicate title")
     for
-      rows <- Ref.of[IO, List[GameTitle]](List(title))
-      listCalls <- Ref.of[IO, Int](0)
-      delegate = new CountingGameTitlesRepository(rows, listCalls):
-        override def update(title: GameTitle): IO[Either[AppError, Unit]] = IO.pure(Left(rejection))
-      cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
-      _ <- cached.list.map(_.headOption)
-      result <- cached.update(title.copy(name = "ignored"))
-      second <- cached.list.map(_.headOption)
-      calls <- listCalls.get
+      store <- titleStore
+      cached <- CachedReferenceRepositories.gameTitles[IO](store, 1.hour)
+      before <- cached.list
+      // Simulate an external writer. A spurious local invalidation would expose this change.
+      _ <- store.update(renamed).map(assertRight)
+      rejected <- cached.update(title.copy(id = GameTitleId.unsafeFromString("missing")))
+      after <- cached.list
     yield
-      assertEquals(result, Left(rejection))
-      assertEquals(second, Some(title))
-      assertEquals(calls, 1)
+      assertAppError(rejected, "NOT_FOUND", "game title")
+      assertEquals(before, List(title))
+      assertEquals(after, before)
 
   test("cancellation after a delegate write cannot preserve stale cached rows"):
-    val renamed = title.copy(name = "桃鉄2改")
     for
-      rows <- Ref.of[IO, List[GameTitle]](List(title))
-      listCalls <- Ref.of[IO, Int](0)
-      writeCommitted <- Deferred[IO, Unit]
-      delegate = new CountingGameTitlesRepository(rows, listCalls):
-        override def update(title: GameTitle): IO[Either[AppError, Unit]] = super.update(title) *>
-          writeCommitted.complete(()) *> IO.never
-      cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
-      _ <- cached.list.map(_.headOption)
-      _ <- cached.update(renamed).background.use(_ => writeCommitted.get)
-      found <- cached.list.map(_.headOption)
-      calls <- listCalls.get
+      store <- titleStore
+      committed <- Deferred[IO, Unit]
+      interrupted = afterWrite(store, committed.complete(()) *> IO.never[Unit])
+      cached <- CachedReferenceRepositories.gameTitles[IO](interrupted, 1.hour)
+      before <- cached.list
+      _ <- cached.update(renamed).background.use(_ => committed.get)
+      after <- cached.list
     yield
-      assertEquals(found.map(_.name), Some("桃鉄2改"))
-      assertEquals(calls, 2)
+      assertEquals(before, List(title))
+      assertEquals(after, List(renamed))
+
+  test("a lost write response cannot preserve cached rows from before the commit"):
+    val lost = new java.io.IOException("commit response lost")
+    for
+      store <- titleStore
+      cached <-
+        CachedReferenceRepositories.gameTitles[IO](afterWrite(store, IO.raiseError(lost)), 1.hour)
+      before <- cached.list
+      result <- cached.update(renamed).attempt
+      after <- cached.list
+    yield
+      assertEquals(before, List(title))
+      assertEquals(result, Left(lost))
+      assertEquals(after, List(renamed))
 
   test("member alias catalog invalidates after create"):
     val secondAlias = MemberAlias(MemberAliasId.unsafeFromString("alias-2"), memberId, "ponta", now)
     for
       delegate <- InMemoryMemberAliasesRepository.create[IO]
-      _ <- delegate.create(alias)
+      _ <- delegate.create(alias).map(assertRight)
       cached <- CachedReferenceRepositories.memberAliases[IO](delegate, 1.hour)
       first <- cached.list(None)
       created <- cached.create(secondAlias)
@@ -181,7 +192,7 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
     val exceedsBudget = new IllegalStateException("catalog exceeds budget")
     for
       store <- InMemoryMemberAliasesRepository.create[IO]
-      _ <- store.create(alias)
+      _ <- store.create(alias).map(assertRight)
       delegate = new MemberAliasesRepository[IO]:
         export store.{create, update, delete, find}
         def list(id: Option[MemberId]) = id match
@@ -199,44 +210,3 @@ final class CachedReferenceRepositoriesSpec extends MomoCatsEffectSuite:
       assertEquals(found, Some(alias))
       assertEquals(deleted, Right(()))
       assertEquals(after, None)
-
-  test("a lost write response cannot preserve cached rows from before the commit"):
-    val renamed = title.copy(name = "桃鉄2改")
-    val connectionLost = new java.io.IOException("commit response lost")
-    for
-      rows <- Ref.of[IO, List[GameTitle]](List(title))
-      listCalls <- Ref.of[IO, Int](0)
-      delegate = new CountingGameTitlesRepository(rows, listCalls):
-        override def update(value: GameTitle): IO[Either[AppError, Unit]] =
-          rows.set(List(value)) *> IO.raiseError(connectionLost)
-      cached <- CachedReferenceRepositories.gameTitles[IO](delegate, 1.hour)
-      before <- cached.list.map(_.headOption)
-      result <- cached.update(renamed).attempt
-      after <- cached.list.map(_.headOption)
-    yield
-      assertEquals(before, Some(title))
-      assertEquals(result, Left(connectionLost))
-      assertEquals(after, Some(renamed))
-
-  private class CountingGameTitlesRepository(
-      rows: Ref[IO, List[GameTitle]],
-      listCalls: Ref[IO, Int],
-  ) extends GameTitlesRepository[IO]:
-    def list: IO[List[GameTitle]] = listCalls.update(_ + 1) *> rows.get
-    def find(id: GameTitleId): IO[Option[GameTitle]] = rows.get.map(_.find(_.id == id))
-    def createWithNextDisplayOrder(title: GameTitle): IO[Either[AppError, GameTitle]] =
-      rows.update(existing => existing :+ title).as(Right(title))
-    def update(title: GameTitle): IO[Either[AppError, Unit]] = rows.update(_.map(row =>
-      if row.id == title.id then title else row
-    )).as(Right(()))
-    def delete(id: GameTitleId): IO[Either[AppError, Unit]] = rows
-      .update(_.filterNot(_.id == id)).as(Right(()))
-
-  private final class RacingGameTitlesRepository(
-      rows: Ref[IO, List[GameTitle]],
-      listCalls: Ref[IO, Int],
-      snapshotTaken: Deferred[IO, Unit],
-      releaseSnapshot: Deferred[IO, Unit],
-  ) extends CountingGameTitlesRepository(rows, listCalls):
-    override def list: IO[List[GameTitle]] =
-      super.list.flatTap(_ => snapshotTaken.complete(()) *> releaseSnapshot.get)

@@ -11,10 +11,8 @@ import momo.api.testing.TestImages
 final class SourceImageObjectStorageSpec extends FunSuite:
   test("object keys are generated without account identifiers"):
     val imageId = ImageId.unsafeFromString("018f50e2-88aa-7d1d-a8a6-9f3f8cf58d90")
-    val result = SourceImageObjectKey.forImage(imageId, "png")
-
-    assert(result.exists(_.value.startsWith("source-images/v1/")))
-    assert(result.exists(_.value.endsWith(s"/${imageId.value}.png")))
+    val key = SourceImageObjectKey.forImage(imageId, "png").fold(fail(_), _.value)
+    assert(key.matches(s"source-images/v1/[0-9a-f]{2}/${imageId.value}[.]png"))
 
   test("object keys reject URLs, traversal, and empty path segments"):
     val invalid = List(
@@ -25,7 +23,12 @@ final class SourceImageObjectStorageSpec extends FunSuite:
       "source-images//image.png",
     )
 
-    assert(invalid.forall(SourceImageObjectKey.fromString(_).isLeft))
+    invalid.zipWithIndex.foreach { (key, index) =>
+      assert(
+        SourceImageObjectKey.fromString(key).isLeft,
+        s"accepted invalid object key case $index"
+      )
+    }
 
   test("rejects an oversized object without consuming the rest of the stream"):
     val key = SourceImageObjectKey.fromString("images/test.jpg").fold(fail(_), identity)
@@ -34,7 +37,7 @@ final class SourceImageObjectStorageSpec extends FunSuite:
     val result = SourceImageObject.read(key, input, None)
 
     assertEquals(result.swap.toOption, Some(SourceImageObjectFailure.IntegrityViolation))
-    assert(input.available() > 0, "the reader must stop after detecting an oversized object")
+    assertEquals(input.available(), 1, "stop after the first excess byte")
 
   test("SHA-256 values require canonical lowercase hexadecimal encoding"):
     val valid = "a" * 64

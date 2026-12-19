@@ -2,6 +2,7 @@ package momo.api.domain
 
 import munit.FunSuite
 
+import momo.api.domain.MatchValidationError.*
 import momo.api.domain.ids.*
 import momo.api.usecases.testing.MatchFixtures
 
@@ -19,48 +20,34 @@ final class MatchPolicySpec extends FunSuite:
     players = MatchFixtures.defaultPlayerInputs(memberValues),
   )
 
-  test("happy path: produces ValidatedInput"):
-    val result = MatchPolicy.validate(happyInput, allowed)
-    val v = result.toOption.getOrElse(fail(s"expected Right, got $result"))
-    assertEquals(v.players.toList.map(_.memberId.value), List("a", "b", "c", "d"))
+  test("retains the submitted ranks even when assets are equal"):
+    val players =
+      happyInput.players.reverse.zipWithIndex.map((player, index) => player.copy(rank = index + 1))
+    val result = MatchPolicy.validate(happyInput.copy(players = players), allowed)
+    val validated = result.fold(errors => fail(errors.toString), identity)
+    assertEquals(validated.players.byPlayOrder.map(_.rank.value), List(4, 3, 2, 1))
 
-  test(
-    "multiple errors accumulate (owner not allowed + matchNo invalid + bad players + raw field errors)"
-  ):
-    val bad = happyInput.copy(
+  test("reports all invalid match and player fields in one validation response"):
+    val intruder = MemberId.unsafeFromString("intruder")
+    val input = happyInput.copy(
       matchNoInEvent = 0,
-      ownerMemberId = MemberId.unsafeFromString("intruder"),
+      ownerMemberId = intruder,
       players = happyInput.players.take(3) :+
         MatchFixtures.playerInput("d", playOrder = 5, rank = 0)
           .copy(incidents = IncidentCounts.Input(-1, 0, 0, 0, 0, 0)),
     )
-    val errs = MatchPolicy.validate(bad, allowed).swap.toOption.get.toNonEmptyList.toList
-    assert(errs.exists {
-      case _: MatchValidationError.MatchNoInEventInvalid => true
-      case _ => false
-    })
-    assert(errs.exists {
-      case _: MatchValidationError.OwnerMemberIdNotAllowed => true
-      case _ => false
-    })
-    assert(errs.exists {
-      case _: MatchValidationError.PlayOrderInvalid => true
-      case _ => false
-    })
-    assert(errs.exists {
-      case _: MatchValidationError.RankInvalid => true
-      case _ => false
-    })
-    assert(errs.exists {
-      case _: MatchValidationError.IncidentCountInvalid => true
-      case _ => false
-    })
-
-  test("toMessage joins domain errors for application boundary"):
-    val bad = happyInput
-      .copy(matchNoInEvent = 0, ownerMemberId = MemberId.unsafeFromString("intruder"))
-    val errors = MatchPolicy.validate(bad, allowed).swap.getOrElse(fail("expected Left"))
+    val errors =
+      MatchPolicy.validate(input, allowed).swap.getOrElse(fail("accepted invalid fields"))
+    assertEquals(
+      errors.toNonEmptyList.toList.toSet,
+      Set[MatchValidationError](
+        MatchNoInEventInvalid(0),
+        OwnerMemberIdNotAllowed(intruder, allowed),
+        PlayOrderInvalid(5),
+        RankInvalid(0),
+        IncidentCountInvalid(-1),
+      )
+    )
     val message = MatchPolicy.toMessage(errors)
-    assert(message.contains("matchNoInEvent"))
-    assert(message.contains("ownerMemberId"))
-end MatchPolicySpec
+    List("matchNoInEvent", "ownerMemberId", "players.playOrder", "players.rank", "incident count")
+      .foreach(field => assert(message.contains(field), field))

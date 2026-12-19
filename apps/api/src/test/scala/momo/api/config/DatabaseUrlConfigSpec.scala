@@ -111,7 +111,7 @@ final class DatabaseUrlConfigSpec extends FunSuite:
       "service=external-settings",
       "sslfactoryarg=unreviewed-settings",
       "ssl=false",
-      "sslmode=verify-full&sslmode=disable",
+      "sslmode=verify-full&sslmode=verify-full",
       "sslhostnameverifier=one&sslhostnameverifier=two",
     ).foreach { query =>
       assert(DatabaseUrlConfig.ensureProdSslMode(s"$databaseUrl?$query", AppEnv.Prod).isLeft)

@@ -22,26 +22,20 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
   private val now = Instant.parse("2026-05-20T10:05:00Z")
   private val draftId = MatchDraftId.unsafeFromString("match-draft-cancel-atomic")
   private val imageId = ImageId.unsafeFromString("image-cancel-atomic")
+  private val jobId = "ocr-job-cancel"
+  private val ocrDraftId = "ocr-draft-cancel"
   private val owner = AccountId.unsafeFromString("account_ponta")
 
   private def repo = PostgresMatchDraftCancellationRepository[IO](transactor)
 
   test("cancelDraftAndQueuedOcrJobs deletes the draft and cancels queued OCR jobs atomically"):
     for
-      _ <- insertSourceImage(imageId)
-      _ <- insertOcrDraft("ocr-draft-cancel-atomic", "ocr-job-cancel-atomic")
-      _ <- insertOcrJob("ocr-job-cancel-atomic", "ocr-draft-cancel-atomic", imageId.value)
-      _ <- insertMatchDraft(
-        id = draftId.value,
-        status = "ocr_running",
-        totalAssetsImageId = Some(imageId.value),
-        totalAssetsDraftId = Some("ocr-draft-cancel-atomic"),
-      )
+      _ <- seedOcrDraft("ocr_running", "queued")
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       result <- repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner)
-      draftExists <- matchDraftExists(draftId.value)
-      jobStatus <- ocrJobStatus("ocr-job-cancel-atomic")
-      sourceStatus <- sourceImageStatus(imageId)
+      draftExists <- matchDraftExists
+      jobStatus <- ocrJobStatus
+      sourceStatus <- sourceImageStatus
       notification <- ResultNotificationFixture.state(transactor)
     yield
       assertEquals(result, MatchDraftCancellationResult.Cancelled)
@@ -52,39 +46,24 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
 
   test("cancelDraftAndQueuedOcrJobs keeps terminal drafts and their OCR jobs unchanged"):
     for
-      _ <- insertOcrDraft("ocr-draft-cancel-terminal", "ocr-job-cancel-terminal")
-      _ <- insertOcrJob("ocr-job-cancel-terminal", "ocr-draft-cancel-terminal", imageId.value)
-      _ <- insertMatchDraft(
-        id = draftId.value,
-        status = "cancelled",
-        totalAssetsImageId = Some(imageId.value),
-        totalAssetsDraftId = Some("ocr-draft-cancel-terminal"),
-      )
+      _ <- seedOcrDraft("cancelled", "queued")
       result <- repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner)
-      draftExists <- matchDraftExists(draftId.value)
-      jobStatus <- ocrJobStatus("ocr-job-cancel-terminal")
+      draftExists <- matchDraftExists
+      jobStatus <- ocrJobStatus
+      imageStatus <- sourceImageStatus
     yield
       assertEquals(result, MatchDraftCancellationResult.NotCancellable(MatchDraftStatus.Cancelled))
       assertEquals(draftExists, true)
       assertEquals(jobStatus, "queued")
+      assertEquals(imageStatus, "AVAILABLE")
 
   test("cancelling a draft preserves its running OCR job and source image"):
     for
-      _ <- insertSourceImage(imageId)
-      _ <- insertOcrDraft("ocr-draft-cancel-running", "ocr-job-cancel-running")
-      _ <- insertOcrJob("ocr-job-cancel-running", "ocr-draft-cancel-running", imageId.value)
-      _ <- sql"UPDATE ocr_jobs SET status = 'running' WHERE id = 'ocr-job-cancel-running'"
-        .update.run.transact(transactor)
-      _ <- insertMatchDraft(
-        draftId.value,
-        "ocr_running",
-        Some(imageId.value),
-        Some("ocr-draft-cancel-running"),
-      )
+      _ <- seedOcrDraft("ocr_running", "running")
       result <- repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner)
-      draftExists <- matchDraftExists(draftId.value)
-      jobStatus <- ocrJobStatus("ocr-job-cancel-running")
-      imageStatus <- sourceImageStatus(imageId)
+      draftExists <- matchDraftExists
+      jobStatus <- ocrJobStatus
+      imageStatus <- sourceImageStatus
     yield
       assertEquals(result, MatchDraftCancellationResult.Cancelled)
       assert(!draftExists)
@@ -95,18 +74,14 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
     "another account cannot delete a draft, cancel its job, or retire its image and notification"
   ):
     for
-      _ <- insertSourceImage(imageId)
-      _ <- insertOcrDraft("ocr-draft-owner", "ocr-job-owner")
-      _ <- insertOcrJob("ocr-job-owner", "ocr-draft-owner", imageId.value)
-      _ <-
-        insertMatchDraft(draftId.value, "ocr_running", Some(imageId.value), Some("ocr-draft-owner"))
+      _ <- seedOcrDraft("ocr_running", "queued")
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       notificationBefore <- ResultNotificationFixture.state(transactor)
       result <-
         repo.cancelDraftAndQueuedOcrJobs(draftId, now, AccountId.unsafeFromString("account_eu"))
-      draftExists <- matchDraftExists(draftId.value)
-      jobStatus <- ocrJobStatus("ocr-job-owner")
-      imageStatus <- sourceImageStatus(imageId)
+      draftExists <- matchDraftExists
+      jobStatus <- ocrJobStatus
+      imageStatus <- sourceImageStatus
       notificationAfter <- ResultNotificationFixture.state(transactor)
     yield
       assertEquals(result, MatchDraftCancellationResult.Forbidden)
@@ -119,16 +94,16 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
     "a failure after cancellation rolls back the draft, image retirement, and notification parts"
   ):
     for
-      _ <- insertSourceImage(imageId)
-      _ <- insertMatchDraft(draftId.value, "draft_ready", Some(imageId.value), None)
+      _ <- insertOcrSourceImage(imageId.value, now)
+      _ <- insertMatchDraft("draft_ready", Some(imageId.value), None)
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       before <- ResultNotificationFixture.state(transactor)
       result <-
       (PostgresMatchDraftCancellation.cancelDraftAndQueuedOcrJobs(draftId, now, owner) *>
         new IllegalStateException("abort source command").raiseError[ConnectionIO, Unit])
         .transact(transactor).attempt
-      exists <- matchDraftExists(draftId.value)
-      imageStatus <- sourceImageStatus(imageId)
+      exists <- matchDraftExists
+      imageStatus <- sourceImageStatus
       after <- ResultNotificationFixture.state(transactor)
     yield
       assertEquals(result.left.map(_.getMessage), Left("abort source command"))
@@ -140,41 +115,45 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
     "source deletion remains uncommitted while its notification cancellation waits for the gate"
   ):
     for
-      _ <- insertMatchDraft(draftId.value, "draft_ready", None, None)
+      _ <- insertMatchDraft("draft_ready", None, None)
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       (_, result) <- commitWhileBlocked(
         xa => sql"SELECT pg_advisory_xact_lock(19790514, 1)".query[Unit].unique.transact(xa),
         repo.cancelDraftAndQueuedOcrJobs(draftId, now, owner),
-        whileBlocked = matchDraftExists(draftId.value).map(exists => assert(exists)),
+        whileBlocked = matchDraftExists.map(exists => assert(exists)),
       )
-      after <- matchDraftExists(draftId.value)
+      after <- matchDraftExists
       notification <- ResultNotificationFixture.state(transactor)
     yield
       assertEquals(after, false)
       assertEquals(result, MatchDraftCancellationResult.Cancelled)
       assertEquals(notification, ResultNotificationFixture.cancelled("draft_unavailable"))
 
-  private def insertOcrDraft(id: String, jobId: String): IO[Int] = sql"""
-    INSERT INTO ocr_drafts (
-      id, job_id, requested_screen_type, payload_json, warnings_json, timings_ms_json,
-      created_at, updated_at
-    ) VALUES (
-      $id, $jobId, 'total_assets', '{}', '[]', '{}', $now, $now
-    )
-  """.update.run.transact(transactor)
-
-  private def insertOcrJob(id: String, draftId: String, imageId: String): IO[Int] =
-    insertOcrSourceImage(imageId, now) *> sql"""
-    INSERT INTO ocr_jobs (
-      id, draft_id, image_id, image_path, source_image_id, input_snapshot, requested_screen_type, status, attempt_count,
-      created_at, updated_at
-    ) VALUES (
-      $id, $draftId, $imageId, ${s"/tmp/$imageId.png"}, $imageId, '{"schemaVersion":"2"}'::jsonb, 'total_assets', 'queued', 0, $now, $now
-    )
-  """.update.run.transact(transactor)
+  private def seedOcrDraft(draftStatus: String, jobStatus: String): IO[Unit] =
+    for
+      _ <- insertOcrSourceImage(imageId.value, now)
+      _ <- sql"""
+        INSERT INTO ocr_drafts (
+          id, job_id, requested_screen_type, payload_json, warnings_json, timings_ms_json,
+          created_at, updated_at
+        ) VALUES (
+          $ocrDraftId, $jobId, 'total_assets', '{}', '[]', '{}', $now, $now
+        )
+      """.update.run.transact(transactor)
+      _ <-
+        sql"""
+        INSERT INTO ocr_jobs (
+          id, draft_id, image_id, image_path, source_image_id, input_snapshot, requested_screen_type, status,
+          attempt_count, created_at, updated_at
+        ) VALUES (
+          $jobId, $ocrDraftId, $imageId, '/tmp/cancel.png', $imageId, '{"schemaVersion":"2"}'::jsonb, 'total_assets',
+          $jobStatus, 0, $now, $now
+        )
+      """.update.run.transact(transactor)
+      _ <- insertMatchDraft(draftStatus, Some(imageId.value), Some(ocrDraftId))
+    yield ()
 
   private def insertMatchDraft(
-      id: String,
       status: String,
       totalAssetsImageId: Option[String],
       totalAssetsDraftId: Option[String],
@@ -183,30 +162,20 @@ final class PostgresMatchDraftCancellationRepositorySpec extends IntegrationSuit
       id, created_by_account_id, created_by_member_id, status,
       total_assets_image_id, total_assets_draft_id, created_at, updated_at
     ) VALUES (
-      $id, 'account_ponta', 'member_ponta', $status,
+      $draftId, $owner, 'member_ponta', $status,
       $totalAssetsImageId, $totalAssetsDraftId, $now, $now
     )
   """.update.run.transact(transactor)
 
-  private def matchDraftExists(id: String): IO[Boolean] = sql"""
-    SELECT EXISTS(SELECT 1 FROM match_drafts WHERE id = $id)
+  private def matchDraftExists: IO[Boolean] = sql"""
+    SELECT EXISTS(SELECT 1 FROM match_drafts WHERE id = $draftId)
   """.query[Boolean].unique.transact(transactor)
 
-  private def ocrJobStatus(id: String): IO[String] = sql"""
-    SELECT status FROM ocr_jobs WHERE id = $id
+  private def ocrJobStatus: IO[String] = sql"""
+    SELECT status FROM ocr_jobs WHERE id = $jobId
   """.query[String].unique.transact(transactor)
 
-  private def insertSourceImage(id: ImageId): IO[Int] = sql"""
-    INSERT INTO source_images (
-      id, owner_account_id, object_key, idempotency_key_hash, status,
-      media_type, byte_length, sha256_hex, width, height, available_at, created_at, updated_at
-    ) VALUES (
-      $id, 'account_ponta', ${s"source-images/${id.value}.png"}, ${"a" * 64}, 'AVAILABLE',
-      'image/png', 128, ${"b" * 64}, 1920, 1080, $now, $now, $now
-    )
-  """.update.run.transact(transactor)
-
-  private def sourceImageStatus(id: ImageId): IO[String] = sql"""
-    SELECT status FROM source_images WHERE id = $id
+  private def sourceImageStatus: IO[String] = sql"""
+    SELECT status FROM source_images WHERE id = $imageId
   """.query[String].unique.transact(transactor)
 end PostgresMatchDraftCancellationRepositorySpec

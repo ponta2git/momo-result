@@ -7,7 +7,7 @@ import io.circe.Json
 import io.circe.parser.parse
 import munit.CatsEffectSuite
 
-import momo.api.domain.ids.{AccountId, MatchDraftId}
+import momo.api.domain.ids.{AccountId, ImageId, MatchDraftId}
 import momo.api.domain.{
   MatchDraft,
   OcrDraft,
@@ -116,15 +116,24 @@ trait OcrJobCreationStoreContract:
   test("a registered job replays without taking quota but retains its original source binding"):
     for
       f <- fixture
-      first <- f.store.store(f.plan)
+      first <- f.store.store(f.plan).map(_.fold(
+        reason => fail(s"initial admission failed: $reason"),
+        identity
+      ))
       before <- f.readState
       replay <- f.store.store(f.plan.copy(activeJobLimit = 0))
       wrongDraft <- f.store.store(otherSourceDraft(f.plan))
+      wrongImage <- f.store.store(f.plan.copy(input =
+        f.plan.input.copy(
+          imageId = ImageId.unsafeFromString("another-image")
+        )
+      ))
       after <- f.readState
     yield
-      assertEquals(replay.map(_.created), Right(false))
-      assertEquals(replay.map(_.job), first.map(_.job))
+      assert(first.created)
+      assertEquals(replay, Right(first.copy(created = false)))
       assertEquals(wrongDraft, Left(OcrJobCreationRejection.SubmissionRejected))
+      assertEquals(wrongImage, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(after, before)
 
   test("expired admission rejects an old request even when its creation time preceded expiry"):
@@ -142,7 +151,7 @@ trait OcrJobCreationStoreContract:
   private def assertRejectedWithoutMutation(
       change: OcrJobCreationPlan => OcrJobCreationPlan,
       expected: OcrJobCreationRejection,
-  ): IO[Unit] = IO.defer {
+  )(using munit.Location): IO[Unit] =
     for
       f <- fixture
       before <- f.readState
@@ -151,7 +160,6 @@ trait OcrJobCreationStoreContract:
     yield
       assertEquals(result, Left(expected))
       assertEquals(after, before)
-  }
 
   private def otherSourceDraft(plan: OcrJobCreationPlan): OcrJobCreationPlan =
     plan.copy(matchDraftId = MatchDraftId.unsafeFromString("other-match-draft"))

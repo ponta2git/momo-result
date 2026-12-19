@@ -13,6 +13,8 @@ import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
+import momo.api.repositories.MatchConfirmationResult
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 import momo.api.usecases.testing.MatchFixtures
 
 final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
@@ -57,7 +59,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
   /** The writer reaches the real enqueue path while retaining its parent FK lock. */
   private def contendWithDeletion[A](
       write: IO[Either[AppError, A]]
-  ): IO[(Either[AppError, Unit], Either[AppError, A])] =
+  )(using munit.Location): IO[A] =
     Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
       val xa = Transactor.fromConnection[IO](connection, None)
       val rollback = IO.blocking(connection.rollback())
@@ -74,7 +76,9 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
             (awaitBackendBlockedBy(pid) *>
               new PostgresGameTitlesRepository[IO](xa).delete(titleId)).guarantee(rollback)
             mutation <- completed.flatMap(_.embedNever)
-          yield deletion -> mutation
+          yield
+            assertAppError(deletion, "CONFLICT", "game title")
+            assertRight(mutation)
         }
       yield results
     }
@@ -96,11 +100,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
         new PostgresMatchConfirmationRepository[IO](transactor).confirm(record, None, now)
       )
       _ <- assertRetained
-    yield
-      assert(result._1 match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
-      assert(result._2.isRight)
+    yield assertEquals(result, MatchConfirmationResult.Confirmed)
 
   test("title deletion rolls back with conflict while a title-changing update waits for state"):
     val sourceTitle = GameTitleId.unsafeFromString("title-a-source")
@@ -115,26 +115,22 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       _ <- seed
       _ <- new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
         GameTitle(sourceTitle, "Source", "world", 2, now)
-      )
+      ).map(assertRight)
       _ <- new PostgresMapMastersRepository[IO](transactor).createWithNextDisplayOrder(
         MapMaster(sourceMap, sourceTitle, "Source map", 1, now)
-      )
+      ).map(assertRight)
       _ <- new PostgresSeasonMastersRepository[IO](transactor).createWithNextDisplayOrder(
         SeasonMaster(sourceSeason, sourceTitle, "Source season", 1, now)
-      )
+      ).map(assertRight)
       confirmed <- new PostgresMatchConfirmationRepository[IO](transactor)
         .confirm(original, None, now)
-      _ <- IO(assert(confirmed.isRight))
+      _ = assertEquals(confirmed, Right(MatchConfirmationResult.Confirmed))
       result <- contendWithDeletion(
         new PostgresMatchesRepository[IO](transactor)
           .update(record.id, MatchFixtures.update(record), now.plusSeconds(1))
       )
       _ <- assertRetained
-    yield
-      assert(result._1 match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
-      assert(result._2.isRight)
+    yield assertEquals(result.gameTitleId, titleId)
 
   test("referenced-title deletion releases state for an ordinary match update"):
     val edited = record.copy(playedAt = now.plusSeconds(60))
@@ -142,7 +138,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       _ <- seed
       confirmed <- new PostgresMatchConfirmationRepository[IO](transactor)
         .confirm(record, None, now)
-      _ <- IO(assert(confirmed.isRight))
+      _ = assertEquals(confirmed, Right(MatchConfirmationResult.Confirmed))
       result <- contendWithDeletion(
         new PostgresMatchesRepository[IO](transactor)
           .update(record.id, MatchFixtures.update(edited), now.plusSeconds(1))
@@ -151,10 +147,7 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
         sql"SELECT input_revision FROM series_analysis_title_states WHERE game_title_id = $titleId"
           .query[Long].unique.transact(transactor)
     yield
-      assert(result._1 match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
-      assertEquals(result._2.map(_.playedAt), Right(edited.playedAt))
+      assertEquals(result.playedAt, edited.playedAt)
       assertEquals(revision, 2L)
 
   test("referenced-title deletion releases state for a match deletion"):
@@ -162,24 +155,21 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
       _ <- seed
       confirmed <- new PostgresMatchConfirmationRepository[IO](transactor)
         .confirm(record, None, now)
-      _ <- IO(assert(confirmed.isRight))
+      _ = assertEquals(confirmed, Right(MatchConfirmationResult.Confirmed))
       result <- contendWithDeletion(
         new PostgresMatchesRepository[IO](transactor).delete(record.id).map(_.asRight[AppError])
       )
       remaining <- sql"SELECT COUNT(*)::int FROM matches WHERE id = ${record.id}"
         .query[Int].unique.transact(transactor)
     yield
-      assert(result._1 match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
-      assertEquals(result._2, Right(true))
+      assertEquals(result, true)
       assertEquals(remaining, 0)
 
   test("deletion waits for title state without blocking a job writer's parent FK check"):
     for
       _ <- new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
         GameTitle(titleId, "Worker title", "world", 1, now)
-      )
+      ).map(assertRight)
       deleted <-
         Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
           val xa = Transactor.fromConnection[IO](connection, None)

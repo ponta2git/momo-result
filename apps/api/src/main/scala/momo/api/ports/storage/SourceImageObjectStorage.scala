@@ -100,10 +100,10 @@ object SourceImageObject:
       input: InputStream,
       declared: Option[SourceImageObjectMetadata],
   ): Either[SourceImageObjectFailure, SourceImageObject] =
-    val owned = input.readNBytes(ImageValidation.MaxBytes + 1)
-    if declared.exists(m => m.key != key || m.sizeBytes != owned.length.toLong) then
-      Left(SourceImageObjectFailure.IntegrityViolation)
-    else
+    val bytes = declared match
+      case Some(metadata) => readDeclared(key, input, metadata)
+      case None => Right(input.readNBytes(ImageValidation.MaxBytes + 1))
+    bytes.flatMap { owned =>
       ImageValidation.validate(owned, declared.map(_.mediaType))
         .left.map(_ => SourceImageObjectFailure.IntegrityViolation).flatMap { format =>
           val actual = SourceImageObjectMetadata(
@@ -124,6 +124,24 @@ object SourceImageObject:
             SourceImageObjectFailure.IntegrityViolation,
           )
         }
+    }
+
+  private def readDeclared(
+      key: SourceImageObjectKey,
+      input: InputStream,
+      metadata: SourceImageObjectMetadata,
+  ): Either[SourceImageObjectFailure, Array[Byte]] =
+    val size = metadata.sizeBytes
+    if metadata.key != key || size <= 0L || size > ImageValidation.MaxBytes.toLong then
+      Left(SourceImageObjectFailure.IntegrityViolation)
+    else
+      // Fill the final buffer directly and still verify both ends of the length contract.
+      val owned = new Array[Byte](size.toInt)
+      Either.cond(
+        input.readNBytes(owned, 0, owned.length) == owned.length && input.read() == -1,
+        owned,
+        SourceImageObjectFailure.IntegrityViolation,
+      )
 
 enum SourceImageObjectFailure derives CanEqual:
   case NotFound

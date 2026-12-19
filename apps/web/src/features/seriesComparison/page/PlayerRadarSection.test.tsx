@@ -4,46 +4,28 @@ import { describe, expect, it } from "vitest";
 
 import { PlayerRadarSection } from "@/features/seriesComparison/page/PlayerRadarSection";
 import { canonicalResultMembers } from "@/shared/domain/members";
-import { playerRadarAxes } from "@/shared/seriesAnalysis/playerRadarPresentation";
-import type { PlayerRadarDisplay } from "@/shared/seriesAnalysis/playerRadarPresentation";
+import {
+  playerRadarBasisDisplay,
+  playerRadarEvaluationDisplay,
+} from "@/shared/seriesAnalysis/playerRadarDisplay";
+import { makePlayerRadarBasis, makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
-function radarFixture(): PlayerRadarDisplay {
-  const sample = {
-    quality: "standard" as const,
-    matchCount: 48,
-    heldEventCount: 12,
-    firstPlayedAt: "2026-01-01T00:00:00Z",
-    lastPlayedAt: "2026-06-01T00:00:00Z",
-    maps: [{ mapMasterId: "map-1", displayName: "マップ1", matchCount: 48 }],
-  };
-  return {
-    sample,
-    basis: {
-      basisId: "basis-1",
-      createdAt: "2026-06-02T00:00:00Z",
-      appliedAt: "2026-06-03T00:00:00Z",
-      definitionVersion: "six-axes-v1",
-      methodVersion: "spread-v1",
-      source: sample,
-      axes: playerRadarAxes.map((axis) => ({
-        axisId: axis.id,
-        thresholds: Array.from({ length: 9 }, (_, index) => ({
-          score: index + 2,
-          rawValue: index,
-        })),
-      })),
-    },
-    players: canonicalResultMembers.toReversed().map((member) => ({
-      ...member,
-      axes: playerRadarAxes.map((axis) => ({
-        axisId: axis.id,
-        rawValue: axis.id === "averageRank" ? 2.125 : axis.id === "totalAssetsP10" ? -123 : 0,
-        score: 7,
-        sampleQuality: "standard",
-        scoreUnavailableReasons: [],
-      })),
-    })),
-  };
+function radarFixture() {
+  const evaluation = makePlayerRadarEvaluation();
+  evaluation.players.reverse();
+  // The display must use published scores, including when the raw amount is zero or negative.
+  for (const player of evaluation.players) {
+    for (const axis of player.axes) {
+      axis.score = 7;
+      axis.rawValue =
+        axis.axisId === "averageRank" ? 2.125 : axis.axisId === "totalAssetsP10" ? -123 : 0;
+    }
+  }
+  return playerRadarEvaluationDisplay(
+    evaluation,
+    playerRadarBasisDisplay(makePlayerRadarBasis(), []),
+    [],
+  );
 }
 
 describe("PlayerRadarSection", () => {
@@ -63,7 +45,7 @@ describe("PlayerRadarSection", () => {
       }));
       render(<PlayerRadarSection radar={radar} achievements={achievements} />);
       await user.click(screen.getByRole("button", { name: "プレーヤーレーダーの数値を表で見る" }));
-      const row = screen.getByRole("rowheader", { name: "実績達成" }).parentElement!;
+      const row = screen.getByRole("row", { name: /^実績達成/u });
       expect(within(row).getAllByText(totalPoints ? "基準未適用" : "採点対象外")).toHaveLength(4);
       expect(within(row).getAllByText(`0／${totalPoints}ポイント`)).toHaveLength(4);
       expect(within(row).queryByText("1点")).not.toBeInTheDocument();
@@ -117,80 +99,55 @@ describe("PlayerRadarSection", () => {
     expect(screen.getAllByRole("img")).toHaveLength(4);
     expect(screen.queryByText(/総合点|平均点|総合順位/u)).not.toBeInTheDocument();
     expect(screen.getByLabelText("レーダーの使用基準")).toHaveTextContent(
-      "作品共通・2026/06/03適用",
+      "作品共通・2026/09/01適用",
     );
-    expect(screen.getByLabelText("レーダーの使用基準")).not.toHaveTextContent("basis-1");
+    expect(screen.getByLabelText("レーダーの使用基準")).not.toHaveTextContent(
+      "radar-basis-current",
+    );
   });
 
   it("leaves a real gap around an unscored axis and gives reference points a visible non-color meaning", async () => {
     const user = userEvent.setup();
     const radar = radarFixture();
-    const firstPlayer = radar.players[0]!;
-    const changed = {
-      ...radar,
-      sample: { ...radar.sample, quality: "reference" as const, matchCount: 20, heldEventCount: 5 },
-      players: [
-        {
-          ...firstPlayer,
-          axes: firstPlayer.axes.map((axis) =>
-            axis.axisId === "revenueP90"
-              ? {
-                  ...axis,
-                  score: null,
-                  sampleQuality: "reference" as const,
-                  scoreUnavailableReasons: ["basis_unavailable" as const],
-                }
-              : axis.axisId === "averageRank"
-                ? { ...axis, sampleQuality: "reference" as const }
-                : axis,
-          ),
-        },
-      ],
-    };
-    const { container } = render(<PlayerRadarSection radar={changed} />);
-    expect(container.querySelectorAll("[data-radar-edge]")).toHaveLength(4);
-    expect(container.querySelector('[data-radar-edge="averageRank"]')).not.toBeInTheDocument();
-    expect(container.querySelector('[data-radar-edge="revenueP90"]')).not.toBeInTheDocument();
-    expect(container.querySelector('[data-radar-point="revenueP90"]')).not.toBeInTheDocument();
-    expect(container.querySelector('[data-radar-point="averageRank"]')).toHaveAttribute(
-      "fill",
-      "var(--color-surface)",
-    );
-    expect(container.querySelector('[data-radar-edge="totalAssetsP90"]')).toHaveAttribute(
-      "stroke-dasharray",
-      "4 4",
-    );
-    expect(container.querySelector('[data-radar-edge="totalAssetsMedian"]')).not.toHaveAttribute(
+    const player = radar.players[0]!;
+    for (const axis of player.axes) {
+      if (axis.axisId === "averageRank") axis.sampleQuality = "reference";
+      if (axis.axisId === "revenueP90") {
+        axis.score = null;
+        axis.sampleQuality = "reference";
+        axis.scoreUnavailableReasons = ["basis_unavailable"];
+      }
+    }
+    render(<PlayerRadarSection radar={radar} />);
+    const chart = screen.getByRole("img", { name: player.displayName + "の6軸レーダー" });
+    expect(chart.querySelectorAll("[data-radar-edge]")).toHaveLength(4);
+    expect(chart.querySelector('[data-radar-edge="averageRank"]')).not.toBeInTheDocument();
+    expect(chart.querySelector('[data-radar-edge="revenueP90"]')).not.toBeInTheDocument();
+    expect(chart.querySelector('[data-radar-point="revenueP90"]')).not.toBeInTheDocument();
+    expect(chart.querySelector('[data-radar-edge="totalAssetsP90"]')).toHaveAttribute(
       "stroke-dasharray",
     );
-    expect(screen.getByRole("img")).toHaveAccessibleDescription(
-      /平均順位：7点（参考値）。物件収益（高め）：未採点/u,
+    expect(chart.querySelector('[data-radar-edge="totalAssetsMedian"]')).not.toHaveAttribute(
+      "stroke-dasharray",
     );
+    expect(chart).toHaveAccessibleDescription(/平均順位：7点（参考値）。物件収益（高め）：未採点/u);
     await user.click(screen.getByRole("button", { name: "プレーヤーレーダーの数値を表で見る" }));
     expect(screen.getAllByText("参考値")).toHaveLength(1);
     expect(screen.getByText("基準未適用")).toBeInTheDocument();
   });
 
-  it("preserves both sample shortage and missing-basis reasons while keeping observed zero distinct from no target", async () => {
+  it("preserves both sample shortage and missing-basis reasons while keeping observed zero distinct from no target", () => {
     const radar = radarFixture();
-    render(
-      <PlayerRadarSection
-        radar={{
-          ...radar,
-          basis: null,
-          sample: { ...radar.sample, quality: "insufficient", matchCount: 2, heldEventCount: 1 },
-          players: radar.players.map((player) => ({
-            ...player,
-            axes: player.axes.map((axis) => ({
-              ...axis,
-              score: null,
-              sampleQuality: "insufficient",
-              scoreUnavailableReasons: ["insufficient_matches", "basis_unavailable"],
-            })),
-          })),
-        }}
-      />,
-    );
+    radar.basis = null;
+    radar.sample = { ...radar.sample, quality: "insufficient", matchCount: 2, heldEventCount: 1 };
+    for (const player of radar.players) {
+      for (const axis of player.axes) {
+        axis.score = null;
+        axis.sampleQuality = "insufficient";
+        axis.scoreUnavailableReasons = ["insufficient_matches", "basis_unavailable"];
+      }
+    }
+    render(<PlayerRadarSection radar={radar} />);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     const table = screen.getByRole("table", { name: "6軸の点数と元の成績" });
     expect(within(table).getAllByText("未採点")).toHaveLength(24);
@@ -203,7 +160,7 @@ describe("PlayerRadarSection", () => {
 
   it("opens scoring eligibility and boundaries together by keyboard without making every vertex a tab stop", async () => {
     const user = userEvent.setup();
-    const { container } = render(<PlayerRadarSection radar={radarFixture()} />);
+    render(<PlayerRadarSection radar={radarFixture()} />);
     await user.tab();
     expect(
       screen.getByRole("button", { name: "プレーヤーレーダーの数値を表で見る" }),
@@ -218,6 +175,8 @@ describe("PlayerRadarSection", () => {
     const table = screen.getByRole("table", { name: "点数の境界" });
     expect(within(table).getByRole("columnheader", { name: "10点" })).toBeInTheDocument();
     expect(within(table).getAllByRole("rowheader")).toHaveLength(6);
-    expect(container.querySelector("svg [tabindex]")).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("table", { name: "点数の境界" })).not.toBeInTheDocument();
+    expect(disclosure).toHaveFocus();
   });
 });

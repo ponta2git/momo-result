@@ -11,12 +11,13 @@ import type {
 import { makeOwnerComparisonAggregate } from "@/test/msw/seriesAnalysisFixtures";
 import { selectOption } from "@/test/selectOption";
 
-function Harness({ focusedOwnerMemberId }: { focusedOwnerMemberId?: string }) {
+function Harness() {
   const [metric, setMetric] = useState<OwnerMetricId>("rank.average");
+  const [comparison] = useState(() => makeOwnerComparisonAggregate().ownerComparison);
   return (
     <SeriesAnalysisOwnerComparison
-      comparison={makeOwnerComparisonAggregate().ownerComparison}
-      focusedOwnerMemberId={focusedOwnerMemberId}
+      comparison={comparison}
+      focusedOwnerMemberId="member_akane_mami"
       hasMatches
       metric={metric}
       onMetricChange={setMetric}
@@ -24,22 +25,25 @@ function Harness({ focusedOwnerMemberId }: { focusedOwnerMemberId?: string }) {
   );
 }
 
-function expectFocusedOwner(ownerId: string | undefined) {
-  const comparison = makeOwnerComparisonAggregate().ownerComparison;
-  const ownerIndex = comparison.owners.findIndex((owner) => owner.memberId === ownerId);
-  const table = screen.getByRole("table");
-  if (ownerIndex === -1) {
-    expect(within(table).queryByText("この試合のオーナー")).not.toBeInTheDocument();
-  } else {
-    const owner = comparison.owners[ownerIndex]!;
-    const header = within(table).getByRole("columnheader", {
-      name: new RegExp(owner.displayName, "u"),
-    });
-    expect(within(header).getByText("この試合のオーナー")).toBeVisible();
-    expect(header).toHaveTextContent(`${owner.targetCount}戦`);
-    expect(within(header).getByText("参考値")).toBeInTheDocument();
-    expect(within(table).getAllByText("この試合のオーナー")).toHaveLength(1);
+function expectFocusedOwner(owner?: "あかねまみ" | "ぽんた") {
+  const table = within(screen.getByRole("table"));
+  const highlighted = table
+    .getAllByRole<HTMLTableCellElement>("cell")
+    .filter((cell) => cell.dataset["highlighted"] === "true");
+  if (!owner) {
+    expect(table.queryByText("この試合のオーナー")).not.toBeInTheDocument();
+    expect(highlighted).toHaveLength(0);
+    return;
   }
+  const header = table.getByRole<HTMLTableCellElement>("columnheader", {
+    name: new RegExp(owner, "u"),
+  });
+  expect(header).toHaveAttribute("data-highlighted", "true");
+  expect(header).toHaveTextContent(owner === "ぽんた" ? "2戦" : "1戦");
+  expect(header).toHaveTextContent("参考値");
+  expect(header).toContainElement(table.getByText("この試合のオーナー"));
+  expect(highlighted).toHaveLength(4);
+  for (const cell of highlighted) expect(cell.cellIndex).toBe(header.cellIndex);
 }
 
 function cellValues() {
@@ -49,13 +53,15 @@ function cellValues() {
 describe("owner comparison", () => {
   it("preserves the selected owner, values and denominators across all seven metrics", async () => {
     const user = userEvent.setup();
-    render(<Harness focusedOwnerMemberId="member_akane_mami" />);
+    render(<Harness />);
     const select = screen.getByRole("combobox", { name: "オーナー比較の指標" });
-    expectFocusedOwner("member_akane_mami");
+    expectFocusedOwner("あかねまみ");
     expect(screen.getAllByText("参考値")).toHaveLength(2);
     expect(screen.getAllByText("対象なし")).toHaveLength(2);
     expect(screen.getAllByLabelText("対象なし")).toHaveLength(8);
-    expect(within(screen.getAllByRole("row")[1]!).getByText("2位")).toBeInTheDocument();
+    const ranks = within(screen.getByRole("table", { name: "オーナー別の平均順位" }));
+    expect(ranks.getByRole("row", { name: /ぽんた.*2位.*4位/u })).toBeInTheDocument();
+    expect(ranks.getByRole("row", { name: /あかねまみ.*1\.5位.*3位/u })).toBeInTheDocument();
     for (const [metric, title, value, detail] of [
       ["assets.average", "平均総資産", "100万円", undefined],
       ["revenue.average", "平均物件収益", "10万円", undefined],
@@ -64,7 +70,7 @@ describe("owner comparison", () => {
       ["ginji.average", "銀次遭遇回数（1試合平均）", "1.5回/試合", "合計3回"],
     ] as const) {
       await selectOption(user, select, metric);
-      expectFocusedOwner("member_akane_mami");
+      expectFocusedOwner("あかねまみ");
       const table = screen.getByRole("table", { name: `オーナー別の${title}` });
       expect(within(table).getAllByText(value)).toHaveLength(
         metric === "assets.average" || metric === "revenue.average" ? 8 : 4,
@@ -74,12 +80,10 @@ describe("owner comparison", () => {
     }
     expect(screen.getAllByText("0回/試合")).toHaveLength(4);
     await selectOption(user, select, "rank.distribution");
-    expectFocusedOwner("member_akane_mami");
+    expectFocusedOwner("あかねまみ");
     const table = screen.getByRole("table", { name: "オーナー別の順位分布" });
-    expect(table).toHaveTextContent("1位 1回");
-    expect(table).toHaveTextContent("2位 0回");
-    expect(table).toHaveTextContent("（0%）");
-    expect(table).toHaveTextContent("（50%）");
+    const ponta = within(table).getByRole("row", { name: /ぽんた.*1位 1回/u });
+    expect(ponta).toHaveTextContent(/1位 1回 （50%）.*2位 0回 （0%）/u);
   });
 
   it("switches and clears the whole column without changing any aggregate cells", () => {
@@ -93,12 +97,12 @@ describe("owner comparison", () => {
     );
     const rendered = render(view("member_ponta"));
     const values = cellValues();
-    expectFocusedOwner("member_ponta");
+    expectFocusedOwner("ぽんた");
     rendered.rerender(view("member_akane_mami"));
-    expectFocusedOwner("member_akane_mami");
+    expectFocusedOwner("あかねまみ");
     expect(cellValues()).toEqual(values);
     rendered.rerender(view());
-    expectFocusedOwner(undefined);
+    expectFocusedOwner();
     expect(cellValues()).toEqual(values);
   });
 
@@ -135,14 +139,16 @@ describe("owner comparison", () => {
         hasMatches
       />,
     );
-    expectFocusedOwner(undefined);
+    expectFocusedOwner();
   });
 
   it("explains empty scopes without presenting zeroes as observed values", () => {
-    const empty = makeOwnerComparisonAggregate();
-    empty.scope.matchCount = 0;
-    empty.ownerComparison = { owners: [], rows: [], recordedOwnerCount: 0 };
-    render(<SeriesAnalysisOwnerComparison comparison={empty.ownerComparison} hasMatches={false} />);
+    render(
+      <SeriesAnalysisOwnerComparison
+        comparison={{ owners: [], rows: [], recordedOwnerCount: 0 }}
+        hasMatches={false}
+      />,
+    );
     expect(screen.getByRole("combobox")).toBeDisabled();
     expect(screen.getByRole("heading", { name: "対象の試合がありません" })).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();

@@ -1,9 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { describe, expect, it } from "vitest";
 
 import { MatchEditPage } from "@/features/matches/workspace/MatchEditPage";
@@ -13,6 +10,7 @@ import { makeAchievementCatalog, makeAchievementItem } from "@/test/msw/achievem
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
@@ -39,18 +37,10 @@ describe("Match achievement saves", () => {
           return HttpResponse.json({ matchId: "match-1" });
         }),
       );
-      const router = createMemoryRouter(
-        [
-          { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
-          { path: "/matches/:matchId", element: <h1>保存後の試合</h1> },
-        ],
-        { initialEntries: ["/matches/match-1/edit"] },
-      );
-      render(
-        <QueryClientProvider client={createTestQueryClient()}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+      renderWithRouter(createTestQueryClient(), "/matches/match-1/edit", [
+        { path: "/matches/:matchId/edit", element: <MatchEditPage /> },
+        { path: "/matches/:matchId", element: <h1>保存後の試合</h1> },
+      ]);
       // Editing inherits complete conditions, so the setup starts closed.
       const setup = await screen.findByRole("button", { name: "条件を変更" });
       await waitFor(() => expect(setup).toBeEnabled());

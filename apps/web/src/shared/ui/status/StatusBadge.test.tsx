@@ -4,13 +4,13 @@ import { describe, expect, it } from "vitest";
 import { StatusBadge } from "@/shared/ui/status/StatusBadge";
 
 describe("StatusBadge", () => {
-  it("announces busy state without requiring a domain status enum", () => {
+  it("marks static progress as busy without announcing a status change", () => {
     render(<StatusBadge busy label="処理中" tone="progress" />);
 
-    const badge = screen.getByText("処理中").parentElement;
-    expect(badge).toHaveAttribute("aria-busy", "true");
-    expect(badge).not.toHaveAttribute("aria-live");
-    expect(badge).not.toHaveAttribute("role");
+    const label = screen.getByText("処理中");
+    expect(label.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(label.closest("[aria-live]")).toBeNull();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("opts dynamic status transitions into a polite atomic live region", () => {

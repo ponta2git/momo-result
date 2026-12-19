@@ -1,19 +1,12 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { PlayerRadarAdminPanel } from "@/features/seriesAnalysisAdmin/radar/PlayerRadarAdminPanel";
-import {
-  previewRadarThresholds,
-  radarBasisInput,
-  radarInputBasis,
-} from "@/features/seriesAnalysisAdmin/radar/radarThresholdInput";
-import type { RadarManualInput } from "@/features/seriesAnalysisAdmin/radar/radarThresholdInput";
+import { radarBasisInput } from "@/features/seriesAnalysisAdmin/radar/radarThresholdInput";
 import { makePlayerRadarEditorView } from "@/test/fixtures/playerRadarEditorView";
 import { pointAchievementCurveFixture } from "@/test/msw/playerRadarFixtures";
 import { renderInRouter } from "@/test/router";
-
-afterEach(() => vi.useRealTimers());
 
 describe("radar threshold input workflow", () => {
   it.each(["legacy", "unavailable"] as const)(
@@ -285,68 +278,5 @@ describe("radar threshold input workflow", () => {
     expect(comparison.textContent).toBe(previous);
     expect(screen.getByText(/現在の入力を反映していません/u)).toBeInTheDocument();
     expect(input).toHaveValue("");
-  });
-
-  it("requires explicit reconfirmation after editing and reverting a formally compared saved candidate", async () => {
-    const user = userEvent.setup();
-    const model = makePlayerRadarEditorView();
-    const input: RadarManualInput = structuredClone(model.editing!.current!.input);
-    input.axes[0]!.thresholds[0] = 5;
-    input.achievementCurve = pointAchievementCurveFixture;
-    const basis = { ...radarInputBasis(model.currentBasis!, input), basisId: "saved-basis" };
-    model.candidate = {
-      candidateId: "saved-candidate",
-      status: "ready",
-      manuallyEdited: true,
-      basis,
-      source: basis.source,
-      failureMessage: null,
-      unavailableAxes: [],
-    };
-    model.editing!.candidate = {
-      ...model.editing!.current!,
-      basis,
-      input,
-      label: "保存済みの案",
-      expectedCandidateId: "saved-candidate",
-      savedCandidateId: "saved-candidate",
-    };
-    model.previewState = "ready";
-    model.applyDisabledReason = null;
-    model.preview = {
-      previewId: "formal-preview",
-      createdAt: "2026-10-12T00:00:00Z",
-      evaluationState: "ready",
-      before: model.editing!.evaluation!.before,
-      after: previewRadarThresholds(model.editing!.evaluation!.raw, basis, input),
-      beforeBasis: model.currentBasis,
-      candidateBasis: basis,
-    };
-    const reuse = vi.fn(model.editing!.reuseCandidate);
-    const save = vi.fn(model.editing!.save);
-    model.editing!.reuseCandidate = reuse;
-    model.editing!.save = save;
-    renderInRouter(<PlayerRadarAdminPanel administration={model} />);
-    await user.click(screen.getByRole("button", { name: "変更案を編集" }));
-    expect(screen.queryByRole("button", { name: "案を保存して比較" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "この変更案を適用する" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "変更を適用" }));
-    let dialog = screen.getByRole("alertdialog");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("button", { name: "作品全体に適用する" })).toBeEnabled(),
-    );
-    await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
-    const first = screen.getByRole("textbox", { name: "平均順位 2点の境界（位以下）" });
-    await user.clear(first);
-    await user.type(first, "5.1");
-    await user.keyboard("{Escape}");
-    expect(first).toHaveValue("5");
-    await user.click(screen.getByRole("button", { name: "変更を適用" }));
-    dialog = screen.getByRole("alertdialog");
-    await waitFor(() =>
-      expect(within(dialog).getByRole("button", { name: "作品全体に適用する" })).toBeEnabled(),
-    );
-    expect(reuse).toHaveBeenCalledTimes(2);
-    expect(save).not.toHaveBeenCalled();
   });
 });

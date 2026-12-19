@@ -1,46 +1,35 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
 import { lazy, Suspense } from "react";
 import type { RouteObject } from "react-router";
-import { createMemoryRouter, useLocation } from "react-router";
-import { RouterProvider } from "react-router/dom";
+import { Outlet } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OcrCapturePage } from "@/features/ocrCapture/OcrCapturePage";
 import type { AuthMeResponse } from "@/shared/api/auth";
+import type { CreateMatchDraftRequest } from "@/shared/api/matchDrafts";
 import type { CreateOcrJobRequest } from "@/shared/api/ocrJobs";
 import type { PutOcrSubmissionRequest } from "@/shared/api/ocrSubmissions";
+import { heldEventKeys } from "@/shared/api/queryKeys";
 import { gameTitlesQueryOptions } from "@/shared/api/queryOptions";
 import { authMeQueryKeyFor } from "@/shared/auth/authQueries";
 import { DevUserPicker } from "@/shared/auth/DevUserPicker";
 import { clearPrincipalClientState } from "@/shared/auth/principalClientState";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
-import { installObjectUrlMock } from "@/test/doubles/dom";
-import { makeHeldEventRecordContext } from "@/test/factories/heldEvents";
+import { installGetUserMediaMock, installObjectUrlMock } from "@/test/doubles/dom";
+import { makeHeldEventRecordContext, makeHeldEventResponse } from "@/test/factories/heldEvents";
+import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
-
-type OcrJobRequestBody = CreateOcrJobRequest;
-
-type MatchDraftRequestBody = {
-  gameTitleId?: string;
-  heldEventId?: string;
-  layoutFamily?: string;
-  mapMasterId?: string;
-  matchNoInEvent?: number;
-  ownerMemberId?: string;
-  playedAt?: string;
-  seasonMasterId?: string;
-  status?: string;
-};
 
 let queryClient: QueryClient;
 let user: ReturnType<typeof userEvent.setup>;
@@ -51,67 +40,49 @@ function expectCaptureTarget(name: string) {
   );
 }
 
-function LocationProbe() {
-  const location = useLocation();
-  return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
 function renderCaptureRoute(
-  initialEntry = "/ocr/new",
+  history: string | string[] = "/ocr/new",
   destination: Pick<RouteObject, "element" | "loader"> = {},
 ) {
-  const router = createMemoryRouter(
-    [
-      { element: <OcrCapturePage />, path: "/ocr/new" },
-      {
-        element: (
-          <>
-            <LocationProbe />
-            <p>matches-page</p>
-          </>
-        ),
-        path: "/matches",
-        ...destination,
-      },
-      {
-        element: (
-          <>
-            <LocationProbe />
-            <p>drafts-page</p>
-          </>
-        ),
-        path: "/drafts",
-        ...destination,
-      },
-      {
-        element: (
-          <>
-            <LocationProbe />
-            <p>held-event-page</p>
-          </>
-        ),
-        path: "/held-events/:heldEventId",
-      },
-    ],
-    { initialEntries: [initialEntry] },
+  setDevUser();
+  return renderWithRouter(queryClient, history, [
+    {
+      element: (
+        <Suspense fallback={<p>移動先を準備中</p>}>
+          <Outlet />
+        </Suspense>
+      ),
+      children: [
+        { path: "/ocr/new", element: <OcrCapturePage /> },
+        { path: "/matches", element: <p>matches-page</p> },
+        { path: "/drafts", element: <p>drafts-page</p>, ...destination },
+        { path: "/held-events/:heldEventId", element: <p>held-event-page</p> },
+      ],
+    },
+  ]);
+}
+
+async function waitForSetup() {
+  await waitFor(() => {
+    expect(screen.getByRole("combobox", { name: "マップ" })).toHaveTextContent("東日本編");
+    expect(screen.getByRole("combobox", { name: "シーズン" })).toHaveTextContent("今シーズン");
+  });
+}
+
+async function uploadImage(name = "assets") {
+  await user.upload(
+    screen.getByLabelText("OCRの画像をアップロード"),
+    new File([name], `${name}.png`, { type: "image/png" }),
   );
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Suspense fallback={<p>移動先を準備中</p>}>
-        <RouterProvider router={router} />
-      </Suspense>
-    </QueryClientProvider>,
-  );
-  return { ...view, router };
 }
 
 async function startOcrAllowingPartialTray() {
-  await user.click(screen.getByRole("button", { name: /\d件で読み取りを開始/u }));
-  expect(
-    await screen.findByRole("dialog", { name: "読み取りを開始しますか？" }),
-  ).toBeInTheDocument();
-  expect(screen.getByText(/件だけで開始します/u)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: /\d件で読み取りを開始/u }));
+  const start = { name: /\d件で読み取りを開始/u };
+  await waitFor(() => expect(screen.getByRole("button", start)).toBeEnabled());
+  await user.click(screen.getByRole("button", start));
+  const dialog = await screen.findByRole("dialog", { name: "読み取りを開始しますか？" });
+  expect(dialog).toHaveTextContent(/件だけで開始します/u);
+  await user.click(within(dialog).getByRole("button", start));
 }
 
 describe("OcrCapturePage", () => {
@@ -120,103 +91,62 @@ describe("OcrCapturePage", () => {
     user = userEvent.setup();
   });
 
-  it("keeps OCR start disabled until an image is selected", async () => {
-    setDevUser();
-    renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
+  it("accepts file uploads after camera denial and advances the target after each image", async ({
+    onTestFinished,
+  }) => {
+    const camera = installGetUserMediaMock(() =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError")),
     );
-    const startButton = screen.getByRole("button", { name: "読み取りを開始" });
-    expect(startButton).toBeDisabled();
-  });
-
-  it("advances the capture target after each selected image", async () => {
-    setDevUser();
+    onTestFinished(camera.restore);
     renderCaptureRoute();
+    await waitForSetup();
+    await user.click(screen.getByRole("button", { name: "カメラ開始" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("カメラを利用できません");
+    expect(within(alert).getByRole("button", { name: "ファイルから追加" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "読み取りを開始" })).toBeDisabled();
 
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = screen.getByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["assets"], "assets.png", { type: "image/png" }));
+    await uploadImage();
     expect(screen.getByRole("button", { name: "1件で読み取りを開始" })).toBeEnabled();
 
     expectCaptureTarget("収益");
-    await user.upload(input, new File(["revenue"], "revenue.png", { type: "image/png" }));
+    await uploadImage("revenue");
     expect(screen.getByRole("button", { name: "2件で読み取りを開始" })).toBeEnabled();
 
     expectCaptureTarget("事件簿");
-    await user.upload(input, new File(["incident"], "incident.png", { type: "image/png" }));
+    await uploadImage("incident");
 
     expect(screen.getByRole("button", { name: "3件で読み取りを開始" })).toBeEnabled();
   });
 
   it("offers an in-place retry when setup choices fail to load", async () => {
-    setDevUser();
-    let attempts = 0;
-    server.use(
-      http.get("/api/game-titles", () => {
-        attempts += 1;
-        return attempts === 1
-          ? HttpResponse.json({ detail: "temporarily unavailable" }, { status: 500 })
-          : HttpResponse.json({
-              items: [
-                {
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  displayOrder: 1,
-                  id: "gt_momotetsu_2",
-                  layoutFamily: "momotetsu_2",
-                  name: "桃太郎電鉄2",
-                },
-              ],
-            });
-      }),
-    );
-
+    server.use(http.get("/api/game-titles", () => HttpResponse.error(), { once: true }));
     renderCaptureRoute();
-
-    expect(await screen.findByRole("button", { name: "選択肢を再読み込み" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "選択肢を再読み込み" }));
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    expect(attempts).toBe(2);
+    await user.click(await screen.findByRole("button", { name: "選択肢を再読み込み" }));
+    await waitForSetup();
+    expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2");
   });
 
   it("protects selected images on back navigation until the user explicitly discards them", async () => {
-    setDevUser();
-    const { router } = renderCaptureRoute("/matches");
-    await act(async () => {
-      await router.navigate("/ocr/new");
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    await user.upload(
-      screen.getByLabelText("OCRの画像をアップロード"),
-      new File(["image"], "assets.png", { type: "image/png" }),
-    );
+    const { router } = renderCaptureRoute(["/matches", "/ocr/new"]);
+    await waitForSetup();
+    await uploadImage();
     const unloading = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(unloading);
     expect(unloading.defaultPrevented).toBe(true);
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     expect(
       await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
     ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "キャンセル" }));
     expect(screen.getByText("配置済み1件／全3件")).toBeVisible();
     expect(router.state.location.pathname).toBe("/ocr/new");
-    await user.click(screen.getByRole("link", { name: "取り込みをやめる" }));
+    await act(() => router.navigate(-1));
     await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
     expect(await screen.findByText("matches-page")).toBeInTheDocument();
   });
 
   it("releases the old principal's capture and stops its late submission before further writes", async () => {
-    setDevUser();
     const objectUrls = installObjectUrlMock();
     const draftResponse = createDeferred();
     let draftStarted = false;
@@ -225,12 +155,6 @@ describe("OcrCapturePage", () => {
       http.post("/api/match-drafts", async () => {
         draftStarted = true;
         await draftResponse.promise;
-        return HttpResponse.json({
-          matchDraftId: "draft-old-principal",
-          status: "draft_ready",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        });
       }),
       http.put("/api/ocr-submissions/:submissionId", () => {
         admissionRequests += 1;
@@ -238,13 +162,8 @@ describe("OcrCapturePage", () => {
       }),
     );
     const { router } = renderCaptureRoute();
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    await user.upload(
-      screen.getByLabelText("OCRの画像をアップロード"),
-      new File(["image"], "assets.png", { type: "image/png" }),
-    );
+    await waitForSetup();
+    await uploadImage();
     await startOcrAllowingPartialTray();
     await waitFor(() => expect(draftStarted).toBe(true));
     await act(async () => {
@@ -263,30 +182,23 @@ describe("OcrCapturePage", () => {
       );
     });
     expect(await screen.findByText("配置済み0件／全3件")).toBeVisible();
-    expect(objectUrls.revokeObjectURL).toHaveBeenCalled();
+    expect(objectUrls.revokeObjectURL).toHaveBeenCalledWith("blob:test");
     expect(router.state.location.pathname).toBe("/ocr/new");
-    expect(screen.getByText("配置済み0件／全3件")).toBeVisible();
-    expect(screen.queryByText("matches-page")).not.toBeInTheDocument();
   });
 
   it("uses the selected tray as the capture target and safely replaces its image", async () => {
-    setDevUser();
     const objectUrls = installObjectUrlMock({
       createObjectURL: (value) => (value instanceof File ? `blob:${value.name}` : "blob:unknown"),
     });
     renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
+    await waitForSetup();
     expectCaptureTarget("総資産");
     const incidentCard = within(screen.getByRole("region", { name: "事件簿" }));
     await user.click(incidentCard.getByRole("button", { name: "撮影先にする" }));
     expectCaptureTarget("事件簿");
     expect(screen.getByRole("status", { name: "分類トレイの操作結果" })).toBeEmptyDOMElement();
 
-    const input = screen.getByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["first"], "incident-first.png", { type: "image/png" }));
+    await uploadImage("incident-first");
     expect(screen.getByAltText("事件簿プレビュー")).toHaveAttribute(
       "src",
       "blob:incident-first.png",
@@ -297,7 +209,7 @@ describe("OcrCapturePage", () => {
     expect(screen.queryByAltText("総資産プレビュー")).not.toBeInTheDocument();
 
     await user.click(incidentCard.getByRole("button", { name: "撮り直し先にする" }));
-    await user.upload(input, new File(["second"], "incident-second.png", { type: "image/png" }));
+    await uploadImage("incident-second");
 
     expect(screen.getByAltText("事件簿プレビュー")).toHaveAttribute(
       "src",
@@ -307,16 +219,9 @@ describe("OcrCapturePage", () => {
   });
 
   it("asks for confirmation before clearing every selected image", async () => {
-    setDevUser();
     renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    await user.upload(
-      screen.getByLabelText("OCRの画像をアップロード"),
-      new File(["image"], "assets.png", { type: "image/png" }),
-    );
+    await waitForSetup();
+    await uploadImage();
 
     await user.click(screen.getByRole("button", { name: "画像の選択をすべて破棄" }));
     expect(
@@ -332,72 +237,35 @@ describe("OcrCapturePage", () => {
   });
 
   it("blocks OCR start while dependent setup choices are still loading", async () => {
-    setDevUser();
     const setupGate = createDeferred();
 
     server.use(
-      http.get("/api/map-masters", async () => {
-        await setupGate.promise;
-        return HttpResponse.json({
-          items: [
-            {
-              createdAt: "2026-01-01T00:00:00.000Z",
-              displayOrder: 1,
-              gameTitleId: "gt_momotetsu_2",
-              id: "map_east",
-              name: "東日本編",
-            },
-          ],
-        });
-      }),
-      http.get("/api/season-masters", async () => {
-        await setupGate.promise;
-        return HttpResponse.json({
-          items: [
-            {
-              createdAt: "2026-01-01T00:00:00.000Z",
-              displayOrder: 1,
-              gameTitleId: "gt_momotetsu_2",
-              id: "season_current",
-              name: "今シーズン",
-            },
-          ],
-        });
-      }),
+      ...["/api/map-masters", "/api/season-masters"].map((path) =>
+        http.get(path, async () => {
+          await setupGate.promise;
+        }),
+      ),
     );
-
     renderCaptureRoute();
-
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
     );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["image"], "assets.png", { type: "image/png" }));
+    await uploadImage();
 
+    const destination = within(screen.getByRole("region", { name: "記録先" }));
     expect(
-      screen
-        .getAllByRole("status")
-        .some((status) => status.textContent === "試合設定の選択肢を確認中"),
-    ).toBe(true);
-    expect(screen.getByLabelText(/シーズン/u)).toBeDisabled();
-    expect(screen.getByLabelText(/マップ/u)).toBeDisabled();
+      destination.getByText("試合設定の選択肢を確認中", { selector: '[role="status"]' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "シーズン" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "マップ" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "1件で読み取りを開始" })).toBeDisabled();
 
     setupGate.resolve();
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "シーズン" })).toHaveTextContent("今シーズン"),
-    );
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "マップ" })).toHaveTextContent("東日本編"),
-    );
-    await waitFor(() => {
-      expect(
-        screen
-          .getAllByRole("status")
-          .some((status) => status.textContent === "試合設定の選択肢を確認中"),
-      ).toBe(false);
-      expect(screen.getByRole("button", { name: "1件で読み取りを開始" })).toBeEnabled();
-    });
+    await waitForSetup();
+    expect(
+      destination.queryByText("試合設定の選択肢を確認中", { selector: '[role="status"]' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1件で読み取りを開始" })).toBeEnabled();
   });
 
   it("reloads protected master selects after selecting a dev user", async () => {
@@ -405,17 +273,9 @@ describe("OcrCapturePage", () => {
     server.use(
       http.get("/api/auth/me", () => {
         authRequests += 1;
-        return HttpResponse.json({
-          accountId: "account_ponta",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-          csrfToken: "csrf-dev",
-        });
       }),
     );
-
-    const router = createMemoryRouter([
+    renderWithRouter(queryClient, "/", [
       {
         element: (
           <>
@@ -426,12 +286,6 @@ describe("OcrCapturePage", () => {
         path: "/",
       },
     ]);
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
-
     for (const label of ["作品", "シーズン", "マップ"]) {
       expect(await screen.findByRole("combobox", { name: label })).toHaveTextContent(
         "ログイン後に読み込みます",
@@ -442,55 +296,38 @@ describe("OcrCapturePage", () => {
 
     await selectOption(user, await screen.findByLabelText("操作用アカウント"), "account_ponta");
 
-    expect(await screen.findByLabelText(/作品/u)).toBeEnabled();
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
+    await waitForSetup();
+    expect(screen.getByRole("combobox", { name: "作品" })).toBeEnabled();
     expect(authRequests).toBe(1);
   });
 
-  it("creates a match draft, starts OCR jobs, and returns to drafts", async () => {
-    setDevUser();
-    const createdDrafts: MatchDraftRequestBody[] = [];
-    const createdJobs: OcrJobRequestBody[] = [];
-    const intakeKeys: Array<{ endpoint: "job" | "upload"; key: string | null }> = [];
-
+  it("locks the reviewed draft during submission and leaves no images in storage after navigation", async () => {
+    const draftGate = createDeferred();
+    const createdDrafts: CreateMatchDraftRequest[] = [];
     server.use(
       http.post("/api/match-drafts", async ({ request }) => {
-        createdDrafts.push((await request.json()) as MatchDraftRequestBody);
-        return HttpResponse.json({
-          matchDraftId: "draft-created-1",
-          status: "draft_ready",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        });
-      }),
-      http.post("/api/uploads/images", ({ request }) => {
-        intakeKeys.push({ endpoint: "upload", key: request.headers.get("Idempotency-Key") });
-        return HttpResponse.json({ imageId: "image-1", mediaType: "image/png", sizeBytes: 5 });
-      }),
-      http.post("/api/ocr-jobs", async ({ request }) => {
-        intakeKeys.push({ endpoint: "job", key: request.headers.get("Idempotency-Key") });
-        const body = (await request.json()) as OcrJobRequestBody;
-        createdJobs.push(body);
-        return HttpResponse.json({
-          jobId: "job-1",
-          draftId: "draft-1",
-          status: "queued",
-        });
+        createdDrafts.push((await request.clone().json()) as CreateMatchDraftRequest);
+        await draftGate.promise;
       }),
     );
-
-    renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["image"], "assets.png", { type: "image/png" }));
+    const { router } = renderCaptureRoute();
+    await waitForSetup();
+    await uploadImage();
     await startOcrAllowingPartialTray();
+    await screen.findByRole("dialog", { name: "画像を送信しています" });
+    expect(screen.queryByRole("button", { name: "ダイアログを閉じる" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}{Enter}");
 
+    const beforeUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(beforeUnload);
+    expect(beforeUnload.defaultPrevented).toBe(true);
+    await act(() => router.navigate("/matches"));
+    expect(router.state.location.pathname).toBe("/ocr/new");
+    expect(screen.getByRole("dialog", { name: "画像を送信しています" })).toBeInTheDocument();
+
+    draftGate.resolve();
     expect(await screen.findByText("drafts-page")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/drafts");
     const localStorageValues = Array.from({ length: window.localStorage.length }, (_, index) => {
       const key = window.localStorage.key(index);
       return key ? `${key}:${window.localStorage.getItem(key)}` : "";
@@ -508,35 +345,32 @@ describe("OcrCapturePage", () => {
         status: "draft_ready",
       }),
     ]);
-    expect(createdJobs).toEqual([
-      expect.objectContaining({
-        imageId: "image-1",
-        submissionId: expect.any(String),
-        requestedScreenType: "total_assets",
-      }),
-    ]);
-    expect(intakeKeys).toHaveLength(2);
-    expect(intakeKeys[0]).toEqual({ endpoint: "upload", key: expect.any(String) });
-    expect(intakeKeys[1]).toEqual({ endpoint: "job", key: intakeKeys[0]?.key });
   });
 
   it("inherits held-event context and returns to that event after starting OCR", async () => {
-    setDevUser();
-    const createdDrafts: MatchDraftRequestBody[] = [];
+    const createdDrafts: CreateMatchDraftRequest[] = [];
     const unnecessaryRead = vi.fn(() => HttpResponse.error());
     const directory = vi.fn(() =>
       HttpResponse.json({
         items: [
-          {
-            draftCount: 0,
-            heldAt: "2026-03-03T04:05:06.000Z",
+          makeHeldEventResponse({
             id: "held-latest",
+            heldAt: "2026-03-03T04:05:06.000Z",
             matchCount: 1,
-            nextMatchNo: 2,
-          },
+          }),
         ],
       }),
     );
+    // The list predates the latest match. Only the event's own context can supply its number.
+    queryClient.setQueryData(heldEventKeys.list({ page: 1, pageSize: 20 }), {
+      items: [
+        makeHeldEventResponse({
+          id: "held-scoped",
+          heldAt: "2026-02-03T04:05:06.000Z",
+          nextMatchNo: 3,
+        }),
+      ],
+    });
     const contexts: string[] = [];
     server.use(
       http.get("/api/held-events/held-scoped/summary", unnecessaryRead),
@@ -556,17 +390,11 @@ describe("OcrCapturePage", () => {
         );
       }),
       http.post("/api/match-drafts", async ({ request }) => {
-        createdDrafts.push((await request.json()) as MatchDraftRequestBody);
-        return HttpResponse.json({
-          createdAt: "2026-02-03T04:05:06.000Z",
-          matchDraftId: "draft-held-scoped",
-          status: "draft_ready",
-          updatedAt: "2026-02-03T04:05:06.000Z",
-        });
+        createdDrafts.push((await request.clone().json()) as CreateMatchDraftRequest);
       }),
     );
 
-    renderCaptureRoute("/ocr/new?heldEventId=%20held-scoped%20");
+    const { router } = renderCaptureRoute("/ocr/new?heldEventId=%20held-scoped%20");
 
     await waitFor(() => {
       expect(screen.getByText(/確定済み3試合・未確定下書き1件/u)).toBeInTheDocument();
@@ -588,14 +416,11 @@ describe("OcrCapturePage", () => {
     expect(unnecessaryRead).not.toHaveBeenCalled();
     expect(selectedEvent).toHaveAccessibleDescription("確定済み3試合・未確定下書き1件");
     await user.click(screen.getByRole("button", { name: "ダイアログを閉じる" }));
-    await user.upload(
-      screen.getByLabelText("OCRの画像をアップロード"),
-      new File(["image"], "assets.png", { type: "image/png" }),
-    );
+    await uploadImage();
     await startOcrAllowingPartialTray();
 
     expect(await screen.findByText("held-event-page")).toBeInTheDocument();
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/held-events/held-scoped");
+    expect(router.state.location.pathname).toBe("/held-events/held-scoped");
     expect(createdDrafts).toEqual([
       expect.objectContaining({
         heldEventId: "held-scoped",
@@ -605,90 +430,31 @@ describe("OcrCapturePage", () => {
     ]);
   });
 
-  it("shows pending feedback immediately and prevents duplicate OCR starts", async () => {
-    setDevUser();
-    const draftGate = createDeferred();
-    let createdDraftCount = 0;
-
-    server.use(
-      http.post("/api/match-drafts", async () => {
-        createdDraftCount += 1;
-        await draftGate.promise;
-        return HttpResponse.json({
-          matchDraftId: "draft-created-1",
-          status: "draft_ready",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        });
-      }),
-    );
-
-    const { router } = renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["image"], "assets.png", { type: "image/png" }));
-    await user.click(screen.getByRole("button", { name: "1件で読み取りを開始" }));
-    await user.click(await screen.findByRole("button", { name: "1件で読み取りを開始" }));
-
-    expect(await screen.findByRole("dialog", { name: "画像を送信しています" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "ダイアログを閉じる" })).not.toBeInTheDocument();
-    expect(createdDraftCount).toBe(1);
-
-    const beforeUnloadEvent = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(beforeUnloadEvent);
-    expect(beforeUnloadEvent.defaultPrevented).toBe(true);
-
-    act(() => {
-      void router.navigate("/matches");
-    });
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/ocr/new");
-      expect(screen.getByRole("dialog", { name: "画像を送信しています" })).toBeInTheDocument();
-    });
-
-    draftGate.resolve();
-    expect(await screen.findByText("drafts-page")).toBeInTheDocument();
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/drafts");
-  });
-
   it("submits the reviewed tray and game hints even if reference data refreshes before confirmation", async () => {
-    setDevUser();
-    const createdJobs: OcrJobRequestBody[] = [];
+    const createdJobs: CreateOcrJobRequest[] = [];
     const createdSubmissions: PutOcrSubmissionRequest[] = [];
     installObjectUrlMock({
       createObjectURL: (value) => (value instanceof File ? `blob:${value.name}` : "blob:unknown"),
     });
-    let uploadCount = 0;
-
+    const uploadKeys: Array<string | null> = [];
+    const jobKeys: Array<string | null> = [];
+    let submissionId = "";
     server.use(
       http.put("/api/ocr-submissions/:submissionId", async ({ params, request }) => {
-        const body = (await request.json()) as PutOcrSubmissionRequest;
-        createdSubmissions.push(body);
-        return HttpResponse.json({
-          submissionId: params["submissionId"],
-          matchDraftId: body.matchDraftId,
-          status: "open",
-          admissionDeadline: "2026-01-01T00:10:00.000Z",
-          members: body.members?.map((member) => ({
-            screenType: member.screenType,
-            status: "pending",
-          })),
-        });
+        submissionId = String(params["submissionId"]);
+        createdSubmissions.push((await request.clone().json()) as PutOcrSubmissionRequest);
       }),
-      http.post("/api/uploads/images", async () => {
-        uploadCount += 1;
+      http.post("/api/uploads/images", ({ request }) => {
+        uploadKeys.push(request.headers.get("Idempotency-Key"));
         return HttpResponse.json({
-          imageId: `image-${uploadCount}`,
+          imageId: `image-${uploadKeys.length}`,
           mediaType: "image/png",
           sizeBytes: 100,
         });
       }),
       http.post("/api/ocr-jobs", async ({ request }) => {
-        const body = (await request.json()) as OcrJobRequestBody;
-        createdJobs.push(body);
+        jobKeys.push(request.headers.get("Idempotency-Key"));
+        createdJobs.push((await request.json()) as CreateOcrJobRequest);
         return HttpResponse.json({
           jobId: `job-${createdJobs.length}`,
           draftId: `draft-${createdJobs.length}`,
@@ -698,13 +464,9 @@ describe("OcrCapturePage", () => {
     );
 
     renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["first"], "first.png", { type: "image/png" }));
-    await user.upload(input, new File(["second"], "second.png", { type: "image/png" }));
+    await waitForSetup();
+    await uploadImage("first");
+    await uploadImage("second");
     const assetsCard = within(screen.getByRole("region", { name: "総資産" }));
     await user.click(assetsCard.getByRole("button", { name: "収益へ移動" }));
     expect(screen.getByAltText("総資産プレビュー")).toHaveAttribute("src", "blob:second.png");
@@ -718,25 +480,13 @@ describe("OcrCapturePage", () => {
       await screen.findByRole("dialog", { name: "読み取りを開始しますか？" }),
     ).toBeInTheDocument();
 
-    act(() => {
-      queryClient.setQueryData(gameTitlesQueryOptions().queryKey, (current) =>
-        current
-          ? {
-              ...current,
-              items: (current.items ?? []).map((item) =>
-                item.id === "gt_momotetsu_2"
-                  ? { ...item, name: "更新された作品", layoutFamily: "reiwa" }
-                  : item,
-              ),
-            }
-          : current,
-      );
-    });
-    await waitFor(() => expect(screen.getByText("更新された作品")).toBeInTheDocument());
+    Object.assign(mswState.gameTitles[0]!, { name: "更新された作品", layoutFamily: "reiwa" });
+    await act(() => queryClient.invalidateQueries({ queryKey: gameTitlesQueryOptions().queryKey }));
+    expect(await screen.findByText("更新された作品")).toBeInTheDocument();
     expect(within(screen.getByRole("dialog")).getByText("桃太郎電鉄2")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "2件で読み取りを開始" }));
 
-    await waitFor(() => expect(createdJobs).toHaveLength(2));
+    expect(await screen.findByText("drafts-page")).toBeInTheDocument();
     expect(createdSubmissions).toEqual([
       {
         matchDraftId: "draft-created-1",
@@ -752,52 +502,49 @@ describe("OcrCapturePage", () => {
         ],
       },
     ]);
+    expect(submissionId).toMatch(uuidV4);
+    const memberKeys = createdSubmissions[0]?.members?.map((member) => member.uploadIdempotencyKey);
+    expect(memberKeys).toEqual([expect.stringMatching(uuidV4), expect.stringMatching(uuidV4)]);
+    expect(new Set(memberKeys).size).toBe(2);
+    expect(uploadKeys).toEqual(memberKeys);
+    expect(jobKeys).toEqual(memberKeys);
     expect(createdJobs).toEqual([
       {
         imageId: "image-1",
-        submissionId: expect.any(String),
+        submissionId,
         requestedScreenType: "total_assets",
       },
       {
         imageId: "image-2",
-        submissionId: createdJobs[0]?.submissionId,
+        submissionId,
         requestedScreenType: "revenue",
       },
     ]);
   });
 
   it("starts an explicit new operation for expired unregistered images while retaining the draft", async () => {
-    setDevUser();
     const operations: Array<{ id: string; body: PutOcrSubmissionRequest }> = [];
     server.use(
       http.put("/api/ocr-submissions/:submissionId", async ({ params, request }) => {
-        const body = (await request.json()) as PutOcrSubmissionRequest;
+        const body = (await request.clone().json()) as PutOcrSubmissionRequest;
         operations.push({ id: String(params["submissionId"]), body });
+        if (operations.length > 1) return;
         return HttpResponse.json({
           submissionId: params["submissionId"],
           matchDraftId: body.matchDraftId,
           admissionDeadline: "2026-01-01T00:10:00.000Z",
-          status: operations.length === 1 ? "settled" : "open",
-          members:
-            operations.length === 1
-              ? [
-                  { screenType: "total_assets", status: "registered", jobId: "old-job" },
-                  { screenType: "revenue", status: "failed", failureCode: "admission_timeout" },
-                ]
-              : body.members?.map((member) => ({
-                  screenType: member.screenType,
-                  status: "pending",
-                })),
+          status: "settled",
+          members: [
+            { screenType: "total_assets", status: "registered", jobId: "old-job" },
+            { screenType: "revenue", status: "failed", failureCode: "admission_timeout" },
+          ],
         });
       }),
     );
     renderCaptureRoute();
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = screen.getByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["assets"], "assets.png", { type: "image/png" }));
-    await user.upload(input, new File(["revenue"], "revenue.png", { type: "image/png" }));
+    await waitForSetup();
+    await uploadImage();
+    await uploadImage("revenue");
     await startOcrAllowingPartialTray();
     expect(
       await screen.findByRole("dialog", { name: "この送信の受付は終了しました" }),
@@ -817,40 +564,20 @@ describe("OcrCapturePage", () => {
   });
 
   it("keeps a partial submission result visible until the user opens drafts", async () => {
-    setDevUser();
     let jobRequestCount = 0;
 
     server.use(
-      http.post("/api/ocr-jobs", async () => {
+      http.post("/api/ocr-jobs", () => {
         jobRequestCount += 1;
-        if (jobRequestCount === 2) {
-          return HttpResponse.json(
-            {
-              code: "OCR_JOB_FAILED",
-              detail: "worker queue unavailable",
-              status: 500,
-              title: "OCR job creation failed",
-              type: "about:blank",
-            },
-            { status: 500 },
-          );
-        }
-        return HttpResponse.json({
-          draftId: "draft-1",
-          jobId: "job-1",
-          status: "queued",
-        });
+        if (jobRequestCount !== 2) return;
+        return HttpResponse.json({ detail: "job failed" }, { status: 500 });
       }),
     );
 
     renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["first"], "first.png", { type: "image/png" }));
-    await user.upload(input, new File(["second"], "second.png", { type: "image/png" }));
+    await waitForSetup();
+    await uploadImage("first");
+    await uploadImage("second");
     await startOcrAllowingPartialTray();
 
     expect(
@@ -867,7 +594,6 @@ describe("OcrCapturePage", () => {
   it.each(["loader", "component"] as const)(
     "keeps uncertain OCR results locked until the destination %s is ready",
     async (delayKind) => {
-      setDevUser();
       const destinationGate = createDeferred();
       let destinationStarted = false;
       const waitForDestination = async () => {
@@ -883,21 +609,13 @@ describe("OcrCapturePage", () => {
         http.post("/api/ocr-jobs", () =>
           HttpResponse.json({ detail: "job failed" }, { status: 500 }),
         ),
-        http.post("/api/match-drafts/:draftId/cancel", () =>
-          HttpResponse.json({ detail: "cleanup failed" }, { status: 500 }),
-        ),
       );
       renderCaptureRoute(
         "/ocr/new",
         delayKind === "loader" ? { loader: waitForDestination } : { element: <LazyMatches /> },
       );
-      await waitFor(() =>
-        expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-      );
-      await user.upload(
-        screen.getByLabelText("OCRの画像をアップロード"),
-        new File(["image"], "assets.png", { type: "image/png" }),
-      );
+      await waitForSetup();
+      await uploadImage();
       await startOcrAllowingPartialTray();
       expect(
         await screen.findByRole("dialog", { name: "読み取りの受付を確認できませんでした" }),
@@ -916,62 +634,37 @@ describe("OcrCapturePage", () => {
   );
 
   it("preserves the draft when OCR acceptance cannot be confirmed", async () => {
-    setDevUser();
-    const cancelledDraftIds: string[] = [];
+    const cancel = vi.fn(() => HttpResponse.error());
     const jobKeys: Array<string | null> = [];
-    let uploads = 0;
-    let draftCreates = 0;
+    const uploads = vi.fn();
+    const draftCreates = vi.fn();
 
     server.use(
-      http.post("/api/match-drafts", () => {
-        draftCreates += 1;
-        return HttpResponse.json({
-          matchDraftId: "draft-created-1",
-          status: "draft_ready",
-          createdAt: "2026-01-01T00:00:00Z",
-          updatedAt: "2026-01-01T00:00:00Z",
-        });
-      }),
-      http.post("/api/uploads/images", () => {
-        uploads += 1;
-        return HttpResponse.json({ imageId: "image-1", mediaType: "image/png", sizeBytes: 100 });
-      }),
+      http.post("/api/match-drafts", draftCreates),
+      http.post("/api/uploads/images", uploads),
       http.post("/api/ocr-jobs", ({ request }) => {
         jobKeys.push(request.headers.get("Idempotency-Key"));
-        return jobKeys.length === 1
-          ? HttpResponse.error()
-          : HttpResponse.json({ draftId: "draft-1", jobId: "job-1", status: "queued" });
+        if (jobKeys.length > 1) return;
+        return HttpResponse.error();
       }),
-      http.post("/api/match-drafts/:draftId/cancel", ({ params }) => {
-        cancelledDraftIds.push(String(params["draftId"]));
-        return HttpResponse.json({
-          matchDraftId: params["draftId"],
-          status: "cancelled",
-        });
-      }),
+      http.post("/api/match-drafts/:draftId/cancel", cancel),
     );
 
     renderCaptureRoute();
-
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "作品" })).toHaveTextContent("桃太郎電鉄2"),
-    );
-    const input = await screen.findByLabelText("OCRの画像をアップロード");
-    await user.upload(input, new File(["image"], "assets.png", { type: "image/png" }));
+    await waitForSetup();
+    await uploadImage();
     await startOcrAllowingPartialTray();
 
-    expect(cancelledDraftIds).toEqual([]);
-    expect(screen.queryByText("drafts-page")).not.toBeInTheDocument();
     expect(
       await screen.findByRole("dialog", { name: "読み取りの受付を確認できませんでした" }),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "もう一度試す" }));
     expect(await screen.findByText("drafts-page")).toBeInTheDocument();
-    expect(draftCreates).toBe(1);
-    expect(uploads).toBe(1);
+    expect(draftCreates).toHaveBeenCalledOnce();
+    expect(uploads).toHaveBeenCalledOnce();
     expect(jobKeys).toHaveLength(2);
-    expect(jobKeys[0]).toBeTruthy();
+    expect(jobKeys[0]).toMatch(uuidV4);
     expect(jobKeys[0]).toBe(jobKeys[1]);
-    expect(cancelledDraftIds).toEqual([]);
+    expect(cancel).not.toHaveBeenCalled();
   });
 });

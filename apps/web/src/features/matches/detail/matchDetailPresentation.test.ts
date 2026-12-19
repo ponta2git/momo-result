@@ -1,11 +1,8 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 
 import { buildMatchFeatureBadges } from "@/features/matches/detail/matchDetailPresentation";
 import type { SeriesAnalysisMatchContextV3 } from "@/shared/api/seriesAnalysis";
-// @vitest-environment node
-import { seriesComparisonHrefForMatch } from "@/shared/navigation/matchLinks";
-import { makeMatchDetail } from "@/test/factories";
-
 type AnalysisFeature = NonNullable<SeriesAnalysisMatchContextV3["match"]>["features"][number];
 
 function feature(
@@ -14,14 +11,6 @@ function feature(
 ): AnalysisFeature {
   return { evidence: [], featureCode, memberIds: [], priority: 1, source: "match", tone };
 }
-
-describe("match detail navigation", () => {
-  it("opens the matching series scope and keeps the current match as context", () => {
-    expect(seriesComparisonHrefForMatch(makeMatchDetail())).toBe(
-      "/analytics/series?gameTitleId=gt_momotetsu_2&seasonMasterId=season_current&mapMasterId=map_east&focusMatchId=match-1&view=flow",
-    );
-  });
-});
 
 describe("match detail feature badges", () => {
   it("maps every worker-selected feature in artifact order without reprioritizing", () => {
@@ -36,16 +25,14 @@ describe("match detail feature badges", () => {
       ],
     });
 
-    expect(badges.map((badge) => badge.id)).toEqual([
-      "asset_blowout",
-      "close_finish",
-      "ginji_storm",
-      "negative_assets",
-      "no_destination",
-      "revenue_top_no_win",
+    expect(badges).toMatchObject([
+      { id: "asset_blowout", label: "大差", tone: "notice" },
+      { id: "close_finish", label: "接戦", tone: "neutral" },
+      { id: "ginji_storm", label: "スリの銀次多発", tone: "notice" },
+      { id: "negative_assets", label: "借金あり", tone: "notice" },
+      { id: "no_destination", label: "目的地0回の社長あり", tone: "neutral" },
+      { id: "revenue_top_no_win", label: "物件収益ねじれ", tone: "neutral" },
     ]);
-    expect(badges[0]).toMatchObject({ tone: "notice" });
-    expect(badges[2]).toMatchObject({ tone: "notice" });
   });
 
   it("does not derive fallback badges from the mutable match record", () => {

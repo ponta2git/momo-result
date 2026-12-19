@@ -1,5 +1,6 @@
 export {
   makeMatchDetail,
+  makeMatchIdentity,
   makePlayerResult,
   makeFourPlayerResults,
   makeIncidents,
@@ -17,3 +18,4 @@ export {
   makeHeldEventResponse,
 } from "@/test/factories/heldEvents";
 export { makeMatchDraftSourceImageResponses } from "@/test/factories/sourceImages";
+export { makeHeldEventListPage, makeMatchListPage } from "@/test/factories/pagination";

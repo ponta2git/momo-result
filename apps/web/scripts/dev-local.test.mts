@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -61,13 +62,8 @@ test("readiness accepts persistent API and diagnoses disabled or unavailable DB"
     response.writeHead(status, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ database }));
   });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  t.after(
-    () =>
-      new Promise<void>((resolveClose, rejectClose) =>
-        server.close((error) => (error ? rejectClose(error) : resolveClose())),
-      ),
-  );
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  t.after(() => server[Symbol.asyncDispose]());
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const signal = new AbortController().signal;

@@ -26,7 +26,10 @@ import {
   makeSeriesAnalysisStatus,
   makeSeriesAnalysisScopeStatus,
 } from "@/test/msw/seriesAnalysisFixtures";
-import { makeSeriesAnalysisOutlookSummary } from "@/test/msw/seriesAnalysisOutlookFixtures";
+import {
+  makeSeriesAnalysisOutlookSummary,
+  makeShortWindowOutlookSummary,
+} from "@/test/msw/seriesAnalysisOutlookFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 
@@ -41,222 +44,141 @@ beforeAll(() =>
   ]),
 );
 
-describe("useSeriesAnalysisDisplay", () => {
-  it("holds a fully loaded replacement outlook during a gesture and adopts its complete summary on release", async () => {
-    setDevUser();
-    const queryClient = createTestQueryClient();
-    const initial = await makeSeriesAnalysisOutlookSummary();
-    const nextArtifact = {
-      ...initial.artifact,
-      artifactId: "artifact-after-deletion",
-      inputRevision: "13",
-      publishedAt: "2026-08-10T01:02:03.000Z",
-    };
-    // A correction leaves one legal four-player game, changing count, quality and all references.
-    const period = {
-      startMatchId: "remaining-match",
-      endMatchId: "remaining-match",
-      startSequence: 1,
-      endSequence: 1,
-      startedAt: "2026-01-01T00:00:00.000000Z",
-      endedAt: "2026-01-01T00:00:00.000000Z",
-    };
-    const recentPlayers = initial.recent.players.map((player, index) => ({
-      ...player,
-      rankCounts: [0, 1, 2, 3].map((rank) => (rank === index ? 1 : 0)) as [
-        number,
-        number,
-        number,
-        number,
-      ],
-      rankSum: index + 1,
-      averageRank: index + 1,
-    }));
-    const jointRanks = initial.recent.jointRanks.map((pair) => {
-      const first = recentPlayers.findIndex((player) => player.memberId === pair.memberAId);
-      const second = recentPlayers.findIndex((player) => player.memberId === pair.memberBId);
-      return {
-        ...pair,
-        rankCounts: [0, 1, 2, 3].map((a) =>
-          [0, 1, 2, 3].map((b) => (a === first && b === second ? 1 : 0)),
-        ) as typeof pair.rankCounts,
-      };
-    });
-    const next = await makeSeriesAnalysisOutlookSummary({
-      ...initial,
-      artifact: nextArtifact,
-      period,
-      qualityStatus: "reference",
-      scope: { ...initial.scope, matchCount: 1 },
-      source: { ...initial.source, titleMatchCount: 1 },
-      players: initial.players.map((player, index) => ({
-        ...player,
-        rankSum: index + 1,
-        averageRank: index + 1,
-      })),
-      recent: {
-        ...initial.recent,
-        period,
-        matchCount: 1,
-        qualityStatus: "reference",
-        players: recentPlayers,
-        jointRanks,
-      },
-    });
-    let publishedArtifact = initial.artifact;
-    const summaryGate = createDeferred();
-    const requestedArtifacts: Array<string | null> = [];
-    server.use(
-      http.get("/api/analytics/series-comparison/v2/status", () =>
-        HttpResponse.json(makeSeriesAnalysisStatus({ currentArtifact: publishedArtifact })),
-      ),
-      http.get("/api/analytics/series-comparison/v1/outlook-summary", async ({ request }) => {
-        const artifactId = new URL(request.url).searchParams.get("artifactId");
-        requestedArtifacts.push(artifactId);
-        if (artifactId === nextArtifact.artifactId) {
-          await summaryGate.promise;
-          return HttpResponse.json(next);
-        }
-        return HttpResponse.json(initial);
-      }),
-    );
-    const state: SeriesAnalysisSelection = {
-      gameTitleId: initial.artifact.gameTitleId,
-      view: "outlook",
-    };
-    const displayed: Array<{ held: boolean; summary: SeriesAnalysisOutlookSummary }> = [];
-    const { result, rerender } = renderHook(
-      (held: boolean) => {
-        const resource = useSeriesAnalysisDisplay({
-          activeView: "outlook",
-          selection: state,
-          deferredSelection: state,
-          deferOutlookAdoption: held,
-        });
-        const bundle = resource.resource.bundle;
-        useEffect(() => {
-          if (bundle?.kind === "outlook") displayed.push({ held, summary: bundle.outlook });
-        }, [bundle, held]);
-        return resource;
-      },
-      {
-        initialProps: false,
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-        ),
-      },
-    );
-    await waitFor(() => expect(result.current.resource.data).toEqual(initial));
-    rerender(true);
-    publishedArtifact = nextArtifact;
-    act(() => result.current.refresh());
-    await waitFor(() =>
-      expect(requestedArtifacts).toEqual([initial.artifact.artifactId, nextArtifact.artifactId]),
-    );
-    expect(result.current.resource.data).toEqual(initial);
-    expect(result.current.resource.loading).toBe(false);
-    expect(result.current.resource.scopeState).toBe("available");
-    await act(async () => summaryGate.resolve());
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryData(
-          seriesAnalysisKeys.outlookSummary({
-            gameTitleId: state.gameTitleId,
-            artifactId: nextArtifact.artifactId,
-          }),
-        ),
-      ).toEqual(next),
-    );
-    await waitFor(() => expect(result.current.candidateArtifactId).toBe(nextArtifact.artifactId));
-    expect(result.current.resource.data).toEqual(initial);
-    expect(result.current.resource.shielded).toBe(false);
-    rerender(false);
-    await waitFor(() => expect(result.current.resource.data).toEqual(next));
-    expect(requestedArtifacts).toEqual([initial.artifact.artifactId, nextArtifact.artifactId]);
-    for (const entry of displayed) {
-      if (entry.held || entry.summary.artifact.artifactId === initial.artifact.artifactId)
-        expect(entry.summary).toEqual(initial);
-      else expect(entry.summary).toEqual(next);
-    }
-  });
+const focusedSelection: SeriesAnalysisSelection = {
+  gameTitleId: analysisArtifact.gameTitleId,
+  focusMatchId: "match-12",
+  view: "overview",
+};
 
-  it("keeps the displayed scope and inputs available until a gesture ends after the last game is deleted", async () => {
-    setDevUser();
-    const queryClient = createTestQueryClient();
-    const initial = await makeSeriesAnalysisOutlookSummary();
-    const nextArtifact = {
-      ...initial.artifact,
-      artifactId: "artifact-with-no-games",
-      inputRevision: "13",
-    };
-    const empty = await makeSeriesAnalysisOutlookSummary({ artifact: nextArtifact }, true);
-    let publishedArtifact = initial.artifact;
-    const summaryGate = createDeferred();
-    let replacementRequested = false;
-    server.use(
-      http.get("/api/analytics/series-comparison/v2/status", () =>
-        HttpResponse.json(makeSeriesAnalysisStatus({ currentArtifact: publishedArtifact })),
+function renderDisplay(initialProps: SeriesAnalysisSelection, reactStrictMode = false) {
+  setDevUser();
+  const queryClient = createTestQueryClient();
+  const hook = renderHook(
+    (state: SeriesAnalysisSelection) =>
+      useSeriesAnalysisDisplay({
+        activeView: state.view ?? "overview",
+        deferredSelection: state,
+        selection: state,
+      }),
+    {
+      initialProps,
+      reactStrictMode,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
       ),
-      http.get("/api/analytics/series-comparison/v2/scope-status", ({ request }) => {
-        const artifactId = new URL(request.url).searchParams.get("artifactId");
-        const isEmpty = artifactId === nextArtifact.artifactId;
-        return HttpResponse.json(
-          makeSeriesAnalysisScopeStatus({
-            artifactId,
-            state: isEmpty ? "empty" : "available",
-            currentHasMatches: !isEmpty,
-            publishedHasMatches: !isEmpty,
-          }),
-        );
-      }),
-      http.get("/api/analytics/series-comparison/v1/outlook-summary", async ({ request }) => {
-        if (new URL(request.url).searchParams.get("artifactId") === nextArtifact.artifactId) {
-          replacementRequested = true;
-          await summaryGate.promise;
-          return HttpResponse.json(empty);
-        }
-        return HttpResponse.json(initial);
-      }),
-    );
-    const state: SeriesAnalysisSelection = {
-      gameTitleId: initial.artifact.gameTitleId,
-      view: "outlook",
-    };
-    const { result, rerender } = renderHook(
-      (held: boolean) =>
-        useSeriesAnalysisDisplay({
-          activeView: "outlook",
-          selection: state,
-          deferredSelection: state,
-          deferOutlookAdoption: held,
-        }),
-      {
-        initialProps: false,
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-        ),
-      },
-    );
-    await waitFor(() => expect(result.current.resource.data).toEqual(initial));
-    rerender(true);
-    publishedArtifact = nextArtifact;
-    act(() => result.current.refresh());
-    await waitFor(() => expect(replacementRequested).toBe(true));
-    expect(result.current.resource.scopeState).toBe("available");
-    expect(result.current.resource.data).toEqual(initial);
-    expect(result.current.resource.loading).toBe(false);
-    expect(result.current.resource.shielded).toBe(false);
-    await act(async () => summaryGate.resolve());
-    await waitFor(() => expect(result.current.candidateArtifactId).toBe(nextArtifact.artifactId));
-    expect(result.current.resource.scopeState).toBe("available");
-    expect(result.current.resource.data).toEqual(initial);
-    rerender(false);
-    await waitFor(() => expect(result.current.resource.data).toEqual(empty));
-    expect(result.current.resource.scopeState).toBe("empty");
+    },
+  );
+  return { ...hook, queryClient };
+}
+
+async function replacementOutlook(scope: "available" | "empty") {
+  const artifact = {
+    ...analysisArtifact,
+    artifactId: "artifact-after-deletion",
+    inputRevision: "13",
+    publishedAt: "2026-08-10T01:02:03.000Z",
+  };
+  if (scope === "empty") return makeSeriesAnalysisOutlookSummary({ artifact }, true);
+  const single = await makeShortWindowOutlookSummary([[1, 2, 3, 4]]);
+  return makeSeriesAnalysisOutlookSummary({
+    ...single,
+    artifact,
+    qualityStatus: "reference",
+    recent: { ...single.recent, qualityStatus: "reference" },
   });
+}
+
+describe("useSeriesAnalysisDisplay", () => {
+  it.each(["available", "empty"] as const)(
+    "keeps the outlook usable during a gesture and adopts the complete %s scope on release",
+    async (scope) => {
+      setDevUser();
+      const queryClient = createTestQueryClient();
+      const initial = await makeSeriesAnalysisOutlookSummary();
+      const next = await replacementOutlook(scope);
+      const nextArtifact = next.artifact;
+      let publishedArtifact = initial.artifact;
+      const summaryGate = createDeferred();
+      const requestedArtifacts: Array<string | null> = [];
+      server.use(
+        http.get("/api/analytics/series-comparison/v2/status", () =>
+          HttpResponse.json(makeSeriesAnalysisStatus({ currentArtifact: publishedArtifact })),
+        ),
+        http.get("/api/analytics/series-comparison/v2/scope-status", ({ request }) => {
+          const artifactId = new URL(request.url).searchParams.get("artifactId");
+          if (artifactId !== nextArtifact.artifactId || scope !== "empty") return;
+          return HttpResponse.json(
+            makeSeriesAnalysisScopeStatus({
+              artifactId,
+              state: "empty",
+              currentHasMatches: false,
+              publishedHasMatches: false,
+            }),
+          );
+        }),
+        http.get("/api/analytics/series-comparison/v1/outlook-summary", async ({ request }) => {
+          const artifactId = new URL(request.url).searchParams.get("artifactId");
+          requestedArtifacts.push(artifactId);
+          if (artifactId === nextArtifact.artifactId) {
+            await summaryGate.promise;
+            return HttpResponse.json(next);
+          }
+          return HttpResponse.json(initial);
+        }),
+      );
+      const state: SeriesAnalysisSelection = {
+        gameTitleId: initial.artifact.gameTitleId,
+        view: "outlook",
+      };
+      const displayed: Array<{ held: boolean; summary: SeriesAnalysisOutlookSummary }> = [];
+      const { result, rerender } = renderHook(
+        (held: boolean) => {
+          const resource = useSeriesAnalysisDisplay({
+            activeView: "outlook",
+            selection: state,
+            deferredSelection: state,
+            deferOutlookAdoption: held,
+          });
+          const bundle = resource.resource.bundle;
+          useEffect(() => {
+            if (bundle?.kind === "outlook") displayed.push({ held, summary: bundle.outlook });
+          }, [bundle, held]);
+          return resource;
+        },
+        {
+          initialProps: false,
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        },
+      );
+      await waitFor(() => expect(result.current.resource.data).toEqual(initial));
+      rerender(true);
+      publishedArtifact = nextArtifact;
+      act(() => result.current.refresh());
+      await waitFor(() =>
+        expect(requestedArtifacts).toEqual([initial.artifact.artifactId, nextArtifact.artifactId]),
+      );
+      const available = { loading: false, shielded: false, scopeState: "available" };
+      expect(result.current.resource).toMatchObject(available);
+      expect(result.current.resource.data).toEqual(initial);
+      await act(async () => summaryGate.resolve());
+      await waitFor(() => expect(result.current.candidateArtifactId).toBe(nextArtifact.artifactId));
+      expect(result.current.resource).toMatchObject(available);
+      expect(result.current.resource.data).toEqual(initial);
+      rerender(false);
+      await waitFor(() => expect(result.current.resource.data).toEqual(next));
+      expect(result.current.resource.scopeState).toBe(scope);
+      expect(requestedArtifacts).toEqual([initial.artifact.artifactId, nextArtifact.artifactId]);
+      for (const entry of displayed) {
+        if (entry.held || entry.summary.artifact.artifactId === initial.artifact.artifactId)
+          expect(entry.summary).toEqual(initial);
+        else expect(entry.summary).toEqual(next);
+      }
+    },
+  );
 
   it("does not retain another selected match or view when a replacement artifact fails", async () => {
-    const queryClient = createTestQueryClient();
     const nextArtifact = {
       ...analysisArtifact,
       artifactId: "artifact-unavailable",
@@ -286,25 +208,7 @@ describe("useSeriesAnalysisDisplay", () => {
         });
       }),
     );
-    const initialState: SeriesAnalysisSelection = {
-      gameTitleId: analysisArtifact.gameTitleId,
-      focusMatchId: "match-12",
-      view: "overview",
-    };
-    const { result, rerender } = renderHook(
-      (state: SeriesAnalysisSelection) =>
-        useSeriesAnalysisDisplay({
-          activeView: state.view ?? "overview",
-          deferredSelection: state,
-          selection: state,
-        }),
-      {
-        initialProps: initialState,
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-        ),
-      },
-    );
+    const { queryClient, result, rerender } = renderDisplay(focusedSelection);
     await waitFor(() => expect(result.current.focus.data?.matchId).toBe("match-12"));
     nextPublication = true;
     act(() => result.current.refresh());
@@ -312,8 +216,8 @@ describe("useSeriesAnalysisDisplay", () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(result.current.focus.data?.matchId).toBe("match-12");
 
-    rerender({ ...initialState, focusMatchId: "match-13", view: "flow" });
-    await waitFor(() =>
+    rerender({ ...focusedSelection, focusMatchId: "match-13", view: "flow" });
+    await waitFor(() => {
       expect(
         queryClient.getQueryData(
           seriesAnalysisKeys.matchContext({
@@ -322,14 +226,14 @@ describe("useSeriesAnalysisDisplay", () => {
             matchId: "match-13",
           }),
         ),
-      ).toMatchObject({ kind: "available" }),
-    );
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(result.current.resource.data?.artifact.artifactId).toBe(analysisArtifact.artifactId);
-    expect(result.current.resource.bundle?.view).toBe("flow");
-    expect(result.current.focus.data).toBeUndefined();
-    expect(result.current.focus.hasError).toBe(true);
-    expect(result.current.resource.shielded).toBe(false);
+      ).toMatchObject({ kind: "available" });
+      expect(queryClient.isFetching()).toBe(0);
+      expect(result.current.resource.data?.artifact.artifactId).toBe(analysisArtifact.artifactId);
+      expect(result.current.resource.bundle?.view).toBe("flow");
+      expect(result.current.focus.data).toBeUndefined();
+      expect(result.current.focus.hasError).toBe(true);
+      expect(result.current.resource.shielded).toBe(false);
+    });
   });
 
   it.each([
@@ -338,8 +242,6 @@ describe("useSeriesAnalysisDisplay", () => {
   ] as const)(
     "removes retained context after a definitive %s while the next aggregate is unavailable",
     async (status, code) => {
-      setDevUser();
-      const queryClient = createTestQueryClient();
       const aggregateGate = createDeferred();
       const contextGate = createDeferred();
       const nextArtifact = {
@@ -384,25 +286,7 @@ describe("useSeriesAnalysisDisplay", () => {
           });
         }),
       );
-      const initialState: SeriesAnalysisSelection = {
-        gameTitleId: analysisArtifact.gameTitleId,
-        focusMatchId: "match-12",
-        view: "overview",
-      };
-      const { result, rerender } = renderHook(
-        (state: SeriesAnalysisSelection) =>
-          useSeriesAnalysisDisplay({
-            activeView: "overview",
-            deferredSelection: state,
-            selection: state,
-          }),
-        {
-          initialProps: initialState,
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-          ),
-        },
-      );
+      const { queryClient, result, rerender } = renderDisplay(focusedSelection);
       await waitFor(() => expect(result.current.focus.data?.matchId).toBe("match-12"));
       nextPublication = true;
       act(() => result.current.refresh());
@@ -412,8 +296,6 @@ describe("useSeriesAnalysisDisplay", () => {
             seriesAnalysisKeys.matchContext({
               artifactId: nextArtifact.artifactId,
               gameTitleId: analysisArtifact.gameTitleId,
-              mapMasterId: undefined,
-              seasonMasterId: undefined,
               matchId: "match-12",
             }),
           ),
@@ -427,7 +309,7 @@ describe("useSeriesAnalysisDisplay", () => {
       await act(async () => aggregateGate.resolve());
       await waitFor(() => expect(result.current.resource.hasError).toBe(true));
       expect(result.current.resource.bundle?.matchContext).toBeUndefined();
-      rerender({ ...initialState, focusMatchId: "match-13" });
+      rerender({ ...focusedSelection, focusMatchId: "match-13" });
       await waitFor(() => expect(requestedNextMatch).toBe(true));
       expect(result.current.focus.data).toBeUndefined();
       expect(result.current.resource.bundle?.matchContext).toBeUndefined();
@@ -529,8 +411,6 @@ describe("useSeriesAnalysisDisplay", () => {
   it.each(["same", "new"] as const)(
     "refreshes the %s publication without first reloading obsolete resources",
     async (publication) => {
-      setDevUser();
-      const queryClient = createTestQueryClient();
       const statusGate = createDeferred();
       const nextArtifact =
         publication === "new"
@@ -567,24 +447,7 @@ describe("useSeriesAnalysisDisplay", () => {
           });
         }),
       );
-      const state: SeriesAnalysisSelection = {
-        gameTitleId: analysisArtifact.gameTitleId,
-        focusMatchId: "match-12",
-        view: "overview",
-      };
-      const { result } = renderHook(
-        () =>
-          useSeriesAnalysisDisplay({
-            activeView: "overview",
-            deferredSelection: state,
-            selection: state,
-          }),
-        {
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-          ),
-        },
-      );
+      const { queryClient, result } = renderDisplay(focusedSelection);
       await waitFor(() => expect(result.current.focus.data?.matchId).toBe("match-12"));
       act(() => result.current.refresh());
       await waitFor(() => expect(statusReads).toBe(2));
@@ -600,97 +463,87 @@ describe("useSeriesAnalysisDisplay", () => {
     },
   );
 
-  it.each(["scope change", "unmount"] as const)(
-    "does not retarget a manual refresh after %s while status is pending",
-    async (action) => {
-      setDevUser();
-      const queryClient = createTestQueryClient();
-      const statusGate = createDeferred();
-      let statusReads = 0;
-      const scopes: Array<string | null> = [];
-      server.use(
-        http.get("/api/analytics/series-comparison/v2/status", async () => {
-          statusReads += 1;
-          if (statusReads > 1) await statusGate.promise;
-          return HttpResponse.json(makeSeriesAnalysisStatus());
-        }),
-        http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
-          const seasonMasterId = new URL(request.url).searchParams.get("seasonMasterId");
-          scopes.push(seasonMasterId);
-          const aggregate = makeSeriesAnalysisAggregate();
+  it.each([
+    ["manual refresh", "scope change"],
+    ["manual refresh", "unmount"],
+    ["expiry recovery", "scope change"],
+    ["expiry recovery", "unmount"],
+  ] as const)("does not continue %s after %s while status is pending", async (trigger, action) => {
+    const statusGate = createDeferred();
+    let refreshStarted = false;
+    const scopes: Array<string | null> = [];
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/status", async () => {
+        if (scopes.includes(null)) {
+          refreshStarted = true;
+          await statusGate.promise;
+        }
+      }),
+      http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
+        const seasonMasterId = new URL(request.url).searchParams.get("seasonMasterId");
+        scopes.push(seasonMasterId);
+        if (!seasonMasterId) {
+          if (trigger === "manual refresh") return;
           return HttpResponse.json(
-            seasonMasterId
-              ? { ...aggregate, scope: { ...aggregate.scope, kind: "season", seasonMasterId } }
-              : aggregate,
+            {
+              code: "ANALYSIS_ARTIFACT_EXPIRED",
+              detail: "The requested artifact is no longer retained.",
+              status: 410,
+              title: "Artifact expired",
+              type: "about:blank",
+            },
+            { status: 410 },
           );
-        }),
-      );
-      const initialState: SeriesAnalysisSelection = { gameTitleId: analysisArtifact.gameTitleId };
-      const { result, rerender, unmount } = renderHook(
-        (state: SeriesAnalysisSelection) =>
-          useSeriesAnalysisDisplay({
-            activeView: "overview",
-            deferredSelection: state,
-            selection: state,
-          }),
-        {
-          initialProps: initialState,
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-          ),
-        },
-      );
+        }
+        const aggregate = makeSeriesAnalysisAggregate();
+        return HttpResponse.json({
+          ...aggregate,
+          scope: { ...aggregate.scope, kind: "season", seasonMasterId },
+        });
+      }),
+    );
+    const initialState = { gameTitleId: analysisArtifact.gameTitleId };
+    const { queryClient, result, rerender, unmount } = renderDisplay(initialState, true);
+    if (trigger === "manual refresh") {
       await waitFor(() => expect(result.current.resource.data?.scope.kind).toBe("overall"));
       act(() => result.current.refresh());
-      await waitFor(() => expect(statusReads).toBe(2));
-      if (action === "scope change") {
-        rerender({ ...initialState, seasonMasterId: "season_current" });
-        await waitFor(() => expect(result.current.resource.data?.scope.kind).toBe("season"));
-      } else unmount();
-      await act(async () => statusGate.resolve());
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(scopes).toEqual(action === "scope change" ? [null, "season_current"] : [null]);
-    },
-  );
+    }
+    await waitFor(() => expect(refreshStarted).toBe(true));
+    if (action === "scope change") {
+      rerender({ ...initialState, seasonMasterId: "season_current" });
+      await waitFor(() => expect(result.current.resource.data?.scope.kind).toBe("season"));
+      expect(result.current.status.refreshing).toBe(true);
+    } else unmount();
+
+    await act(async () => statusGate.resolve());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    if (action === "scope change") {
+      await waitFor(() => expect(result.current.status.refreshing).toBe(false));
+      expect(result.current.resource.data?.scope).toMatchObject({
+        kind: "season",
+        seasonMasterId: "season_current",
+      });
+    }
+    expect(scopes).toEqual(action === "scope change" ? [null, "season_current"] : [null]);
+  });
 
   it("rechecks live match inclusion after correction while keeping the same calculation cached", async () => {
-    setDevUser();
-    const queryClient = createTestQueryClient();
     let corrected = false;
     let aggregateReads = 0;
     let contextReads = 0;
     server.use(
       http.get("/api/analytics/series-comparison/v5/aggregate", () => {
         aggregateReads += 1;
-        return HttpResponse.json(makeSeriesAnalysisAggregate());
       }),
       http.get("/api/analytics/series-comparison/v3/match-context", () => {
         contextReads += 1;
+        if (!corrected) return;
         return HttpResponse.json(
-          corrected
-            ? makeSeriesAnalysisExcludedMatchContext("match_changed_since_artifact", "match-12")
-            : makeSeriesAnalysisMatchContext(),
+          makeSeriesAnalysisExcludedMatchContext("match_changed_since_artifact", "match-12"),
         );
       }),
     );
-    const state: SeriesAnalysisSelection = {
-      gameTitleId: analysisArtifact.gameTitleId,
-      focusMatchId: "match-12",
-      view: "overview",
-    };
-    const { result } = renderHook(
-      () =>
-        useSeriesAnalysisDisplay({
-          activeView: "overview",
-          deferredSelection: state,
-          selection: state,
-        }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-        ),
-      },
-    );
+    const { queryClient, result } = renderDisplay(focusedSelection);
     await waitFor(() => expect(result.current.resolution.kind).toBe("ready"));
     corrected = true;
     await act(async () => invalidateAfterMatchUpdated(queryClient, "match-12"));
@@ -703,88 +556,4 @@ describe("useSeriesAnalysisDisplay", () => {
     expect(contextReads).toBe(2);
     expect(aggregateReads).toBe(1);
   });
-
-  it.each(["scope change", "unmount"] as const)(
-    "does not continue expiry recovery after %s",
-    async (action) => {
-      setDevUser();
-      const queryClient = createTestQueryClient();
-      const recoveryGate = createDeferred();
-      let recoveryStarted = false;
-      const aggregateScopes: Array<string | null> = [];
-      server.use(
-        http.get("/api/analytics/series-comparison/v2/status", async () => {
-          if (aggregateScopes.includes(null)) {
-            recoveryStarted = true;
-            await recoveryGate.promise;
-          }
-          return HttpResponse.json(makeSeriesAnalysisStatus());
-        }),
-        http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
-          const seasonMasterId = new URL(request.url).searchParams.get("seasonMasterId");
-          aggregateScopes.push(seasonMasterId);
-          if (!seasonMasterId) {
-            return HttpResponse.json(
-              {
-                code: "ANALYSIS_ARTIFACT_EXPIRED",
-                detail: "The requested artifact is no longer retained.",
-                status: 410,
-                title: "Artifact expired",
-                type: "about:blank",
-              },
-              { status: 410 },
-            );
-          }
-          const aggregate = makeSeriesAnalysisAggregate();
-          return HttpResponse.json({
-            ...aggregate,
-            scope: { ...aggregate.scope, kind: "season", seasonMasterId },
-          });
-        }),
-      );
-      const initialState: SeriesAnalysisSelection = {
-        gameTitleId: analysisArtifact.gameTitleId,
-        view: "overview",
-      };
-      const { result, rerender, unmount } = renderHook(
-        (state: SeriesAnalysisSelection) =>
-          useSeriesAnalysisDisplay({
-            activeView: "overview",
-            deferredSelection: state,
-            selection: state,
-          }),
-        {
-          initialProps: initialState,
-          reactStrictMode: true,
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-          ),
-        },
-      );
-
-      await waitFor(() => expect(recoveryStarted).toBe(true));
-      if (action === "scope change") {
-        rerender({ ...initialState, seasonMasterId: "season_current" });
-        await waitFor(() => expect(result.current.resource.data?.scope.kind).toBe("season"));
-        expect(result.current.status.refreshing).toBe(true);
-      } else {
-        unmount();
-      }
-
-      await act(async () => recoveryGate.resolve());
-      await waitFor(() => {
-        if (action === "scope change") expect(result.current.status.refreshing).toBe(false);
-        expect(queryClient.isFetching()).toBe(0);
-      });
-      if (action === "scope change") {
-        expect(result.current.resource.data?.scope).toMatchObject({
-          kind: "season",
-          seasonMasterId: "season_current",
-        });
-        expect(aggregateScopes).toEqual([null, "season_current"]);
-      } else {
-        expect(aggregateScopes).toEqual([null]);
-      }
-    },
-  );
 });

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 
+import { isRunning, requireProcessInspection } from "../test/processFixtures.mts";
 import { runCommand, stopProcessGroup } from "./runtime.mts";
 
 test("a missing command and nonzero exit reject rather than hanging the runner", async () => {
@@ -35,6 +35,7 @@ for (const abort of [false, true]) {
       timeout: 15_000,
     },
     async () => {
+      await requireProcessInspection();
       const directory = await mkdtemp(join(tmpdir(), "momo-e2e-process-"));
       const ready = join(directory, "child.pid");
       const controller = new AbortController();
@@ -77,6 +78,7 @@ test(
   "sends TERM before forcibly stopping an uncooperative process",
   { skip: process.platform === "win32", timeout: 5_000 },
   async () => {
+    await requireProcessInspection();
     const code = `
 process.on("SIGTERM", () => process.send("TERM"));
 process.send("ready");
@@ -114,14 +116,4 @@ async function readStartedPid(path: string) {
     await delay(20);
   }
   throw new Error("The owned child did not become ready.");
-}
-
-async function isRunning(pid: number | undefined) {
-  try {
-    const { stdout } = await promisify(execFile)("ps", ["-p", String(pid), "-o", "stat="]);
-    return stdout.trim() !== "" && !stdout.trim().startsWith("Z");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === 1) return false;
-    throw error;
-  }
 }

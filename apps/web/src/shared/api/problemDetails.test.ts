@@ -54,58 +54,37 @@ describe("problemDetails", () => {
     });
   });
 
-  it("formats idempotency in-progress conflicts as a retryable processing message", async () => {
+  it.each([
+    {
+      code: "CONFLICT",
+      detail: "Idempotency-Key is already processing. Retry later.",
+      category: "idempotency_in_progress",
+    },
+    {
+      code: "CONFLICT",
+      detail: "Idempotency-Key was reused with a different request payload.",
+      category: "idempotency_payload_mismatch",
+    },
+    { code: "IDEMPOTENCY_IN_PROGRESS", detail: "pending", category: "idempotency_in_progress" },
+    {
+      code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
+      detail: "changed",
+      category: "idempotency_payload_mismatch",
+    },
+  ])("explains $category for $code", async ({ code, detail, category }) => {
     const error = await normalizeApiErrorResponse(
       Response.json(
-        {
-          type: "about:blank",
-          title: "Conflict",
-          status: 409,
-          detail: "Idempotency-Key is already processing. Retry later.",
-          code: "CONFLICT",
-        },
-        { status: 409 },
-      ),
-    );
-    expect(formatApiError(error, "fallback")).toBe(
-      "同じ操作を処理中です。少し待ってから、同じ内容で再実行してください。",
-    );
-  });
-
-  it("formats payload mismatch idempotency conflicts as a changed-input message", async () => {
-    const error = await normalizeApiErrorResponse(
-      Response.json(
-        {
-          type: "about:blank",
-          title: "Conflict",
-          status: 409,
-          detail: "Idempotency-Key was reused with a different request payload.",
-          code: "CONFLICT",
-        },
+        { type: "about:blank", title: "Conflict", status: 409, code, detail },
         { status: 409 },
       ),
     );
 
-    expect(formatApiError(error, "fallback")).toBe(
-      "送信内容が変わっています。現在の内容で再実行してください。",
+    expect(error.category).toBe(category);
+    expect(formatApiError(error, "fallback")).toMatch(
+      category === "idempotency_in_progress"
+        ? /処理中.*同じ内容で再実行/u
+        : /送信内容が変わっています.*現在の内容で再実行/u,
     );
-  });
-
-  it("uses machine-readable idempotency codes when backend provides them", async () => {
-    const error = await normalizeApiErrorResponse(
-      Response.json(
-        {
-          type: "about:blank",
-          title: "Conflict",
-          status: 409,
-          detail: "retry later",
-          code: "IDEMPOTENCY_IN_PROGRESS",
-        },
-        { status: 409 },
-      ),
-    );
-
-    expect(error.category).toBe("idempotency_in_progress");
   });
 
   it("formats payload-too-large as a validation message", async () => {

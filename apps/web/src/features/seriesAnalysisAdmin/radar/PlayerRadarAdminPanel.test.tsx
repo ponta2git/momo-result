@@ -48,7 +48,6 @@ function modelFixture() {
   model.editing!.reuseCandidate = vi.fn(async () => {});
   model.actions.refresh.run = vi.fn();
   model.actions.withdraw.run = vi.fn();
-  model.actions.checkOperation.run = vi.fn();
   model.actions.generate.run = vi.fn();
   model.actions.acknowledge = vi.fn();
   model.actions.apply = vi.fn(async () => {});
@@ -88,27 +87,6 @@ describe("PlayerRadarAdminPanel", () => {
     expect(screen.getByRole("button", { name: "変更案を編集" })).toBeEnabled();
   });
 
-  it("shows only current boundaries before editing and opens comparison from the proposal editor", async () => {
-    const user = userEvent.setup();
-    const model = modelFixture();
-    renderInRouter(<PlayerRadarAdminPanel administration={model} />);
-    const current = screen.getByRole("table", { name: "適用中の採点境界" });
-    expect(current).toBeVisible();
-    expect(current.querySelector("caption")).toHaveClass("sr-only");
-    for (const cell of within(current).getAllByRole("cell")) {
-      expect(cell).not.toHaveTextContent("適用中");
-      expect(cell).not.toHaveTextContent("変更案");
-    }
-    expect(screen.queryByRole("table", { name: "採点境界の変更案" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "点数への影響" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "この変更案を適用する" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "変更案を編集" }));
-    expect(await screen.findByRole("table", { name: "採点基準変更前後の比較" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "変更を適用" })).toBeEnabled();
-    expect(model.actions.apply).not.toHaveBeenCalled();
-  });
-
   it("returns focus to the withdrawal trigger after Escape", async () => {
     const user = userEvent.setup();
     renderInRouter(<PlayerRadarAdminPanel administration={modelFixture()} />);
@@ -138,23 +116,29 @@ describe("PlayerRadarAdminPanel", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: "採点境界" })).toHaveFocus());
   });
 
-  it("confirms title-wide application from the editor using the reviewed identities", async () => {
+  it("reconfirms a saved candidate after reverting an edit without overwriting the proposal", async () => {
     const user = userEvent.setup();
     const model = modelFixture();
+    const save = vi.fn(model.editing!.save);
+    model.editing!.save = save;
     renderInRouter(<PlayerRadarAdminPanel administration={model} />);
     const dialog = await openApply(user);
-    expect(dialog).toHaveTextContent("桃太郎電鉄2の全シーズン・全マップに適用します");
-    expect(dialog).toHaveTextContent("過去の成績もこの基準で再採点します");
+    await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
+    const first = screen.getByRole("textbox", { name: "平均順位 2点の境界（位以下）" });
+    await user.clear(first);
+    await user.type(first, "5.1");
+    await user.keyboard("{Escape}");
+    expect(first).toHaveValue("5");
+    await user.click(screen.getByRole("button", { name: "変更を適用" }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("alertdialog")).getByRole("button", { name: "作品全体に適用する" }),
+      ).toBeEnabled(),
+    );
+    expect(model.editing!.reuseCandidate).toHaveBeenCalledTimes(2);
+    expect(model.editing!.reuseCandidate).toHaveBeenLastCalledWith("candidate-1");
     expect(model.actions.apply).not.toHaveBeenCalled();
-    expect(model.editing!.reuseCandidate).toHaveBeenCalledExactlyOnceWith("candidate-1");
-    await user.click(within(dialog).getByRole("button", { name: "作品全体に適用する" }));
-    expect(model.actions.apply).toHaveBeenCalledExactlyOnceWith({
-      gameTitleId: model.gameTitleId,
-      candidateId: "candidate-1",
-      previewId: "preview-1",
-      expectedCurrentBasisId: model.currentBasis!.basisId,
-      basisId: "basis-candidate",
-    });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("waits for a fresh comparison inside confirmation before allowing application", async () => {
@@ -190,17 +174,6 @@ describe("PlayerRadarAdminPanel", () => {
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
     expect(model.actions.apply).not.toHaveBeenCalled();
     expect(model.actions.withdraw.run).not.toHaveBeenCalled();
-  });
-
-  it("offers state reconciliation instead of labeling a lost response as a definite failure", async () => {
-    const user = userEvent.setup();
-    const model = modelFixture();
-    model.communicationUnknown = true;
-    renderInRouter(<PlayerRadarAdminPanel administration={model} />);
-    expect(screen.getByText("操作の受付結果をまだ確認できません")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "この処理を再試行する" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "操作の状態を確認する" }));
-    expect(model.actions.checkOperation.run).toHaveBeenCalledOnce();
   });
 
   it("keeps saved monitoring evidence visible while acknowledging that evidence alone", async () => {

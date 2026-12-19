@@ -1,19 +1,18 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AchievementsPage } from "@/features/achievements/AchievementsPage";
 import type {
+  AchievementCatalog,
   AddMatchAchievementsRequest,
   CorrectAchievementClaimRequest,
 } from "@/shared/api/achievements";
 import { decodeSeriesAnalysisArtifact } from "@/shared/api/seriesAnalysisArtifactDecoder";
 import { decodeSeriesAnalysisStatus } from "@/shared/api/seriesAnalysisEnvelopeSchemas";
 import { setDevUser } from "@/test/auth";
+import { createDeferred } from "@/test/deferred";
 import {
   makeAchievementCatalog,
   makeAchievementClaim,
@@ -25,6 +24,7 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import { makeSeriesAnalysisStatus } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -35,51 +35,69 @@ beforeAll(() =>
   ]),
 );
 
+let user: ReturnType<typeof userEvent.setup>;
+
 function renderPage(entry = "/achievements?gameTitleId=gt_momotetsu_2") {
-  setDevUser();
-  const client = createTestQueryClient();
-  const router = createMemoryRouter(
-    [
-      { path: "/achievements", element: <AchievementsPage /> },
-      { path: "/matches/:matchId", element: <p>根拠の試合</p> },
-    ],
-    { initialEntries: [entry] },
-  );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return { client, router };
+  // An ordinary account may record achievements for any of the four players.
+  setDevUser("account_eu");
+  return renderWithRouter(createTestQueryClient(), entry, [
+    { path: "/achievements", element: <AchievementsPage /> },
+    { path: "/matches/:matchId", element: <p>根拠の試合</p> },
+  ]);
 }
 
-function installRecords() {
-  const catalog = makeAchievementCatalog({
+function installRecords(
+  catalog = makeAchievementCatalog({
     items: [makeAchievementItem()],
     claims: [makeAchievementClaim()],
-  });
+  }),
+  resource = makeAchievedResource(),
+) {
   server.use(
     http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-    http.get("/api/achievements", () => HttpResponse.json(makeAchievedResource())),
+    http.get("/api/achievements", () => HttpResponse.json(resource)),
   );
-  return catalog;
+  return { catalog, resource };
 }
 
-function installUnrecordedManualItem() {
-  const item = makeAchievementItem({ version: "5" });
-  const catalog = makeAchievementCatalog({ items: [item] });
+function captureCorrections(catalog: AchievementCatalog) {
+  const submitted: CorrectAchievementClaimRequest[] = [];
+  server.use(
+    http.put("/api/achievements/claims/claim-direct", async ({ request }) => {
+      const body = (await request.json()) as CorrectAchievementClaimRequest;
+      submitted.push(body);
+      const { state, matchId = null, achievedAt = null } = body;
+      const saved = { ...catalog.claims[0]!, state, matchId, achievedAt, version: "3" };
+      catalog.claims[0] = saved;
+      return HttpResponse.json(saved);
+    }),
+  );
+  return submitted;
+}
+
+function unrecordedResource() {
   const resource = makeAchievedResource();
-  resource.items[0]!.players.forEach((player) => {
+  for (const player of resource.items[0]!.players) {
     player.status = "not_recorded";
     player.dateUnknown = false;
     player.proofs = [];
-  });
-  resource.summaries.forEach((summary) => {
-    summary.players.forEach((player) => {
+  }
+  for (const summary of resource.summaries) {
+    for (const player of summary.players) {
       player.earnedPoints = 0;
       player.score = 1;
-    });
-  });
+    }
+  }
+  return resource;
+}
+
+function installUnrecordedManualItem() {
+  const item = makeAchievementItem({ version: "5", common: false, mapMasterIds: ["map_east"] });
+  const catalog = makeAchievementCatalog({ items: [item] });
+  const resource = unrecordedResource();
+  resource.items[0]!.common = item.common;
+  resource.items[0]!.mapMasterIds = item.mapMasterIds;
+  installRecords(catalog, resource);
   const identity = {
     matchId: "match-1",
     gameTitleId: item.gameTitleId,
@@ -90,26 +108,19 @@ function installUnrecordedManualItem() {
     gameTitleName: "桃太郎電鉄2",
     seasonName: "今シーズン",
   };
-  server.use(
-    http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-    http.get("/api/achievements", () => HttpResponse.json(resource)),
-    http.get("/api/matches/match-1/identity", () => HttpResponse.json(identity)),
-  );
+  server.use(http.get("/api/matches/match-1/identity", () => HttpResponse.json(identity)));
   return { item, catalog, identity };
 }
 
-async function openPlayerRecord(
-  user: ReturnType<typeof userEvent.setup>,
-  itemName = "手入力のテスト実績",
-) {
+async function openPlayerRecord(itemName = "手入力のテスト実績") {
   await user.click(await screen.findByRole("button", { name: `${itemName}の記録を見る` }));
   const details = await screen.findByRole("dialog", { name: itemName });
   await user.click(within(details).getByRole("tab", { name: "ぽんた" }));
   return details;
 }
 
-async function openCorrection(user: ReturnType<typeof userEvent.setup>) {
-  const details = await openPlayerRecord(user);
+async function openCorrection() {
+  const details = await openPlayerRecord();
   await user.click(within(details).getByRole("button", { name: "記録を直す" }));
   await user.click(
     within(details).getByRole("button", { name: "試合で入力した記録：日時・試合・達成を直す" }),
@@ -117,62 +128,72 @@ async function openCorrection(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: "手入力のテスト実績・ぽんたの記録を訂正" });
 }
 
-async function openRegistration(user: ReturnType<typeof userEvent.setup>) {
-  const details = await openPlayerRecord(user);
+async function openRegistration() {
+  const details = await openPlayerRecord();
   await user.click(within(details).getByRole("button", { name: "達成を記録する" }));
   return screen.findByRole("dialog", { name: "手入力のテスト実績・ぽんたの達成を記録" });
 }
 
+async function selectMatch(editor: HTMLElement) {
+  const dialog = within(editor);
+  expect(dialog.getByRole("button", { name: "達成を保存" })).toBeDisabled();
+  await user.click(await dialog.findByRole("button", { name: "この試合を選ぶ" }));
+  await waitFor(() => expect(dialog.getByRole("button", { name: "達成を保存" })).toBeEnabled());
+  expect(dialog.getByLabelText("選択した試合")).toHaveTextContent(/21:34・第1試合/u);
+}
+
+async function expectPlayerDetails(
+  router: ReturnType<typeof renderPage>["router"],
+  achievementId: string,
+) {
+  const details = await screen.findByRole("dialog", { name: "手入力のテスト実績" });
+  expect(within(details).getByRole("tab", { name: "ぽんた", selected: true })).toBeVisible();
+  const query = new URLSearchParams(router.state.location.search);
+  expect(query.get("achievementId")).toBe(achievementId);
+  expect(query.get("memberId")).toBe("member_ponta");
+  return details;
+}
+
 describe("AchievementsPage", () => {
+  beforeEach(() => {
+    user = userEvent.setup();
+  });
+
   it.each([
     { kind: "registration", install: installUnrecordedManualItem, open: openRegistration },
     { kind: "correction", install: installRecords, open: openCorrection },
   ])(
     "leaves an untouched $kind on Back and restores only the details on Forward",
     async ({ install, open }) => {
-      const user = userEvent.setup();
       install();
       const { router } = renderPage();
-      await open(user);
+      await open();
 
       await act(() => router.navigate(-1));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "手入力のテスト実績の記録を見る" })).toBeVisible();
 
       await act(() => router.navigate(1));
-      const details = await screen.findByRole("dialog", { name: "手入力のテスト実績" });
-      expect(within(details).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
+      await expectPlayerDetails(router, "achievement-manual");
     },
   );
 
   it("protects a selected match on Back until the user discards the registration", async () => {
-    const user = userEvent.setup();
     installUnrecordedManualItem();
     const { router } = renderPage();
-    const editor = await openRegistration(user);
-    await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
-    await waitFor(() =>
-      expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),
-    );
-    const selected = within(editor).getByLabelText("選択した試合").textContent;
+    const editor = await openRegistration();
+    await selectMatch(editor);
     const search = router.state.location.search;
 
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     const warning = await screen.findByRole("alertdialog", {
       name: "未保存の変更を破棄しますか？",
     });
     await user.click(within(warning).getByRole("button", { name: "キャンセル" }));
     expect(router.state.location.search).toBe(search);
-    expect(within(editor).getByLabelText("選択した試合").textContent).toBe(selected);
+    expect(within(editor).getByLabelText("選択した試合")).toHaveTextContent(/21:34・第1試合/u);
 
-    act(() => {
-      void router.navigate(-1);
-    });
+    await act(() => router.navigate(-1));
     await user.click(await screen.findByRole("button", { name: "破棄して移動" }));
     expect(
       await screen.findByRole("button", { name: "手入力のテスト実績の記録を見る" }),
@@ -187,18 +208,15 @@ describe("AchievementsPage", () => {
     { stars: 4, points: 5 },
     { stars: 5, points: 8 },
   ])("shows $points points for a $stars-star achievement", async ({ stars, points }) => {
-    const user = userEvent.setup();
-    const catalog = installRecords();
+    const { catalog, resource } = installRecords();
     catalog.items[0]!.stars = stars;
-    const resource = makeAchievedResource();
     resource.items[0]!.stars = stars;
     resource.summaries.forEach((summary) => {
       summary.totalPoints = points;
       summary.players.find((player) => player.memberId === "member_ponta")!.earnedPoints = points;
     });
-    server.use(http.get("/api/achievements", () => HttpResponse.json(resource)));
     renderPage();
-    const details = await openPlayerRecord(user);
+    const details = await openPlayerRecord();
     expect(within(details).getByText(`${points}ポイント獲得`)).toBeVisible();
     await user.click(within(details).getByRole("tab", { name: "いーゆー" }));
     expect(within(details).getByText(`達成で${points}ポイント`)).toBeVisible();
@@ -210,14 +228,11 @@ describe("AchievementsPage", () => {
   ])(
     "shows supplied notes with a label and omits empty notes ($present)",
     async ({ notes, present }) => {
-      const user = userEvent.setup();
-      const catalog = installRecords();
+      const { catalog, resource } = installRecords();
       catalog.items[0]!.notes = notes;
-      const resource = makeAchievedResource();
       resource.items[0]!.notes = notes;
-      server.use(http.get("/api/achievements", () => HttpResponse.json(resource)));
       renderPage();
-      const details = await openPlayerRecord(user);
+      const details = await openPlayerRecord();
       if (present) {
         expect(within(details).getByText("備考")).toBeVisible();
         expect(within(details).getByText(/カードを1回使ったときの枚数。/u)).toHaveTextContent(
@@ -229,63 +244,10 @@ describe("AchievementsPage", () => {
     },
   );
 
-  it("records an unrecorded manual achievement against the selected match with exact versions and returns to the same player", async () => {
-    const user = userEvent.setup();
-    const { item, catalog, identity } = installUnrecordedManualItem();
-    const submitted: AddMatchAchievementsRequest[] = [];
-    server.use(
-      http.post("/api/matches/match-1/achievements", async ({ request }) => {
-        submitted.push((await request.json()) as AddMatchAchievementsRequest);
-        catalog.claims.push(
-          makeAchievementClaim({ matchId: identity.matchId, achievedAt: identity.playedAt }),
-        );
-        return HttpResponse.json({ saved: true });
-      }),
-    );
-    const { router } = renderPage();
-    const editor = await openRegistration(user);
-    expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeDisabled();
-    await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
-    await waitFor(() =>
-      expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),
-    );
-    await user.click(within(editor).getByRole("button", { name: "達成を保存" }));
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        {
-          expectedMatchVersion: "7",
-          achievements: [
-            {
-              achievementId: item.achievementId,
-              memberId: "member_ponta",
-              expectedItemVersion: "5",
-              expectedClaimVersion: null,
-            },
-          ],
-        },
-      ]),
-    );
-    const returnedDetails = await screen.findByRole("dialog", { name: item.name });
-    expect(within(returnedDetails).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(new URLSearchParams(router.state.location.search).get("achievementId")).toBe(
-      item.achievementId,
-    );
-    expect(new URLSearchParams(router.state.location.search).get("memberId")).toBe("member_ponta");
-    expect(
-      await within(returnedDetails).findByRole("button", { name: "記録を直す" }),
-    ).toBeVisible();
-    expect(
-      within(returnedDetails).queryByRole("button", { name: "達成を記録する" }),
-    ).not.toBeInTheDocument();
-  });
-
   it("keeps the selected match after a registration conflict and requires an explicit refresh before saving updated versions", async () => {
-    const user = userEvent.setup();
     const { item, catalog, identity } = installUnrecordedManualItem();
     const submitted: AddMatchAchievementsRequest[] = [];
+    const save = createDeferred();
     server.use(
       http.post("/api/matches/match-1/achievements", async ({ request }) => {
         submitted.push((await request.json()) as AddMatchAchievementsRequest);
@@ -303,62 +265,83 @@ describe("AchievementsPage", () => {
             { status: 409 },
           );
         }
+        await save.promise;
         catalog.claims.push(
           makeAchievementClaim({ matchId: identity.matchId, achievedAt: identity.playedAt }),
         );
         return HttpResponse.json({ saved: true });
       }),
     );
-    renderPage();
-    const editor = await openRegistration(user);
-    await user.click(await within(editor).findByRole("button", { name: "この試合を選ぶ" }));
-    await waitFor(() =>
-      expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),
-    );
-    const selectedMatch = within(editor).getByLabelText("選択した試合").textContent;
+    const { router } = renderPage();
+    const editor = await openRegistration();
+    await selectMatch(editor);
     await user.click(within(editor).getByRole("button", { name: "達成を保存" }));
     expect(await within(editor).findByText("実績または試合が更新されています")).toBeVisible();
-    expect(within(editor).getByLabelText("選択した試合").textContent).toBe(selectedMatch);
+    expect(within(editor).getByLabelText("選択した試合")).toHaveTextContent(/21:34・第1試合/u);
     expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeDisabled();
     expect(submitted).toHaveLength(1);
     await user.click(within(editor).getByRole("button", { name: "最新内容を読み込む" }));
     await waitFor(() =>
       expect(within(editor).getByRole("button", { name: "達成を保存" })).toBeEnabled(),
     );
-    expect(within(editor).getByLabelText("選択した試合").textContent).toBe(selectedMatch);
+    expect(within(editor).getByLabelText("選択した試合")).toHaveTextContent(/21:34・第1試合/u);
     expect(submitted).toHaveLength(1);
     await user.click(within(editor).getByRole("button", { name: "達成を保存" }));
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        {
-          expectedMatchVersion: "7",
-          achievements: [
-            {
-              achievementId: item.achievementId,
-              memberId: "member_ponta",
-              expectedItemVersion: "5",
-              expectedClaimVersion: null,
-            },
-          ],
-        },
-        {
-          expectedMatchVersion: "8",
-          achievements: [
-            {
-              achievementId: item.achievementId,
-              memberId: "member_ponta",
-              expectedItemVersion: "6",
-              expectedClaimVersion: null,
-            },
-          ],
-        },
-      ]),
-    );
-    expect(await screen.findByRole("dialog", { name: item.name })).toBeVisible();
+    const pending = await within(editor).findByRole("button", { name: "保存中" });
+    expect(pending).toBeDisabled();
+    await user.click(pending);
+    save.resolve();
+
+    const details = await expectPlayerDetails(router, item.achievementId);
+    expect(await within(details).findByRole("button", { name: "記録を直す" })).toBeVisible();
+    expect(
+      within(details).queryByRole("button", { name: "達成を記録する" }),
+    ).not.toBeInTheDocument();
+    expect(submitted).toEqual([
+      {
+        expectedMatchVersion: "7",
+        achievements: [
+          {
+            achievementId: item.achievementId,
+            memberId: "member_ponta",
+            expectedItemVersion: "5",
+            expectedClaimVersion: null,
+          },
+        ],
+      },
+      {
+        expectedMatchVersion: "8",
+        achievements: [
+          {
+            achievementId: item.achievementId,
+            memberId: "member_ponta",
+            expectedItemVersion: "6",
+            expectedClaimVersion: null,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    { field: "gameTitleId", changed: { gameTitleId: "other-title" } },
+    { field: "mapMasterId", changed: { mapMasterId: "map_empty" } },
+  ])("rejects a match whose $field is no longer eligible at selection", async ({ changed }) => {
+    const { identity } = installUnrecordedManualItem();
+    Object.assign(identity, changed);
+    const save = vi.fn(() => HttpResponse.error());
+    server.use(http.post("/api/matches/match-1/achievements", save));
+    renderPage();
+    const editor = within(await openRegistration());
+    await user.click(await editor.findByRole("button", { name: "この試合を選ぶ" }));
+    expect(await editor.findByText(/この試合は実績の対象外です/u)).toBeVisible();
+    const submit = editor.getByRole("button", { name: "達成を保存" });
+    expect(submit).toBeDisabled();
+    await user.click(submit);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("keeps automatic achievements read-only despite retained imported claims and links to the source match", async () => {
-    const user = userEvent.setup();
     const item = makeAchievementItem({
       ruleKind: "total_assets",
       threshold: "200000",
@@ -395,10 +378,7 @@ describe("AchievementsPage", () => {
         matchAvailable: true,
       },
     ];
-    server.use(
-      http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-      http.get("/api/achievements", () => HttpResponse.json(resource)),
-    );
+    installRecords(catalog, resource);
     const { router } = renderPage();
     await user.click(await screen.findByRole("button", { name: `${item.name}の記録を見る` }));
     const details = await screen.findByRole("dialog", { name: item.name });
@@ -421,7 +401,6 @@ describe("AchievementsPage", () => {
   });
 
   it("uses one record action per row, switches players, and honors retired player links", async () => {
-    const user = userEvent.setup();
     const resource = makeAchievedResource();
     const source = resource.items[0]!;
     resource.items = [
@@ -445,10 +424,7 @@ describe("AchievementsPage", () => {
       ),
       claims: [makeAchievementClaim({ achievementId: "retired" })],
     });
-    server.use(
-      http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-      http.get("/api/achievements", () => HttpResponse.json(resource)),
-    );
+    installRecords(catalog, resource);
     const { router } = renderPage("/achievements?gameTitleId=gt_momotetsu_2&mapMasterId=map_empty");
     const table = await screen.findByRole("table", { name: "実績と4人の達成状況" });
     expect(
@@ -463,10 +439,9 @@ describe("AchievementsPage", () => {
     }
     await user.click(within(table).getByRole("button", { name: "到着8回の記録を見る" }));
     const currentDetails = await screen.findByRole("dialog", { name: "到着8回" });
-    expect(within(currentDetails).getByRole("tab", { name: "いーゆー" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    expect(
+      within(currentDetails).getByRole("tab", { name: "いーゆー", selected: true }),
+    ).toBeVisible();
     expect(within(currentDetails).getByText("まだ記録なし")).toBeVisible();
     expect(within(currentDetails).queryByText("2ポイント獲得")).not.toBeInTheDocument();
     await user.click(within(currentDetails).getByRole("tab", { name: "ぽんた" }));
@@ -478,11 +453,12 @@ describe("AchievementsPage", () => {
       ),
     );
     const details = await screen.findByRole("dialog", { name: "以前の実績" });
-    expect(within(details).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    expect(within(details).getByRole("tab", { name: "ぽんた", selected: true })).toBeVisible();
     expect(within(details).getByText("廃止した実績の記録です。")).toBeVisible();
+    expect(within(details).queryByText(/ポイント/u)).not.toBeInTheDocument();
+    expect(
+      within(details).queryByRole("button", { name: "達成を記録する" }),
+    ).not.toBeInTheDocument();
     await user.click(within(details).getByRole("button", { name: "記録を直す" }));
     expect(
       within(details).getByRole("button", { name: "試合で入力した記録：日時・試合・達成を直す" }),
@@ -490,7 +466,6 @@ describe("AchievementsPage", () => {
   });
 
   it("requires an explicit result before saving an unconfirmed import", async () => {
-    const user = userEvent.setup();
     const claim = makeAchievementClaim({
       sourceKind: "import",
       state: "unconfirmed",
@@ -508,20 +483,12 @@ describe("AchievementsPage", () => {
         entry.score = 1;
       });
     });
-    const submitted: CorrectAchievementClaimRequest[] = [];
-    server.use(
-      http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-      http.get("/api/achievements", () => HttpResponse.json(resource)),
-      http.put("/api/achievements/claims/claim-direct", async ({ request }) => {
-        const body = (await request.json()) as CorrectAchievementClaimRequest;
-        submitted.push(body);
-        catalog.claims[0] = { ...claim, ...body, version: "3" };
-        return HttpResponse.json(catalog.claims[0]);
-      }),
-    );
+    installRecords(catalog, resource);
+    const submitted = captureCorrections(catalog);
     const { router } = renderPage();
-    await openPlayerRecord(user);
-    await user.click(await screen.findByRole("button", { name: "以前の記録：達成を確認する" }));
+    const details = await openPlayerRecord();
+    expect(within(details).queryByText(/ポイント獲得/u)).not.toBeInTheDocument();
+    await user.click(within(details).getByRole("button", { name: "以前の記録：達成を確認する" }));
     const editor = await screen.findByRole("dialog", { name: /記録を訂正/u });
     // jsdom has no native datetime keyboard editor; change only this native control.
     fireEvent.change(within(editor).getByLabelText("達成日時（日本時間）"), {
@@ -535,29 +502,17 @@ describe("AchievementsPage", () => {
       "achieved",
     );
     await user.click(within(editor).getByRole("button", { name: "記録を保存" }));
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        {
-          expectedVersion: "2",
-          expectedItemVersion: "1",
-          state: "achieved",
-          matchId: null,
-          achievedAt: "2026-04-04T03:00:00.000Z",
-          expectedMatchVersion: null,
-        },
-      ]),
-    );
-    const returnedDetails = await screen.findByRole("dialog", {
-      name: "手入力のテスト実績",
-    });
-    expect(within(returnedDetails).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(new URLSearchParams(router.state.location.search).get("achievementId")).toBe(
-      claim.achievementId,
-    );
-    expect(new URLSearchParams(router.state.location.search).get("memberId")).toBe(claim.memberId);
+    await expectPlayerDetails(router, claim.achievementId);
+    expect(submitted).toEqual([
+      {
+        expectedVersion: "2",
+        expectedItemVersion: "1",
+        state: "achieved",
+        matchId: null,
+        achievedAt: "2026-04-04T03:00:00.000Z",
+        expectedMatchVersion: null,
+      },
+    ]);
   });
 
   it.each([
@@ -566,7 +521,6 @@ describe("AchievementsPage", () => {
   ])(
     "keeps imported records reachable $scenario without inventing a result",
     async ({ hasPublication }) => {
-      const user = userEvent.setup();
       const item = makeAchievementItem({
         achievementId: "catalog-only",
         name: "まだ集計されていない実績",
@@ -590,20 +544,13 @@ describe("AchievementsPage", () => {
         },
       });
       if (!hasPublication) status.currentArtifact = null;
-      const submitted: CorrectAchievementClaimRequest[] = [];
+      installRecords(catalog, resource);
+      const submitted = captureCorrections(catalog);
       server.use(
-        http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
         http.get("/api/analytics/series-comparison/v2/status", () => HttpResponse.json(status)),
-        http.get("/api/achievements", () => HttpResponse.json(resource)),
-        http.put("/api/achievements/claims/claim-direct", async ({ request }) => {
-          const body = (await request.json()) as CorrectAchievementClaimRequest;
-          submitted.push(body);
-          catalog.claims[0] = { ...claim, ...body, version: "3" };
-          return HttpResponse.json(catalog.claims[0]);
-        }),
       );
       renderPage();
-      const details = await openPlayerRecord(user, item.name);
+      const details = await openPlayerRecord(item.name);
       expect(within(details).getByText("達成状況は未取得")).toBeVisible();
       expect(within(details).queryByText("達成！")).not.toBeInTheDocument();
       expect(within(details).queryByText(/ポイント獲得/u)).not.toBeInTheDocument();
@@ -617,26 +564,23 @@ describe("AchievementsPage", () => {
         "achieved",
       );
       await user.click(within(editor).getByRole("button", { name: "記録を保存" }));
-      await waitFor(() =>
-        expect(submitted).toEqual([
-          {
-            expectedVersion: "2",
-            expectedItemVersion: "1",
-            state: "achieved",
-            matchId: null,
-            achievedAt: null,
-            expectedMatchVersion: null,
-          },
-        ]),
-      );
       const returnedDetails = await screen.findByRole("dialog", { name: item.name });
+      expect(submitted).toEqual([
+        {
+          expectedVersion: "2",
+          expectedItemVersion: "1",
+          state: "achieved",
+          matchId: null,
+          achievedAt: null,
+          expectedMatchVersion: null,
+        },
+      ]);
       expect(within(returnedDetails).getByText("達成状況は未取得")).toBeVisible();
       expect(within(returnedDetails).queryByText("達成！")).not.toBeInTheDocument();
     },
   );
 
   it("retains the last successful publication when a newly published artifact cannot be fetched", async () => {
-    const user = userEvent.setup();
     installRecords();
     let advanced = false;
     server.use(
@@ -677,20 +621,12 @@ describe("AchievementsPage", () => {
   });
 
   it("can restore a cancelled record without published proofs and return to the same player after cancelling the editor", async () => {
-    const user = userEvent.setup();
     const claim = makeAchievementClaim({ state: "cancelled" });
-    const resource = makeAchievedResource();
-    const player = resource.items[0]!.players.find((entry) => entry.memberId === claim.memberId)!;
-    player.status = "not_recorded";
-    player.dateUnknown = false;
-    player.proofs = [];
     const catalog = makeAchievementCatalog({ items: [makeAchievementItem()], claims: [claim] });
-    server.use(
-      http.get("/api/achievements/catalog", () => HttpResponse.json(catalog)),
-      http.get("/api/achievements", () => HttpResponse.json(resource)),
-    );
+    installRecords(catalog, unrecordedResource());
+    const submitted = captureCorrections(catalog);
     const { router } = renderPage();
-    const details = await openPlayerRecord(user);
+    const details = await openPlayerRecord();
     expect(
       within(details).queryByRole("button", { name: "達成を記録する" }),
     ).not.toBeInTheDocument();
@@ -714,21 +650,12 @@ describe("AchievementsPage", () => {
         await screen.findByRole("alertdialog", { name: "未保存の訂正を破棄しますか？" }),
       ).getByRole("button", { name: "破棄して閉じる" }),
     );
-    const returnedDetails = await screen.findByRole("dialog", {
-      name: "手入力のテスト実績",
-    });
-    expect(within(returnedDetails).getByRole("tab", { name: "ぽんた" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(new URLSearchParams(router.state.location.search).get("achievementId")).toBe(
-      claim.achievementId,
-    );
-    expect(new URLSearchParams(router.state.location.search).get("memberId")).toBe(claim.memberId);
+    await expectPlayerDetails(router, claim.achievementId);
+    expect(submitted).toEqual([]);
   });
 
   it("keeps published stars and points together while newer edits wait for calculation", async () => {
-    const catalog = installRecords();
+    const { catalog } = installRecords();
     catalog.items[0]!.stars = 5;
     server.use(
       http.get("/api/analytics/series-comparison/v2/status", () =>
@@ -753,18 +680,18 @@ describe("AchievementsPage", () => {
     const achievements = screen.getByRole("table", { name: "実績と4人の達成状況" });
     expect(within(achievements).getByLabelText("難易度：星2")).toBeVisible();
     expect(within(achievements).queryByLabelText("難易度：星5")).not.toBeInTheDocument();
-    const user = userEvent.setup();
-    const details = await openPlayerRecord(user);
+    const details = await openPlayerRecord();
     expect(within(details).getByText("日付の記録なし")).toBeVisible();
     expect(within(details).getByText("保存された変更の集計を待っています")).toBeVisible();
     expect(within(details).getByText("2ポイント獲得")).toBeVisible();
   });
 
   it("cancels a linked source even when its match is unavailable and preserves its exact timestamp", async () => {
-    const user = userEvent.setup();
-    const catalog = installRecords();
+    const { catalog, resource } = installRecords();
     catalog.claims[0]!.matchId = "match-1";
-    const submitted: CorrectAchievementClaimRequest[] = [];
+    const player = resource.items[0]!.players.find((entry) => entry.memberId === "member_ponta")!;
+    player.proofs[0]!.matchId = "match-1";
+    const submitted = captureCorrections(catalog);
     server.use(
       http.get("/api/matches/match-1/identity", () =>
         HttpResponse.json(
@@ -778,15 +705,9 @@ describe("AchievementsPage", () => {
           { status: 404 },
         ),
       ),
-      http.put("/api/achievements/claims/claim-direct", async ({ request }) => {
-        const body = (await request.json()) as CorrectAchievementClaimRequest;
-        submitted.push(body);
-        catalog.claims[0] = { ...catalog.claims[0]!, ...body, version: "3" };
-        return HttpResponse.json(catalog.claims[0]);
-      }),
     );
     renderPage();
-    const editor = await openCorrection(user);
+    const editor = await openCorrection();
     expect(await within(editor).findByText("達成した試合が見つかりません")).toBeVisible();
     await selectOption(
       user,
@@ -799,9 +720,9 @@ describe("AchievementsPage", () => {
     });
     expect(submitted).toEqual([]);
     await user.click(within(confirm).getByRole("button", { name: "この記録を取り消す" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: /記録を訂正/u })).not.toBeInTheDocument(),
-    );
+    const details = within(await screen.findByRole("dialog", { name: "手入力のテスト実績" }));
+    expect(details.getByText("達成した試合は削除されています。")).toBeVisible();
+    expect(details.queryByRole("link", { name: "試合を振り返る" })).not.toBeInTheDocument();
     expect(submitted).toEqual([
       {
         expectedVersion: "2",
@@ -818,8 +739,7 @@ describe("AchievementsPage", () => {
   });
 
   it("retains unsaved correction after a conflict and explicitly reloads the latest source", async () => {
-    const user = userEvent.setup();
-    const catalog = installRecords();
+    const { catalog } = installRecords();
     server.use(
       http.put("/api/achievements/claims/claim-direct", () => {
         catalog.claims[0] = { ...catalog.claims[0]!, version: "3" };
@@ -836,7 +756,7 @@ describe("AchievementsPage", () => {
       }),
     );
     renderPage();
-    const editor = await openCorrection(user);
+    const editor = await openCorrection();
     await selectOption(
       user,
       within(editor).getByRole("combobox", { name: "達成の確認" }),

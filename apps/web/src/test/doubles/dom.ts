@@ -1,9 +1,6 @@
 import { vi } from "vitest";
 
-export type FakeMediaTrack = {
-  stop: ReturnType<typeof vi.fn>;
-  readyState: "live" | "ended";
-};
+type FakeMediaTrack = Pick<MediaStreamTrack, "stop" | "readyState">;
 
 export type MockMediaStream = {
   stream: MediaStream;
@@ -33,20 +30,23 @@ export function installGetUserMediaMock(implementation: GetUserMedia): GetUserMe
         Object.defineProperty(navigator, "mediaDevices", originalMediaDevices);
         return;
       }
-      delete (navigator as unknown as Record<string, unknown>)["mediaDevices"];
+      Reflect.deleteProperty(navigator, "mediaDevices");
     },
   };
 }
 
 export function createMockMediaStream(): MockMediaStream {
+  let readyState: MediaStreamTrackState = "live";
   const track: FakeMediaTrack = {
     stop: vi.fn(() => {
-      track.readyState = "ended";
+      readyState = "ended";
     }),
-    readyState: "live",
+    get readyState() {
+      return readyState;
+    },
   };
   const fake: Pick<MediaStream, "getTracks" | "active"> = {
-    getTracks: () => [track as unknown as MediaStreamTrack],
+    getTracks: () => [track as MediaStreamTrack],
     get active() {
       return track.readyState === "live";
     },
@@ -65,8 +65,8 @@ export function installCameraSpies() {
   vi.spyOn(video, "videoHeight", "get").mockImplementation(() => (ready ? 480 : 0));
 
   const canvas = HTMLCanvasElement.prototype;
-  const context = { drawImage: vi.fn() } as unknown as CanvasRenderingContext2D;
-  vi.spyOn(canvas, "getContext").mockReturnValue(context);
+  const context: Pick<CanvasRenderingContext2D, "drawImage"> = { drawImage: vi.fn() };
+  vi.spyOn(canvas, "getContext").mockReturnValue(context as CanvasRenderingContext2D);
   const toBlob = vi.spyOn(canvas, "toBlob").mockImplementation((callback) => {
     callback(new Blob(["x"], { type: "image/png" }));
   });
@@ -83,17 +83,12 @@ export function installCameraSpies() {
 
 type FetchDouble = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export type FetchCall = [RequestInfo | URL, RequestInit | undefined];
 export type FetchMock = ReturnType<typeof vi.fn<FetchDouble>>;
 
 export function installFetchMock(implementation?: FetchDouble): FetchMock {
   const fetchMock = implementation ? vi.fn<FetchDouble>(implementation) : vi.fn<FetchDouble>();
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
-}
-
-export function fetchCallsOf(fetchMock: FetchMock): FetchCall[] {
-  return fetchMock.mock.calls.map(([input, init]) => [input, init]);
 }
 
 export function installAnchorClickMock(): {
@@ -132,11 +127,9 @@ export function installObjectUrlMock(
 export type MatchMediaController = {
   setMatches: (matches: boolean) => void;
   setReducedMotion: (matches: boolean) => void;
-  restore: () => void;
 };
 
 export function installMatchMediaController(initialMatches: boolean): MatchMediaController {
-  const originalMatchMedia = window.matchMedia;
   let matches = initialMatches;
   let reducedMotion = false;
   const listeners = new Set<{
@@ -146,7 +139,7 @@ export function installMatchMediaController(initialMatches: boolean): MatchMedia
   const matchesQuery = (query: string) =>
     query.includes("prefers-reduced-motion") ? reducedMotion : matches;
 
-  window.matchMedia = vi.fn((query: string) => {
+  vi.stubGlobal("matchMedia", (query: string) => {
     const addListener = (listener: (event: MediaQueryListEvent) => void) => {
       listeners.add({ listener, query });
     };
@@ -179,9 +172,6 @@ export function installMatchMediaController(initialMatches: boolean): MatchMedia
   });
 
   return {
-    restore: () => {
-      window.matchMedia = originalMatchMedia;
-    },
     setMatches: (next) => {
       matches = next;
       for (const { listener, query } of listeners) {

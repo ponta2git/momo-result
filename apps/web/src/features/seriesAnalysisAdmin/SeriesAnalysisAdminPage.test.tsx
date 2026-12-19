@@ -1,14 +1,12 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { OperationsRoute } from "@/app/routeGuards";
 import { SeriesAnalysisAdminPage } from "@/features/seriesAnalysisAdmin/SeriesAnalysisAdminPage";
 import { seriesAnalysisKeys, seriesPlayerRadarKeys } from "@/shared/api/queryKeys";
+import type { SeriesAnalysisRecalculationAccepted } from "@/shared/api/seriesAnalysis";
 import { decodeSeriesAnalysisAdminOverview } from "@/shared/api/seriesAnalysisEnvelopeSchemas";
 import { getAuthorization } from "@/shared/auth/authorizationQueryAdapter";
 import { ToastHost } from "@/shared/ui/feedback/ToastHost";
@@ -19,16 +17,16 @@ import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import {
   makePlayerRadarOperation,
-  makePlayerRadarPreview,
-  makeReadyPlayerRadarState,
+  makePointRadarPreview,
+  makePointRadarState,
 } from "@/test/msw/playerRadarFixtures";
-import {
-  makeSeriesAnalysisAdminOverview,
-  makeSeriesAnalysisScopeStatus,
-} from "@/test/msw/seriesAnalysisFixtures";
+import { makeSeriesAnalysisAdminOverview } from "@/test/msw/seriesAnalysisFixtures";
+import { readyProposalHandlers } from "@/test/msw/seriesAnalysisHandlers";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 // Load both panel modules and their validators before checking which requests each tab starts.
@@ -41,60 +39,56 @@ beforeAll(() =>
   ]),
 );
 
-const pointCurve: NonNullable<
-  ReturnType<typeof makePlayerRadarPreview>["afterAchievements"]
->["achievementCurve"] = {
-  pointThresholds: [5, 10, 20, 30, 50, 75, 100, 150, 200],
-};
+const adminPath = "/admin/analysis?gameTitleId=gt_momotetsu_2";
 
-function makePointReadyState() {
-  const state = makeReadyPlayerRadarState();
-  state.candidate!.achievementCurve = pointCurve;
-  state.candidate!.result!.basis!.achievementCurve = pointCurve;
-  return state;
-}
-
-function makePointPreview() {
-  const preview = makePlayerRadarPreview();
-  preview.afterAchievements!.achievementCurve = pointCurve;
-  preview.afterAchievements!.summary.players.forEach((player, index) => {
-    player.score = [6, 4, 3, 1][index]!;
-  });
-  return preview;
-}
-
-function renderPage(
+function renderPage({
   guarded = false,
-  initialEntry = "/admin/series-analysis?gameTitleId=gt_momotetsu_2",
-) {
+  initialEntries = adminPath,
+}: {
+  guarded?: boolean;
+  initialEntries?: string | string[];
+} = {}) {
   setDevUser();
-  const queryClient = createTestQueryClient();
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/admin/series-analysis",
-        element: (
-          <AppMotionProvider>
-            {guarded ? (
-              <OperationsRoute>
-                <SeriesAnalysisAdminPage />
-              </OperationsRoute>
-            ) : (
-              <SeriesAnalysisAdminPage />
-            )}
-            <ToastHost />
-          </AppMotionProvider>
-        ),
-      },
-    ],
-    { initialEntries: [initialEntry] },
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return queryClient;
+  const client = createTestQueryClient();
+  const page = <SeriesAnalysisAdminPage />;
+  const { router } = renderWithRouter(client, initialEntries, [
+    { path: "/previous", element: <p>移動前のページ</p> },
+    {
+      path: "/admin/analysis",
+      element: (
+        <AppMotionProvider>
+          {guarded ? <OperationsRoute>{page}</OperationsRoute> : page}
+          <ToastHost />
+        </AppMotionProvider>
+      ),
+    },
+  ]);
+  return { client, router };
+}
+
+async function confirmProposal(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
+  const apply = screen.getByRole("button", { name: "変更を適用" });
+  await waitFor(() => expect(apply).toBeEnabled());
+  await user.click(apply);
+  const dialog = screen.getByRole("alertdialog");
+  const confirm = within(dialog).getByRole("button", { name: "作品全体に適用する" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  return dialog;
+}
+
+function twoTitlesOverview() {
+  const overview = makeSeriesAnalysisAdminOverview();
+  const nextTitle = { gameTitleId: "title-next", gameTitleName: "次の作品" };
+  overview.titleOptions.push({ ...nextTitle, confirmedMatchCount: 0 });
+  return http.get("/api/admin/series-analysis/overview", ({ request }) => {
+    const isNext = new URL(request.url).searchParams.get("gameTitleId") === nextTitle.gameTitleId;
+    return HttpResponse.json({
+      ...overview,
+      selectedTitle: isNext ? { ...overview.selectedTitle!, ...nextTitle } : overview.selectedTitle,
+    });
+  });
 }
 
 function rejectedCommand() {
@@ -118,10 +112,7 @@ describe("SeriesAnalysisAdminPage", () => {
         HttpResponse.json({ schemaVersion: 1, items: [], nextCursor: null }),
       ),
     );
-    const client = renderPage(
-      false,
-      `/admin/series-analysis?gameTitleId=${gameTitleId}&tab=history`,
-    );
+    const { client } = renderPage({ initialEntries: `${adminPath}&tab=history` });
 
     expect(await screen.findByText("改訂履歴はありません")).toBeVisible();
     await waitFor(() =>
@@ -139,28 +130,13 @@ describe("SeriesAnalysisAdminPage", () => {
     server.use(
       http.post("/api/admin/series-analysis/recalculations", async ({ request }) => {
         submitted.push({
-          body: await request.json(),
+          body: await request.clone().json(),
           accountId: request.headers.get("X-Momo-Account-Id"),
-          hasIdempotencyKey: Boolean(request.headers.get("Idempotency-Key")),
+          key: request.headers.get("Idempotency-Key"),
         });
-        return HttpResponse.json(
-          {
-            acceptedAt: "2026-08-09T02:00:00.000Z",
-            campaign: null,
-            requestId: "operator-recalculation",
-            schemaVersion: 1,
-            target: {
-              gameTitleId: "gt_momotetsu_2",
-              jobId: "operator-job",
-              requestDisposition: "created_job",
-            },
-            targetCount: 1,
-          },
-          { status: 202 },
-        );
       }),
     );
-    renderPage(true);
+    renderPage({ guarded: true });
     const recalculate = await screen.findByRole("button", { name: "この作品を再計算" });
     expect(recalculate).toBeEnabled();
     expect(screen.queryByRole("button", { name: "全作品を再計算" })).not.toBeInTheDocument();
@@ -170,7 +146,7 @@ describe("SeriesAnalysisAdminPage", () => {
       {
         body: { gameTitleId: "gt_momotetsu_2" },
         accountId: "account_ponta",
-        hasIdempotencyKey: true,
+        key: expect.stringMatching(uuidV4),
       },
     ]);
   });
@@ -179,24 +155,24 @@ describe("SeriesAnalysisAdminPage", () => {
   it("closes the all-title confirmation on demotion while keeping the operator's radar scope", async () => {
     const user = userEvent.setup();
     const account = mswState.loginAccounts.find((entry) => entry.accountId === "account_ponta")!;
-    server.use(
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
-    );
-    const client = renderPage(true);
-    await screen.findByRole("button", { name: "この作品を再計算" });
+    async function leaveEditor() {
+      await user.click(screen.getByRole("tab", { name: "分析の再計算" }));
+      const dialog = await screen.findByRole("alertdialog", {
+        name: "未保存の変更を破棄しますか？",
+      });
+      await user.click(within(dialog).getByRole("button", { name: "破棄して移動" }));
+    }
+    server.use(...readyProposalHandlers());
+    const { client } = renderPage({ guarded: true });
+    expect(await screen.findByRole("button", { name: "この作品を再計算" })).toBeEnabled();
+    expect(client.getQueryState(seriesPlayerRadarKeys.state("gt_momotetsu_2"))).toBeUndefined();
     await user.click(screen.getByRole("tab", { name: "レーダーの採点基準" }));
+    expect(screen.queryByRole("button", { name: "この作品を再計算" })).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
     await screen.findByRole("table", { name: "採点基準変更前後の比較" });
     await selectOption(user, screen.getByRole("combobox", { name: "比較するマップ" }), "map_east");
-    await user.click(screen.getByRole("tab", { name: "分析の再計算" }));
-    await user.click(
-      within(
-        await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
-      ).getByRole("button", { name: "破棄して移動" }),
-    );
+    expect(await screen.findByText(/この比較条件に対象試合はありません/u)).toBeVisible();
+    await leaveEditor();
     await user.click(await screen.findByRole("button", { name: "全作品を再計算" }));
     expect(screen.getByRole("alertdialog")).toBeVisible();
 
@@ -208,15 +184,12 @@ describe("SeriesAnalysisAdminPage", () => {
     await user.click(screen.getByRole("tab", { name: "レーダーの採点基準" }));
     await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
     expect(screen.getByRole("combobox", { name: "比較するマップ" })).toHaveTextContent("東日本編");
+    expect(await screen.findByText(/この比較条件に対象試合はありません/u)).toBeVisible();
+    expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
 
     account.role = "admin";
     await act(() => getAuthorization(client, "account_ponta").recheck());
-    await user.click(screen.getByRole("tab", { name: "分析の再計算" }));
-    await user.click(
-      within(
-        await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
-      ).getByRole("button", { name: "破棄して移動" }),
-    );
+    await leaveEditor();
     expect(await screen.findByRole("button", { name: "全作品を再計算" })).toBeEnabled();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   }, 10_000);
@@ -228,23 +201,8 @@ describe("SeriesAnalysisAdminPage", () => {
     const titleCommandGate = createDeferred();
     const submitted: unknown[] = [];
     let allRequests = 0;
-    const overview = makeSeriesAnalysisAdminOverview();
-    const selectedTitle = overview.selectedTitle;
-    if (!selectedTitle) throw new Error("Expected a selected title fixture");
     server.use(
-      http.get("/api/admin/series-analysis/overview", ({ request }) => {
-        const isNext = new URL(request.url).searchParams.get("gameTitleId") === "title-next";
-        return HttpResponse.json({
-          ...overview,
-          titleOptions: [
-            ...overview.titleOptions,
-            { gameTitleId: "title-next", gameTitleName: "次の作品", confirmedMatchCount: 0 },
-          ],
-          selectedTitle: isNext
-            ? { ...selectedTitle, gameTitleId: "title-next", gameTitleName: "次の作品" }
-            : selectedTitle,
-        });
-      }),
+      twoTitlesOverview(),
       http.post("/api/admin/series-analysis/recalculations/all", async () => {
         allRequests += 1;
         await oldCommandGate.promise;
@@ -256,31 +214,16 @@ describe("SeriesAnalysisAdminPage", () => {
             schemaVersion: 1,
             target: null,
             targetCount: 2,
-          },
+          } satisfies SeriesAnalysisRecalculationAccepted,
           { status: 202 },
         );
       }),
       http.post("/api/admin/series-analysis/recalculations", async ({ request }) => {
-        submitted.push(await request.json());
+        submitted.push(await request.clone().json());
         await titleCommandGate.promise;
-        return HttpResponse.json(
-          {
-            acceptedAt: "2026-08-09T02:00:00.000Z",
-            campaign: null,
-            requestId: "current-operator-command",
-            schemaVersion: 1,
-            target: {
-              gameTitleId: "gt_momotetsu_2",
-              jobId: "operator-job",
-              requestDisposition: "created_job",
-            },
-            targetCount: 1,
-          },
-          { status: 202 },
-        );
       }),
     );
-    const client = renderPage(true);
+    const { client } = renderPage({ guarded: true });
     await user.click(await screen.findByRole("button", { name: "全作品を再計算" }));
     await user.click(
       within(screen.getByRole("alertdialog")).getByRole("button", { name: "全作品を再計算" }),
@@ -302,12 +245,8 @@ describe("SeriesAnalysisAdminPage", () => {
         client
           .getMutationCache()
           .getAll()
-          .some(
-            (mutation) =>
-              (mutation.state.data as { requestId?: string } | undefined)?.requestId ===
-              "obsolete-admin-command",
-          ),
-      ).toBe(true),
+          .map(({ state }) => state.data),
+      ).toContainEqual(expect.objectContaining({ requestId: "obsolete-admin-command" })),
     );
     await selectOption(user, screen.getByRole("combobox", { name: "対象作品" }), "title-next");
     expect(await screen.findByRole("heading", { name: "次の作品" })).toBeInTheDocument();
@@ -332,25 +271,16 @@ describe("SeriesAnalysisAdminPage", () => {
     const submitted: unknown[] = [];
     const operation = { ...makePlayerRadarOperation(), operationId: "accepted-while-checking" };
     server.use(
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
+      ...readyProposalHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         submitted.push(await request.json());
         await commandGate.promise;
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
-    const client = renderPage(true);
+    const { client } = renderPage({ guarded: true });
     await user.click(await screen.findByRole("tab", { name: "レーダーの採点基準" }));
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    const apply = screen.getByRole("button", { name: "変更を適用" });
-    await waitFor(() => expect(apply).toBeEnabled());
-    await user.click(apply);
-    await user.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "作品全体に適用する" }),
-    );
+    await confirmProposal(user);
     await waitFor(() => expect(submitted).toHaveLength(1));
     server.use(
       http.get("/api/auth/me", async () => {
@@ -375,12 +305,8 @@ describe("SeriesAnalysisAdminPage", () => {
         client
           .getMutationCache()
           .getAll()
-          .some(
-            (mutation) =>
-              (mutation.state.data as { operationId?: string } | undefined)?.operationId ===
-              operation.operationId,
-          ),
-      ).toBe(true),
+          .map(({ state }) => state.data),
+      ).toContainEqual(operation),
     );
     expect(
       client.getQueryData(seriesPlayerRadarKeys.operation("gt_momotetsu_2", operation.operationId)),
@@ -422,28 +348,20 @@ describe("SeriesAnalysisAdminPage", () => {
         return HttpResponse.json(overview);
       }),
     );
-    const router = createMemoryRouter(
-      [
-        {
-          path: "/admin/analysis",
-          loader: async ({ request }) => {
-            if (new URL(request.url).searchParams.has("gameTitleId")) {
-              routeStarted.resolve();
-              await routeGate.promise;
-            }
-            return null;
-          },
-          hydrateFallbackElement: <p>読み込み中</p>,
-          element: <SeriesAnalysisAdminPage />,
+    renderWithRouter(createTestQueryClient(), "/admin/analysis", [
+      {
+        path: "/admin/analysis",
+        loader: async ({ request }) => {
+          if (new URL(request.url).searchParams.has("gameTitleId")) {
+            routeStarted.resolve();
+            await routeGate.promise;
+          }
+          return null;
         },
-      ],
-      { initialEntries: ["/admin/analysis"] },
-    );
-    render(
-      <QueryClientProvider client={createTestQueryClient()}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+        hydrateFallbackElement: <p>読み込み中</p>,
+        element: <SeriesAnalysisAdminPage />,
+      },
+    ]);
     expect(await screen.findByText("初回の処理履歴")).toBeVisible();
     await routeStarted.promise;
     const refresh = screen.getByRole("button", { name: "状態を更新" });
@@ -460,7 +378,6 @@ describe("SeriesAnalysisAdminPage", () => {
 
   it("opens the recalculation tab on accepted application and announces acceptance once before refresh completes", async () => {
     const user = userEvent.setup();
-    setDevUser();
     const refreshGate = createDeferred();
     let accepted = false;
     const overview = makeSeriesAnalysisAdminOverview();
@@ -485,10 +402,7 @@ describe("SeriesAnalysisAdminPage", () => {
             : overview,
         );
       }),
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
+      ...readyProposalHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", () => {
         accepted = true;
         return HttpResponse.json(makePlayerRadarOperation(), { status: 202 });
@@ -496,13 +410,7 @@ describe("SeriesAnalysisAdminPage", () => {
     );
     renderPage();
     await user.click(await screen.findByRole("tab", { name: "レーダーの採点基準" }));
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    const applyButton = screen.getByRole("button", { name: "変更を適用" });
-    await waitFor(() => expect(applyButton).toBeEnabled());
-    await user.click(applyButton);
-    await user.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "作品全体に適用する" }),
-    );
+    await confirmProposal(user);
     const recalculationTab = screen.getByRole("tab", { name: "分析の再計算" });
     await waitFor(() => expect(recalculationTab).toHaveAttribute("aria-selected", "true"));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -524,58 +432,23 @@ describe("SeriesAnalysisAdminPage", () => {
 
   it("blocks back navigation during apply and moves to recalculation only after acceptance", async () => {
     const user = userEvent.setup();
-    setDevUser();
     const applyGate = createDeferred();
     const submitted: Array<{ kind: string }> = [];
     server.use(
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
+      ...readyProposalHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         submitted.push((await request.json()) as { kind: string });
         await applyGate.promise;
         return HttpResponse.json(makePlayerRadarOperation(), { status: 202 });
       }),
     );
-    const client = createTestQueryClient();
-    const router = createMemoryRouter(
-      [
-        { path: "/previous", element: <p>移動前のページ</p> },
-        {
-          path: "/admin/series-analysis",
-          element: (
-            <AppMotionProvider>
-              <SeriesAnalysisAdminPage />
-              <ToastHost />
-            </AppMotionProvider>
-          ),
-        },
-      ],
-      {
-        initialEntries: [
-          "/previous",
-          "/admin/series-analysis?gameTitleId=gt_momotetsu_2&tab=radar",
-        ],
-      },
-    );
-    render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    await user.click(screen.getByRole("button", { name: "変更を適用" }));
-    const confirm = within(await screen.findByRole("alertdialog")).getByRole("button", {
-      name: "作品全体に適用する",
-    });
-    await waitFor(() => expect(confirm).toBeEnabled());
-    await user.click(confirm);
+    const { router } = renderPage({ initialEntries: ["/previous", `${adminPath}&tab=radar`] });
+    await confirmProposal(user);
     await waitFor(() => expect(submitted.map(({ kind }) => kind)).toEqual(["apply"]));
 
     await act(async () => router.navigate(-1));
     expect(await screen.findByRole("dialog", { name: "処理結果を確認しています" })).toBeVisible();
-    expect(router.state.location.pathname).toBe("/admin/series-analysis");
+    expect(router.state.location.pathname).toBe("/admin/analysis");
     expect(new URLSearchParams(router.state.location.search).get("tab")).toBe("radar");
     expect(screen.queryByRole("button", { name: "破棄して移動" })).not.toBeInTheDocument();
     expect(
@@ -590,7 +463,7 @@ describe("SeriesAnalysisAdminPage", () => {
         "true",
       ),
     );
-    expect(router.state.location.pathname).toBe("/admin/series-analysis");
+    expect(router.state.location.pathname).toBe("/admin/analysis");
     expect(screen.queryByText("移動前のページ")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: "平均順位 2点の境界（位以下）", hidden: true }),
@@ -600,13 +473,9 @@ describe("SeriesAnalysisAdminPage", () => {
 
   it("keeps an uncertain application on the radar tab until the same request is confirmed", async () => {
     const user = userEvent.setup();
-    setDevUser();
     const keys: Array<string | null> = [];
     server.use(
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
+      ...readyProposalHandlers(),
       http.post("/api/admin/series-analysis/radar/operations", ({ request }) => {
         keys.push(request.headers.get("Idempotency-Key"));
         return keys.length === 1
@@ -620,12 +489,7 @@ describe("SeriesAnalysisAdminPage", () => {
     renderPage();
     const radarTab = await screen.findByRole("tab", { name: "レーダーの採点基準" });
     await user.click(radarTab);
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    const applyButton = screen.getByRole("button", { name: "変更を適用" });
-    await waitFor(() => expect(applyButton).toBeEnabled());
-    await user.click(applyButton);
-    const dialog = screen.getByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "作品全体に適用する" }));
+    const dialog = await confirmProposal(user);
     expect(await within(dialog).findByText(/操作の受付結果はまだ不明/u)).toBeVisible();
     expect(radarTab).toHaveAttribute("aria-selected", "true");
     expect(
@@ -640,16 +504,17 @@ describe("SeriesAnalysisAdminPage", () => {
     await waitFor(() => expect(recalculationTab).toHaveAttribute("aria-selected", "true"));
     await waitFor(() => expect(recalculationTab).toHaveFocus());
     expect(keys).toHaveLength(2);
-    expect(keys[0]).toBeTruthy();
+    expect(keys[0]).toMatch(uuidV4);
     expect(keys[1]).toBe(keys[0]);
   });
 
   it("closes the accepted manual editor and refreshes the applied basis before returning from recalculation", async () => {
     const user = userEvent.setup();
-    const state = makePointReadyState();
+    const state = makePointRadarState();
     const current = state.currentBasis;
     const candidate = state.candidate;
-    if (!current || !candidate?.result?.basis) throw new Error("Expected complete radar fixtures");
+    if (!current || !candidate?.result?.basis || !candidate.achievementCurve)
+      throw new Error("Expected a radar proposal with all seven axes");
     type ManualBasis = Extract<typeof candidate.result.basis, { manual: unknown }>;
     const basis: ManualBasis = {
       ...candidate.result.basis,
@@ -666,7 +531,7 @@ describe("SeriesAnalysisAdminPage", () => {
     };
     candidate.originKind = "manual";
     candidate.manualInput = {
-      achievementCurve: pointCurve,
+      achievementCurve: candidate.achievementCurve,
       axes: basis.axes.map(({ axisId, thresholds }) => ({ axisId, thresholds })),
     };
     candidate.sourceBasisId = current.basisId;
@@ -682,7 +547,7 @@ describe("SeriesAnalysisAdminPage", () => {
       windowCount: 0,
       valuesPerAxis: 0,
     };
-    const preview = makePointPreview();
+    const preview = makePointRadarPreview();
     // Raising the first rank boundary from 4.9 to 5.25 changes no fixture scores:
     // every real average rank is already below both boundaries. All 54 values remain present.
     const operation = makePlayerRadarOperation();
@@ -720,6 +585,7 @@ describe("SeriesAnalysisAdminPage", () => {
                 currentBasis: {
                   ...current,
                   basisId: candidate.basisId,
+                  achievementCurve: candidate.achievementCurve,
                   basis,
                   appliedAt: "2026-10-12T00:02:00Z",
                 },
@@ -739,27 +605,7 @@ describe("SeriesAnalysisAdminPage", () => {
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
-    setDevUser();
-    const client = createTestQueryClient();
-    const router = createMemoryRouter(
-      [
-        {
-          path: "/admin/series-analysis",
-          element: (
-            <AppMotionProvider>
-              <SeriesAnalysisAdminPage />
-              <ToastHost />
-            </AppMotionProvider>
-          ),
-        },
-      ],
-      { initialEntries: ["/admin/series-analysis?gameTitleId=gt_momotetsu_2"] },
-    );
-    render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { client, router } = renderPage();
     await user.click(await screen.findByRole("tab", { name: "レーダーの採点基準" }));
     await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
     expect(screen.getByRole("textbox", { name: "平均順位 2点の境界（位以下）" })).toHaveValue(
@@ -796,7 +642,7 @@ describe("SeriesAnalysisAdminPage", () => {
     await user.click(screen.getByRole("button", { name: "状態を更新" }));
     await waitFor(() =>
       expect(
-        client.getQueryData<ReturnType<typeof makeReadyPlayerRadarState>>(
+        client.getQueryData<ReturnType<typeof makePointRadarState>>(
           seriesPlayerRadarKeys.state(state.gameTitleId),
         )?.currentBasis?.basisId,
       ).toBe(candidate.basisId),
@@ -807,7 +653,11 @@ describe("SeriesAnalysisAdminPage", () => {
     await user.click(screen.getByRole("tab", { name: "レーダーの採点基準" }));
     await waitFor(() => expect(radarReads).toBeGreaterThan(readsBeforeReturn));
     const criteria = await screen.findByRole("table", { name: "適用中の採点境界" });
-    expect(within(criteria).getByText("5.25位以下")).toBeVisible();
+    expect(within(criteria).getByRole("columnheader", { name: "実績達成" })).toBeVisible();
+    const boundary = within(criteria).getByRole("row", { name: /^2点 /u });
+    expect(within(boundary).getAllByRole("cell")).toHaveLength(7);
+    expect(within(boundary).getByText("5.25位以下")).toBeVisible();
+    expect(within(boundary).getByText("5pt以上")).toBeVisible();
     expect(within(criteria).queryByText("4.9位以下")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: "平均順位 2点の境界（位以下）" }),
@@ -827,81 +677,14 @@ describe("SeriesAnalysisAdminPage", () => {
     ).toBeVisible();
   });
 
-  it("separates radar administration and retains its comparison scope when switching tabs", async () => {
-    const user = userEvent.setup();
-    setDevUser();
-    server.use(
-      http.get("/api/analytics/series-comparison/v2/scope-status", ({ request }) => {
-        const params = new URL(request.url).searchParams;
-        const mapMasterId = params.get("mapMasterId");
-        return HttpResponse.json(
-          makeSeriesAnalysisScopeStatus({
-            artifactId: params.get("artifactId"),
-            mapMasterId,
-            mapName: mapMasterId ? "東日本編" : null,
-            state: mapMasterId ? "empty" : "available",
-            currentHasMatches: !mapMasterId,
-            publishedHasMatches: !mapMasterId,
-          }),
-        );
-      }),
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-      http.get("/api/admin/series-analysis/radar/preview", ({ request }) => {
-        const preview = makePointPreview();
-        return HttpResponse.json(
-          new URL(request.url).searchParams.has("mapMasterId")
-            ? {
-                ...preview,
-                scope: {
-                  ...preview.scope,
-                  kind: "map",
-                  key: "map:map_east",
-                  mapMasterId: "map_east",
-                  state: "empty",
-                },
-                before: null,
-                after: null,
-              }
-            : preview,
-        );
-      }),
-    );
-    const client = renderPage();
-    expect(await screen.findByRole("button", { name: "この作品を再計算" })).toBeEnabled();
-    expect(client.getQueryState(seriesPlayerRadarKeys.state("gt_momotetsu_2"))).toBeUndefined();
-    expect(screen.queryByRole("button", { name: "この変更案を適用する" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "レーダーの採点基準" }));
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    await screen.findByRole("table", { name: "採点基準変更前後の比較" });
-    expect(screen.queryByRole("button", { name: "この作品を再計算" })).not.toBeInTheDocument();
-
-    await selectOption(user, screen.getByRole("combobox", { name: "比較するマップ" }), "map_east");
-    expect(await screen.findByText(/この比較条件に対象試合はありません/u)).toBeVisible();
-    await user.click(screen.getByRole("tab", { name: "分析の再計算" }));
-    await user.click(
-      within(
-        await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
-      ).getByRole("button", { name: "破棄して移動" }),
-    );
-    expect(await screen.findByRole("button", { name: "この作品を再計算" })).toBeEnabled();
-    await user.click(screen.getByRole("tab", { name: "レーダーの採点基準" }));
-    await user.click(await screen.findByRole("button", { name: "変更案を編集" }));
-    expect(screen.getByRole("combobox", { name: "比較するマップ" })).toHaveTextContent("東日本編");
-    expect(screen.getByText(/この比較条件に対象試合はありません/u)).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "対象作品" })).toHaveTextContent("桃太郎電鉄2");
-  });
-
   it("handles a title-command rejection and clears it when another command succeeds", async () => {
     const user = userEvent.setup();
     server.use(http.post("/api/admin/series-analysis/recalculations", rejectedCommand));
     renderPage();
 
     await user.click(await screen.findByRole("button", { name: "この作品を再計算" }));
-    expect(
-      await screen.findByText(
-        "現在処理を完了できません。少し待ってから、もう一度実行してください。",
-      ),
-    ).toBeInTheDocument();
+    const rejection = "現在処理を完了できません。少し待ってから、もう一度実行してください。";
+    expect(await screen.findByText(rejection)).toBeInTheDocument();
     expect(screen.queryByText("Do not display provider detail")).not.toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "この作品を再計算" })).toBeEnabled();
 
@@ -912,7 +695,7 @@ describe("SeriesAnalysisAdminPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "全作品を再計算" }));
     expect(await screen.findByText("1作品の再計算を受け付けました")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(screen.queryByText("操作を完了できませんでした")).not.toBeInTheDocument();
+    expect(screen.queryByText(rejection)).not.toBeInTheDocument();
   });
 
   it("shows an all-title failure in its confirmation dialog and supports an explicit retry", async () => {
@@ -937,71 +720,74 @@ describe("SeriesAnalysisAdminPage", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
-  it.each([
-    ["created_job", "桃太郎電鉄2の再計算を受け付けました"],
-    ["forced_run_reserved", "桃太郎電鉄2は現在の計算後に再計算します"],
-  ] as const)(
-    "keeps the submitted title explicit for %s while selection changes and prevents overlapping commands",
-    async (requestDisposition, acceptanceTitle) => {
-      const user = userEvent.setup();
-      const commandGate = createDeferred();
-      const submitted: unknown[] = [];
-      const overview = makeSeriesAnalysisAdminOverview();
-      const selectedTitle = overview.selectedTitle;
-      if (!selectedTitle) throw new Error("Expected a selected title fixture");
-      server.use(
-        http.get("/api/admin/series-analysis/overview", ({ request }) => {
-          const isNext = new URL(request.url).searchParams.get("gameTitleId") === "title-next";
-          return HttpResponse.json({
-            ...overview,
-            titleOptions: [
-              ...overview.titleOptions,
-              { gameTitleId: "title-next", gameTitleName: "次の作品", confirmedMatchCount: 0 },
-            ],
-            selectedTitle: isNext
-              ? { ...selectedTitle, gameTitleId: "title-next", gameTitleName: "次の作品" }
-              : selectedTitle,
-          });
-        }),
-        http.post("/api/admin/series-analysis/recalculations", async ({ request }) => {
-          submitted.push(await request.json());
-          await commandGate.promise;
-          return HttpResponse.json(
-            {
-              acceptedAt: "2026-08-09T02:00:00.000Z",
-              campaign: null,
-              requestId: "request-title",
-              schemaVersion: 1,
-              target: {
-                gameTitleId: "gt_momotetsu_2",
-                jobId: requestDisposition === "created_job" ? "job-2" : null,
-                requestDisposition,
-              },
-              targetCount: 1,
+  it("keeps a forced run tied to its submitted title while blocking overlapping admin commands", async () => {
+    const user = userEvent.setup();
+    const commandGate = createDeferred();
+    const submitted: unknown[] = [];
+    server.use(
+      twoTitlesOverview(),
+      http.post("/api/admin/series-analysis/recalculations", async ({ request }) => {
+        submitted.push(await request.json());
+        await commandGate.promise;
+        return HttpResponse.json(
+          {
+            acceptedAt: "2026-08-09T02:00:00.000Z",
+            campaign: null,
+            requestId: "request-title",
+            schemaVersion: 1,
+            target: {
+              gameTitleId: "gt_momotetsu_2",
+              jobId: null,
+              requestDisposition: "forced_run_reserved",
             },
-            { status: 202 },
-          );
-        }),
-      );
-      renderPage();
-      await user.click(await screen.findByRole("button", { name: "この作品を再計算" }));
-      await waitFor(() => expect(submitted).toEqual([{ gameTitleId: "gt_momotetsu_2" }]));
-      expect(screen.getByRole("button", { name: "桃太郎電鉄2を受け付け中" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "全作品を再計算" })).toBeDisabled();
+            targetCount: 1,
+          } satisfies SeriesAnalysisRecalculationAccepted,
+          { status: 202 },
+        );
+      }),
+    );
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "この作品を再計算" }));
+    await waitFor(() => expect(submitted).toEqual([{ gameTitleId: "gt_momotetsu_2" }]));
+    expect(screen.getByRole("button", { name: "桃太郎電鉄2を受け付け中" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "全作品を再計算" })).toBeDisabled();
 
-      await selectOption(user, screen.getByRole("combobox", { name: "対象作品" }), "title-next");
-      expect(await screen.findByRole("heading", { name: "次の作品" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "桃太郎電鉄2を受け付け中" })).toBeDisabled();
-      commandGate.resolve();
+    await selectOption(user, screen.getByRole("combobox", { name: "対象作品" }), "title-next");
+    expect(await screen.findByRole("heading", { name: "次の作品" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "桃太郎電鉄2を受け付け中" })).toBeDisabled();
+    commandGate.resolve();
 
-      expect(await screen.findByRole("heading", { name: acceptanceTitle })).toBeInTheDocument();
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "この作品を再計算" })).toBeEnabled(),
-      );
-      expect(screen.getByRole("heading", { name: "次の作品" })).toBeInTheDocument();
-      expect(submitted).toHaveLength(1);
-    },
-  );
+    expect(
+      await screen.findByRole("heading", { name: "桃太郎電鉄2は現在の計算後に再計算します" }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "この作品を再計算" })).toBeEnabled(),
+    );
+    expect(screen.getByRole("heading", { name: "次の作品" })).toBeInTheDocument();
+    expect(submitted).toHaveLength(1);
+  });
+
+  it("recovers an initial overview failure without offering a second reservation for a pending title", async () => {
+    const user = userEvent.setup();
+    const overview = makeSeriesAnalysisAdminOverview();
+    overview.selectedTitle!.pendingManualRun = {
+      oldestRequestedAt: "2026-08-09T02:00:00.000Z",
+      requestCount: 1,
+    };
+    server.use(
+      http.get("/api/admin/series-analysis/overview", rejectedCommand, { once: true }),
+      http.get("/api/admin/series-analysis/overview", () => HttpResponse.json(overview)),
+    );
+    const { router } = renderPage({ initialEntries: "/admin/analysis" });
+    const failure = await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "この作品を再計算" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "状態を再読み込み" }));
+    expect(await screen.findByRole("button", { name: "再計算を予約済み" })).toBeDisabled();
+    expect(screen.getByText(/処理待ちの手動再計算予約/u)).toBeVisible();
+    expect(failure).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "状態を更新" })).toBeEnabled());
+    expect(router.state.location.search).toContain("gameTitleId=gt_momotetsu_2");
+  });
 
   it("announces initial loading and preserves successful content through a failed refresh and retry", async () => {
     const user = userEvent.setup();

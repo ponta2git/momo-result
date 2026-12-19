@@ -8,7 +8,8 @@ import { makeSeriesAnalysisStatus } from "@/test/msw/seriesAnalysisFixtures";
 
 type Calculation = NonNullable<SeriesAnalysisStatusResponse["calculation"]>;
 
-function calculation(status: Calculation["status"]): Calculation {
+function calculation(status: Calculation["status"] | null): Calculation | null {
+  if (!status) return null;
   return {
     finishedAt: status === "queued" || status === "running" ? null : "2026-08-09T02:10:00.000Z",
     requestedAt: "2026-08-09T02:00:00.000Z",
@@ -18,174 +19,97 @@ function calculation(status: Calculation["status"]): Calculation {
   };
 }
 
-function renderFeedback({
-  confirmedMatchCount = 12,
-  displayedPublishedAt,
-  hasError = false,
-  loading = false,
-  refreshing = false,
-  status = makeSeriesAnalysisStatus(),
-}: {
-  confirmedMatchCount?: number;
-  displayedPublishedAt?: string;
-  hasError?: boolean;
-  loading?: boolean;
-  refreshing?: boolean;
-  status?: SeriesAnalysisStatusResponse | null | undefined;
-} = {}) {
+function renderFeedback(
+  status: SeriesAnalysisStatusResponse | undefined,
+  {
+    confirmedMatchCount = 12,
+    displayedPublishedAt,
+    hasError = false,
+  }: { confirmedMatchCount?: number; displayedPublishedAt?: string; hasError?: boolean } = {},
+) {
   const onRefresh = vi.fn();
-  const view = render(
+  render(
     <SeriesAnalysisStatusFeedback
       confirmedMatchCount={confirmedMatchCount}
       displayedPublishedAt={displayedPublishedAt}
       hasError={hasError}
-      loading={loading}
-      refreshing={refreshing}
-      status={status ?? undefined}
+      loading={false}
+      refreshing={false}
+      status={status}
       onRefresh={onRefresh}
     />,
   );
-  return { ...view, onRefresh };
+  return onRefresh;
 }
 
 describe("SeriesAnalysisStatusFeedback", () => {
   it("describes the displayed artifact while a newer publication is held", () => {
-    renderFeedback({
-      displayedPublishedAt: "2026-08-08T01:02:00.000Z",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "stale",
-        calculation: calculation("running"),
-      }),
-    });
+    renderFeedback(
+      makeSeriesAnalysisStatus({ artifactFreshness: "stale", calculation: calculation("running") }),
+      { displayedPublishedAt: "2026-08-08T01:02:00.000Z" },
+    );
     const notice = screen.getByRole("status");
     expect(notice).toHaveTextContent("2026/08/08 10:02更新のデータ");
     expect(notice).not.toHaveTextContent("2026/08/09 10:02");
   });
-  it.each([
-    {
-      expectedTitle: "分析データの再計算を待っています",
-      status: makeSeriesAnalysisStatus({ calculation: calculation("queued") }),
-    },
-    {
-      expectedTitle: "分析データを再計算中です",
-      status: makeSeriesAnalysisStatus({ calculation: calculation("running") }),
-    },
-    {
-      expectedTitle: "新しい戦績データの計算を待っています",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "stale",
-        calculation: calculation("queued"),
-      }),
-    },
-    {
-      expectedTitle: "新しい戦績データを計算中です",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "stale",
-        calculation: calculation("running"),
-      }),
-    },
-    {
-      expectedTitle: "分析データを再計算できませんでした",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "stale",
-        calculation: calculation("failed"),
-      }),
-    },
-    {
-      expectedTitle: "分析データの再計算が時間内に完了しませんでした",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "stale",
-        calculation: calculation("timed_out"),
-      }),
-    },
-    {
-      expectedTitle: "新しい試合結果はまだ反映されていません",
-      status: makeSeriesAnalysisStatus({ artifactFreshness: "stale", calculation: null }),
-    },
-  ])("keeps the last artifact visible for $expectedTitle", ({ expectedTitle, status }) => {
-    renderFeedback({ status });
-
-    const notice = screen.getByRole("status");
-    expect(notice).toHaveTextContent(expectedTitle);
-    expect(notice).toHaveTextContent("2026/08/09 10:02更新のデータ");
-  });
 
   it.each([
-    {
-      confirmedMatchCount: 12,
-      expectedTitle: "戦績データの計算を待っています",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: calculation("queued"),
-        currentArtifact: null,
-      }),
-    },
-    {
-      confirmedMatchCount: 12,
-      expectedTitle: "戦績データを計算中です",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: calculation("running"),
-        currentArtifact: null,
-      }),
-    },
-    {
-      confirmedMatchCount: 12,
-      expectedTitle: "戦績データを計算できませんでした",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: calculation("failed"),
-        currentArtifact: null,
-      }),
-    },
-    {
-      confirmedMatchCount: 12,
-      expectedTitle: "戦績データの計算が時間内に完了しませんでした",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: calculation("timed_out"),
-        currentArtifact: null,
-      }),
-    },
-    {
-      confirmedMatchCount: 0,
-      expectedTitle: "対戦データがありません",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: null,
-        currentArtifact: null,
-      }),
-    },
-    {
-      confirmedMatchCount: 12,
-      expectedTitle: "表示できる分析データがありません",
-      status: makeSeriesAnalysisStatus({
-        artifactFreshness: "unavailable",
-        calculation: null,
-        currentArtifact: null,
-      }),
-    },
-  ])(
-    "uses the no-artifact oracle for $expectedTitle",
-    ({ confirmedMatchCount, expectedTitle, status }) => {
-      renderFeedback({ confirmedMatchCount, status });
-
-      expect(screen.getByRole("heading", { name: expectedTitle })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "状態を再確認" })).toBeInTheDocument();
+    ["current", "queued", "分析データの再計算を待っています"],
+    ["current", "running", "分析データを再計算中です"],
+    ["stale", "queued", "新しい戦績データの計算を待っています"],
+    ["stale", "running", "新しい戦績データを計算中です"],
+    ["stale", "failed", "分析データを再計算できませんでした"],
+    ["stale", "timed_out", "分析データの再計算が時間内に完了しませんでした"],
+    ["stale", null, "新しい試合結果はまだ反映されていません"],
+  ] as const)(
+    "keeps the displayed timestamp for %s results during %s",
+    (artifactFreshness, state, title) => {
+      renderFeedback(
+        makeSeriesAnalysisStatus({ artifactFreshness, calculation: calculation(state) }),
+      );
+      const notice = screen.getByRole("status");
+      expect(notice).toHaveTextContent(title);
+      expect(notice).toHaveTextContent("2026/08/09 10:02更新のデータ");
     },
   );
 
-  it("distinguishes status-read failures with and without a cached artifact", async () => {
-    const user = userEvent.setup();
-    const cached = renderFeedback({ hasError: true });
+  it.each([
+    ["queued", 12, "戦績データの計算を待っています"],
+    ["running", 12, "戦績データを計算中です"],
+    ["failed", 12, "戦績データを計算できませんでした"],
+    ["timed_out", 12, "戦績データの計算が時間内に完了しませんでした"],
+    [null, 0, "対戦データがありません"],
+    [null, 12, "表示できる分析データがありません"],
+  ] as const)(
+    "explains why no results are available for %s with %i confirmed matches",
+    (state, confirmedMatchCount, title) => {
+      renderFeedback(
+        makeSeriesAnalysisStatus({
+          artifactFreshness: "unavailable",
+          calculation: calculation(state),
+          currentArtifact: null,
+        }),
+        { confirmedMatchCount },
+      );
+      expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "状態を再確認" })).toBeEnabled();
+    },
+  );
 
-    expect(screen.getByRole("status")).toHaveTextContent("計算状態を確認できません");
-    await user.click(screen.getByRole("button", { name: "状態を再確認" }));
-    expect(cached.onRefresh).toHaveBeenCalledOnce();
-
-    cached.unmount();
-    renderFeedback({ hasError: true, status: null });
-    expect(screen.getByRole("heading", { name: "戦績データを取得できません" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "状態を再確認" })).toBeInTheDocument();
-  });
+  it.each([true, false])(
+    "offers retry after a status read fails with a cached publication: %s",
+    async (cached) => {
+      const user = userEvent.setup();
+      const retry = renderFeedback(cached ? makeSeriesAnalysisStatus() : undefined, {
+        hasError: true,
+      });
+      if (cached) expect(screen.getByRole("status")).toHaveTextContent("計算状態を確認できません");
+      else
+        expect(
+          screen.getByRole("heading", { name: "戦績データを取得できません" }),
+        ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "状態を再確認" }));
+      expect(retry).toHaveBeenCalledOnce();
+    },
+  );
 });

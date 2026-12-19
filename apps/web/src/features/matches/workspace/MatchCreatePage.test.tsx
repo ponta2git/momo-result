@@ -1,11 +1,9 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter, Link, useLocation } from "react-router";
+import { Link } from "react-router";
 import type { RouteObject } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
@@ -24,33 +22,31 @@ import { installMatchMediaController } from "@/test/doubles/dom";
 import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { makeHeldEventRecordContext, makeHeldEventListItem } from "@/test/factories/heldEvents";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
 let user: ReturnType<typeof userEvent.setup>;
 
-function LocationProbe() {
-  const location = useLocation();
-  return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
 async function waitForMatchCreateReady() {
-  expect(await screen.findByRole("button", { name: "開催（必須）を変更" })).toBeEnabled();
+  await findEnabledButton("開催（必須）を変更");
 }
 
 describe("MatchCreatePage", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    setDevUser();
     queryClient = createTestQueryClient();
     user = userEvent.setup();
-    return installMatchMediaController(false).restore;
+    installMatchMediaController(false);
   });
 
   async function changeRole(role: AuthMeResponse["role"]) {
@@ -73,7 +69,6 @@ describe("MatchCreatePage", () => {
     "confirms manual input into the returned match and reads its result and note",
     { timeout: 15_000 },
     async () => {
-      setDevUser();
       const noteBody = "カード交換を次戦に生かす";
       const expectedRequest = {
         achievements: [],
@@ -172,7 +167,7 @@ describe("MatchCreatePage", () => {
           }),
         ),
       ).toBeNull();
-      expect(operationKeys[0]).toBeTruthy();
+      expect(operationKeys[0]).toMatch(uuidV4);
       expect(new Set(reads)).toEqual(new Set(["match-manual-created"]));
       // The confirmed result is read before leaving, so the detail opens on it.
       expect(readFrom[0]).toBe("/matches/new");
@@ -192,7 +187,6 @@ describe("MatchCreatePage", () => {
   );
 
   it("loads the latest event and reads the first directory page only when choosing an event", async () => {
-    setDevUser();
     queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 10_000 } });
     const requests: URLSearchParams[] = [];
     const latest = vi.fn(() => HttpResponse.json({ latestHeldEventId: "held-latest" }));
@@ -257,7 +251,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("restores input on native Back and saves it again before native Forward without discarding", async () => {
-    setDevUser();
     server.use(
       http.get("/api/auth/me", () =>
         HttpResponse.json({
@@ -339,7 +332,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("does not restore saved input when the initial workspace data has changed", async () => {
-    setDevUser();
     const renderWorkspace = () =>
       renderWithRouter(queryClient, "/matches/new", [
         { path: "/matches/new", element: <MatchCreatePage /> },
@@ -394,48 +386,39 @@ describe("MatchCreatePage", () => {
   });
 
   it("keeps input and navigation protection when temporary storage is unavailable", async () => {
-    setDevUser();
-    const router = createMemoryRouter(
-      [
-        { path: "/matches/new", element: <MatchCreatePage /> },
-        { path: "/admin/masters", element: <p>設定管理</p> },
-        { path: "/outside", element: <p>別の作業</p> },
-      ],
-      { initialEntries: ["/matches/new"] },
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-        <ToastHost />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(queryClient, "/matches/new", [
+      {
+        path: "/matches/new",
+        element: (
+          <>
+            <MatchCreatePage />
+            <ToastHost />
+          </>
+        ),
+      },
+      { path: "/admin/masters", element: <p>設定管理</p> },
+      { path: "/outside", element: <p>別の作業</p> },
+    ]);
     await waitForMatchCreateReady();
     await user.type(screen.getByRole("textbox", { name: "試合メモ（任意）" }), "保持する入力");
-    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Storage unavailable", "QuotaExceededError");
     });
-    try {
-      await user.click(screen.getByRole("button", { name: "設定管理へ" }));
-      expect(
-        await screen.findByText(
-          "入力内容を一時保存できなかったため、設定管理へ移動しませんでした。もう一度お試しください。",
-        ),
-      ).toBeInTheDocument();
-      expect(router.state.location.pathname).toBe("/matches/new");
-      expect(screen.getByRole("textbox", { name: "試合メモ（任意）" })).toHaveValue("保持する入力");
-      act(() => {
-        void router.navigate("/outside");
-      });
-      expect(
-        await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
-      ).toBeVisible();
-    } finally {
-      storage.mockRestore();
-    }
+    await user.click(screen.getByRole("button", { name: "設定管理へ" }));
+    expect(
+      await screen.findByText(
+        "入力内容を一時保存できなかったため、設定管理へ移動しませんでした。もう一度お試しください。",
+      ),
+    ).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/matches/new");
+    expect(screen.getByRole("textbox", { name: "試合メモ（任意）" })).toHaveValue("保持する入力");
+    await act(() => router.navigate("/outside"));
+    expect(
+      await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" }),
+    ).toBeVisible();
   });
 
   it("keeps settings navigation pending until the destination loader finishes", async () => {
-    setDevUser();
     const destinationGate = createDeferred();
     let destinationStarted = false;
     mountCreatePage("/matches/new", {
@@ -456,9 +439,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("does not treat the initial held-event default as a user edit", async () => {
-    window.sessionStorage.clear();
-    setDevUser();
-
     mountCreatePage();
 
     await waitForMatchCreateReady();
@@ -468,7 +448,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("prefills the requested held event with its server-supplied next match number", async () => {
-    setDevUser();
     const unrelatedRead = vi.fn(() => new HttpResponse(null, { status: 500 }));
     server.use(
       http.get("/api/member-aliases", unrelatedRead),
@@ -499,7 +478,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("retries the requested event and uses the latest only when it was deleted", async () => {
-    setDevUser();
     const reads: string[] = [];
     let deleted = false;
     server.use(
@@ -539,7 +517,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("numbers the match from a fresh read of its held event, not an older list entry", async () => {
-    setDevUser();
     // A list cached before a deletion still says 3; the event's own read says 2.
     queryClient.setQueryData(
       heldEventsQueryOptions({ page: 1, pageSize: heldEventPickerPageSize }).queryKey,
@@ -571,7 +548,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("carries the previous match's conditions over, and picks a lone candidate otherwise", async () => {
-    setDevUser();
     mswState.gameTitles.push({
       ...mswState.gameTitles[0]!,
       displayOrder: 2,
@@ -632,15 +608,13 @@ describe("MatchCreatePage", () => {
   });
 
   it("preserves user input when only the preferred event changes", async () => {
-    setDevUser();
-    renderWithRouter(queryClient, "/matches/new", [
+    const { router } = renderWithRouter(queryClient, "/matches/new", [
       {
         path: "/matches/new",
         element: (
           <>
             <Link to="/matches/new?heldEventId=held-requested">作成コンテキストを更新</Link>
             <Link to="/matches/new?matchDraftId=another-draft">別の下書きを入力</Link>
-            <LocationProbe />
             <MatchCreatePage />
           </>
         ),
@@ -655,11 +629,7 @@ describe("MatchCreatePage", () => {
 
     await user.click(screen.getByRole("link", { name: "作成コンテキストを更新" }));
 
-    await waitFor(() =>
-      expect(screen.getByLabelText("current location")).toHaveTextContent(
-        "heldEventId=held-requested",
-      ),
-    );
+    await waitFor(() => expect(router.state.location.search).toBe("?heldEventId=held-requested"));
     expect(screen.getByLabelText("試合番号")).toHaveValue("9");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
@@ -680,8 +650,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("keys local form state by authenticated principal identity", async () => {
-    setDevUser();
-
     mountCreatePage();
 
     await waitForMatchCreateReady();
@@ -721,7 +689,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("trims match draft deep link ids before loading draft details", async () => {
-    setDevUser();
     let requestedDraftId = "";
     server.use(
       http.get("/api/match-drafts/:draftId/review", ({ params }) => {
@@ -737,7 +704,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("initializes from a draft summary after its initial request is retried", async () => {
-    setDevUser();
     let failDraftDetail = true;
     const draft = makeMatchDraftReviewResponse("draft-retry", {
       matchNoInEvent: 7,
@@ -768,7 +734,6 @@ describe("MatchCreatePage", () => {
   });
 
   it("can create its first held event after a failed attempt", async () => {
-    setDevUser();
     const reads: string[] = [];
     let failCreation = true;
     server.use(
@@ -793,13 +758,13 @@ describe("MatchCreatePage", () => {
     await user.click(eventDisclosure);
     await user.click(screen.getByRole("button", { name: "作成して選択" }));
 
-    const failure = await screen.findByRole("heading", { name: "開催を追加できませんでした" });
-    const notice = failure.closest("section");
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("開催を追加できませんでした");
     expect(notice).toHaveTextContent("試合条件も変更していません");
     expect(notice).toHaveTextContent("もう一度作成してください");
-    expect(screen.getByRole("button", { name: "作成して選択" })).toBeEnabled();
+    const retry = await findEnabledButton("作成して選択");
     failCreation = false;
-    await user.click(screen.getByRole("button", { name: "作成して選択" }));
+    await user.click(retry);
     await waitFor(() => expect(reads).toEqual(["held-created"]));
     expect(screen.getByLabelText("試合番号")).toHaveValue("1");
   });

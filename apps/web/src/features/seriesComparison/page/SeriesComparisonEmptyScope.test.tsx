@@ -1,9 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { SeriesComparisonPage } from "@/features/seriesComparison/page/SeriesComparisonPage";
@@ -18,6 +15,7 @@ import {
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 // Empty-scope navigation is the oracle; load the real populated view before timing interactions.
@@ -28,20 +26,13 @@ beforeAll(() =>
   ]),
 );
 
-function renderScope() {
+function renderScope(focus = "") {
   const client = createTestQueryClient();
-  const router = createMemoryRouter(
-    [{ path: "/analytics/series", element: <SeriesComparisonPage /> }],
-    {
-      initialEntries: [
-        "/analytics/series?gameTitleId=gt_momotetsu_2&view=overview&seasonMasterId=season_current&mapMasterId=map_empty",
-      ],
-    },
-  );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+  const { router } = renderWithRouter(
+    client,
+    "/analytics/series?gameTitleId=gt_momotetsu_2&view=overview&seasonMasterId=season_current&mapMasterId=map_empty" +
+      focus,
+    [{ path: "/analytics/series", Component: SeriesComparisonPage }],
   );
   return { client, router };
 }
@@ -262,13 +253,13 @@ describe("SeriesComparison empty scope", () => {
         }),
       ),
     );
-    const { client, router } = renderScope();
+    const { client, router } = renderScope("&focusMatchId=previous-match");
     await waitFor(() =>
       expect(new URLSearchParams(router.state.location.search).has("mapMasterId")).toBe(false),
     );
-    expect(new URLSearchParams(router.state.location.search).get("seasonMasterId")).toBe(
-      "season_current",
-    );
+    const selection = new URLSearchParams(router.state.location.search);
+    expect(selection.get("seasonMasterId")).toBe("season_current");
+    expect(selection.has("focusMatchId")).toBe(false);
     expect(await screen.findByText(/表示条件を調整しました/u)).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "プレーヤーレーダー" })).toBeInTheDocument();
     await waitFor(() => expect(client.isFetching()).toBe(0));

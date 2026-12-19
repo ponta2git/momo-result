@@ -18,6 +18,17 @@ const scope = {
   workspaceKey: "draft/1",
 };
 
+function makeDraft() {
+  return {
+    accountId: scope.accountId,
+    acknowledgedCellIds: ["players.0.rank"],
+    baselineFingerprint: matchWorkspaceValuesFingerprint(values, "review"),
+    savedAt: new Date().toISOString(),
+    values: structuredClone(values),
+    version: 2 as const,
+  };
+}
+
 describe("matchWorkspaceSessionDraft", () => {
   it("restores pending achievement selections with their concurrency versions and result baseline", () => {
     const editing = {
@@ -34,66 +45,30 @@ describe("matchWorkspaceSessionDraft", () => {
         },
       ],
     };
-    const draft = {
-      accountId: scope.accountId,
-      acknowledgedCellIds: [],
-      baselineFingerprint: "base",
-      savedAt: new Date().toISOString(),
-      values: editing,
-      version: 2 as const,
-    };
-    expect(saveMatchWorkspaceSessionDraft(scope, draft)).toBe(true);
-    expect(loadMatchWorkspaceSessionDraft(scope)?.values).toEqual(editing);
+    const editScope = { ...scope, mode: "edit" as const };
+    const draft = { ...makeDraft(), values: editing };
+    expect(saveMatchWorkspaceSessionDraft(editScope, draft)).toBe(true);
+    expect(loadMatchWorkspaceSessionDraft(editScope)?.values).toEqual(editing);
     expect(matchWorkspaceValuesFingerprint(editing, "edit")).not.toBe(
       matchWorkspaceValuesFingerprint({ ...editing, expectedVersion: "13" }, "edit"),
     );
   });
 
-  it("round-trips a valid draft through session storage", () => {
-    const key = matchWorkspaceSessionDraftKey(scope);
-    const draft = {
-      accountId: scope.accountId,
-      acknowledgedCellIds: ["players.0.rank"],
-      baselineFingerprint: matchWorkspaceValuesFingerprint(values, "review"),
-      savedAt: new Date().toISOString(),
-      values: {
-        ...values,
-        players: values.players.map((player, index) =>
-          index === 0 ? { ...player, totalAssetsManYen: 12_345 } : player,
-        ) as typeof values.players,
-      },
-      version: 2 as const,
-    };
-
-    expect(saveMatchWorkspaceSessionDraft(scope, draft)).toBe(true);
-    expect(loadMatchWorkspaceSessionDraft(scope)).toEqual(draft);
-    expect(key).toContain("draft%2F1");
-    expect(key).toContain("matchWorkspaceDraft.v2.account_ponta");
-  });
-
-  it("rejects malformed or non-finite stored values", () => {
-    expect(parseMatchWorkspaceSessionDraft("not-json", scope.accountId)).toBeNull();
-    expect(
-      parseMatchWorkspaceSessionDraft(
-        JSON.stringify({
-          accountId: scope.accountId,
-          acknowledgedCellIds: [],
-          baselineFingerprint: "baseline",
-          savedAt: "2026-08-03T12:34:00.000Z",
-          values: { ...values, matchNoInEvent: null },
-          version: 2,
-        }),
-        scope.accountId,
-      ),
-    ).toBeNull();
+  it("rejects malformed JSON or a non-finite value in a current draft", () => {
+    const draft = makeDraft();
+    const now = Date.parse(draft.savedAt);
+    expect(parseMatchWorkspaceSessionDraft(JSON.stringify(draft), scope.accountId, now)).toEqual(
+      draft,
+    );
+    expect(parseMatchWorkspaceSessionDraft("not-json", scope.accountId, now)).toBeNull();
+    draft.values.matchNoInEvent = Number.NaN;
+    expect(parseMatchWorkspaceSessionDraft(JSON.stringify(draft), scope.accountId, now)).toBeNull();
   });
 
   it("restores older v2 drafts that predate achievements and notes", () => {
     const savedAt = "2026-08-03T12:00:00.000Z";
     const raw = JSON.stringify({
-      accountId: scope.accountId,
-      acknowledgedCellIds: ["players.0.rank"],
-      baselineFingerprint: "base",
+      ...makeDraft(),
       savedAt,
       values: {
         ...values,
@@ -101,7 +76,6 @@ describe("matchWorkspaceSessionDraft", () => {
         noteBody: undefined,
         numericDrafts: { "players.0.rank": "-" },
       },
-      version: 2,
     });
     expect(
       parseMatchWorkspaceSessionDraft(raw, scope.accountId, Date.parse(savedAt)),
@@ -113,39 +87,26 @@ describe("matchWorkspaceSessionDraft", () => {
 
   it("isolates drafts by authenticated account even when workspace ids are equal", () => {
     const otherScope = { ...scope, accountId: "account_eu" };
-    const draft = {
-      accountId: scope.accountId,
-      acknowledgedCellIds: [],
-      baselineFingerprint: matchWorkspaceValuesFingerprint(values, "review"),
-      savedAt: new Date().toISOString(),
-      values,
-      version: 2 as const,
-    };
-
-    expect(matchWorkspaceSessionDraftKey(otherScope)).not.toBe(
-      matchWorkspaceSessionDraftKey(scope),
-    );
+    const draft = makeDraft();
+    draft.values.players[0]!.totalAssetsManYen = 12_345;
     expect(saveMatchWorkspaceSessionDraft(scope, draft)).toBe(true);
+    expect(loadMatchWorkspaceSessionDraft(scope)).toEqual(draft);
+    expect(saveMatchWorkspaceSessionDraft(otherScope, draft)).toBe(false);
     expect(loadMatchWorkspaceSessionDraft(otherScope)).toBeNull();
     expect(loadMatchWorkspaceSessionDraft({ ...scope, workspaceKey: "draft/2" })).toBeNull();
     expect(loadMatchWorkspaceSessionDraft({ ...scope, mode: "create" })).toBeNull();
 
     window.sessionStorage.setItem(matchWorkspaceSessionDraftKey(otherScope), JSON.stringify(draft));
     expect(loadMatchWorkspaceSessionDraft(otherScope)).toBeNull();
+    expect(window.sessionStorage.getItem(matchWorkspaceSessionDraftKey(otherScope))).toBeNull();
+    expect(loadMatchWorkspaceSessionDraft(scope)).toEqual(draft);
   });
 
   it("rejects expired, invalid, and future timestamps even for automatic recovery", () => {
     const now = Date.now();
+    const draft = makeDraft();
     const serialized = (savedAt: string) =>
-      JSON.stringify({
-        accountId: scope.accountId,
-        acknowledgedCellIds: [],
-        baselineFingerprint: matchWorkspaceValuesFingerprint(values, "review"),
-        resumeAutomatically: true,
-        savedAt,
-        values,
-        version: 2,
-      });
+      JSON.stringify({ ...draft, savedAt, resumeAutomatically: true });
     expect(
       parseMatchWorkspaceSessionDraft(
         serialized(new Date(now - matchWorkspaceSessionDraftTtlMs).toISOString()),
@@ -180,22 +141,16 @@ describe("matchWorkspaceSessionDraft", () => {
   });
 
   it("treats edits and review acknowledgements as dirty state", () => {
-    const baseline = matchWorkspaceDraftFingerprint({
-      acknowledgedCellIds: [],
-      mode: "review",
-      values,
-    });
+    const original = { acknowledgedCellIds: [], mode: "review" as const, values };
+    const baseline = matchWorkspaceDraftFingerprint(original);
     const changedValue = matchWorkspaceDraftFingerprint({
-      acknowledgedCellIds: [],
-      mode: "review",
+      ...original,
       values: { ...values, matchNoInEvent: 2 },
     });
     const acknowledged = matchWorkspaceDraftFingerprint({
+      ...original,
       acknowledgedCellIds: ["players.0.rank"],
-      mode: "review",
-      values,
     });
-
     expect(changedValue).not.toBe(baseline);
     expect(acknowledged).not.toBe(baseline);
   });
@@ -209,6 +164,9 @@ describe("matchWorkspaceSessionDraft", () => {
     expect(matchWorkspaceValuesFingerprint(laterValues, "review")).toBe(
       matchWorkspaceValuesFingerprint(values, "review"),
     );
+    expect(
+      matchWorkspaceValuesFingerprint({ ...laterValues, matchDraftId: "saved" }, "review"),
+    ).not.toBe(matchWorkspaceValuesFingerprint({ ...values, matchDraftId: "saved" }, "review"));
     expect(matchWorkspaceValuesFingerprint(laterValues, "edit")).not.toBe(
       matchWorkspaceValuesFingerprint(values, "edit"),
     );

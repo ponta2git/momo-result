@@ -4,7 +4,6 @@ import { http, HttpResponse } from "msw/http";
 import type { PropsWithChildren } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { queryClient as appQueryClient } from "@/app/queryClient";
 import type { AuthMeResponse } from "@/shared/api/auth";
 import {
   adminLoginAccountsQueryOptions,
@@ -22,16 +21,7 @@ setupMsw();
 describe("useAuthorization protected reads", () => {
   it("coalesces simultaneous forbidden reads and does not restart them after unchanged auth", async () => {
     vi.stubEnv("DEV", false);
-    const client = createTestQueryClient();
-    const defaults = client.getDefaultOptions();
-    client.setDefaultOptions({
-      ...defaults,
-      queries: {
-        ...defaults.queries,
-        retry: appQueryClient.getDefaultOptions().queries?.retry ?? false,
-        retryDelay: 0,
-      },
-    });
+    const client = createTestQueryClient("production");
     const rejectReads = createDeferred();
     const finishRecheck = createDeferred();
     const requests = { auth: 0, accounts: 0, notifications: 0 };

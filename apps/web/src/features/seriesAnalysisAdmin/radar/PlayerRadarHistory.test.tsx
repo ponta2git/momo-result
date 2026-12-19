@@ -1,9 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { PlayerRadarHistoryDetail } from "@/features/seriesAnalysisAdmin/radar/PlayerRadarHistoryDetail";
@@ -23,10 +20,12 @@ import {
   makePlayerRadarBasis,
   makePlayerRadarPreview,
   makeReadyPlayerRadarState,
+  pointAchievementCurveFixture,
 } from "@/test/msw/playerRadarFixtures";
 import { makeSeriesAnalysisAdminOverview } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -70,24 +69,16 @@ function renderPage() {
       }),
     ),
   );
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/admin/series-analysis",
-        element: (
-          <AppMotionProvider>
-            <SeriesAnalysisAdminPage />
-          </AppMotionProvider>
-        ),
-      },
-    ],
-    { initialEntries: ["/admin/series-analysis?gameTitleId=gt_momotetsu_2"] },
-  );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const { router } = renderWithRouter(client, "/admin/analysis?gameTitleId=gt_momotetsu_2", [
+    {
+      path: "/admin/analysis",
+      element: (
+        <AppMotionProvider>
+          <SeriesAnalysisAdminPage />
+        </AppMotionProvider>
+      ),
+    },
+  ]);
   return { router, client };
 }
 
@@ -102,7 +93,7 @@ describe("radar revision history", () => {
           beforeBasis: null,
           afterBasis: makePlayerRadarBasis().basis,
           beforeAchievementCurve: null,
-          afterAchievementCurve: { pointThresholds: [5, 10, 20, 30, 50, 75, 100, 150, 200] },
+          afterAchievementCurve: pointAchievementCurveFixture,
         }}
       />,
     );
@@ -124,7 +115,7 @@ describe("radar revision history", () => {
           beforeBasis: makePlayerRadarBasis().basis,
           afterBasis: makePlayerRadarBasis().basis,
           beforeAchievementCurve: { thresholds: [0, 10, 25, 50, 80] },
-          afterAchievementCurve: { pointThresholds: [5, 10, 20, 30, 50, 75, 100, 150, 200] },
+          afterAchievementCurve: pointAchievementCurveFixture,
         }}
       />,
     );
@@ -243,21 +234,15 @@ describe("radar revision history", () => {
     await user.click(await screen.findByRole("button", { name: /の改訂詳細$/u }));
     const detailRegion = await screen.findByRole("region", { name: "改訂詳細" });
     const revisionFacts = within(detailRegion).getByLabelText("改訂の記録");
-    expect(within(revisionFacts).getByText("適用者").nextElementSibling).toHaveTextContent(
-      "適用時の名前",
-    );
-    expect(within(revisionFacts).getByText("案の保存者").nextElementSibling).toHaveTextContent(
-      "保存時の名前",
-    );
+    expect(revisionFacts).toHaveTextContent(/適用者\s*適用時の名前/u);
+    expect(revisionFacts).toHaveTextContent(/案の保存者\s*保存時の名前/u);
     expect(within(detailRegion).getByText("4.123456789123")).toBeVisible();
     expect(within(detailRegion).getByText("変更あり")).toBeVisible();
     await user.click(within(detailRegion).getByRole("tab", { name: "実績達成" }));
     const achievementTable = within(detailRegion).getByRole("table", {
       name: "実績達成の改訂前後の採点境界",
     });
-    expect(within(achievementTable).getAllByRole("row")).toHaveLength(6);
-    expect(within(achievementTable).getByText("50")).toBeVisible();
-    expect(within(achievementTable).getByText("60")).toBeVisible();
+    expect(within(achievementTable).getByRole("row", { name: "7点 50 60 変更あり" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "改訂一覧を表示" }));
     await user.click(await screen.findByRole("button", { name: "次の20件" }));
     await waitFor(() => expect(requests.at(-1)?.get("cursor")).toBe("revision-1"));

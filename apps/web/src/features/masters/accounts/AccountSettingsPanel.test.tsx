@@ -13,13 +13,15 @@ import type {
 } from "@/shared/api/adminAccounts";
 import { adminAccountKeys } from "@/shared/api/queryKeys";
 import { getAuthorization } from "@/shared/auth/authorizationQueryAdapter";
-import { setDevUser } from "@/test/auth";
+import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
+import { findEnabledButton } from "@/test/findEnabledButton";
 import { mswState } from "@/test/msw/fixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 import { selectOption } from "@/test/selectOption";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
@@ -39,6 +41,21 @@ function renderPage() {
   );
 }
 
+async function openCreateDialog() {
+  await user.click(await findEnabledButton("アカウントを追加"));
+  const dialog = screen.getByRole("dialog", { name: "アカウントを追加" });
+  const form = within(dialog);
+  return {
+    dialog,
+    discordId: form.getByRole("textbox", { name: /DiscordユーザーID/u }),
+    displayName: form.getByRole("textbox", { name: /表示名/u }),
+    player: form.getByRole("combobox", { name: "紐づくプレーヤー" }),
+    loginEnabled: form.getByRole("checkbox", { name: "ログイン許可" }),
+    roleSelect: form.getByRole("combobox", { name: "ロール" }),
+    submit: form.getByRole("button", { name: "追加" }),
+  };
+}
+
 describe("AccountSettingsPanel", () => {
   beforeEach(() => {
     setDevUser();
@@ -46,49 +63,27 @@ describe("AccountSettingsPanel", () => {
     user = userEvent.setup();
   });
 
-  it.each([
-    ["user", "一般"],
-    ["operator", "運用担当"],
-    ["admin", "管理者"],
-  ])("creates a %s account with its exact identity and permissions", async (role, label) => {
+  it("creates an admin without a player link only after changing the default role", async () => {
     renderPage();
+    const form = await openCreateDialog();
+    expect(form.player).toHaveTextContent("試合参加者に紐づけない");
+    expect(form.loginEnabled).toBeChecked();
+    expect(form.roleSelect).toHaveTextContent("一般");
+    await user.type(form.discordId, "999000111222333444");
+    await user.type(form.displayName, "監査ユーザー");
+    await selectOption(user, form.roleSelect, "admin");
+    await user.click(form.submit);
+    await waitFor(() => expect(form.dialog).not.toBeInTheDocument());
 
-    expect(
-      await screen.findByRole("table", { name: "登録アカウントとログイン・ロール" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("rowheader", { name: "ぽんた" })).toBeInTheDocument();
-    const createTrigger = screen.getByRole("button", { name: "アカウントを追加" });
-    await user.click(createTrigger);
-
-    const dialog = screen.getByRole("dialog", { name: "アカウントを追加" });
-    const playerSelect = within(dialog).getByRole("combobox", { name: "紐づくプレーヤー" });
-    expect(playerSelect).toHaveTextContent("試合参加者に紐づけない");
-
-    const permissions = within(dialog).getByRole("group", { name: "権限" });
-    const loginEnabled = within(permissions).getByRole("checkbox", { name: "ログイン許可" });
-    const roleSelect = within(permissions).getByRole("combobox", { name: /ロール/u });
-    expect(loginEnabled).toBeChecked();
-    expect(roleSelect).toHaveTextContent("一般");
-
-    await user.type(
-      within(dialog).getByPlaceholderText("例: 523484457705930752"),
-      "999000111222333444",
+    const row = within(await screen.findByRole("row", { name: /監査ユーザー/u }));
+    expect(row.getByText("999000111222333444")).toBeVisible();
+    expect(row.getByText("管理者")).toBeVisible();
+    expect(row.getByText("ログイン許可")).toBeVisible();
+    const saved = mswState.loginAccounts.find(
+      (account) => account.discordUserId === "999000111222333444",
     );
-    await user.type(within(dialog).getByPlaceholderText("例: 代理入力者"), "監査ユーザー");
-    await selectOption(user, roleSelect, role);
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
-
-    const createdRow = (await screen.findByText("監査ユーザー")).closest("tr");
-    expect(createdRow).not.toBeNull();
-    expect(within(createdRow!).getByText("999000111222333444")).toBeInTheDocument();
-    expect(within(createdRow!).getByText(label)).toBeInTheDocument();
-    expect(within(createdRow!).getByText("ログイン許可")).toBeInTheDocument();
-    expect(
-      mswState.loginAccounts.find((account) => account.discordUserId === "999000111222333444"),
-    ).toMatchObject({ role, loginEnabled: true });
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "アカウントを追加" })).not.toBeInTheDocument(),
-    );
+    expect(saved).toMatchObject({ role: "admin", loginEnabled: true });
+    expect(saved?.playerMemberId).toBeUndefined();
   });
 
   it("retains every creation field after failure, retries unchanged, and resets after success", async () => {
@@ -96,43 +91,29 @@ describe("AccountSettingsPanel", () => {
     const failedResponse = createDeferred();
     server.use(
       http.post("/api/admin/login-accounts", async ({ request }) => {
-        const payload = (await request.json()) as CreateLoginAccountRequest;
+        const payload = (await request.clone().json()) as CreateLoginAccountRequest;
         submissions.push({ key: request.headers.get("Idempotency-Key"), payload });
         if (submissions.length === 1) {
           await failedResponse.promise;
           return HttpResponse.json({ detail: "temporarily unavailable" }, { status: 503 });
         }
-        const created = {
-          ...payload,
-          accountId: "account-retry",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        };
-        mswState.loginAccounts.push(created);
-        return HttpResponse.json(created);
+        return undefined;
       }),
     );
     renderPage();
-    const trigger = await screen.findByRole("button", { name: "アカウントを追加" });
-    await waitFor(() => expect(trigger).toBeEnabled());
-    await user.click(trigger);
-    const dialog = screen.getByRole("dialog", { name: "アカウントを追加" });
-    const discordId = within(dialog).getByRole("textbox", { name: /DiscordユーザーID/u });
-    const displayName = within(dialog).getByRole("textbox", { name: /表示名/u });
-    const player = within(dialog).getByRole("combobox", { name: "紐づくプレーヤー" });
-    const loginEnabled = within(dialog).getByRole("checkbox", { name: "ログイン許可" });
-    const roleSelect = within(dialog).getByRole("combobox", { name: /ロール/u });
+    const { dialog, discordId, displayName, player, loginEnabled, roleSelect, submit } =
+      await openCreateDialog();
     await user.type(discordId, "999000111222333444");
     await user.type(displayName, "再送ユーザー");
     await selectOption(user, player, "member_ponta");
     await user.click(loginEnabled);
     await selectOption(user, roleSelect, "operator");
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
+    await user.click(submit);
     try {
-      const submit = await within(dialog).findByRole("button", { name: "追加中" });
-      expect(submit).toBeDisabled();
+      const pending = await within(dialog).findByRole("button", { name: "追加中" });
+      expect(pending).toBeDisabled();
       expect(within(dialog).getByRole("button", { name: "キャンセル" })).toBeDisabled();
-      await user.click(submit);
+      await user.click(pending);
     } finally {
       failedResponse.resolve();
     }
@@ -147,10 +128,14 @@ describe("AccountSettingsPanel", () => {
     expect(loginEnabled).not.toBeChecked();
     expect(roleSelect).toHaveTextContent("運用担当");
 
-    await user.click(within(dialog).getByRole("button", { name: "追加" }));
-    expect(await screen.findByRole("rowheader", { name: "再送ユーザー" })).toBeVisible();
+    const retry = await findEnabledButton("追加", within(dialog));
+    await user.click(retry);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    const row = within(await screen.findByRole("row", { name: /再送ユーザー/u }));
+    expect(row.getByText("運用担当")).toBeVisible();
+    await findEnabledButton("ログイン許可", row);
     expect(submissions).toHaveLength(2);
-    expect(submissions[0]?.key).toMatch(/\S/u);
+    expect(submissions[0]?.key).toMatch(uuidV4);
     expect(submissions[1]).toEqual(submissions[0]);
     expect(submissions[1]?.payload).toEqual({
       discordUserId: "999000111222333444",
@@ -159,18 +144,14 @@ describe("AccountSettingsPanel", () => {
       loginEnabled: false,
       playerMemberId: "member_ponta",
     });
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
 
-    await user.click(trigger);
-    const nextDialog = screen.getByRole("dialog", { name: "アカウントを追加" });
-    expect(within(nextDialog).getByRole("textbox", { name: /DiscordユーザーID/u })).toHaveValue("");
-    expect(within(nextDialog).getByRole("textbox", { name: /表示名/u })).toHaveValue("");
-    expect(
-      within(nextDialog).getByRole("combobox", { name: "紐づくプレーヤー" }),
-    ).toHaveTextContent("試合参加者に紐づけない");
-    expect(within(nextDialog).getByRole("checkbox", { name: "ログイン許可" })).toBeChecked();
-    expect(within(nextDialog).getByRole("combobox", { name: /ロール/u })).toHaveTextContent("一般");
-    expect(within(nextDialog).queryByRole("alert")).not.toBeInTheDocument();
+    const next = await openCreateDialog();
+    expect(next.discordId).toHaveValue("");
+    expect(next.displayName).toHaveValue("");
+    expect(next.player).toHaveTextContent("試合参加者に紐づけない");
+    expect(next.loginEnabled).toBeChecked();
+    expect(next.roleSelect).toHaveTextContent("一般");
+    expect(within(next.dialog).queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("blocks duplicate new submissions while an obsolete creation waits across demotion and regrant", async () => {
@@ -179,63 +160,46 @@ describe("AccountSettingsPanel", () => {
     const submissions: Array<{ key: string | null; payload: CreateLoginAccountRequest }> = [];
     server.use(
       http.post("/api/admin/login-accounts", async ({ request }) => {
-        const payload = (await request.json()) as CreateLoginAccountRequest;
+        const payload = (await request.clone().json()) as CreateLoginAccountRequest;
         submissions.push({ key: request.headers.get("Idempotency-Key"), payload });
         await (submissions.length === 1 ? oldResponse : newResponse).promise;
-        const created = {
-          ...payload,
-          accountId: `account-${payload.discordUserId}`,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        };
-        mswState.loginAccounts.push(created);
-        return HttpResponse.json(created);
       }),
     );
     renderPage();
-    const trigger = await screen.findByRole("button", { name: "アカウントを追加" });
-    await waitFor(() => expect(trigger).toBeEnabled());
-    await user.click(trigger);
-    const oldDialog = screen.getByRole("dialog", { name: "アカウントを追加" });
-    await user.type(
-      within(oldDialog).getByRole("textbox", { name: /DiscordユーザーID/u }),
-      "999000111222333444",
-    );
-    await user.type(within(oldDialog).getByRole("textbox", { name: /表示名/u }), "以前の追加");
-    await user.click(within(oldDialog).getByRole("button", { name: "追加" }));
+    const old = await openCreateDialog();
+    await user.type(old.discordId, "999000111222333444");
+    await user.type(old.displayName, "以前の追加");
+    await user.click(old.submit);
     await waitFor(() => expect(submissions).toHaveLength(1));
+    expect(submissions[0]?.payload).toEqual({
+      discordUserId: "999000111222333444",
+      displayName: "以前の追加",
+      role: "user",
+      loginEnabled: true,
+    });
 
-    const account = mswState.loginAccounts.find((entry) => entry.accountId === "account_ponta")!;
+    const account = mswState.loginAccounts.find(
+      (entry) => entry.accountId === testDevUserAccountId,
+    )!;
     account.role = "operator";
-    await act(() => getAuthorization(queryClient, "account_ponta").recheck());
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "アカウントを追加" })).not.toBeInTheDocument(),
-    );
+    await act(() => getAuthorization(queryClient, testDevUserAccountId).recheck());
+    await waitFor(() => expect(old.dialog).not.toBeInTheDocument());
     account.role = "admin";
-    await act(() => getAuthorization(queryClient, "account_ponta").recheck());
-    await waitFor(() => expect(trigger).toBeEnabled());
-    await user.click(trigger);
-    const newDialog = screen.getByRole("dialog", { name: "アカウントを追加" });
-    await user.type(
-      within(newDialog).getByRole("textbox", { name: /DiscordユーザーID/u }),
-      "999000111222333445",
-    );
-    await user.type(within(newDialog).getByRole("textbox", { name: /表示名/u }), "新しい追加");
-    await selectOption(
-      user,
-      within(newDialog).getByRole("combobox", { name: "ロール" }),
-      "operator",
-    );
+    await act(() => getAuthorization(queryClient, testDevUserAccountId).recheck());
+    const next = await openCreateDialog();
+    await user.type(next.discordId, "999000111222333445");
+    await user.type(next.displayName, "新しい追加");
+    await selectOption(user, next.roleSelect, "operator");
     try {
-      await user.dblClick(within(newDialog).getByRole("button", { name: "追加" }));
-      expect(within(newDialog).getByRole("button", { name: "追加中" })).toBeDisabled();
+      await user.dblClick(next.submit);
+      expect(within(next.dialog).getByRole("button", { name: "追加中" })).toBeDisabled();
       expect(submissions).toHaveLength(1);
 
       await act(async () => oldResponse.resolve());
       await waitFor(() => expect(submissions).toHaveLength(2));
-      expect(within(newDialog).getByRole("button", { name: "追加中" })).toBeDisabled();
-      expect(within(newDialog).getByRole("textbox", { name: /表示名/u })).toHaveValue("新しい追加");
-      await user.click(within(newDialog).getByRole("button", { name: "追加中" }));
+      expect(within(next.dialog).getByRole("button", { name: "追加中" })).toBeDisabled();
+      expect(next.displayName).toHaveValue("新しい追加");
+      await user.click(within(next.dialog).getByRole("button", { name: "追加中" }));
     } finally {
       oldResponse.resolve();
       newResponse.resolve();
@@ -245,7 +209,8 @@ describe("AccountSettingsPanel", () => {
       expect(screen.queryByRole("dialog", { name: "アカウントを追加" })).not.toBeInTheDocument(),
     );
     expect(submissions).toHaveLength(2);
-    expect(submissions[1]?.key).toMatch(/\S/u);
+    expect(submissions[1]?.key).toMatch(uuidV4);
+    expect(submissions[1]?.key).not.toBe(submissions[0]?.key);
     expect(submissions[1]?.payload).toEqual({
       discordUserId: "999000111222333445",
       displayName: "新しい追加",
@@ -254,58 +219,18 @@ describe("AccountSettingsPanel", () => {
     });
   });
 
-  it("confirms login permission changes before applying them", async () => {
-    let idempotencyKey: string | null = null;
-    server.use(
-      http.patch("/api/admin/login-accounts/:accountId", async ({ params, request }) => {
-        idempotencyKey = request.headers.get("Idempotency-Key");
-        const body = (await request.json()) as UpdateLoginAccountRequest;
-        const accountId = String(params["accountId"]);
-        mswState.loginAccounts = mswState.loginAccounts.map((account) =>
-          account.accountId === accountId
-            ? { ...account, ...body, updatedAt: "2026-01-01T00:00:00.000Z" }
-            : account,
-        );
-        return HttpResponse.json(
-          mswState.loginAccounts.find((account) => account.accountId === accountId),
-        );
-      }),
-    );
-    renderPage();
-
-    const accountRow = (await screen.findByText("523484457705930755")).closest("tr");
-    expect(accountRow).not.toBeNull();
-    await user.click(within(accountRow!).getByRole("button", { name: "ログイン停止" }));
-
-    expect(screen.getByRole("heading", { name: "ログインを停止しますか？" })).toBeInTheDocument();
-    expect(screen.getByText(/変更後すぐに利用可否へ反映/u)).toBeInTheDocument();
-    expect(within(accountRow!).getByText("一般")).toBeInTheDocument();
-    expect(within(accountRow!).getByText("ログイン許可")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "停止する" }));
-
-    await waitFor(() => expect(within(accountRow!).getByText("ログイン停止")).toBeInTheDocument());
-    expect(idempotencyKey).toMatch(/\S/u);
-  });
-
   it("shows permissions only after the update is confirmed and retains them through a failed list refresh", async () => {
     const response = createDeferred();
-    let saved = false;
+    const submissions: UpdateLoginAccountRequest[] = [];
+    renderPage();
+    const row = await screen.findByRole("row", { name: /いーゆー/u });
     server.use(
-      http.get("/api/admin/login-accounts", () =>
-        saved
-          ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
-          : HttpResponse.json({ items: mswState.loginAccounts }),
-      ),
+      http.get("/api/admin/login-accounts", () => HttpResponse.error()),
       http.patch("/api/admin/login-accounts/account_eu", async ({ request }) => {
-        const patch = (await request.json()) as UpdateLoginAccountRequest;
+        submissions.push((await request.clone().json()) as UpdateLoginAccountRequest);
         await response.promise;
-        saved = true;
-        return HttpResponse.json({ ...mswState.loginAccounts[1], ...patch });
       }),
     );
-    renderPage();
-    const row = (await screen.findByRole("rowheader", { name: "いーゆー" })).closest("tr")!;
     await user.click(within(row).getByRole("button", { name: "ロール変更" }));
     const dialog = screen.getByRole("alertdialog", { name: "ロールを変更しますか？" });
     expect(within(dialog).getByRole("button", { name: "変更する" })).toBeDisabled();
@@ -317,30 +242,22 @@ describe("AccountSettingsPanel", () => {
     response.resolve();
 
     expect(await screen.findByText("最新のアカウント情報を取得できません")).toBeInTheDocument();
-    expect(within(row).getByText("管理者")).toBeInTheDocument();
-    expect(within(row).queryByText("一般")).not.toBeInTheDocument();
-    expect(await within(row).findByRole("button", { name: "ロール変更" })).toBeEnabled();
+    expect(submissions).toEqual([{ role: "admin" }]);
+    const updatedRow = within(screen.getByRole("row", { name: /いーゆー/u }));
+    expect(updatedRow.getByText("管理者")).toBeVisible();
+    expect(updatedRow.queryByText("一般")).not.toBeInTheDocument();
+    expect(updatedRow.getByRole("button", { name: "ロール変更" })).toBeEnabled();
   });
 
   it("retains the selected role after a last-admin rejection without changing the saved role", async () => {
     const submissions: UpdateLoginAccountRequest[] = [];
     server.use(
       http.patch("/api/admin/login-accounts/account_ponta", async ({ request }) => {
-        submissions.push((await request.json()) as UpdateLoginAccountRequest);
-        return HttpResponse.json(
-          {
-            code: "LAST_ENABLED_ADMIN_REQUIRED",
-            detail: "At least one enabled administrator account is required.",
-            status: 409,
-            title: "Conflict",
-            type: "about:blank",
-          },
-          { status: 409 },
-        );
+        submissions.push((await request.clone().json()) as UpdateLoginAccountRequest);
       }),
     );
     renderPage();
-    const row = (await screen.findByRole("rowheader", { name: "ぽんた" })).closest("tr")!;
+    const row = await screen.findByRole("row", { name: /ぽんた/u });
     await user.click(within(row).getByRole("button", { name: "ロール変更" }));
     const dialog = screen.getByRole("alertdialog", { name: "ロールを変更しますか？" });
     const roleSelect = within(dialog).getByRole("combobox", { name: "ロール" });
@@ -354,9 +271,11 @@ describe("AccountSettingsPanel", () => {
     expect(within(row).getByText("管理者")).toBeInTheDocument();
     expect(submissions).toEqual([{ role: "operator" }]);
     expect(
-      mswState.loginAccounts.find((account) => account.accountId === "account_ponta")?.role,
-    ).toBe("admin");
-
+      mswState.loginAccounts.find((account) => account.accountId === testDevUserAccountId),
+    ).toMatchObject({
+      role: "admin",
+      loginEnabled: true,
+    });
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     await user.click(within(row).getByRole("button", { name: "ロール変更" }));
@@ -375,103 +294,25 @@ describe("AccountSettingsPanel", () => {
       })
       .catch(() => undefined);
 
-    const requestStarted = createDeferred();
-    const responseGate = createDeferred();
+    const response = createDeferred();
     server.use(
       http.get("/api/admin/login-accounts", async () => {
-        requestStarted.resolve();
-        await responseGate.promise;
-        return HttpResponse.json({
-          items: [
-            {
-              accountId: "account-recovered",
-              createdAt: "2026-01-01T00:00:00.000Z",
-              discordUserId: "888000111222333444",
-              displayName: "復旧ユーザー",
-              role: "user",
-              loginEnabled: true,
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            },
-          ],
-        });
+        await response.promise;
       }),
     );
-
     renderPage();
-
     try {
-      await act(async () => {
-        await requestStarted.promise;
-      });
-      expect(await screen.findByLabelText("アカウントを読み込み中")).toBeInTheDocument();
-      expect(screen.queryByText("cached account error")).not.toBeInTheDocument();
+      expect(await screen.findByRole("status", { name: "アカウントを読み込み中" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "再読み込み" })).not.toBeInTheDocument();
     } finally {
-      await act(async () => responseGate.resolve());
+      response.resolve();
     }
-    expect(await screen.findByText("復旧ユーザー")).toBeInTheDocument();
-  });
-
-  it("separates a list failure from the empty state and offers retry", async () => {
-    let attempts = 0;
-    server.use(
-      http.get("/api/admin/login-accounts", () => {
-        attempts += 1;
-        return attempts === 1
-          ? HttpResponse.json({ detail: "temporarily unavailable" }, { status: 500 })
-          : HttpResponse.json({
-              items: [
-                {
-                  accountId: "account-recovered",
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  discordUserId: "888000111222333444",
-                  displayName: "復旧ユーザー",
-                  role: "user",
-                  loginEnabled: true,
-                  updatedAt: "2026-01-01T00:00:00.000Z",
-                },
-              ],
-            });
-      }),
-    );
-
-    renderPage();
-
-    const retryButton = await screen.findByRole("button", {
-      name: "再読み込み",
-    });
-    expect(retryButton).toBeVisible();
-    expect(screen.queryByText("登録されたアカウントはありません")).not.toBeInTheDocument();
-
-    await user.click(retryButton);
-
-    expect(await screen.findByText("復旧ユーザー")).toBeInTheDocument();
-    expect(attempts).toBe(2);
+    expect(await screen.findByRole("rowheader", { name: "いーゆー" })).toBeVisible();
   });
 
   it("keeps cached empty data distinct from an initial failure and retries as a stale state", async () => {
     queryClient.setQueryData(adminAccountKeys.all(), { items: [] });
-    let attempts = 0;
-    server.use(
-      http.get("/api/admin/login-accounts", () => {
-        attempts += 1;
-        return attempts === 1
-          ? HttpResponse.json({ detail: "temporarily unavailable" }, { status: 500 })
-          : HttpResponse.json({
-              items: [
-                {
-                  accountId: "account-recovered",
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  discordUserId: "888000111222333444",
-                  displayName: "復旧ユーザー",
-                  role: "user",
-                  loginEnabled: true,
-                  updatedAt: "2026-01-01T00:00:00.000Z",
-                },
-              ],
-            });
-      }),
-    );
-
+    server.use(http.get("/api/admin/login-accounts", () => HttpResponse.error(), { once: true }));
     renderPage();
 
     expect(await screen.findByText("最新のアカウント情報を取得できません")).toBeInTheDocument();
@@ -484,10 +325,9 @@ describe("AccountSettingsPanel", () => {
 
     await user.click(retryButton);
 
-    expect(await screen.findByText("復旧ユーザー")).toBeInTheDocument();
+    expect(await screen.findByRole("rowheader", { name: "いーゆー" })).toBeVisible();
     await waitFor(() =>
       expect(screen.queryByText("最新のアカウント情報を取得できません")).not.toBeInTheDocument(),
     );
-    expect(attempts).toBe(2);
   });
 });

@@ -6,9 +6,9 @@ import { CaptureSlotCard } from "@/features/ocrCapture/CaptureSlotCard";
 import { buildCaptureSlotView } from "@/features/ocrCapture/captureSlotView";
 import type { CaptureSlotState } from "@/features/ocrCapture/captureState";
 
-function renderCard(slot: CaptureSlotState, captureTarget = false, statusRefreshing = false) {
+function renderCard(slot: CaptureSlotState, statusRefreshing = false) {
   const onRefreshStatus = vi.fn();
-  const view = render(
+  render(
     <CaptureSlotCard
       actions={{
         onClear: vi.fn(),
@@ -19,7 +19,7 @@ function renderCard(slot: CaptureSlotState, captureTarget = false, statusRefresh
       }}
       presentation={{
         accentClass: "bg-tray-assets",
-        captureTarget,
+        captureTarget: false,
         index: 0,
         label: "総資産",
         total: 3,
@@ -27,13 +27,13 @@ function renderCard(slot: CaptureSlotState, captureTarget = false, statusRefresh
       slot={buildCaptureSlotView(slot, undefined, statusRefreshing)}
     />,
   );
-  return { ...view, onRefreshStatus };
+  return onRefreshStatus;
 }
 
 describe("CaptureSlotCard", () => {
   it("locks destructive and classification actions while OCR is running", async () => {
     const user = userEvent.setup();
-    const { onRefreshStatus } = renderCard({
+    const onRefreshStatus = renderCard({
       file: new File(["image"], "assets.png", { type: "image/png" }),
       jobId: "job-1",
       kind: "total_assets",
@@ -55,13 +55,12 @@ describe("CaptureSlotCard", () => {
 
   it("prevents duplicate status updates while a request is in progress", async () => {
     const user = userEvent.setup();
-    const { onRefreshStatus } = renderCard(
+    const onRefreshStatus = renderCard(
       {
         jobId: "job-1",
         kind: "total_assets",
         status: "queued",
       },
-      false,
       true,
     );
 

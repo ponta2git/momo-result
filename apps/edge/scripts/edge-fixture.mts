@@ -13,7 +13,7 @@ export const artifactDirectory = fileURLToPath(new URL("../dist/", import.meta.u
 
 /** Never overlay test files onto an assembled distribution. */
 export async function staticArtifact(t: TestContext) {
-  const distribution = process.env.EDGE_TEST_DISTRIBUTION;
+  const distribution = process.env["EDGE_TEST_DISTRIBUTION"];
   if (distribution) return distribution;
   const directory = await mkdtempDisposable(join(tmpdir(), "edge-fixture-"));
   t.after(() => directory.remove());

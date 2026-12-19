@@ -18,6 +18,7 @@ Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`�
 
 - 全体を準備するにはルートで `pnpm run install:all` を実行する。単体作業では対象ディレクトリで `pnpm install --frozen-lockfile` を実行する。パッケージの追加・更新も対象ディレクトリで行う。
 - Web と Edge は互いの実装・設定・開発ツールを参照しない。`pnpm web:build` は Web の静的ファイルを、`pnpm edge:build` は Worker と配信設定を生成する。`pnpm edge:check` は Edge をビルドし、固定の静的ファイルで単体検査を行う。
+- Edge の型検査は `pnpm --dir apps/edge typecheck` で実行する。毎回 Wrangler がランタイムとバインディングの型を `.wrangler/` に生成し、Worker 本体と Node.js スクリプトを別々に検査する。初回や設定変更後にエディタ用の型だけを準備する場合は `pnpm --dir apps/edge types:generate` を使う。生成物はコミットや配布の対象外とする。
 - `pnpm build:all` は両方をビルドして `dist/web-edge` に統合する。ビルド済みの両成果物がある場合は `pnpm build:distribution` で組み立てのみ行える。いずれも開始時に前回の配布物を無効化し、入力の欠落やファイルの衝突があれば生成を中止する。`pnpm test:distribution` で統合した配布物を起動し、静的ファイルと API の転送を検証する。
 
 ## ローカル起動

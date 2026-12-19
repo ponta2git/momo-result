@@ -8,7 +8,8 @@
     "format:check": "oxfmt --check .",
     "format": "oxfmt --write .",
     "lint": "oxlint .",
-    "typecheck": "tsc --pretty false && tsc --pretty false -p tsconfig.scripts.json",
+    "types:generate": "mkdir -p .wrangler && WRANGLER_LOG=error CLOUDFLARE_INCLUDE_PROCESS_ENV=false wrangler types .wrangler/worker-configuration.d.ts --env-file scripts/typegen.env",
+    "typecheck": "pnpm types:generate && tsc --pretty false && tsc --pretty false -p scripts/tsconfig.json",
     "test": "pnpm build && EDGE_TEST_DISTRIBUTION= node --test scripts/*.test.mts",
     "test:distribution": "test -n \"$EDGE_TEST_DISTRIBUTION\" && node --test scripts/edge.test.mts"
   },

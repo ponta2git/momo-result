@@ -1,13 +1,9 @@
-import { serveStatic, type AssetBinding } from "./assets.ts";
+import { serveStatic } from "./assets.ts";
 import { proxy, type ProxyEnvironment } from "./proxy.ts";
 import { failure } from "./response.ts";
 
-interface Environment extends ProxyEnvironment {
-  ASSETS: AssetBinding;
-}
-
 export default {
-  async fetch(request: Request, env: Environment): Promise<Response> {
+  async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     let path: string;
     try {
@@ -30,4 +26,4 @@ export default {
       return proxy(request, env, url, path);
     return serveStatic(request, env.ASSETS, url, path);
   },
-};
+} satisfies ExportedHandler<Env & ProxyEnvironment>;

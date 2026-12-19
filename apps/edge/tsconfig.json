@@ -1,17 +1,10 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2023",
-    "lib": ["ES2023", "WebWorker"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "noEmit": true,
-    "allowImportingTsExtensions": true,
-    "skipLibCheck": true,
-    "types": [],
-    "erasableSyntaxOnly": true,
-    "verbatimModuleSyntax": true
+    "types": []
   },
+  "files": [".wrangler/worker-configuration.d.ts"],
   "include": ["src/**/*.ts"]
 }

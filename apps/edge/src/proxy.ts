@@ -6,11 +6,6 @@ export interface ProxyEnvironment {
   MOMO_ALLOW_LOCAL_ORIGIN?: string;
 }
 
-// workerd infers Content-Length from the stream supplied to fetch.
-type UploadStream = ReadableWritablePair<Uint8Array, Uint8Array>;
-declare const FixedLengthStream: new (length: number) => UploadStream;
-declare const IdentityTransformStream: new () => UploadStream;
-
 const responseHeaderTimeout = 30_000;
 const privateSourceImage = /^\/api\/match-drafts\/[^/]+\/source-images(?:\.zip|\/[^/]+)$/u;
 const excludedHeaders = new Set([
@@ -79,7 +74,8 @@ function upstreamHeaders(incoming: Headers, clientIP: string, token: string): He
   return outgoing;
 }
 
-function uploadStream(headers: Headers): UploadStream {
+// workerd infers Content-Length from the stream supplied to fetch.
+function uploadStream(headers: Headers) {
   const field = headers.get("Content-Length");
   const length = field === null ? NaN : Number(field);
   return Number.isSafeInteger(length) && length >= 0
@@ -136,7 +132,7 @@ export async function proxy(request: Request, env: ProxyEnvironment, url: URL, p
     // Transport errors may carry private request details.
     return failure(deadline.signal.aborted ? 504 : 502);
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
     upload?.abort();
   }
 }

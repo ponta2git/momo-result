@@ -348,6 +348,7 @@ describe("settings route authorization", () => {
     });
     try {
       expect(await screen.findByText("権限を確認中…")).toBeVisible();
+      expect(ocr).not.toBeVisible();
       expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
     } finally {
       recheck.resolve();
@@ -356,6 +357,7 @@ describe("settings route authorization", () => {
     expect(
       await screen.findByRole("heading", { name: "ログイン状態を確認できません" }),
     ).toBeVisible();
+    expect(ocr).not.toBeVisible();
     await act(async () => router.navigate("/matches"));
     expect(router.state.location.pathname).toBe("/admin/masters");
     const guard = await screen.findByRole("alertdialog", { name: "未保存の変更を破棄しますか？" });

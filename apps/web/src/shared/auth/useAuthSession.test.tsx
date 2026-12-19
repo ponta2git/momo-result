@@ -1,125 +1,48 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
 import { describe, expect, it, vi } from "vitest";
 
 import { getCsrfToken } from "@/shared/api/csrfTokenStore";
 import { useAuthSession } from "@/shared/auth/useAuthSession";
+import { makeSession } from "@/test/auth";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 
 setupMsw();
 
-function AuthHarness() {
-  const auth = useAuthSession();
-
-  return (
-    <div>
-      <p>{auth.auth?.displayName ?? (auth.isUnauthorized ? "ログアウト済み" : "確認中")}</p>
-      <button type="button" onClick={auth.logout}>
-        ログアウト
-      </button>
-      {auth.logoutError ? <p role="alert">ログアウト失敗</p> : null}
-    </div>
-  );
-}
-
-function renderAuth() {
-  const queryClient = createTestQueryClient();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <AuthHarness />
-    </QueryClientProvider>,
-  );
-}
-
-describe("useAuthSession logout session cleanup", () => {
-  it("clears the previous session CSRF token when logout reports 401", async () => {
-    const user = userEvent.setup();
+describe("useAuthSession logout", () => {
+  it("retains the session and drafts on 503 and clears them when a retry confirms expiry", async () => {
     vi.stubEnv("DEV", false);
+    const session = makeSession();
     server.use(
-      http.get("/api/auth/me", () =>
-        HttpResponse.json({
-          accountId: "account_ponta",
-          csrfToken: "session-csrf",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-        }),
-      ),
-      http.post("/api/auth/logout", () =>
-        HttpResponse.json(
-          {
-            code: "UNAUTHORIZED",
-            detail: "session ended",
-            status: 401,
-            title: "Unauthorized",
-            type: "about:blank",
-          },
-          { status: 401 },
-        ),
-      ),
+      http.get("/api/auth/me", () => HttpResponse.json(session)),
+      http.post("/api/auth/logout", () => new HttpResponse(null, { status: 503 }), { once: true }),
+      http.post("/api/auth/logout", () => new HttpResponse(null, { status: 401 })),
     );
-    renderAuth();
-    window.sessionStorage.setItem(
-      "momoresult.matchWorkspaceDraft.v2.account_ponta.review.session-1",
-      "private draft",
-    );
-    window.sessionStorage.setItem("momoresult.masterHandoff.legacy-handoff", "legacy handoff");
+    const client = createTestQueryClient();
+    const { result } = renderHook(useAuthSession, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(result.current.auth?.accountId).toBe(session.accountId));
+    const draftKey = "momoresult.matchWorkspaceDraft.v2.account_ponta.review.session-1";
+    sessionStorage.setItem(draftKey, "unsaved changes");
+    sessionStorage.setItem("momoresult.masterHandoff.legacy-handoff", "legacy handoff");
+    expect(getCsrfToken() === session.csrfToken).toBe(true);
 
-    expect(await screen.findByText("ぽんた")).toBeInTheDocument();
-    expect(getCsrfToken()).toBe("session-csrf");
+    act(() => result.current.logout());
+    await waitFor(() => expect(result.current.logoutError?.status).toBe(503));
+    expect(result.current.auth?.accountId).toBe(session.accountId);
+    expect(getCsrfToken() === session.csrfToken).toBe(true);
+    expect(sessionStorage.getItem(draftKey)).toBe("unsaved changes");
 
-    await user.click(screen.getByRole("button", { name: "ログアウト" }));
-
-    expect(await screen.findByText("ログアウト済み")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    act(() => result.current.logout());
+    await waitFor(() => expect(result.current.isUnauthorized).toBe(true));
+    expect(result.current.logoutError).toBeUndefined();
     expect(getCsrfToken()).toBeUndefined();
-    expect(window.sessionStorage.length).toBe(0);
-  });
-
-  it("keeps the current session CSRF token when logout fails with 503", async () => {
-    const user = userEvent.setup();
-    vi.stubEnv("DEV", false);
-    server.use(
-      http.get("/api/auth/me", () =>
-        HttpResponse.json({
-          accountId: "account_ponta",
-          csrfToken: "session-csrf",
-          displayName: "ぽんた",
-          role: "admin",
-          memberId: "member_ponta",
-        }),
-      ),
-      http.post("/api/auth/logout", () =>
-        HttpResponse.json(
-          {
-            code: "TEMPORARILY_UNAVAILABLE",
-            detail: "logout temporarily unavailable",
-            status: 503,
-            title: "Temporary failure",
-            type: "about:blank",
-          },
-          { status: 503 },
-        ),
-      ),
-    );
-    renderAuth();
-    window.sessionStorage.setItem(
-      "momoresult.matchWorkspaceDraft.v2.account_ponta.review.session-1",
-      "private draft",
-    );
-
-    expect(await screen.findByText("ぽんた")).toBeInTheDocument();
-    expect(getCsrfToken()).toBe("session-csrf");
-
-    await user.click(screen.getByRole("button", { name: "ログアウト" }));
-
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("ログアウト失敗"));
-    expect(screen.getByText("ぽんた")).toBeInTheDocument();
-    expect(getCsrfToken()).toBe("session-csrf");
-    expect(window.sessionStorage.length).toBe(1);
+    expect(sessionStorage.length).toBe(0);
   });
 });

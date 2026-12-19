@@ -11,6 +11,7 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import { makeSeriesAnalysisAdminOverview } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { renderApp } from "@/test/renderApp";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
@@ -86,7 +87,7 @@ describe("analysis administration routes", () => {
       {
         path: recalculations,
         body: { gameTitleId: "gt_momotetsu_2" },
-        key: expect.stringMatching(/\S/u),
+        key: expect.stringMatching(uuidV4),
       },
     ]);
     await user.click(within(dialog).getByRole("button", { name: "全作品を再計算" }));
@@ -95,7 +96,7 @@ describe("analysis administration routes", () => {
     expect(requests[1]).toEqual({
       path: recalculations + "/all",
       body: { confirmation: "all_titles" },
-      key: expect.stringMatching(/\S/u),
+      key: expect.stringMatching(uuidV4),
     });
     expect(requests[1]?.key).not.toBe(requests[0]?.key);
   });
@@ -117,7 +118,7 @@ describe("analysis administration routes", () => {
           return HttpResponse.json(overview);
         }),
       );
-      const { router } = renderApp("/admin/analysis");
+      const { router, queryClient } = renderApp("/admin/analysis");
       expect(await screen.findByText("初回の処理履歴")).toBeInTheDocument();
       // Refresh the settled title route, after the default-title URL handoff has committed.
       await waitFor(() =>
@@ -130,6 +131,7 @@ describe("analysis administration routes", () => {
         () => expect(screen.getByRole("button", { name: "状態を更新" })).toBeEnabled(),
         { timeout: 5000 },
       );
+      expect(requests).toBe(1);
       await user.click(screen.getByRole("button", { name: "状態を更新" }));
       expect(
         await screen.findByText("更新済みの処理履歴", {}, { timeout: 5000 }),
@@ -138,6 +140,7 @@ describe("analysis administration routes", () => {
       expect(await screen.findByRole("region", { name: "試合一覧" })).toBeInTheDocument();
       await user.click(screen.getByRole("link", { name: "分析" }));
       expect(await screen.findByText("更新済みの処理履歴")).toBeInTheDocument();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(screen.queryByText("初回の処理履歴")).not.toBeInTheDocument();
       expect(requests).toBe(2);
     },

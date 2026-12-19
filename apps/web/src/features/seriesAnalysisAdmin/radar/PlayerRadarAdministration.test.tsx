@@ -14,18 +14,17 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import {
   makePlayerRadarBasis,
   makePlayerRadarOperation,
-  makePlayerRadarPreview,
+  makePointRadarPreview,
   makePlayerRadarState,
-  makeReadyPlayerRadarState,
+  makePointRadarState,
 } from "@/test/msw/playerRadarFixtures";
-import {
-  makeSeriesAnalysisOptions,
-  makeSeriesAnalysisScopeStatus,
-} from "@/test/msw/seriesAnalysisFixtures";
+import { makeSeriesAnalysisOptions } from "@/test/msw/seriesAnalysisFixtures";
+import { readyProposalHandlers } from "@/test/msw/seriesAnalysisHandlers";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 import { renderInRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 // The timed assertions exercise operation lifecycle after the real wire validators load.
@@ -40,6 +39,12 @@ beforeEach(() => {
   delete account.playerMemberId;
 });
 
+function initialRadarState() {
+  const state = makePlayerRadarState();
+  state.eligibility = { matchCount: 40, heldEventCount: 8 };
+  return state;
+}
+
 function renderAdministration() {
   const client = createTestQueryClient();
   renderInRouter(
@@ -48,37 +53,6 @@ function renderAdministration() {
     </QueryClientProvider>,
   );
   return client;
-}
-
-const pointCurve: NonNullable<
-  ReturnType<typeof makePlayerRadarPreview>["afterAchievements"]
->["achievementCurve"] = {
-  pointThresholds: [5, 10, 20, 30, 50, 75, 100, 150, 200],
-};
-
-function makePointReadyState() {
-  const state = makeReadyPlayerRadarState();
-  state.candidate!.achievementCurve = pointCurve;
-  state.candidate!.result!.basis!.achievementCurve = pointCurve;
-  return state;
-}
-
-function makePointPreview() {
-  const preview = makePlayerRadarPreview();
-  preview.afterAchievements!.achievementCurve = pointCurve;
-  preview.afterAchievements!.summary.players.forEach((player, index) => {
-    player.score = [6, 4, 3, 1][index]!;
-  });
-  return preview;
-}
-
-function readyHandlers() {
-  return [
-    http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
-    http.get("/api/admin/series-analysis/radar/preview", () =>
-      HttpResponse.json(makePointPreview()),
-    ),
-  ];
 }
 
 async function enterProposal(user: ReturnType<typeof userEvent.setup>) {
@@ -102,7 +76,7 @@ describe("PlayerRadarAdministration", () => {
     "handles achievement generation %s without inventing a point curve",
     async (unavailableReason) => {
       const user = userEvent.setup();
-      const state = makePointReadyState();
+      const state = makePointRadarState();
       state.currentBasis = null;
       const candidate = state.candidate!;
       const noTarget = unavailableReason === "no_target";
@@ -133,7 +107,7 @@ describe("PlayerRadarAdministration", () => {
         candidate.basisId = null;
         candidate.latestPreview = null;
       }
-      const preview = makePointPreview();
+      const preview = makePointRadarPreview();
       preview.beforeBasisId = null;
       preview.before = null;
       preview.beforeAchievements = null;
@@ -177,7 +151,7 @@ describe("PlayerRadarAdministration", () => {
 
   it("retries a failed operation as an operator with its saved origin identity", async () => {
     const user = userEvent.setup();
-    const state = makePointReadyState();
+    const state = makePointRadarState();
     const failed = {
       ...makePlayerRadarOperation("candidate"),
       operationId: "failed-candidate-operation",
@@ -189,12 +163,14 @@ describe("PlayerRadarAdministration", () => {
     const submitted: unknown[] = [];
     server.use(
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
-      ...readyHandlers(),
+      http.get("/api/admin/series-analysis/radar/preview", () =>
+        HttpResponse.json(makePointRadarPreview()),
+      ),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         submitted.push({
           body: await request.json(),
           accountId: request.headers.get("X-Momo-Account-Id"),
-          hasIdempotencyKey: Boolean(request.headers.get("Idempotency-Key")),
+          key: request.headers.get("Idempotency-Key"),
         });
         return HttpResponse.json(
           {
@@ -217,14 +193,14 @@ describe("PlayerRadarAdministration", () => {
           originOperationId: failed.operationId,
         },
         accountId: "account_ponta",
-        hasIdempotencyKey: true,
+        key: expect.stringMatching(uuidV4),
       },
     ]);
   });
 
   it("continues the current basis with the reviewed evidence as an operator", async () => {
     const user = userEvent.setup();
-    const state = makePointReadyState();
+    const state = makePointRadarState();
     state.candidate = null;
     const evidenceKey = `sha256:${"a".repeat(64)}`;
     state.monitor = {
@@ -276,18 +252,27 @@ describe("PlayerRadarAdministration", () => {
     "opens its completed proposal from %s for editing without applying it",
     async (method, kind) => {
       const user = userEvent.setup();
-      const state = makePointReadyState();
+      const state = makePointRadarState();
       state.candidate = null;
       state.previousBasis = { ...makePlayerRadarBasis(), basisId: "radar-basis-previous" };
       const operation = makePlayerRadarOperation(kind);
       const submitted: unknown[] = [];
+      const operationIds: Array<string | null> = [];
+      const completion = createDeferred();
       server.use(
         http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
-        http.get("/api/admin/series-analysis/radar/operation", () =>
-          HttpResponse.json(state.operations[0] ?? operation),
-        ),
+        http.get("/api/admin/series-analysis/radar/operation", async ({ request }) => {
+          operationIds.push(new URL(request.url).searchParams.get("operationId"));
+          if (operationIds.length === 1)
+            return HttpResponse.json({ ...operation, status: "running" });
+          // Only the follow-up poll can reveal the proposal.
+          await completion.promise;
+          state.candidate = makePointRadarState().candidate;
+          state.operations = [{ ...operation, status: "succeeded" }];
+          return HttpResponse.json(state.operations[0]);
+        }),
         http.get("/api/admin/series-analysis/radar/preview", () =>
-          HttpResponse.json(makePointPreview()),
+          HttpResponse.json(makePointRadarPreview()),
         ),
         http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
           submitted.push(await request.json());
@@ -316,12 +301,9 @@ describe("PlayerRadarAdministration", () => {
       );
       expect(boundaries.textContent).toBe(appliedValues);
       expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
-      expect(
-        screen.queryByRole("button", { name: "この変更案を適用する" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "変更を適用" })).not.toBeInTheDocument();
       expect(screen.queryByRole("region", { name: "採点境界の編集" })).not.toBeInTheDocument();
-      state.candidate = makePointReadyState().candidate;
-      state.operations = [{ ...operation, status: "succeeded" }];
+      completion.resolve();
       expect(
         await screen.findByRole("region", { name: "採点境界の編集" }, { timeout: 4000 }),
       ).toBeVisible();
@@ -329,13 +311,15 @@ describe("PlayerRadarAdministration", () => {
       expect(screen.getByRole("textbox", { name: "平均順位 10点の境界（位以下）" })).toHaveValue(
         "1",
       );
+      expect(await screen.findByRole("table", { name: "採点基準変更前後の比較" })).toBeVisible();
+      expect(new Set(operationIds)).toEqual(new Set([operation.operationId]));
       expect(submitted).toHaveLength(1);
     },
   );
 
   it("opens the proposal boundaries in the editor before a score comparison exists", async () => {
     const user = userEvent.setup();
-    const state = makePointReadyState();
+    const state = makePointRadarState();
     state.candidate!.latestPreview = null;
     server.use(http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)));
     renderAdministration();
@@ -346,67 +330,17 @@ describe("PlayerRadarAdministration", () => {
     expect(screen.getByRole("button", { name: "変更を適用" })).toBeEnabled();
   });
 
-  it("polls only its accepted creation and opens the editor when it completes", async () => {
-    const user = userEvent.setup();
-    const initial = makePlayerRadarState();
-    initial.eligibility = { matchCount: 40, heldEventCount: 8 };
-    const operation = makePlayerRadarOperation("candidate");
-    const submissions: unknown[] = [];
-    const operationIds: Array<string | null> = [];
-    server.use(
-      http.get("/api/admin/series-analysis/radar/operation", ({ request }) => {
-        operationIds.push(new URL(request.url).searchParams.get("operationId"));
-        return HttpResponse.json({
-          ...operation,
-          status: operationIds.length === 1 ? "running" : "succeeded",
-        });
-      }),
-      http.get("/api/admin/series-analysis/radar", () => {
-        // A state refresh cannot reveal the proposal until the follow-up poll succeeds.
-        return HttpResponse.json(
-          operationIds.length > 1
-            ? {
-                ...makePointReadyState(),
-                operations: [{ ...operation, status: "succeeded" }],
-              }
-            : { ...initial, operations: submissions.length > 0 ? [operation] : [] },
-        );
-      }),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
-      http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
-        submissions.push(await request.json());
-        return HttpResponse.json(operation, { status: 202 });
-      }),
-    );
-    renderAdministration();
-    await user.click(await screen.findByRole("button", { name: "最新の記録から作成" }));
-    expect(await screen.findByRole("dialog", { name: "変更案を作成しています" })).toBeVisible();
-    expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
-    expect(
-      await screen.findByRole("region", { name: "採点境界の編集" }, { timeout: 4000 }),
-    ).toBeVisible();
-    expect(
-      await screen.findByRole("table", { name: "採点基準変更前後の比較" }),
-    ).toBeInTheDocument();
-    expect(submissions).toEqual([{ gameTitleId: "gt_momotetsu_2", kind: "candidate" }]);
-    expect(operationIds.length).toBeGreaterThan(1);
-    expect(new Set(operationIds)).toEqual(new Set([operation.operationId]));
-  });
-
   it("closes creation progress on a read error and recovers without submitting another creation", async () => {
     const user = userEvent.setup();
     const gate = createDeferred();
-    const state = makePlayerRadarState();
-    state.eligibility = { matchCount: 40, heldEventCount: 8 };
+    const state = initialRadarState();
     const operation = makePlayerRadarOperation("candidate");
     let reads = 0;
     let submissions = 0;
     server.use(
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
       http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
+        HttpResponse.json(makePointRadarPreview()),
       ),
       http.post("/api/admin/series-analysis/radar/operations", () => {
         submissions += 1;
@@ -419,7 +353,7 @@ describe("PlayerRadarAdministration", () => {
           await gate.promise;
           return HttpResponse.error();
         }
-        state.candidate = makePointReadyState().candidate;
+        state.candidate = makePointRadarState().candidate;
         state.operations = [{ ...operation, status: "succeeded" }];
         return HttpResponse.json(state.operations[0]);
       }),
@@ -435,21 +369,42 @@ describe("PlayerRadarAdministration", () => {
     expect(submissions).toBe(1);
   });
 
-  it("submits the reviewed identities once and preserves the current basis while publication is pending", async () => {
+  it("submits only the reviewed proposal and keeps the current basis until publication", async () => {
     const user = userEvent.setup();
     const submitted: unknown[] = [];
+    const refresh = createDeferred();
+    const state = makePointRadarState();
     server.use(
-      ...readyHandlers(),
+      http.get("/api/admin/series-analysis/radar", async () => {
+        if (submitted.length > 0) await refresh.promise;
+        return HttpResponse.json(state);
+      }),
+      http.get("/api/admin/series-analysis/radar/preview", () =>
+        HttpResponse.json(makePointRadarPreview()),
+      ),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         submitted.push(await request.json());
-        return HttpResponse.json(makePlayerRadarOperation(), { status: 202 });
+        const operation = makePlayerRadarOperation();
+        state.operations = [operation];
+        return HttpResponse.json(operation, { status: 202 });
       }),
     );
     renderAdministration();
-    await openProposalApply(user);
-    const dialog = screen.getByRole("alertdialog");
+    expect(await screen.findByRole("table", { name: "適用中の採点境界" })).toBeVisible();
+    expect(screen.queryByRole("table", { name: "採点基準変更前後の比較" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "変更を適用" })).not.toBeInTheDocument();
+    const dialog = await openProposalApply(user);
+    expect(dialog).toHaveTextContent("桃太郎電鉄2の全シーズン・全マップに適用します");
+    expect(dialog).toHaveTextContent("過去の成績もこの基準で再採点します");
+    expect(submitted).toEqual([]);
     await user.click(within(dialog).getByRole("button", { name: "作品全体に適用する" }));
-    expect(await screen.findByText("基準の適用を受け付けました")).toBeInTheDocument();
+    expect(await screen.findByText("基準の適用を受け付けました")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("region", { name: "採点境界" })).toHaveTextContent("2026/09/01 09:01");
+    refresh.resolve();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "適用を取り下げる" })).toBeEnabled(),
+    );
     expect(submitted).toEqual([
       {
         gameTitleId: "gt_momotetsu_2",
@@ -460,14 +415,12 @@ describe("PlayerRadarAdministration", () => {
       },
     ]);
     expect(screen.getByRole("region", { name: "採点境界" })).toHaveTextContent("2026/09/01 09:01");
-    expect(screen.queryByRole("button", { name: "この変更案を適用する" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "適用を取り下げる" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "変更を適用" })).not.toBeInTheDocument();
   });
 
   it("recovers a lost response with the same idempotency key instead of issuing a new operation", async () => {
     const user = userEvent.setup();
-    const state = makePlayerRadarState();
-    state.eligibility = { matchCount: 40, heldEventCount: 8 };
+    const state = initialRadarState();
     const keys: Array<string | null> = [];
     server.use(
       http.get("/api/admin/series-analysis/radar/operation", () =>
@@ -485,21 +438,21 @@ describe("PlayerRadarAdministration", () => {
     await user.click(await screen.findByRole("button", { name: "最新の記録から作成" }));
     expect(await screen.findByText("操作の受付結果をまだ確認できません")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "最新の記録から作成" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "この処理を再試行する" })).not.toBeInTheDocument();
     await act(() => getAuthorization(client, "account_ponta").recheck());
     expect(screen.getByText("操作の受付結果をまだ確認できません")).toBeInTheDocument();
     expect(keys).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "操作の状態を確認する" }));
     expect(await screen.findByText("変更案の作成を受け付けました")).toBeInTheDocument();
     expect(keys).toHaveLength(2);
-    expect(keys[0]).toBeTruthy();
+    expect(keys[0]).toMatch(uuidV4);
     expect(keys[1]).toBe(keys[0]);
   });
 
   it("does not recreate protected caches or follow-up reads when a revoked command finishes late", async () => {
     const user = userEvent.setup();
     const commandGate = createDeferred();
-    const state = makePlayerRadarState();
-    state.eligibility = { matchCount: 40, heldEventCount: 8 };
+    const state = initialRadarState();
     const operation = {
       ...makePlayerRadarOperation("candidate"),
       operationId: "late-revoked-operation",
@@ -530,12 +483,8 @@ describe("PlayerRadarAdministration", () => {
         client
           .getMutationCache()
           .getAll()
-          .some(
-            (mutation) =>
-              (mutation.state.data as { operationId?: string } | undefined)?.operationId ===
-              operation.operationId,
-          ),
-      ).toBe(true),
+          .map((mutation) => mutation.state.data),
+      ).toContainEqual(operation),
     );
     expect(
       client.getQueryData(seriesPlayerRadarKeys.operation("gt_momotetsu_2", operation.operationId)),
@@ -546,42 +495,14 @@ describe("PlayerRadarAdministration", () => {
     expect(commands).toBe(1);
   });
 
-  it("acknowledges accepted publication before a slow status refresh finishes", async () => {
-    const user = userEvent.setup();
-    const refreshGate = createDeferred();
-    let stateReads = 0;
-    server.use(
-      http.get("/api/admin/series-analysis/radar", async () => {
-        stateReads += 1;
-        if (stateReads > 1) await refreshGate.promise;
-        return HttpResponse.json(makePointReadyState());
-      }),
-      http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json(makePointPreview()),
-      ),
-      http.post("/api/admin/series-analysis/radar/operations", () =>
-        HttpResponse.json(makePlayerRadarOperation(), { status: 202 }),
-      ),
-    );
-    renderAdministration();
-    await openProposalApply(user);
-    await user.click(
-      within(screen.getByRole("alertdialog")).getByRole("button", { name: "作品全体に適用する" }),
-    );
-    expect(await screen.findByText("基準の適用を受け付けました")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(screen.getByRole("region", { name: "採点境界" })).toHaveTextContent("2026/09/01 09:01");
-    refreshGate.resolve();
-  });
-
   it("requires refresh after an apply conflict and exposes stale comparison rebuilding", async () => {
     const user = userEvent.setup();
     let stale = false;
     const commands: string[] = [];
     server.use(
-      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointReadyState())),
+      http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointRadarState())),
       http.get("/api/admin/series-analysis/radar/preview", () =>
-        HttpResponse.json({ ...makePointPreview(), status: stale ? "stale" : "ready" }),
+        HttpResponse.json({ ...makePointRadarPreview(), status: stale ? "stale" : "ready" }),
       ),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         const { kind } = (await request.json()) as { kind: string };
@@ -602,8 +523,7 @@ describe("PlayerRadarAdministration", () => {
       }),
     );
     renderAdministration();
-    await openProposalApply(user);
-    const dialog = screen.getByRole("alertdialog");
+    const dialog = await openProposalApply(user);
     await user.click(within(dialog).getByRole("button", { name: "作品全体に適用する" }));
     expect(await within(dialog).findByText(/基準の状態を更新.*最新の比較/u)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "作品全体に適用する" })).toBeDisabled();
@@ -615,7 +535,6 @@ describe("PlayerRadarAdministration", () => {
     expect(
       within(screen.getByRole("alertdialog")).getByRole("button", { name: "作品全体に適用する" }),
     ).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "この変更案を適用する" })).not.toBeInTheDocument();
   });
 
   it("removes old values while a new scope loads and keeps an empty map selected", async () => {
@@ -623,21 +542,7 @@ describe("PlayerRadarAdministration", () => {
     const gate = createDeferred();
     let mapMissingFromDirectory = false;
     server.use(
-      http.get("/api/analytics/series-comparison/v2/scope-status", ({ request }) => {
-        const params = new URL(request.url).searchParams;
-        const mapMasterId = params.get("mapMasterId");
-        return HttpResponse.json(
-          makeSeriesAnalysisScopeStatus({
-            gameTitleId: params.get("gameTitleId")!,
-            artifactId: params.get("artifactId"),
-            mapMasterId,
-            mapName: mapMasterId ? "東日本編" : null,
-            state: mapMasterId ? "empty" : "available",
-            currentHasMatches: !mapMasterId,
-            publishedHasMatches: !mapMasterId,
-          }),
-        );
-      }),
+      ...readyProposalHandlers(gate.promise),
       http.get("/api/analytics/series-comparison/v2/options", () => {
         const options = makeSeriesAnalysisOptions();
         if (mapMissingFromDirectory)
@@ -647,25 +552,6 @@ describe("PlayerRadarAdministration", () => {
           });
         return HttpResponse.json(options);
       }),
-      http.get("/api/admin/series-analysis/radar/preview", async ({ request }) => {
-        const preview = makePointPreview();
-        if (!new URL(request.url).searchParams.has("mapMasterId"))
-          return HttpResponse.json(preview);
-        await gate.promise;
-        return HttpResponse.json({
-          ...preview,
-          scope: {
-            ...preview.scope,
-            kind: "map",
-            key: "map:map_east",
-            mapMasterId: "map_east",
-            state: "empty",
-          },
-          before: null,
-          after: null,
-        });
-      }),
-      ...readyHandlers(),
     );
     renderAdministration();
     await enterProposal(user);

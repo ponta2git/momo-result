@@ -20,6 +20,15 @@ import {
 } from "@/features/seriesComparison/outlook/outlookPresentation";
 import { orderOutlookExamples } from "@/features/seriesComparison/outlook/useOutlookPatterns";
 
+const period = {
+  startMatchId: "m1",
+  endMatchId: "m2",
+  startSequence: 1,
+  endSequence: 20,
+  startedAt: "2025-03-01T00:00:00Z",
+  endedAt: "2025-05-01T00:00:00Z",
+};
+const example = { kind: "example", artifactId: "a", period } as const;
 const names = ["いーゆー", "ぽんた"] as const;
 // A trails by 10 rank points after 100 games.
 const behind = { games: 100, focusRankSum: 260, rivalRankSum: 250 };
@@ -135,22 +144,19 @@ describe("goal answer", () => {
 
   it("names the concrete review only for a tried example, lower finishes first", () => {
     const recentFocus = distributionFromCounts([4, 5, 6, 5]);
-    expect(
+    const review = (counts: [number, number, number, number]) =>
       outlookReviewPerspectives({
-        focus: distributionFromCounts([6, 6, 5, 3]),
+        focus: distributionFromCounts(counts),
         recentFocus,
-        focusSource: {
-          kind: "example",
-          artifactId: "a",
-          period: { startedAt: "", endedAt: "" } as never,
-        },
+        focusSource: example,
         recentWithin: false,
         recentCompatible: true,
-      }),
-    ).toEqual([
+      });
+    expect(review([6, 6, 5, 3])).toEqual([
       "下位だった試合で、共通する展開を確かめる",
       "勝ち切れなかった試合で、見直せる点を探す",
     ]);
+    expect(review([4, 8, 5, 3])).toEqual(["下位だった試合で、共通する展開を確かめる"]);
     expect(
       outlookReviewPerspectives({
         focus: distributionFromCounts([6, 6, 5, 3]),
@@ -177,20 +183,8 @@ describe("exact presentation", () => {
       "更新前の直近20戦",
     );
     expect(outlookSourceLabel({ kind: "average" }, "b")).toBe("平均に合わせた内訳");
-    const period = {
-      startMatchId: "m1",
-      endMatchId: "m2",
-      startSequence: 1,
-      endSequence: 20,
-      startedAt: "2025-03-01T00:00:00Z",
-      endedAt: "2025-05-01T00:00:00Z",
-    };
-    expect(outlookSourceLabel({ kind: "example", artifactId: "a", period }, "a")).toBe(
-      "2025/03〜05の実績例",
-    );
-    expect(outlookSourceLabel({ kind: "example", artifactId: "a", period }, "b")).toBe(
-      "更新前の実績例を使っています",
-    );
+    expect(outlookSourceLabel(example, "a")).toBe("2025/03〜05の実績例");
+    expect(outlookSourceLabel(example, "b")).toBe("更新前の実績例を使っています");
   });
 
   it("lists now, the usual horizons, and a goal after the graph, with the goal's requirement", () => {

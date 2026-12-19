@@ -2,109 +2,76 @@
 
 import { describe, expect, it } from "vitest";
 
+import { prepareSeriesAnalysisDisplayBundle } from "@/features/seriesComparison/model/seriesAnalysisDisplayBundle";
 import {
-  matchesSeriesAnalysisResource,
-  prepareSeriesAnalysisDisplayBundle,
-} from "@/features/seriesComparison/model/seriesAnalysisDisplayBundle";
-import {
+  analysisArtifact,
   makeSeriesAnalysisAggregate,
   makeSeriesAnalysisExcludedMatchContext,
   makeSeriesAnalysisMatchContext,
   makeSeriesAnalysisReview,
 } from "@/test/msw/seriesAnalysisFixtures";
 
-const state = {
+const selection = {
   focusMatchId: "match-12",
-  gameTitleId: "gt_momotetsu_2",
-  view: "review",
-} as const;
+  gameTitleId: analysisArtifact.gameTitleId,
+};
 
 describe("series analysis display bundle", () => {
-  it("resolves review and selected match without requiring aggregate", () => {
-    const review = makeSeriesAnalysisReview();
-    const matchContext = makeSeriesAnalysisMatchContext();
-    const nextArtifact = { ...review.artifact, artifactId: "artifact-next" };
-
-    expect(
-      prepareSeriesAnalysisDisplayBundle({
-        activeView: "review",
-        aggregate: undefined,
-        artifactId: nextArtifact.artifactId,
-        matchContext,
-        review,
-        selection: state,
-      }),
-    ).toEqual({ candidate: undefined, resolution: { kind: "waiting" } });
-
-    review.artifact = nextArtifact;
-    const waiting = prepareSeriesAnalysisDisplayBundle({
+  it("only joins a review to the selected match in the same publication", () => {
+    const artifact = { ...analysisArtifact, artifactId: "artifact-next" };
+    const request = {
       activeView: "review",
       aggregate: undefined,
-      artifactId: nextArtifact.artifactId,
-      matchContext,
-      review,
-      selection: state,
+      artifactId: artifact.artifactId,
+      matchContext: makeSeriesAnalysisMatchContext(),
+      review: makeSeriesAnalysisReview(),
+      selection,
+    } as const;
+    expect(prepareSeriesAnalysisDisplayBundle(request)).toEqual({
+      candidate: undefined,
+      resolution: { kind: "waiting" },
     });
-    expect(waiting.resolution).toEqual({ kind: "waiting" });
-    expect(waiting.candidate?.kind).toBe("review");
-    if (waiting.candidate?.kind !== "review") throw new Error("review candidate expected");
-    expect(waiting.candidate.review).toBe(review);
-    expect(waiting.candidate.matchContext).toBeUndefined();
 
-    matchContext.artifact = nextArtifact;
-    const { resolution: resolved } = prepareSeriesAnalysisDisplayBundle({
-      activeView: "review",
-      aggregate: undefined,
-      artifactId: nextArtifact.artifactId,
-      matchContext,
-      review,
-      selection: state,
-    });
-    expect(resolved.kind).toBe("ready");
-    if (resolved.kind !== "ready") throw new Error("ready bundle expected");
-    expect(resolved.value.kind).toBe("review");
-    if (resolved.value.kind !== "review") throw new Error("review bundle expected");
-    expect(resolved.value.review.artifact.artifactId).toBe("artifact-next");
-    expect(resolved.value.matchContext?.artifact.artifactId).toBe("artifact-next");
-  });
-
-  it("requires exact scope identity and reports deterministic focus exclusion", () => {
-    const aggregate = makeSeriesAnalysisAggregate();
-    aggregate.scope = {
-      displayName: "今シーズン",
-      kind: "season",
-      matchCount: 12,
-      seasonMasterId: "season_current",
-    };
-    expect(matchesSeriesAnalysisResource(aggregate, aggregate.artifact.artifactId, state)).toBe(
-      false,
-    );
-
-    const matchContext = makeSeriesAnalysisExcludedMatchContext("not_in_scope");
+    const review = { ...request.review, artifact };
+    const matchContext = { ...request.matchContext, artifact };
+    for (const mismatch of [request.matchContext, { ...matchContext, matchId: "match-13" }]) {
+      expect(
+        prepareSeriesAnalysisDisplayBundle({ ...request, review, matchContext: mismatch }),
+      ).toMatchObject({
+        candidate: { kind: "review", review, matchContext: undefined },
+        resolution: { kind: "waiting" },
+      });
+    }
     expect(
-      prepareSeriesAnalysisDisplayBundle({
-        activeView: "overview",
-        aggregate: makeSeriesAnalysisAggregate(),
-        artifactId: aggregate.artifact.artifactId,
-        matchContext,
-        review: undefined,
-        selection: { ...state, view: "overview" },
-      }).resolution,
-    ).toEqual({ kind: "excluded", status: "not_in_scope" });
+      prepareSeriesAnalysisDisplayBundle({ ...request, review, matchContext }).resolution,
+    ).toEqual({
+      kind: "ready",
+      value: { kind: "review", view: "review", review, matchContext },
+    });
   });
 
-  it("resolves aggregate without requiring review outside the next-match purpose", () => {
-    const aggregate = makeSeriesAnalysisAggregate();
-    const { resolution: resolved } = prepareSeriesAnalysisDisplayBundle({
-      activeView: "flow",
-      aggregate,
-      artifactId: aggregate.artifact.artifactId,
-      matchContext: undefined,
+  it.each([
+    { gameTitleId: "other-title" },
+    { seasonMasterId: "season_current" },
+    { mapMasterId: "map_east" },
+  ])("rejects a mismatched scope before exposing a focus exclusion for %o", (scope) => {
+    const request = {
+      activeView: "overview",
+      aggregate: makeSeriesAnalysisAggregate(),
+      artifactId: analysisArtifact.artifactId,
+      matchContext: makeSeriesAnalysisExcludedMatchContext("not_in_artifact"),
       review: undefined,
-      selection: { gameTitleId: state.gameTitleId, view: "flow" },
+      selection,
+    } as const;
+    expect(
+      prepareSeriesAnalysisDisplayBundle({ ...request, selection: { ...selection, ...scope } }),
+    ).toEqual({
+      candidate: undefined,
+      resolution: { kind: "waiting" },
     });
-    expect(resolved.kind).toBe("ready");
-    if (resolved.kind !== "ready") throw new Error("ready bundle expected");
-    expect(resolved.value.kind).toBe("analysis");
+    expect(prepareSeriesAnalysisDisplayBundle(request).resolution).toEqual({
+      kind: "excluded",
+      status: "not_in_artifact",
+    });
   });
 });

@@ -1,7 +1,11 @@
 import { http, HttpResponse } from "msw/http";
 
 import type { SeriesAnalysisRecalculationAccepted } from "@/shared/api/seriesAnalysis";
-import { makePlayerRadarState } from "@/test/msw/playerRadarFixtures";
+import {
+  makePlayerRadarState,
+  makePointRadarState,
+  makePointRadarPreview,
+} from "@/test/msw/playerRadarFixtures";
 import {
   makeSeriesAnalysisAdminOverview,
   makeSeriesAnalysisAggregate,
@@ -17,6 +21,46 @@ import {
   makeSeriesAnalysisOutlookWindow,
   makeSeriesAnalysisOutlookExamples,
 } from "@/test/msw/seriesAnalysisOutlookFixtures";
+
+/** The overall proposal has results. Its East Japan scope has no eligible matches. */
+export function readyProposalHandlers(eastPreviewGate?: Promise<void>) {
+  return [
+    http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(makePointRadarState())),
+    http.get("/api/analytics/series-comparison/v2/scope-status", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("mapMasterId") !== "map_east") return;
+      return HttpResponse.json(
+        makeSeriesAnalysisScopeStatus({
+          artifactId: params.get("artifactId"),
+          mapMasterId: "map_east",
+          mapName: "東日本編",
+          state: "empty",
+          currentHasMatches: false,
+          publishedHasMatches: false,
+        }),
+      );
+    }),
+    http.get("/api/admin/series-analysis/radar/preview", async ({ request }) => {
+      const preview = makePointRadarPreview();
+      if (new URL(request.url).searchParams.get("mapMasterId") !== "map_east")
+        return HttpResponse.json(preview);
+      await eastPreviewGate;
+      return HttpResponse.json({
+        ...preview,
+        scope: {
+          ...preview.scope,
+          kind: "map",
+          key: "map:map_east",
+          mapMasterId: "map_east",
+          displayName: "東日本編",
+          state: "empty",
+        },
+        before: null,
+        after: null,
+      });
+    }),
+  ];
+}
 
 export const seriesAnalysisHandlers = [
   http.get("/api/analytics/series-comparison/v1/outlook-summary", async ({ request }) => {

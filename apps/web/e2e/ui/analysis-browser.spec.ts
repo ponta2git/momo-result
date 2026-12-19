@@ -112,28 +112,18 @@ test("restores review disclosure and keyboard focus after returning from evidenc
   await expect(selectedMatch).toBeVisible();
 
   await page.setViewportSize({ height: 844, width: 390 });
-  const firstPlayerSection = nextMatchReview
-    .getByRole("heading", { exact: true, name: "いーゆー" })
-    .locator("..");
-  const firstDisclosure = firstPlayerSection.getByRole("button", { name: "いーゆーのほかの仮説" });
+  const firstDisclosure = nextMatchReview.getByRole("button", { name: "いーゆーのほかの仮説" });
   await firstDisclosure.click();
   await expect(firstDisclosure).toHaveAttribute("aria-expanded", "true");
+  const hypothesis = page.getByRole("heading", {
+    exact: true,
+    name: expandedReviewHypothesis.actionHypothesis,
+  });
+  const article = nextMatchReview.getByRole("article").filter({ has: hypothesis });
   await expect(
-    nextMatchReview.getByRole("heading", {
-      exact: true,
-      name: expandedReviewHypothesis.actionHypothesis,
-    }),
+    article.getByRole("heading", { name: expandedReviewHypothesis.actionHypothesis }),
   ).toBeVisible();
-
-  const evidenceLink = firstPlayerSection
-    .getByRole("article")
-    .filter({
-      has: page.getByRole("heading", {
-        exact: true,
-        name: expandedReviewHypothesis.actionHypothesis,
-      }),
-    })
-    .getByRole("link", { exact: true, name: "目的地の根拠を見る" });
+  const evidenceLink = article.getByRole("link", { exact: true, name: "目的地の根拠を見る" });
   await expect(evidenceLink).toHaveAttribute(
     "href",
     /[?&]view=drivers(?:&[^#]*)?#metric-destination-outcome$/u,

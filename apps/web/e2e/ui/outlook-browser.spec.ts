@@ -122,8 +122,7 @@ test("keeps the season when explicitly leaving a map filter at mobile width", as
       url.searchParams.get("seasonMasterId") === outlook.seasonMasterId &&
       !url.searchParams.has("mapMasterId"),
   );
-  // The range input is visually hidden inside its thumb; the thumb is what a reader reaches.
-  const thumb = page.getByRole("slider", { name: "ぽんたの平均順位を動かす" }).locator("..");
+  const thumb = averageThumb(page);
   await expect(charts(page)).toHaveCount(2);
   await thumb.scrollIntoViewIfNeeded();
   await expect(thumb).toBeInViewport();
@@ -148,21 +147,18 @@ test.describe("on a touch screen", () => {
     const original = recentMean(outlook).toFixed(2);
     await expect(average).toHaveValue(original);
     const slider = page.getByRole("slider", { name: "ぽんたの平均順位を動かす" });
-    const thumb = slider.locator("..");
+    const thumb = averageThumb(page);
     await thumb.scrollIntoViewIfNeeded();
     const touch = await page.context().newCDPSession(page);
     const initial = await centerOf(thumb);
     const scrolled = await page.evaluate(() => window.scrollY);
-    // The control around the track: the thumb sits inside it, so this is its full width.
-    const track = await centerOf(
-      slider.locator("xpath=ancestor::*[contains(@class,'touch-pan-y')][1]"),
-    );
+    const track = await centerOf(page.getByRole("group").filter({ has: slider }));
 
     // A touch that only presses the thumb does not snap the exact value.
     await touchPath(touch, [initial, initial]);
     await expect(average).toHaveValue(original);
     // A vertical touch on the track is scrolling, not a value change.
-    const away = { x: track.x - 80, y: track.y };
+    const away = { x: track.x + (initial.x < track.x ? 80 : -80), y: track.y };
     await touchPath(touch, [away, { x: away.x, y: away.y - 40 }, { x: away.x, y: away.y - 80 }]);
     await expect(average).toHaveValue(original);
     await expect.poll(() => page.evaluate(() => window.scrollY)).not.toBe(scrolled);
@@ -181,11 +177,19 @@ test.describe("on a touch screen", () => {
     ]);
     await expect(average).not.toHaveValue(original);
     // The fixed strip keeps both answers above the inputs.
-    const strip = page.locator("[aria-hidden=true]", { hasText: "この平均が続くと" }).first();
+    const strip = page
+      .locator("[aria-hidden=true]", { hasText: "この平均が続くと" })
+      .filter({ visible: true });
     await expect(strip).toBeInViewport();
     await expect(strip).toContainText(/目標100戦後：/u);
   });
 });
+
+// The hidden range input has no useful touch area. Exercise the same hit target as a real drag.
+function averageThumb(page: Page) {
+  const slider = page.getByRole("slider", { name: "ぽんたの平均順位を動かす" });
+  return page.locator("[data-slider-thumb]").filter({ has: slider });
+}
 
 function recentMean(context: OutlookContext) {
   const recent = context.summary.recent.players.find(

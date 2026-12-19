@@ -1,8 +1,7 @@
-import { render as renderUI, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { ReviewView } from "@/features/seriesComparison/page/SeriesAnalysisReviewView";
 import {
@@ -10,8 +9,16 @@ import {
   makeSeriesAnalysisReview,
 } from "@/test/msw/seriesAnalysisFixtures";
 
-function render(ui: ReactElement) {
-  return renderUI(<MemoryRouter>{ui}</MemoryRouter>);
+function renderReview(response = makeSeriesAnalysisReview()) {
+  render(
+    <ReviewView
+      loading={false}
+      response={response}
+      showError={false}
+      onViewChange={() => undefined}
+    />,
+    { wrapper: MemoryRouter },
+  );
 }
 
 describe("ReviewView", () => {
@@ -26,9 +33,7 @@ describe("ReviewView", () => {
         topicId: "common:revenue",
       },
     ];
-    render(
-      <ReviewView loading={false} response={response} showError={false} onViewChange={vi.fn()} />,
-    );
+    renderReview(response);
     const common = screen.getByRole("region", { name: "複数人共通の行動仮説" });
     expect(within(common).getByText("3人")).toBeInTheDocument();
     expect(within(common).getByText("いーゆー、ぽんた、あかねまみ")).toBeInTheDocument();
@@ -38,24 +43,15 @@ describe("ReviewView", () => {
 
   it("shows the selected hypothesis evidence with its uncertainty and denominator", async () => {
     const user = userEvent.setup();
-    const response = makeFourPlayerSeriesAnalysisReview();
-    response.playbookByPlayer = response.playbookByPlayer.slice(0, 2);
-    const firstEntry = response.playbookByPlayer[0];
-    const primary = firstEntry?.primaryCard;
-    if (!firstEntry || !primary) throw new Error("primary fixture is required");
-    const onViewChange = vi.fn();
-    render(
-      <ReviewView
-        loading={false}
-        response={response}
-        showError={false}
-        onViewChange={onViewChange}
-      />,
+    renderReview();
+    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
+    const detailDialog = await screen.findByRole("dialog", { name: "根拠・注意・試合後の確認" });
+    expect(
+      within(detailDialog).getByText("収益上位5戦のうち2戦は勝ち切れていません。"),
+    ).toBeVisible();
+    expect(within(detailDialog).getByText(/収益上位時の勝率: 60%/u)).toHaveTextContent(
+      "本人基準12戦",
     );
-
-    await user.click(screen.getAllByRole("button", { name: "根拠・注意・試合後の確認" })[0]!);
-    const detailDialog = await screen.findByRole("dialog");
-    expect(within(detailDialog).getByText(primary.dataReason)).toBeVisible();
     expect(within(detailDialog).getByText("収益だけで安全と見ない。")).toBeInTheDocument();
     expect(within(detailDialog).getByText("ぶれにくさ: 高め")).toBeInTheDocument();
     expect(within(detailDialog).getByText(/開催単位の再標本化/u)).toHaveTextContent(
@@ -72,32 +68,18 @@ describe("ReviewView", () => {
     if (!card || !evidence) throw new Error("primary evidence fixture is required");
     card.evidenceStrength = "low";
     evidence.qualityStatus = "reference";
+    evidence.targetCount = 4;
+    evidence.value = 0.5;
 
-    render(
-      <ReviewView loading={false} response={response} showError={false} onViewChange={vi.fn()} />,
-    );
+    renderReview(response);
 
     expect(screen.getByText("信頼度低め")).toBeInTheDocument();
     expect(screen.queryByText(/信頼度高め|信頼度中/u)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    expect(await screen.findByText("参考値")).toBeInTheDocument();
-  });
-
-  it("shows only an evidence-specific denominator", async () => {
-    const user = userEvent.setup();
-    const response = makeSeriesAnalysisReview();
-    const card = response.playbookByPlayer[0]?.primaryCard;
-    const evidence = card?.evidence[0];
-    if (!card || !evidence) throw new Error("primary evidence fixture is required");
-    evidence.denominator = 12;
-
-    render(
-      <ReviewView loading={false} response={response} showError={false} onViewChange={vi.fn()} />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    const detailDialog = await screen.findByRole("dialog");
-    expect(within(detailDialog).getByText("本人基準12戦")).toBeInTheDocument();
-    expect(within(detailDialog).queryByText("対象5戦")).not.toBeInTheDocument();
+    const detail = within(await screen.findByRole("dialog"));
+    const winRate = detail.getByText(/収益上位時の勝率: 50%/u);
+    expect(winRate).toHaveTextContent("参考値");
+    expect(winRate).toHaveTextContent("対象4戦");
+    expect(winRate).not.toHaveTextContent("本人基準12戦");
   });
 });

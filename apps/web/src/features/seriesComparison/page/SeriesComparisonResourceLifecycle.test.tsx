@@ -1,9 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { SeriesComparisonPage } from "@/features/seriesComparison/page/SeriesComparisonPage";
@@ -14,12 +11,12 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import {
   analysisArtifact,
   makeSeriesAnalysisAggregate,
-  makeSeriesAnalysisOptions,
   makeSeriesAnalysisReview,
   makeSeriesAnalysisStatus,
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
@@ -37,18 +34,23 @@ beforeAll(() =>
 
 function renderPage(path = "/analytics/series") {
   const queryClient = createTestQueryClient();
-  const router = createMemoryRouter(
-    [{ path: "/analytics/series", element: <SeriesComparisonPage /> }],
-    {
-      initialEntries: [path],
-    },
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const { router } = renderWithRouter(queryClient, path, [
+    { path: "/analytics/series", Component: SeriesComparisonPage },
+  ]);
   return { queryClient, router };
+}
+
+function expiredArtifact() {
+  return HttpResponse.json(
+    {
+      code: "ANALYSIS_ARTIFACT_EXPIRED",
+      status: 410,
+      title: "Artifact expired",
+      detail: "The requested artifact is no longer retained.",
+      type: "about:blank",
+    } satisfies ProblemDetails,
+    { status: 410 },
+  );
 }
 
 describe("SeriesComparisonPage resource lifecycle", () => {
@@ -133,12 +135,10 @@ describe("SeriesComparisonPage resource lifecycle", () => {
         ),
       ),
       http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
-        artifactRequests.push(request.url);
-        return HttpResponse.json(makeSeriesAnalysisAggregate());
+        artifactRequests.push(new URL(request.url).pathname);
       }),
       http.get("/api/analytics/series-comparison/v3/review", ({ request }) => {
-        artifactRequests.push(request.url);
-        return HttpResponse.json(makeSeriesAnalysisReview());
+        artifactRequests.push(new URL(request.url).pathname);
       }),
     );
     const { queryClient } = renderPage();
@@ -172,17 +172,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
             ({ request }) => {
               const artifactId = new URL(request.url).searchParams.get("artifactId");
               artifactRequests.push({ kind, artifactId });
-              if (artifactId === analysisArtifact.artifactId)
-                return HttpResponse.json(
-                  {
-                    code: "ANALYSIS_ARTIFACT_EXPIRED",
-                    status: 410,
-                    title: "Artifact expired",
-                    detail: "The requested artifact is no longer retained.",
-                    type: "about:blank",
-                  } satisfies ProblemDetails,
-                  { status: 410 },
-                );
+              if (artifactId === analysisArtifact.artifactId) return expiredArtifact();
               return HttpResponse.json(
                 kind === "aggregate"
                   ? makeSeriesAnalysisAggregate(replacement)
@@ -216,22 +206,11 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     server.use(
       http.get("/api/analytics/series-comparison/v2/status", () => {
         statusRequests += 1;
-        return HttpResponse.json(makeSeriesAnalysisStatus());
       }),
       http.get("/api/analytics/series-comparison/v5/aggregate", () => {
         aggregateRequests += 1;
-        return aggregateRequests === 1
-          ? HttpResponse.json(makeSeriesAnalysisAggregate())
-          : HttpResponse.json(
-              {
-                code: "ANALYSIS_ARTIFACT_EXPIRED",
-                status: 410,
-                title: "Artifact expired",
-                detail: "The requested artifact is no longer retained.",
-                type: "about:blank",
-              } satisfies ProblemDetails,
-              { status: 410 },
-            );
+        if (aggregateRequests === 1) return;
+        return expiredArtifact();
       }),
     );
     const { queryClient } = renderPage("/analytics/series?view=overview");
@@ -261,9 +240,8 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     server.use(
       http.get("/api/analytics/series-comparison/v2/options", () => {
         attempts += 1;
-        return attempts === 1
-          ? HttpResponse.json({ title: "Unavailable" }, { status: 503 })
-          : HttpResponse.json(makeSeriesAnalysisOptions());
+        if (attempts > 1) return;
+        return HttpResponse.json({ title: "Unavailable" }, { status: 503 });
       }),
     );
     renderPage();
@@ -278,22 +256,19 @@ describe("SeriesComparisonPage resource lifecycle", () => {
   it("loads only the active review, then loads aggregate after switching views", async () => {
     const user = userEvent.setup();
     const aggregateResponseGate = createDeferred();
-    const aggregateSearches: URLSearchParams[] = [];
-    const reviewSearches: URLSearchParams[] = [];
+    const aggregateIds: Array<string | null> = [];
+    const reviewIds: Array<string | null> = [];
     server.use(
       http.get("/api/analytics/series-comparison/v5/aggregate", async ({ request }) => {
-        aggregateSearches.push(new URL(request.url).searchParams);
+        aggregateIds.push(new URL(request.url).searchParams.get("artifactId"));
         await aggregateResponseGate.promise;
-        return HttpResponse.json(makeSeriesAnalysisAggregate());
       }),
       http.get("/api/analytics/series-comparison/v3/review", ({ request }) => {
-        reviewSearches.push(new URL(request.url).searchParams);
-        return HttpResponse.json(makeSeriesAnalysisReview());
+        reviewIds.push(new URL(request.url).searchParams.get("artifactId"));
       }),
     );
 
-    const { router } = renderPage("/analytics/series");
-
+    const { router } = renderPage();
     expect(await screen.findByRole("region", { name: "戦績比較" })).toBeInTheDocument();
     expect(await screen.findByRole("tab", { name: "次戦に備える" })).toHaveAttribute(
       "aria-selected",
@@ -301,8 +276,8 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     );
     expect(await screen.findByText("収益先行時は目的地0回で終えない。")).toBeInTheDocument();
 
-    expect(aggregateSearches).toHaveLength(0);
-    expect(reviewSearches).toHaveLength(1);
+    expect(aggregateIds).toEqual([]);
+    expect(reviewIds).toEqual([analysisArtifact.artifactId]);
 
     const analysisPurposeTab = screen.getByRole("tab", { name: "分析する" });
     await user.click(analysisPurposeTab);
@@ -317,29 +292,98 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(analysisPurposeTab).toHaveFocus();
     expect(router.state.location.search).toContain("view=overview");
 
-    expect(aggregateSearches).toHaveLength(1);
+    expect(aggregateIds).toEqual([analysisArtifact.artifactId]);
     await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
     expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "分析する" }));
     expect(await screen.findByRole("tabpanel", { name: "今の差" })).toBeInTheDocument();
 
-    expect(aggregateSearches).toHaveLength(1);
-    expect(reviewSearches).toHaveLength(1);
-    expect(
-      aggregateSearches.every((params) => params.get("artifactId") === analysisArtifact.artifactId),
-    ).toBe(true);
-    expect(
-      reviewSearches.every((params) => params.get("artifactId") === analysisArtifact.artifactId),
-    ).toBe(true);
+    expect(aggregateIds).toEqual([analysisArtifact.artifactId]);
+    expect(reviewIds).toEqual([analysisArtifact.artifactId]);
+  });
+
+  it("keeps the focused disclosure usable while refreshing status and then the same publication", async () => {
+    const user = userEvent.setup();
+    const statusGate = createDeferred();
+    const aggregateGate = createDeferred();
+    let statusRequests = 0;
+    let aggregateRequests = 0;
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/status", async () => {
+        statusRequests += 1;
+        if (statusRequests === 1) return;
+        await statusGate.promise;
+        return HttpResponse.json(
+          makeSeriesAnalysisStatus({
+            artifactFreshness: "stale",
+            calculation: {
+              finishedAt: null,
+              requestedAt: "2026-08-09T02:00:00.000Z",
+              startedAt: "2026-08-09T02:00:01.000Z",
+              status: "running",
+              trigger: "match_mutation",
+            },
+          }),
+        );
+      }),
+      http.get("/api/analytics/series-comparison/v5/aggregate", async () => {
+        aggregateRequests += 1;
+        if (aggregateRequests > 1) await aggregateGate.promise;
+      }),
+    );
+    renderPage("/analytics/series?view=flow");
+    const disclosure = await screen.findByRole("button", {
+      name: "4人の累積入賞率の推移の数値を表で見る",
+    });
+
+    try {
+      await user.click(screen.getByRole("button", { name: "表示を更新" }));
+      await waitFor(() => expect(statusRequests).toBe(2));
+      expect(screen.getByRole("button", { name: "表示を更新中" })).toBeDisabled();
+      expect(aggregateRequests).toBe(1);
+
+      await act(async () => statusGate.resolve());
+      await waitFor(() => expect(aggregateRequests).toBe(2));
+      expect(screen.getByRole("button", { name: "表示を更新中" })).toBeDisabled();
+      expect(await screen.findByText("新しい戦績データを計算中です")).toBeInTheDocument();
+      expect(disclosure.closest("[inert]")).toBeNull();
+      await user.click(disclosure);
+      expect(disclosure).toHaveFocus();
+      const table = screen.getByRole("table", { name: "4人の累積入賞率の推移の数値" });
+      expect(within(table).getByRole("row", { name: "第12戦 75%" })).toBeInTheDocument();
+    } finally {
+      statusGate.resolve();
+      aggregateGate.resolve();
+    }
+    expect(await screen.findByRole("button", { name: "表示を更新" })).toBeEnabled();
+    expect(disclosure).toHaveFocus();
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(statusRequests).toBe(2);
+    expect(aggregateRequests).toBe(2);
   });
 
   it("pins season and map aggregate requests to the published artifact", async () => {
     const user = userEvent.setup();
-    const aggregateSearches: URLSearchParams[] = [];
+    const requests: Array<Record<string, string>> = [];
     server.use(
       http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
-        aggregateSearches.push(new URL(request.url).searchParams);
-        return HttpResponse.json(makeSeriesAnalysisAggregate());
+        const params = new URL(request.url).searchParams;
+        requests.push(Object.fromEntries(params));
+        const seasonMasterId = params.get("seasonMasterId");
+        if (!seasonMasterId) return;
+        const mapMasterId = params.get("mapMasterId");
+        const aggregate = makeSeriesAnalysisAggregate();
+        return HttpResponse.json({
+          ...aggregate,
+          scope: {
+            ...aggregate.scope,
+            seasonMasterId,
+            ...(mapMasterId
+              ? { kind: "season_map", mapMasterId, displayName: "今シーズン・東日本編" }
+              : { kind: "season", displayName: "今シーズン" }),
+          },
+          summary: { ...aggregate.summary, averageRankSpread: mapMasterId ? 0.8 : 0.5 },
+        });
       }),
     );
     const { router } = renderPage("/analytics/series?view=overview");
@@ -349,17 +393,15 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     await selectOption(user, screen.getByRole("combobox", { name: "シーズン" }), "season_current");
     await selectOption(user, screen.getByRole("combobox", { name: "マップ" }), "map_east");
 
-    await waitFor(() => {
-      expect(router.state.location.search).toContain("seasonMasterId=season_current");
-      expect(router.state.location.search).toContain("mapMasterId=map_east");
-      expect(
-        aggregateSearches.some(
-          (params) =>
-            params.get("artifactId") === analysisArtifact.artifactId &&
-            params.get("seasonMasterId") === "season_current" &&
-            params.get("mapMasterId") === "map_east",
-        ),
-      ).toBe(true);
+    await waitFor(() => expect(screen.getByLabelText("現在の順位差")).toHaveTextContent("0.8位"));
+    const selection = { seasonMasterId: "season_current", mapMasterId: "map_east" };
+    expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toMatchObject(
+      selection,
+    );
+    expect(requests.at(-1)).toMatchObject({
+      ...selection,
+      gameTitleId: analysisArtifact.gameTitleId,
+      artifactId: analysisArtifact.artifactId,
     });
   });
 });

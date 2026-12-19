@@ -129,6 +129,25 @@ export function makePlayerRadarPreview(): SeriesPlayerRadarPreview {
   };
 }
 
+/** A point-based proposal replacing the legacy percentage curve. */
+export function makePointRadarState(): SeriesPlayerRadarState {
+  const state = makeReadyPlayerRadarState();
+  const candidate = state.candidate!;
+  candidate.achievementCurve = structuredClone(pointAchievementCurveFixture);
+  candidate.result!.basis!.achievementCurve = candidate.achievementCurve;
+  return state;
+}
+
+export function makePointRadarPreview(): SeriesPlayerRadarPreview {
+  const preview = makePlayerRadarPreview();
+  const after = preview.afterAchievements!;
+  after.achievementCurve = structuredClone(pointAchievementCurveFixture);
+  after.summary.players.forEach((player, index) => {
+    player.score = [6, 4, 3, 1][index]!;
+  });
+  return preview;
+}
+
 export function makePlayerRadarOperation(
   kind: SeriesPlayerRadarOperation["kind"] = "apply",
 ): SeriesPlayerRadarOperation {

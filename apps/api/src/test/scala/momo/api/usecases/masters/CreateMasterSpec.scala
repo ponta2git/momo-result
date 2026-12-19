@@ -1,125 +1,98 @@
 package momo.api.usecases.masters
 
-import java.time.Instant
-
 import cats.effect.IO
-import cats.syntax.all.*
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.adapters.inmemory.{
-  InMemoryGameTitlesRepository,
-  InMemoryMapMastersRepository,
-  InMemorySeasonMastersRepository
-}
+import momo.api.adapters.inmemory.InMemoryGameTitlesRepository
 import momo.api.domain.constraints.TextLimits
 import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
-import momo.api.testing.AppErrorAssertions.assertAppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight, assertValidationFailed}
+import momo.api.usecases.testing.MatchReferences.*
 
 final class CreateMasterSpec extends MomoCatsEffectSuite:
-  private val now = IO.pure(Instant.parse("2026-05-06T00:00:00Z"))
+  private val now = IO.pure(createdAt)
+  private val boundary = "🍑" * TextLimits.NameMaxCodePoints
+  private val tooLong = boundary + "x"
 
-  test("game title create and update reject invalid layout-family keys"):
+  test("invalid layouts cannot create or overwrite a game title"):
     for
       titles <- InMemoryGameTitlesRepository.create[IO]
       create = CreateGameTitle[IO](titles, now)
-      update = UpdateGameTitle[IO](titles)
-      invalidCreate <- create
-        .run(CreateGameTitleCommand(
-          GameTitleId.unsafeFromString("title_invalid"),
-          "Invalid",
-          "auto"
-        ))
-      _ <- create
-        .run(CreateGameTitleCommand(GameTitleId.unsafeFromString("title_world"), "World", "world"))
-      invalidUpdate <- update.run(
-        UpdateGameTitleCommand(GameTitleId.unsafeFromString("title_world"), "World", "World DX")
-      )
+      invalid <- create.run(CreateGameTitleCommand(otherTitleId, "Invalid", "auto"))
+      original <- create.run(CreateGameTitleCommand(titleId, "World", "world")).map(assertRight)
+      rejected <-
+        UpdateGameTitle[IO](titles).run(UpdateGameTitleCommand(titleId, "Edit", "World DX"))
+      saved <- titles.list
     yield
-      assertAppError(invalidCreate, "VALIDATION_FAILED", "layoutFamily must be")
-      assertAppError(invalidUpdate, "VALIDATION_FAILED", "layoutFamily must be")
+      assertValidationFailed(invalid, "layoutFamily")
+      assertValidationFailed(rejected, "layoutFamily")
+      assertEquals(saved, List(original))
 
   test("game title writes canonicalize known old-client layout spellings"):
-    val titleId = GameTitleId.unsafeFromString("title_legacy")
     for
       titles <- InMemoryGameTitlesRepository.create[IO]
       created <- CreateGameTitle[IO](titles, now)
-        .run(CreateGameTitleCommand(titleId, "Title", " MoMoTeTsU2\t"))
+        .run(CreateGameTitleCommand(titleId, "Title", " MoMoTeTsU2\t")).map(assertRight)
       updated <- UpdateGameTitle[IO](titles)
-        .run(UpdateGameTitleCommand(titleId, "Title", " MOMOTETSU_REIWA "))
+        .run(UpdateGameTitleCommand(titleId, "Title", " MOMOTETSU_REIWA ")).map(assertRight)
       saved <- titles.find(titleId)
     yield
-      assertEquals(created.map(_.layoutFamily), Right("momotetsu_2"))
-      assertEquals(updated.map(_.layoutFamily), Right("reiwa"))
-      assertEquals(saved.map(_.layoutFamily), Some("reiwa"))
+      assertEquals(created.layoutFamily, "momotetsu_2")
+      assertEquals(updated.layoutFamily, "reiwa")
+      assertEquals(saved, Some(updated))
 
   test("map creation requires an existing game title"):
     for
-      titles <- InMemoryGameTitlesRepository.create[IO]
-      maps <- InMemoryMapMastersRepository.create[IO]
-      result <- CreateMapMaster[IO](titles, maps, now).run(CreateMapMasterCommand(
-        MapMasterId.unsafeFromString("map_east"),
-        GameTitleId.unsafeFromString("missing_title"),
-        "East",
-      ))
-    yield assertAppError(result, "NOT_FOUND", "game_title was not found")
+      refs <- empty
+      result <- CreateMapMaster[IO](refs.gameTitles, refs.mapMasters, now)
+        .run(CreateMapMasterCommand(mapId, GameTitleId.unsafeFromString("missing_title"), "East"))
+      saved <- refs.mapMasters.list(None)
+    yield
+      assertAppError(result, "NOT_FOUND", "game_title was not found")
+      assertEquals(saved, Nil)
 
-  test(
-    "master names bound every create and update while preserving Unicode names and stored values"
-  ):
-    val titleId = GameTitleId.unsafeFromString("title_names")
-    val mapId = MapMasterId.unsafeFromString("map_names")
-    val seasonId = SeasonMasterId.unsafeFromString("season_names")
-    val boundary = "🍑" * TextLimits.NameMaxCodePoints
-    val tooLong = boundary + "x"
+  test("game title names accept the Unicode limit after trimming and reject one extra character"):
     for
       titles <- InMemoryGameTitlesRepository.create[IO]
-      maps <- InMemoryMapMastersRepository.create[IO]
-      seasons <- InMemorySeasonMastersRepository.create[IO]
-      createdTitle <- CreateGameTitle[IO](
-        titles,
-        now
-      ).run(CreateGameTitleCommand(titleId, s" $boundary ", "world"))
-      _ <- CreateMapMaster[IO](titles, maps, now).run(CreateMapMasterCommand(mapId, titleId, "Map"))
-      _ <- CreateSeasonMaster[IO](
-        titles,
-        seasons,
-        now
-      ).run(CreateSeasonMasterCommand(seasonId, titleId, "Season"))
-      rejected <- List(
-        CreateGameTitle[IO](titles, now).run(CreateGameTitleCommand(
-          GameTitleId.unsafeFromString("title_long"),
-          tooLong,
-          "world"
-        )).map(_.map(_.name)),
-        CreateMapMaster[IO](titles, maps, now).run(CreateMapMasterCommand(
-          MapMasterId.unsafeFromString("map_long"),
-          titleId,
-          tooLong
-        )).map(_.map(_.name)),
-        CreateSeasonMaster[IO](titles, seasons, now).run(CreateSeasonMasterCommand(
+      create = CreateGameTitle[IO](titles, now)
+      original <-
+        create.run(CreateGameTitleCommand(titleId, s" $boundary ", "world")).map(assertRight)
+      rejected <- create.run(CreateGameTitleCommand(otherTitleId, tooLong, "world"))
+      update <- UpdateGameTitle[IO](titles).run(UpdateGameTitleCommand(titleId, tooLong, "reiwa"))
+      saved <- titles.list
+    yield
+      assertEquals(original.name, boundary)
+      assertValidationFailed(rejected, "at most 256")
+      assertValidationFailed(update, "at most 256")
+      assertEquals(saved, List(original))
+
+  test("overlong map names neither insert a row nor change an existing map"):
+    for
+      refs <- seeded
+      before <- refs.mapMasters.list(None)
+      rejected <- CreateMapMaster[IO](refs.gameTitles, refs.mapMasters, now)
+        .run(CreateMapMasterCommand(MapMasterId.unsafeFromString("map_long"), titleId, tooLong))
+      update <- UpdateMapMaster[IO](refs.mapMasters).run(UpdateMapMasterCommand(mapId, tooLong))
+      saved <- refs.mapMasters.list(None)
+    yield
+      assertValidationFailed(rejected, "at most 256")
+      assertValidationFailed(update, "at most 256")
+      assertEquals(saved, before)
+
+  test("overlong season names neither insert a row nor change an existing season"):
+    for
+      refs <- seeded
+      before <- refs.seasonMasters.list(None)
+      rejected <- CreateSeasonMaster[IO](refs.gameTitles, refs.seasonMasters, now)
+        .run(CreateSeasonMasterCommand(
           SeasonMasterId.unsafeFromString("season_long"),
           titleId,
           tooLong
-        )).map(_.map(_.name)),
-        UpdateGameTitle[IO](titles).run(UpdateGameTitleCommand(
-          titleId,
-          tooLong,
-          "world"
-        )).map(_.map(_.name)),
-        UpdateMapMaster[IO](maps).run(UpdateMapMasterCommand(mapId, tooLong)).map(_.map(_.name)),
-        UpdateSeasonMaster[IO](seasons).run(UpdateSeasonMasterCommand(
-          seasonId,
-          tooLong
-        )).map(_.map(_.name)),
-      ).sequence
-      savedTitles <- titles.list
-      savedMaps <- maps.list(None)
-      savedSeasons <- seasons.list(None)
+        ))
+      update <-
+        UpdateSeasonMaster[IO](refs.seasonMasters).run(UpdateSeasonMasterCommand(seasonId, tooLong))
+      saved <- refs.seasonMasters.list(None)
     yield
-      assertEquals(createdTitle.map(_.name), Right(boundary))
-      rejected.foreach(assertAppError(_, "VALIDATION_FAILED", "at most 256"))
-      assertEquals(savedTitles.map(_.name), List(boundary))
-      assertEquals(savedMaps.map(_.name), List("Map"))
-      assertEquals(savedSeasons.map(_.name), List("Season"))
-
-end CreateMasterSpec
+      assertValidationFailed(rejected, "at most 256")
+      assertValidationFailed(update, "at most 256")
+      assertEquals(saved, before)

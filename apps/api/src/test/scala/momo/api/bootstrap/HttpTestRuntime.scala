@@ -49,7 +49,9 @@ private[api] object HttpTestRuntime:
   ): Resource[F, ApiApp.WiredRuntime[F]] =
     given LoggerFactory[F] = Slf4jFactory.create[F]
     for
-      infrastructure <- RuntimeInfrastructure.resource[F](config, Clock[F].realTimeInstant)
+      // Each fixture owns one rate-limit window. AuthServicesSpec tests rollover with a controlled clock.
+      infrastructure <-
+        RuntimeInfrastructure.resource[F](config, Async[F].pure(java.time.Instant.EPOCH))
       imageStore <- Resource.eval(TestImageStorage.create[F](imageFailure))
       repositories <- Resource.eval(createRepositories(config, imageStore))
       oauthStateReplayGuard <-

@@ -33,11 +33,12 @@ import momo.api.repositories.{
   MatchDraftConfirmation,
   MatchExportsRepository,
   MatchListReadModel,
+  ReplaceMatchNoteResult,
   SourceImageQuota,
   SourceImageStatus
 }
-import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException}
-import momo.api.testing.TestImages
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException, assertRight}
+import momo.api.testing.{MatchFixtures, TestImages}
 import momo.api.usecases.matchdrafts.{GetMatchDraftSourceImages, MatchDraftSourceImageKind}
 import momo.api.usecases.matches.{
   ConfirmMatch,
@@ -46,32 +47,18 @@ import momo.api.usecases.matches.{
   UpdateMatch,
   UpdateMatchCommand
 }
-import momo.api.usecases.testing.MatchFixtures
 
-final class PostgresMatchesRepositorySpec extends IntegrationSuite
+final class PostgresMatchesRepositorySpec extends PostgresMatchFixtures
     with MatchConfirmationRepositoryContract:
 
-  private def now = Instant.parse("2026-04-30T00:00:00Z")
-  private def gameTitleId = GameTitleId.unsafeFromString("title_world")
-  private def mapMasterId = MapMasterId.unsafeFromString("map_east")
-  private def seasonMasterId = SeasonMasterId.unsafeFromString("season_2024_spring")
-  private def heldEventId = HeldEventId.unsafeFromString("held_2026_04_30")
+  private def now = baseTime
   private def secondGameTitleId = GameTitleId.unsafeFromString("title_world_2")
   private def secondMapMasterId = MapMasterId.unsafeFromString("map_west")
   private def secondSeasonMasterId = SeasonMasterId.unsafeFromString("season_2025_spring")
 
-  private def gameTitles = new PostgresGameTitlesRepository[IO](transactor)
-  private def mapMasters = new PostgresMapMastersRepository[IO](transactor)
-  private def seasonMasters = new PostgresSeasonMastersRepository[IO](transactor)
-  private def heldEvents = new PostgresHeldEventsRepository[IO](transactor)
   private def matches = new PostgresMatchesRepository[IO](transactor)
   private def matchNotes = new PostgresMatchNotesRepository[IO](transactor)
   private def matchExports = new PostgresMatchExportsRepository[IO](transactor)
-  private def confirmations = new PostgresMatchConfirmationRepository[IO](transactor)
-  private def createMatch(record: MatchRecord): IO[Unit] = confirmations
-    .confirm(record, None, record.createdAt)
-    .flatMap(_.leftMap(error => new AssertionError(error.toString)).liftTo[IO]).void
-
   override protected def confirmationFixture(status: MatchDraftStatus): IO[ConfirmationFixture] =
     val draftId = MatchDraftId.unsafeFromString("draft-confirm-contract")
     val rec = sampleMatch("match-confirm-contract", 1)
@@ -87,42 +74,29 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       confirm = expected => confirmations.confirm(rec, Some(expected), now.plusSeconds(60)),
       readState =
         for
-          saved <-
-            sql"SELECT status, confirmed_match_id, updated_at FROM match_drafts WHERE id = $draftId"
-              .query[(MatchDraftStatus, Option[MatchId], Instant)].unique.transact(transactor)
+          saved <- PostgresMatchDraftsRepository[IO](transactor).find(draftId)
+            .map(_.getOrElse(fail("confirmation lost its source draft")))
           found <- matches.find(rec.id)
-        yield State(saved._1, saved._2, saved._3, found.nonEmpty),
+        yield State(saved.status, saved.confirmedMatchId, saved.updatedAt, found.nonEmpty),
     )
-
-  /** Insert a complete prerequisite graph: game/map/season/held_event. */
-  private def seedPrereqs: IO[Unit] =
-    for
-      _ <- gameTitles
-        .createWithNextDisplayOrder(GameTitle(gameTitleId, "桃太郎電鉄ワールド", "world", 1, now))
-      _ <- mapMasters
-        .createWithNextDisplayOrder(MapMaster(mapMasterId, gameTitleId, "東日本編", 1, now))
-      _ <- seasonMasters
-        .createWithNextDisplayOrder(SeasonMaster(
-          seasonMasterId,
-          gameTitleId,
-          "2024-spring",
-          1,
-          now
-        ))
-      _ <- heldEvents.create(HeldEvent(heldEventId, now))
-    yield ()
 
   private def seedSecondTitle: IO[Unit] =
     for
       _ <- gameTitles.createWithNextDisplayOrder(
         GameTitle(secondGameTitleId, "桃太郎電鉄ワールド2", "world", 2, now)
-      )
+      ).map(assertRight)
       _ <- mapMasters
-        .createWithNextDisplayOrder(MapMaster(secondMapMasterId, secondGameTitleId, "西日本編", 1, now))
+        .createWithNextDisplayOrder(MapMaster(
+          secondMapMasterId,
+          secondGameTitleId,
+          "西日本編",
+          1,
+          now
+        )).map(assertRight)
       _ <- seasonMasters
         .createWithNextDisplayOrder(
           SeasonMaster(secondSeasonMasterId, secondGameTitleId, "2025-spring", 1, now)
-        )
+        ).map(assertRight)
     yield ()
 
   private def player(
@@ -131,82 +105,44 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       rank: Int,
       totalAssets: Int,
       revenue: Int,
-  ): PlayerResult = playerWithIncidents(
-    memberId = memberId,
-    playOrder = playOrder,
-    rank = rank,
-    totalAssets = totalAssets,
-    revenue = revenue,
-    destination = 0,
-    plusStation = 0,
-  )
-
-  private def playerWithIncidents(
-      memberId: String,
-      playOrder: Int,
-      rank: Int,
-      totalAssets: Int,
-      revenue: Int,
-      destination: Int,
-      plusStation: Int,
   ): PlayerResult = PlayerResult.unsafeFromInts(
     memberId = MemberId.unsafeFromString(memberId),
     playOrder = playOrder,
     rank = rank,
     totalAssetsManYen = totalAssets,
     revenueManYen = revenue,
-    incidents = IncidentCounts.unsafeFromInts(
-      destination = destination,
-      plusStation = plusStation,
-      minusStation = 0,
-      cardStation = 0,
-      cardShop = 0,
-      suriNoGinji = 0,
-    ),
+    incidents = IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0),
   )
 
-  private def sampleMatch(id: String, matchNo: Int): MatchRecord = MatchRecord(
-    id = MatchId.unsafeFromString(id),
-    heldEventId = heldEventId,
-    matchNoInEvent = MatchNoInEvent.unsafeFromInt(matchNo),
-    gameTitleId = gameTitleId,
-    layoutFamily = "world",
-    seasonMasterId = seasonMasterId,
-    ownerMemberId = MemberId.unsafeFromString("member_ponta"),
-    mapMasterId = mapMasterId,
-    playedAt = now,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
-    players = FourPlayers(
-      playerWithIncidents("member_ponta", 1, 1, 12000, 3000, destination = 5, plusStation = 2),
-      player("member_akane_mami", 2, 2, 9000, 1500),
-      player("member_otaka", 3, 3, 6500, 800),
-      player("member_eu", 4, 4, 4000, 200),
-    ),
-    createdByAccountId = AccountId.unsafeFromString("account_ponta"),
-    createdByMemberId = Some(MemberId.unsafeFromString("member_ponta")),
-    createdAt = now,
-  )
+  private def sampleMatch(id: String, matchNo: Int): MatchRecord =
+    recordedMatch(
+      id,
+      heldEventId,
+      matchNo,
+      now,
+      FourPlayers(
+        player("member_ponta", 1, 1, 12000, 3000)
+          .copy(incidents = IncidentCounts.unsafeFromInts(5, 2, 0, 0, 0, 0)),
+        player("member_akane_mami", 2, 2, 9000, 1500),
+        player("member_otaka", 3, 3, 6500, 800),
+        player("member_eu", 4, 4, 4000, 200),
+      )
+    )
 
-  test("create persists matches + 4 players + 24 incident rows atomically"):
-    val rec = sampleMatch("match_001", 1)
+  test("confirmation persists all four players and six incident rows per player, including zeroes"):
+    val record = sampleMatch("match_001", 1)
     for
       _ <- seedPrereqs
-      _ <- createMatch(rec)
-      found <- matches.find(MatchId.unsafeFromString("match_001"))
+      _ <- createMatch(record)
+      found <- matches.find(record.id)
+      rows <- sql"""
+        SELECT member_id, count(*)::int FROM match_incidents
+        WHERE match_id = ${record.id} GROUP BY member_id
+      """.query[(MemberId, Int)].to[List].transact(transactor)
     yield
-      val got = found.getOrElse(fail("match_001 not found after create"))
-      assertEquals(got.id, rec.id)
-      assertEquals(got.players.toList.size, 4)
-      assertEquals(got.players.byPlayOrder.map(_.playOrder.value), List(1, 2, 3, 4))
-      assertEquals(got.players.toList.map(_.rank.value).sorted, List(1, 2, 3, 4))
-      val ponta = got.players.toList.find(_.memberId == MemberId.unsafeFromString("member_ponta"))
-        .get
-      assertEquals(ponta.totalAssetsManYen.value, 12000)
-      assertEquals(ponta.incidents.destination.value, 5)
-      assertEquals(ponta.incidents.plusStation.value, 2)
-      assertEquals(ponta.incidents.suriNoGinji.value, 0)
+      assertEquals(found, Some(record))
+      // The reader fills missing incident counts with zero, so also check their storage.
+      assertEquals(rows.toMap, record.players.toList.map(_.memberId -> 6).toMap)
 
   test("fixed incident keys preserve every count with unrelated UUID master IDs"):
     val record = sampleMatch("match-incident-semantic-keys", 1)
@@ -223,7 +159,10 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         )
       )
     }
-    val counted = record.copy(players = FourPlayers.fromTrustedRow(countedPlayers).toOption.get)
+    val counted = record.copy(players =
+      FourPlayers.fromTrustedRow(countedPlayers)
+        .fold(errors => fail(s"invalid counted players: $errors"), identity)
+    )
     val catalog = Resource.make(
       (for
         rows <- sql"SELECT id, key FROM incident_masters ORDER BY key"
@@ -255,11 +194,11 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         _ = assertEquals(updated.map(_.players), Some(record.players))
         _ <- sql"UPDATE incident_masters SET key = 'unrecognized' WHERE key = 'destination'"
           .update.run.transact(transactor)
-        rejectedRead <- matches.find(counted.id).attempt
+        rejectedRead <- matches.find(counted.id).attemptNarrow[PostgresDataIntegrityException]
         rejected <- createMatch(counted.copy(
           id = MatchId.unsafeFromString("rejected-catalog"),
           matchNoInEvent = MatchNoInEvent.unsafeFromInt(2)
-        )).attempt
+        )).attemptNarrow[PostgresDataIntegrityException]
         count <- sql"SELECT COUNT(*)::int FROM matches".query[Int].unique.transact(transactor)
       yield
         assert(rejectedRead.isLeft)
@@ -285,7 +224,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         WHERE game_title_id IN ($gameTitleId, $secondGameTitleId)
       """.update.run.transact(transactor)
       _ <- createMatch(rec)
-      _ <- matches.update(moved.id, MatchFixtures.update(moved), now.plusSeconds(1))
+      _ <-
+        matches.update(moved.id, MatchFixtures.update(moved), now.plusSeconds(1)).map(assertRight)
       matchRevision <- sql"SELECT analysis_revision FROM matches WHERE id = ${rec.id}"
         .query[Long].unique.transact(transactor)
       deleted <- matches.delete(rec.id)
@@ -293,7 +233,6 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         SELECT game_title_id, input_revision
         FROM series_analysis_title_states
         WHERE game_title_id IN ($gameTitleId, $secondGameTitleId)
-        ORDER BY game_title_id
       """.query[(GameTitleId, Long)].to[List].transact(transactor)
       counts <-
         sql"""
@@ -308,8 +247,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     yield
       assertEquals(deleted, true)
       assertEquals(matchRevision, 1L)
-      assertEquals(titleRevisions.toMap.get(gameTitleId), Some(2L))
-      assertEquals(titleRevisions.toMap.get(secondGameTitleId), Some(2L))
+      assertEquals(titleRevisions.toMap, Map(gameTitleId -> 2L, secondGameTitleId -> 2L))
       assertEquals(counts, (2, 4, 2, 0, true, true))
 
   List(
@@ -339,13 +277,12 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
                  (SELECT COUNT(*)::int FROM match_players),
                  (SELECT COUNT(*)::int FROM match_incidents),
                  (SELECT COUNT(*)::int FROM series_analysis_jobs),
-                 (SELECT COUNT(*)::int FROM series_analysis_job_requests),
-                 (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-        """.query[(Int, Int, Int, Int, Int, Int)].unique.transact(transactor)
+                 (SELECT COUNT(*)::int FROM series_analysis_job_requests)
+        """.query[(Int, Int, Int, Int, Int)].unique.transact(transactor)
       yield
         assertEquals(result, Left(AppError.AnalysisStateUnavailable()))
         assertEquals(revision, 0L)
-        assertEquals(counts, (0, 0, 0, 0, 0, 0))
+        assertEquals(counts, (0, 0, 0, 0, 0))
   }
 
   test(
@@ -354,7 +291,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     val detail = new PostgresHeldEventDetailReadModel[IO](transactor)
     val absentId = HeldEventId.unsafeFromString("held_absent")
     val otherId = HeldEventId.unsafeFromString("held_other")
-    val body = MatchNoteBody.fromRequiredString("開催内の試合メモ\n2行目").toOption.get
+    val body = noteBody("開催内の試合メモ\n2行目")
     for
       _ <- seedPrereqs
       absent <- detail.find(absentId)
@@ -363,7 +300,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       emptySummary <- detail.summary(heldEventId)
       missingContext <- detail.recordContext(absentId)
       emptyContext <- detail.recordContext(heldEventId)
-      _ <- heldEvents.create(HeldEvent(otherId, now))
+      _ <- heldEvents.create(HeldEvent(otherId, now)).map(assertRight)
       _ <- seedSecondTitle
       _ <- createMatch(sampleMatch("detail-second", 2).copy(
         gameTitleId = secondGameTitleId,
@@ -448,7 +385,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       _ <- matchNotes.replace(
         record.id,
         MatchNoteVersion.Initial,
-        MatchNoteBody.fromRequiredString("note").toOption,
+        Some(noteBody("note")),
         noteEditor,
         now.plusSeconds(1)
       )
@@ -503,8 +440,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     for
       _ <- seedPrereqs
       _ <- seedSecondTitle
-      _ <- heldEvents.create(bmpEvent)
-      _ <- heldEvents.create(supplementaryEvent)
+      _ <- heldEvents.create(bmpEvent).map(assertRight)
+      _ <- heldEvents.create(supplementaryEvent).map(assertRight)
       _ <- createMatch(first)
       single <- details.find(first.id)
       _ <- ordered.tail.reverse.traverse_(createMatch)
@@ -547,10 +484,10 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     val later = HeldEvent(HeldEventId.unsafeFromString("neighbour_A"), now.plusNanos(1000))
     val ordered = List(bmp, supplementary, later)
     for
-      _ <- heldEvents.create(bmp)
+      _ <- heldEvents.create(bmp).map(assertRight)
       single <- details.find(bmp.id)
-      _ <- heldEvents.create(later)
-      _ <- heldEvents.create(supplementary)
+      _ <- heldEvents.create(later).map(assertRight)
+      _ <- heldEvents.create(supplementary).map(assertRight)
       all <- ordered.traverse(event => details.find(event.id))
       list <- reader.list(
         HeldEventListSearchCriteria.empty,
@@ -575,8 +512,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     for
       _ <- seedPrereqs
       _ <- seedSecondTitle
-      _ <- heldEvents.create(HeldEvent(latestId, now.plusSeconds(7200)))
-      _ <- heldEvents.create(HeldEvent(emptyId, now.plusSeconds(3600)))
+      _ <- heldEvents.create(HeldEvent(latestId, now.plusSeconds(7200))).map(assertRight)
+      _ <- heldEvents.create(HeldEvent(emptyId, now.plusSeconds(3600))).map(assertRight)
       _ <- createMatch(sampleMatch("held-list-first", 1))
       _ <- createMatch(sampleMatch("held-list-third", 3))
       _ <- createMatch(sampleMatch("held-list-other", 1).copy(
@@ -671,72 +608,49 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       case Left(_: PostgresDataIntegrityException) => ()
       case other => fail(s"expected data integrity failure, got $other")
 
+  private final case class AnalysisState(
+      matchRevision: Long,
+      titleRevision: Long,
+      requests: Int,
+      jobs: Int,
+      readyJobs: Int,
+      updatedAt: Instant,
+  )
+
+  private def analysisState(id: MatchId): IO[AnalysisState] =
+    sql"""
+    SELECT m.analysis_revision, s.input_revision,
+      (SELECT COUNT(*)::int FROM series_analysis_job_requests),
+      (SELECT COUNT(*)::int FROM series_analysis_jobs),
+      (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now()),
+      m.updated_at
+    FROM matches m JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
+    WHERE m.id = $id
+  """.query[AnalysisState].unique.transact(transactor)
+
   test("note replacement is versioned without advancing analysis state or jobs"):
     val record = sampleMatch("match_note_versioned", 1)
-    val accountId = AccountId.unsafeFromString("account_ponta")
-    val body = MatchNoteBody.fromRequiredString("終盤のカード交換が決め手").toOption.get
+    val body = Some(noteBody("終盤のカード交換が決め手"))
+    val version = MatchNoteVersion.Initial
+    val editor = record.createdByAccountId
+    val saved = MatchNote(body, version.next, Some(editor), Some(now.plusSeconds(1)))
+    val removed = MatchNote(None, version.next.next, Some(editor), Some(now.plusSeconds(4)))
     for
       _ <- seedPrereqs
       _ <- createMatch(record)
-      before <- sql"""
-        SELECT
-          analysis_revision,
-          (SELECT input_revision FROM series_analysis_title_states WHERE game_title_id = $gameTitleId),
-          (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-        FROM matches WHERE id = ${record.id}
-      """.query[(Long, Long, Int)].unique.transact(transactor)
-      first <- matchNotes.replace(
-        record.id,
-        MatchNoteVersion.Initial,
-        Some(body),
-        accountId,
-        now.plusSeconds(1),
-      )
-      stale <- matchNotes.replace(
-        record.id,
-        MatchNoteVersion.Initial,
-        Some(body),
-        accountId,
-        now.plusSeconds(2),
-      )
-      noOp <- matchNotes.replace(
-        record.id,
-        MatchNoteVersion.Initial.next,
-        Some(body),
-        accountId,
-        now.plusSeconds(3),
-      )
-      deleted <- matchNotes.replace(
-        record.id,
-        MatchNoteVersion.Initial.next,
-        None,
-        accountId,
-        now.plusSeconds(4),
-      )
+      before <- analysisState(record.id)
+      first <- matchNotes.replace(record.id, version, body, editor, now.plusSeconds(1))
+      stale <- matchNotes.replace(record.id, version, body, editor, now.plusSeconds(2))
+      noOp <- matchNotes.replace(record.id, version.next, body, editor, now.plusSeconds(3))
+      deleted <- matchNotes.replace(record.id, version.next, None, editor, now.plusSeconds(4))
       found <- matches.find(record.id)
-      after <- sql"""
-        SELECT
-          analysis_revision,
-          (SELECT input_revision FROM series_analysis_title_states WHERE game_title_id = $gameTitleId),
-          (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-        FROM matches WHERE id = ${record.id}
-      """.query[(Long, Long, Int)].unique.transact(transactor)
+      after <- analysisState(record.id)
     yield
-      first match
-        case momo.api.repositories.ReplaceMatchNoteResult.Updated(note) =>
-          assertEquals(note.body.map(_.value), Some(body.value))
-        case other => fail(s"expected Updated, got $other")
-      assertEquals(stale, momo.api.repositories.ReplaceMatchNoteResult.VersionConflict)
-      noOp match
-        case momo.api.repositories.ReplaceMatchNoteResult.Unchanged(note) =>
-          assertEquals(note.version, MatchNoteVersion.Initial.next)
-        case other => fail(s"expected Unchanged, got $other")
-      deleted match
-        case momo.api.repositories.ReplaceMatchNoteResult.Updated(note) =>
-          assertEquals(note.body, None)
-        case other => fail(s"expected Updated, got $other")
-      assertEquals(found.flatMap(_.note.body).map(_.value), None)
-      assertEquals(found.map(_.note.version), Some(MatchNoteVersion.Initial.next.next))
+      assertEquals(first, ReplaceMatchNoteResult.Updated(saved))
+      assertEquals(stale, ReplaceMatchNoteResult.VersionConflict)
+      assertEquals(noOp, ReplaceMatchNoteResult.Unchanged(saved))
+      assertEquals(deleted, ReplaceMatchNoteResult.Updated(removed))
+      assertEquals(found.map(_.note), Some(removed))
       assertEquals(after, before)
 
   test("export projection ranks full parent history but loads only selected children"):
@@ -849,25 +763,31 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertAppException(rejectedMatches, "PAYLOAD_TOO_LARGE", "oversized stored text")
       assertEquals(acceptedMatches.items.size, 1)
 
-  test("existsMatchNo reflects inserted rows"):
+  test("number checks exclude only the match being edited"):
+    val first = sampleMatch("match_001", 1)
+    val other = sampleMatch("match_003", 3)
     for
       _ <- seedPrereqs
-      empty <- matches.existsMatchNo(heldEventId, MatchNoInEvent.unsafeFromInt(1))
-      _ <- createMatch(sampleMatch("match_001", 1))
-      _ <- createMatch(sampleMatch("match_003", 3))
-      ex1 <- matches.existsMatchNo(heldEventId, MatchNoInEvent.unsafeFromInt(1))
-      ex2 <- matches.existsMatchNo(heldEventId, MatchNoInEvent.unsafeFromInt(2))
+      empty <- matches.existsMatchNo(heldEventId, first.matchNoInEvent)
+      _ <- createMatch(first)
+      _ <- createMatch(other)
+      taken <- matches.existsMatchNo(heldEventId, first.matchNoInEvent)
+      gap <- matches.existsMatchNo(heldEventId, MatchNoInEvent.unsafeFromInt(2))
+      ownNumber <- matches.existsMatchNoExcept(heldEventId, first.matchNoInEvent, first.id)
+      otherNumber <- matches.existsMatchNoExcept(heldEventId, other.matchNoInEvent, first.id)
     yield
       assertEquals(empty, false)
-      assertEquals(ex1, true)
-      assertEquals(ex2, false)
+      assertEquals(taken, true)
+      assertEquals(gap, false)
+      assertEquals(ownNumber, false)
+      assertEquals(otherNumber, true)
 
   test("update changes parent fields and replaces child player rows without deleting the match"):
     val rec = sampleMatch("match_001", 1)
     val updated = rec.copy(
       matchNoInEvent = MatchNoInEvent.unsafeFromInt(2),
       players = FourPlayers(
-        playerWithIncidents("member_ponta", 1, 4, 1000, 100, destination = 0, plusStation = 0),
+        player("member_ponta", 1, 4, 1000, 100),
         player("member_akane_mami", 2, 3, 2000, 200),
         player("member_otaka", 3, 2, 3000, 300),
         player("member_eu", 4, 1, 4000, 400),
@@ -876,38 +796,22 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     for
       _ <- seedPrereqs
       _ <- createMatch(rec)
-      _ <- matches.update(updated.id, MatchFixtures.update(updated), now.plusSeconds(60))
+      saved <- matches.update(updated.id, MatchFixtures.update(updated), now.plusSeconds(60))
       found <- matches.find(rec.id)
     yield
-      val got = found.getOrElse(fail("match_001 not found after update"))
-      assertEquals(got.id, rec.id)
-      assertEquals(got.createdAt, rec.createdAt)
-      assertEquals(got.matchNoInEvent.value, 2)
-      assertEquals(
-        got.players.toList.sortBy(_.rank.value).map(_.memberId.value),
-        List("member_eu", "member_otaka", "member_akane_mami", "member_ponta"),
-      )
-      val ponta = got.players.toList.find(_.memberId == MemberId.unsafeFromString("member_ponta"))
-        .get
-      assertEquals(ponta.totalAssetsManYen.value, 1000)
-      assertEquals(ponta.incidents.destination.value, 0)
+      val expected = updated.copy(analysisRevision = rec.analysisRevision + 1)
+      assertEquals(saved, Right(expected))
+      assertEquals(found, Some(expected))
 
   test("a waiting stale edit conflicts, preserves the committed edit and note, and can refresh"):
     val rec = sampleMatch("match_concurrent_update", 1)
     val precedingRef = OcrDraftId.unsafeFromString("preceding-total-assets")
     val requestedRef = OcrDraftId.unsafeFromString("requested-revenue")
-    val note = MatchNoteBody.fromRequiredString("Concurrent note").toOption.get
-    val revisions = sql"""
-      SELECT m.analysis_revision, s.input_revision,
-        (SELECT COUNT(*) FROM series_analysis_job_requests WHERE game_title_id = $gameTitleId)
-      FROM matches m
-      JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
-      WHERE m.id = ${rec.id}
-    """.query[(Long, Long, Long)].unique.transact(transactor)
+    val note = noteBody("Concurrent note")
     for
       _ <- seedPrereqs
       _ <- createMatch(rec)
-      before <- revisions
+      before <- analysisState(rec.id)
       ready <- Deferred[IO, Unit]
       save <- Deferred[IO, Unit]
       usecase = UpdateMatch[IO](
@@ -964,8 +868,8 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
           }
       }
       persisted <- matches.find(rec.id)
-      after <- revisions
-      refreshed <- usecase.run(rec.id, command.copy(expectedVersion = after._1))
+      after <- analysisState(rec.id)
+      refreshed <- usecase.run(rec.id, command.copy(expectedVersion = after.matchRevision))
     yield
       assertEquals(result, Left(AppError.Conflict("The match changed. Refresh before saving.")))
       val committed = persisted.getOrElse(fail("committed match disappeared"))
@@ -974,8 +878,10 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(committed.players, rec.players)
       assertEquals(committed.note.body, Some(note))
       assertEquals(committed.note.version, MatchNoteVersion.Initial.next)
-      assertEquals(after, (before._1 + 1, before._2 + 1, before._3 + 1))
-      val saved = refreshed.fold(error => fail(s"refreshed update rejected: $error"), identity)
+      assertEquals(after.matchRevision, before.matchRevision + 1)
+      assertEquals(after.titleRevision, before.titleRevision + 1)
+      assertEquals(after.requests, before.requests + 1)
+      val saved = assertRight(refreshed)
       assertEquals(saved.totalAssetsDraftId, Some(precedingRef))
       assertEquals(saved.revenueDraftId, Some(requestedRef))
       assertEquals(saved.note, committed.note)
@@ -983,7 +889,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
 
   test("a note-only edit preserves the version used to save a match result"):
     val rec = sampleMatch("match_separate_note", 1)
-    val body = MatchNoteBody.fromRequiredString("Separate note").toOption.get
+    val body = noteBody("Separate note")
     for
       _ <- seedPrereqs
       _ <- createMatch(rec)
@@ -1000,7 +906,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         now.plusSeconds(2)
       )
     yield
-      val saved = result.fold(error => fail(error.toString), identity)
+      val saved = assertRight(result)
       assertEquals(saved.analysisRevision, rec.analysisRevision + 1)
       assertEquals(saved.note.version, MatchNoteVersion.Initial.next)
       assertEquals(saved.note.body, Some(body))
@@ -1009,17 +915,13 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     val rec = sampleMatch("match-unchanged", 1).copy(playedAt = now.plusNanos(999999800L))
     val players = rec.players
     val same = rec.copy(players = FourPlayers(players.p4, players.p3, players.p2, players.p1))
-    val state = sql"""SELECT m.updated_at, s.input_revision,
-        (SELECT COUNT(*)::int FROM series_analysis_job_requests)
-      FROM matches m JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
-      WHERE m.id = ${rec.id}""".query[(Instant, Long, Int)].unique.transact(transactor)
     for
       _ <- seedPrereqs
       _ <- createMatch(rec)
       stored <- matches.find(rec.id)
-      before <- state
+      before <- analysisState(rec.id)
       saved <- matches.update(rec.id, MatchFixtures.update(same), now.plusSeconds(10))
-      after <- state
+      after <- analysisState(rec.id)
     yield
       assertEquals(stored.map(_.playedAt), Some(now.plusSeconds(1)))
       assertEquals(saved.toOption, stored)
@@ -1035,20 +937,12 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
   test("update rejects a disappearing prerequisite without changing players or analysis work"):
     val rec = sampleMatch("match_missing_reference_update", 1)
     val disappearingEventId = HeldEventId.unsafeFromString("held_disappearing_update")
-    val analysisState =
-      sql"""
-      SELECT m.analysis_revision, s.input_revision,
-             (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-      FROM matches m
-      JOIN series_analysis_title_states s ON s.game_title_id = m.game_title_id
-      WHERE m.id = ${rec.id}
-    """.query[(Long, Long, Int)].unique.transact(transactor)
     for
       _ <- seedPrereqs
       _ <- createMatch(rec)
-      _ <- heldEvents.create(HeldEvent(disappearingEventId, now))
+      _ <- heldEvents.create(HeldEvent(disappearingEventId, now)).map(assertRight)
       expected <- matches.find(rec.id)
-      before <- analysisState
+      before <- analysisState(rec.id)
       _ <- sql"DELETE FROM held_events WHERE id = $disappearingEventId".update.run
         .transact(transactor)
       result <- matches.update(
@@ -1057,11 +951,9 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         now.plusSeconds(60)
       )
       persisted <- matches.find(rec.id)
-      after <- analysisState
+      after <- analysisState(rec.id)
     yield
-      assert(result match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
+      assertAppError(result, "CONFLICT", "held event")
       assertEquals(persisted, expected)
       assertEquals(after, before)
 
@@ -1096,61 +988,53 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     for
       _ <- seedPrereqs
       _ <- createMatch(original)
-      failed <- confirmations.confirm(other, None, now.plusSeconds(1)).attempt
+      failed <- confirmations.confirm(other, None, now.plusSeconds(1)).attemptNarrow[SQLException]
       persisted <- matches.find(original.id)
     yield
-      failed match
-        case Left(error: SQLException) => assertEquals(error.getSQLState, "23505")
-        case _ => fail("The match ID conflict must propagate as a database failure.")
-      assertEquals(persisted.map(_.matchNoInEvent), Some(original.matchNoInEvent))
+      assertEquals(failed.left.map(_.getSQLState), Left("23505"))
+      assertEquals(persisted, Some(original))
+
+  private final case class ConfirmationState(
+      status: MatchDraftStatus,
+      confirmedMatch: Option[MatchId],
+      retainedUntil: Option[Instant],
+      deletedAt: Option[Instant],
+      image: ImageId,
+      imageStatus: String,
+      deletePendingAt: Option[Instant],
+      matches: Int,
+      jobs: Int,
+      readyJobs: Int,
+      requests: Int,
+  )
+
+  private def confirmationState(draftId: MatchDraftId): IO[ConfirmationState] =
+    sql"""
+    SELECT d.status, d.confirmed_match_id, d.source_images_retained_until, d.source_images_deleted_at,
+           s.id, s.status, s.delete_pending_at,
+           (SELECT COUNT(*)::int FROM matches),
+           (SELECT COUNT(*)::int FROM series_analysis_jobs),
+           (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now()),
+           (SELECT COUNT(*)::int FROM series_analysis_job_requests)
+    FROM match_drafts d JOIN source_images s ON s.id = d.total_assets_image_id
+    WHERE d.id = $draftId
+  """.query[ConfirmationState].unique.transact(transactor)
 
   test("a match number conflict preserves the draft and source image for a corrected confirmation"):
     val existing = sampleMatch("match_confirm_rollback_existing", 1)
     val conflicting = sampleMatch("match_confirm_rollback_conflicting", 1)
     val draftId = MatchDraftId.unsafeFromString("match-draft-confirm-rollback")
     val imageId = ImageId.unsafeFromString("image-confirm-rollback")
-    val snapshot = MatchDraftConfirmation(
-      draftId = draftId,
-      updatedAt = now,
-      totalAssetsDraftId = None,
-      revenueDraftId = None,
-      incidentLogDraftId = None,
-    )
-    val persistedState =
-      sql"""
-      SELECT d.status,
-             d.confirmed_match_id,
-             d.source_images_retained_until,
-             d.source_images_deleted_at,
-             s.status,
-             s.delete_pending_at,
-             (SELECT COUNT(*)::int FROM matches),
-             (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-      FROM match_drafts d
-      JOIN source_images s ON s.id = d.total_assets_image_id
-      WHERE d.id = $draftId
-    """.query[
-        (
-            MatchDraftStatus,
-            Option[MatchId],
-            Option[Instant],
-            Option[Instant],
-            String,
-            Option[Instant],
-            Int,
-            Int,
-        )
-      ].unique.transact(transactor)
+    val snapshot = MatchDraftConfirmation(draftId, now, None, None, None)
     for
       _ <- seedPrereqs
       _ <- createMatch(existing)
-      _ <- insertSourceImage(imageId)
+      _ <- insertOcrSourceImage(imageId.value, now)
       _ <- insertMatchDraft(draftId, now, Some(imageId))
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       notificationBefore <- ResultNotificationFixture.state(transactor)
-      before <- persistedState
       result <- confirmations.confirm(conflicting, Some(snapshot), now.plusSeconds(2))
-      after <- persistedState
+      after <- confirmationState(draftId)
       conflictingMatch <- matches.find(conflicting.id)
       notificationAfter <- ResultNotificationFixture.state(transactor)
       corrected = conflicting.copy(matchNoInEvent = MatchNoInEvent.unsafeFromInt(2))
@@ -1164,10 +1048,21 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
           "matchNoInEvent 1 already exists for held event held_2026_04_30."
         )),
       )
-      assertEquals(after, before)
       assertEquals(
         after,
-        (MatchDraftStatus.DraftReady, None, None, None, "AVAILABLE", None, 1, 1),
+        ConfirmationState(
+          MatchDraftStatus.DraftReady,
+          None,
+          None,
+          None,
+          imageId,
+          "AVAILABLE",
+          None,
+          matches = 1,
+          jobs = 1,
+          readyJobs = 1,
+          requests = 1,
+        )
       )
       assertEquals(conflictingMatch, None)
       assertEquals(notificationAfter, notificationBefore)
@@ -1175,41 +1070,43 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(saved.map(_.matchNoInEvent), Some(corrected.matchNoInEvent))
       assertEquals(linked, (MatchDraftStatus.Confirmed, Some(corrected.id)))
 
-  test("confirmation rolls back source deletion when a prerequisite disappears"):
+  test("confirmation preserves the draft and source when the held event has disappeared"):
     val disappearingEventId = HeldEventId.unsafeFromString("held_disappearing_confirm")
     val rec = sampleMatch("match_missing_reference_confirm", 1)
       .copy(heldEventId = disappearingEventId)
     val draftId = MatchDraftId.unsafeFromString("match-draft-missing-reference-confirm")
     val imageId = ImageId.unsafeFromString("image-missing-reference-confirm")
     val snapshot = MatchDraftConfirmation(draftId, now, None, None, None)
-    val persistedState =
-      sql"""
-      SELECT d.status, d.source_images_deleted_at, s.status, s.delete_pending_at,
-             (SELECT COUNT(*)::int FROM matches),
-             (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-      FROM match_drafts d
-      JOIN source_images s ON s.id = d.total_assets_image_id
-      WHERE d.id = $draftId
-    """.query[(MatchDraftStatus, Option[Instant], String, Option[Instant], Int, Int)]
-        .unique.transact(transactor)
     for
       _ <- seedPrereqs
-      _ <- heldEvents.create(HeldEvent(disappearingEventId, now))
-      _ <- insertSourceImage(imageId)
+      _ <- heldEvents.create(HeldEvent(disappearingEventId, now)).map(assertRight)
+      _ <- insertOcrSourceImage(imageId.value, now)
       _ <- insertMatchDraft(draftId, now, Some(imageId))
       _ <- ResultNotificationFixture.seed("match_draft", draftId.value, now).transact(transactor)
       notificationBefore <- ResultNotificationFixture.state(transactor)
-      before <- persistedState
       _ <- sql"DELETE FROM held_events WHERE id = $disappearingEventId".update.run
         .transact(transactor)
       result <- confirmations.confirm(rec, Some(snapshot), now.plusSeconds(2))
-      after <- persistedState
+      after <- confirmationState(draftId)
       notificationAfter <- ResultNotificationFixture.state(transactor)
     yield
-      assert(result match
-        case Left(AppError.Conflict(_)) => true
-        case _ => false)
-      assertEquals(after, before)
+      assertAppError(result, "CONFLICT", "held event")
+      assertEquals(
+        after,
+        ConfirmationState(
+          MatchDraftStatus.DraftReady,
+          None,
+          None,
+          None,
+          imageId,
+          "AVAILABLE",
+          None,
+          matches = 0,
+          jobs = 0,
+          readyJobs = 0,
+          requests = 0,
+        )
+      )
       assertEquals(notificationAfter, notificationBefore)
 
   test("competing confirmations of one draft persist one match and one analysis request"):
@@ -1238,12 +1135,12 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
                j.status,
                j.trigger,
                r.status,
-               r.assigned_job_id = j.id
+               (SELECT COUNT(*)::int FROM series_analysis_job_requests)
         FROM series_analysis_title_states s
         JOIN series_analysis_jobs j ON j.game_title_id = s.game_title_id
         JOIN series_analysis_job_requests r ON r.assigned_job_id = j.id
         WHERE s.game_title_id = ${rec.gameTitleId}
-      """.query[(Long, Boolean, Long, String, String, String, Boolean)].unique
+      """.query[(Long, Boolean, Long, String, String, String, Int)].unique
         .transact(transactor)
     yield
       assertEquals(notification, ResultNotificationFixture.cancelled("draft_unavailable"))
@@ -1254,7 +1151,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
       assertEquals(status, (MatchDraftStatus.Confirmed, Some(rec.id)))
       assertEquals(
         analysisIntent,
-        (1L, true, 1L, "queued", "match_mutation", "pending", true),
+        (1L, true, 1L, "queued", "match_mutation", "pending", 1),
       )
 
   test("confirmation returns with inaccessible source images until reconciliation frees storage"):
@@ -1354,7 +1251,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
         assertEquals(pending.flatMap(_.deletePendingAt), Some(confirmedAt))
         assertEquals(visibleAfter, Right(Nil))
         assertAppError(binaryAfter, "NOT_FOUND", "source image")
-        assert(retained.isRight)
+        assertEquals(retained.map(_.key), Right(objectKey))
         assertAppError(blocked, "TOO_MANY_REQUESTS", "unprocessed image uploads")
         assertEquals(stats.deleted, 1)
         assertEquals(deleted.map(_.status), Some(SourceImageStatus.Deleted))
@@ -1365,13 +1262,7 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
   test("delete removes the confirmed draft that produced the match"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-delete-confirmed")
     val rec = sampleMatch("match_delete_confirmed", 1)
-    val snapshot = MatchDraftConfirmation(
-      draftId = draftId,
-      updatedAt = now,
-      totalAssetsDraftId = None,
-      revenueDraftId = None,
-      incidentLogDraftId = None,
-    )
+    val snapshot = MatchDraftConfirmation(draftId, now, None, None, None)
     for
       _ <- seedPrereqs
       _ <- insertMatchDraft(draftId, now)
@@ -1404,16 +1295,6 @@ final class PostgresMatchesRepositorySpec extends IntegrationSuite
     ) VALUES (
       $draftId, 'account_ponta', 'member_ponta', ${MatchDraftStatus.DraftReady},
       $totalAssetsImageId, $now, $updatedAt
-    )
-  """.update.run.transact(transactor)
-
-  private def insertSourceImage(id: ImageId): IO[Int] = sql"""
-    INSERT INTO source_images (
-      id, owner_account_id, object_key, idempotency_key_hash, status,
-      media_type, byte_length, sha256_hex, width, height, available_at, created_at, updated_at
-    ) VALUES (
-      $id, 'account_ponta', ${s"source-images/${id.value}.png"}, ${"c" * 64}, 'AVAILABLE',
-      'image/png', 128, ${"d" * 64}, 1920, 1080, $now, $now, $now
     )
   """.update.run.transact(transactor)
 

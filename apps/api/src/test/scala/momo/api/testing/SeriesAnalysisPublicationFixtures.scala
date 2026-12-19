@@ -4,10 +4,22 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 import cats.syntax.all.*
+import io.circe.{parser, Json}
+import munit.Assertions.fail
 import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.implicits.*
 
+import momo.api.domain.SeriesPlayerRadarDocument
+import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.assertRight
+
 private[api] object SeriesAnalysisPublicationFixtures:
+  def radarDocument(value: Either[AppError, SeriesPlayerRadarDocument])(using
+      munit.Location): Json =
+    val document = assertRight(value)
+    parser.parse(new String(document.payload, StandardCharsets.UTF_8))
+      .fold(error => fail(error.message), identity)
+
   /**
    * Existing aggregate/context tests intentionally publish incomplete synthetic payloads to probe
    * their reader. Satisfy v6's unrelated inventory guard without treating these rows as valid

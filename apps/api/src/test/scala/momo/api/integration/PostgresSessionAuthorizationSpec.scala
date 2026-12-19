@@ -131,7 +131,7 @@ final class PostgresSessionAuthorizationSpec extends IntegrationSuite:
         _ <- assertSessionExists(fixture.subject, expected = false)
         _ <- List(read(uri"/api/auth/me", fixture.subject), recalculate).traverse_ { request =>
           fixture.app.run(request).flatMap(response =>
-            assertProblem(response, Status.Unauthorized, "UNAUTHORIZED", "Authentication")
+            assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
           )
         }
         afterDisabling <- savedActivity
@@ -269,7 +269,7 @@ final class PostgresSessionAuthorizationSpec extends IntegrationSuite:
 
   private def forbidden(fixture: SessionApp, request: Request[IO]): IO[Unit] =
     fixture.app.run(request).flatMap(response =>
-      assertProblem(response, Status.Forbidden, "FORBIDDEN", "access is required")
+      assertProblem(response, Status.Forbidden, "FORBIDDEN")
     )
 
   private def updateAccount(

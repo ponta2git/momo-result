@@ -12,6 +12,8 @@ import momo.api.domain.ids.{AccountId, HeldEventId, ImageId, MatchDraftId, Membe
 import momo.api.domain.{HeldEvent, MatchDraft, MatchDraftEdit, MatchDraftStatus, ScreenType}
 import momo.api.errors.AppError
 import momo.api.repositories.{MatchDraftAttachmentResult, MatchDraftUpdateResult}
+import momo.api.testing.AppErrorAssertions.assertRight
+import momo.api.testing.MatchFixtures
 
 final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 
@@ -22,14 +24,21 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 
   test("create rejects duplicate draft ids as a conflict"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-duplicate-create")
-    val draft = editableDraft(draftId, MatchDraftStatus.DraftReady)
+    val draft = MatchDraft.DraftReady(MatchFixtures.draftCommon(
+      draftId,
+      AccountId.unsafeFromString("account_ponta"),
+      createdAt,
+    ).copy(createdByMemberId = Some(MemberId.unsafeFromString("member_ponta"))))
     for
-      _ <- repo.create(draft)
-      duplicate <- repo.create(draft)
-    yield assertEquals(
-      duplicate,
-      Left(AppError.Conflict("match draft already exists: match-draft-duplicate-create")),
-    )
+      _ <- repo.create(draft).map(assertRight)
+      duplicate <- repo.create(MatchDraft.NeedsReview(draft.common))
+      saved <- repo.find(draftId)
+    yield
+      assertEquals(
+        duplicate,
+        Left(AppError.Conflict("match draft already exists: match-draft-duplicate-create"))
+      )
+      assertEquals(saved, Some(draft))
 
   test("update refuses to overwrite a terminal draft"):
     val draftId = MatchDraftId.unsafeFromString("match-draft-terminal-update")
@@ -154,7 +163,7 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
         "image-terminal-slot",
         "failed",
       )
-      _ <- insertAvailableSourceImage(replacementImageId)
+      _ <- insertOcrSourceImage(replacementImageId, createdAt)
       attached <- repo.attachOcrArtifacts(
         draftId = draftId,
         screenType = ScreenType.TotalAssets,
@@ -209,16 +218,6 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
     )
   """.update.run.transact(transactor)
 
-  private def insertAvailableSourceImage(id: String): IO[Int] = sql"""
-    INSERT INTO source_images (
-      id, owner_account_id, object_key, idempotency_key_hash, status,
-      media_type, byte_length, sha256_hex, width, height, available_at, created_at, updated_at
-    ) VALUES (
-      $id, 'account_ponta', ${s"source-images/$id.png"}, ${"a" * 64}, 'AVAILABLE',
-      'image/png', 128, ${"b" * 64}, 1, 1, $createdAt, $createdAt, $createdAt
-    )
-  """.update.run.transact(transactor)
-
   private def draftStatus(id: String): IO[String] = sql"""
     SELECT status FROM match_drafts WHERE id = $id
   """.query[String].unique.transact(transactor)
@@ -251,30 +250,4 @@ final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
     playedAt = None,
   )
 
-  private def editableDraft(id: MatchDraftId, status: MatchDraftStatus): MatchDraft = MatchDraft
-    .fromInputs(
-      id = id,
-      createdByAccountId = AccountId.unsafeFromString("account_ponta"),
-      createdByMemberId = Some(MemberId.unsafeFromString("member_ponta")),
-      status = status,
-      heldEventId = None,
-      matchNoInEvent = None,
-      gameTitleId = None,
-      layoutFamily = None,
-      seasonMasterId = None,
-      ownerMemberId = None,
-      mapMasterId = None,
-      playedAt = None,
-      totalAssetsImageId = None,
-      revenueImageId = None,
-      incidentLogImageId = None,
-      totalAssetsDraftId = None,
-      revenueDraftId = None,
-      incidentLogDraftId = None,
-      sourceImagesRetainedUntil = None,
-      sourceImagesDeletedAt = None,
-      confirmedMatchId = None,
-      createdAt = createdAt,
-      updatedAt = createdAt,
-    ).getOrElse(fail("test fixture draft should be valid"))
 end PostgresMatchDraftsRepositorySpec

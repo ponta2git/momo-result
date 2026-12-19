@@ -85,7 +85,7 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
         }
     }
 
-  /** Hold the first write's commit until PostgreSQL observes the second operation waiting on it. */
+  /** Keep the first write uncommitted until PostgreSQL observes a blocked waiter. */
   protected def commitWhileBlocked[A, B](
       first: Transactor[IO] => IO[A],
       second: IO[B],
@@ -95,6 +95,13 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
       first: Transactor[IO] => IO[A],
       second: IO[B],
       whileBlocked: IO[Unit],
+  ): IO[(A, B)] = commitWhileBlocked(first, second, _ => whileBlocked)
+
+  /** Finish a staged change on the locked connection before releasing the waiter. */
+  protected def commitWhileBlocked[A, B](
+      first: Transactor[IO] => IO[A],
+      second: IO[B],
+      finishFirst: Transactor[IO] => IO[Unit],
   ): IO[(A, B)] =
     Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
       val xa = Transactor.fromConnection[IO](connection, None)
@@ -105,7 +112,7 @@ abstract class IntegrationSuite extends MomoCatsEffectSuite:
         waited <- second.background.use { completion =>
           val result = completion.flatMap(_.embedNever)
           val observe = IO.race(awaitBackendBlockedBy(pid), result).flatMap {
-            case Left(_) => whileBlocked
+            case Left(_) => finishFirst(xa)
             case Right(_) => IO.raiseError[Unit](
                 new AssertionError(s"second operation finished without waiting for backend $pid")
               )

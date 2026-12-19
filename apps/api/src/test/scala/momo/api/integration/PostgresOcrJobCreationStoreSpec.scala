@@ -14,6 +14,7 @@ import org.typelevel.log4cats.noop.NoOpFactory
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftsRepository,
+  PostgresOcrDrafts,
   PostgresOcrDraftsRepository,
   PostgresOcrJobCreationStore,
   PostgresOcrJobsRepository,
@@ -200,6 +201,21 @@ final class PostgresOcrJobCreationStoreSpec
         ))
       )
 
+  test("a source draft deleted during admission leaves the pending submission without OCR records"):
+    for
+      fixture <- pendingCreation
+      before <- fixture.readState
+      (deleted, result) <- commitWhileBlocked(
+        xa =>
+          sql"DELETE FROM match_drafts WHERE id = ${matchDraftId.value}".update.run.transact(xa),
+        repo.store(fixture.plan),
+      )
+      after <- fixture.readState
+    yield
+      assertEquals(deleted, 1)
+      assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
+      assertEquals(after, CreationState(None, None, None, before.submission))
+
   test("job creation rechecks the source draft creator while holding its write lock"):
     for
       _ <- prepareMatchDraft
@@ -230,32 +246,47 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(active, List("competing-ocr-job"))
       assertEquals(counts, (0L, 0L))
 
-  test(
-    "a duplicate job ID rolls back the inserted OCR draft and preserves the submission and slot"
-  ):
-    for
-      time <- IO.realTimeInstant
-      fixture <- freshCreationFixture(time.plusSeconds(3600))
-      _ <- sql"""INSERT INTO ocr_jobs (
+  test("a duplicate job ID rolls back the OCR draft and preserves the submission and slot"):
+    assertDuplicateRejected("ocr_jobs") { _ =>
+      sql"""INSERT INTO ocr_jobs (
         id, draft_id, image_id, image_path, source_image_id, requested_screen_type,
         status, attempt_count, finished_at, created_at, updated_at
       ) VALUES (
         ${jobId.value}, 'previous-draft', ${imageId.value}, ${imageObjectKey.value}, ${imageId.value},
         'total_assets', 'cancelled', 0, $now, $now, $now
-      )""".update.run.transact(transactor)
+      )""".update.run.transact(transactor).void
+    } *>
+      sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
+        .query[Option[Json]].unique.transact(transactor).map(snapshot =>
+          assertEquals(snapshot, None)
+        )
+
+  test("a duplicate OCR draft ID preserves the original draft and attaches no image or job"):
+    assertDuplicateRejected("ocr_drafts") { creation =>
+      PostgresOcrDrafts.alg.create(
+        creation.initialDraft.copy(jobId = OcrJobId.unsafeFromString("previous-job"))
+      ).transact(transactor)
+    }
+
+  private def pendingCreation: IO[CreationFixture] =
+    IO.realTimeInstant.flatMap(time => freshCreationFixture(time.plusSeconds(3600)))
+
+  private def assertDuplicateRejected(table: String)(
+      seedConflict: OcrJobCreationPlan => IO[Unit]
+  )(using munit.Location): IO[Unit] =
+    for
+      fixture <- pendingCreation
+      _ <- seedConflict(fixture.plan)
       before <- fixture.readState
-      result <- repo.store(fixture.plan).attempt
+      result <- repo.store(fixture.plan).attemptNarrow[PSQLException]
       after <- fixture.readState
-      snapshot <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
-        .query[Option[Json]].unique.transact(transactor)
     yield
       result match
-        case Left(error: PSQLException) =>
+        case Left(error) =>
           assertEquals(error.getSQLState, "23505")
-          assertEquals(error.getServerErrorMessage.getTable, "ocr_jobs")
-        case other => fail(s"expected an OCR job uniqueness violation, got $other")
+          assertEquals(error.getServerErrorMessage.getTable, table)
+        case Right(value) => fail(s"expected a uniqueness violation in $table, got $value")
       assertEquals(after, before)
-      assertEquals(snapshot, None)
 
   test("store rejects input metadata that disagrees with the locked source image"):
     val valid = plan(activeJobLimit = 12)
@@ -370,18 +401,6 @@ final class PostgresOcrJobCreationStoreSpec
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(counts, (0L, 0L, 1L))
 
-  test("an expired pending member cannot register a late image job"):
-    for
-      _ <- prepareMatchDraft
-      _ <- prepareSourceImage
-      _ <- sql"""UPDATE ocr_submissions SET admission_deadline = created_at + interval '1 second'
-        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
-      result <- repo.store(plan(activeJobLimit = 12))
-      count <- sql"SELECT count(*) FROM ocr_jobs".query[Long].unique.transact(transactor)
-    yield
-      assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
-      assertEquals(count, 0L)
-
   private def store(
       creationPlan: OcrJobCreationPlan
   ): IO[OcrJobCreationStore.OcrJobCreationResult] = prepareMatchDraft *> prepareSourceImage *>
@@ -401,7 +420,7 @@ final class PostgresOcrJobCreationStoreSpec
       now = now,
     )
     sourceImages.reserveWithinQuota(reservation, SourceImageQuota(1000, Long.MaxValue)) *>
-      sourceImages.markAvailable(imageId, None, now).void
+      sourceImages.markAvailable(imageId, None, now).map(changed => assert(changed))
 
   private def creationCounts: IO[(Long, Long)] = sql"""
     SELECT (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),

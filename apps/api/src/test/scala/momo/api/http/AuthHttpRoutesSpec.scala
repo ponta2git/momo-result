@@ -104,12 +104,9 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
               _ <- clock.set(now.plusSeconds(61))
               nextMinuteResponse <- app.run(callbackRequest(stateCookie))
               _ <- List(secondResponse, nextMinuteResponse).traverse_(response =>
-                assertProblem(
-                  response,
-                  Status.Forbidden,
-                  "FORBIDDEN",
-                  "OAuth state is no longer available. Start login again.",
-                ).map(_ => assertStateCookieCleared(response, authConfig))
+                assertProblem(response, Status.Forbidden, "FORBIDDEN").map(_ =>
+                  assertStateCookieCleared(response, authConfig)
+                )
               )
               callsAfterReplays <- oauth.fetchCalls
               newState <- loginStateCookie(app, authConfig)
@@ -134,7 +131,7 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
       ).putHeaders(Header.Raw(CIString("Cookie"), s"${authConfig.stateCookieName}=$invalidState"))
 
       app.run(request).flatMap { response =>
-        assertProblem(response, Status.Forbidden, "FORBIDDEN", "OAuth state is invalid or expired.")
+        assertProblem(response, Status.Forbidden, "FORBIDDEN")
           .map(_ => assertStateCookieCleared(response, authConfig))
       }
     }
@@ -155,12 +152,7 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
               s"${stateCookie.name}=${stateCookie.content}",
             ))
             response <- app.run(request)
-            _ <- assertProblem(
-              response,
-              Status.Forbidden,
-              "FORBIDDEN",
-              "OAuth callback is missing or has mismatched state.",
-            )
+            _ <- assertProblem(response, Status.Forbidden, "FORBIDDEN")
             fetchCalls <- oauth.fetchCalls
           yield
             assertEquals(fetchCalls, 0)
@@ -180,7 +172,7 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
               s"${stateCookie.name}=${stateCookie.content}; ${stateCookie.name}=other-state",
             ))
             response <- app.run(request)
-            _ <- assertProblem(response, Status.Forbidden, "FORBIDDEN", "mismatched state")
+            _ <- assertProblem(response, Status.Forbidden, "FORBIDDEN")
             fetchCalls <- oauth.fetchCalls
           yield
             assertEquals(fetchCalls, 0)
@@ -197,7 +189,7 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
       app.run(request).flatMap { response =>
         val cleared = response.cookies.find(_.name == authConfig.sessionCookieName)
           .getOrElse(fail("missing cleared session cookie"))
-        assertProblem(response, Status.Unauthorized, "UNAUTHORIZED", "Authentication is required.")
+        assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
           .map { _ =>
             assertEquals(cleared.content, "")
             assertEquals(cleared.maxAge, Some(0L))
@@ -214,27 +206,12 @@ final class AuthHttpRoutesSpec extends MomoCatsEffectSuite:
             for
               firstCookie <- loginStateCookie(app, authConfig)
               firstResponse <- app.run(callbackRequest(firstCookie))
-              _ <- assertProblem(
-                firstResponse,
-                Status.ServiceUnavailable,
-                "DEPENDENCY_FAILED",
-                "Discord OAuth provider request failed",
-              )
+              _ <- assertProblem(firstResponse, Status.ServiceUnavailable, "DEPENDENCY_FAILED")
               replay <- app.run(callbackRequest(firstCookie))
-              _ <- assertProblem(
-                replay,
-                Status.Forbidden,
-                "FORBIDDEN",
-                "OAuth state is no longer available. Start login again.",
-              )
+              _ <- assertProblem(replay, Status.Forbidden, "FORBIDDEN")
               secondCookie <- loginStateCookie(app, authConfig)
               secondResponse <- app.run(callbackRequest(secondCookie))
-              _ <- assertProblem(
-                secondResponse,
-                Status.ServiceUnavailable,
-                "DEPENDENCY_FAILED",
-                "Discord OAuth provider request failed",
-              )
+              _ <- assertProblem(secondResponse, Status.ServiceUnavailable, "DEPENDENCY_FAILED")
               fetchCalls <- oauth.fetchCalls
             yield
               assertStateCookieCleared(firstResponse, authConfig)

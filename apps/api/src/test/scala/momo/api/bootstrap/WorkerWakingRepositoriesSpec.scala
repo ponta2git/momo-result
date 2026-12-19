@@ -12,8 +12,8 @@ import momo.api.domain.{OcrJobInput, *}
 import momo.api.errors.AppError
 import momo.api.repositories.*
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.queue.WorkerWakeSink
-import momo.api.usecases.testing.MatchFixtures
 
 final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]
@@ -266,9 +266,6 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     playedAt = now,
     createdAt = now,
     memberValues = List("member-1", "member-2", "member-3", "member-4"),
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
   )
 
   private def ocrPlan =

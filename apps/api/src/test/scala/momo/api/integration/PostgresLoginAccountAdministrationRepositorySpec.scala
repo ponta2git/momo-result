@@ -22,6 +22,7 @@ import momo.api.repositories.{
   LoginAccountAdministrationUpdateResult,
   UpdateLoginAccountData
 }
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 
 import PostgresMeta.given
 
@@ -55,9 +56,8 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
       operatorData,
       backupAdminData,
     )
-    val program =
+    withResetAccounts:
       for
-        _ <- resetLoginAccountState
         created <- data.traverse(createAccount)
         byId <- data.traverse(account => accounts.find(account.id))
         byDiscordId <- data.traverse(account => accounts.findByDiscordUserId(account.discordUserId))
@@ -73,7 +73,22 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
           listed.filter(account => data.exists(_.id == account.id)).map(_.id),
           List(backupAdminId, operatorId, userId),
         )
-    program.guarantee(resetLoginAccountState)
+
+  List(
+    "account ID" -> operatorData.copy(id = backupAdminId),
+    "Discord ID" -> operatorData.copy(discordUserId = backupDiscordUserId),
+  ).foreach { case (identity, duplicate) =>
+    test(s"a duplicate $identity does not replace an existing login or create an alias"):
+      withResetAccounts:
+        for
+          _ <- createAccount(backupAdminData)
+          before <- accounts.list
+          result <- accounts.create(duplicate)
+          after <- accounts.list
+        yield
+          assertAppError(result, "CONFLICT", "login account already exists")
+          assertEquals(after, before)
+  }
 
   test("an unknown stored role fails checked decoding instead of receiving a default role"):
     sql"SELECT 'unrecognized'::text".query[AccountRole].unique.transact(transactor).attempt.map {
@@ -82,9 +97,8 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
 
   adminRemovals.foreach { case (label, change) =>
     test(s"$label succeeds when another administrator remains and only disabling revokes sessions"):
-      val program =
+      withResetAccounts:
         for
-          _ <- resetLoginAccountState
           _ <- createAccount(backupAdminData)
           before <- accounts.find(primaryAdminId)
           session <- buildSession(s"allowed-$label-session", s"allowed-$label-csrf")
@@ -103,12 +117,10 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
           assertEquals(result, LoginAccountAdministrationUpdateResult.Updated(expected))
           assertEquals(foundAccount, Some(expected))
           assertEquals(foundSession, Option.when(expected.loginEnabled)(session))
-      program.guarantee(resetLoginAccountState)
 
     test(s"$label preserves the last enabled administrator and its session"):
-      val program =
+      withResetAccounts:
         for
-          _ <- resetLoginAccountState
           _ <- createAccount(backupAdminData.copy(loginEnabled = false))
           _ <- createAccount(operatorData)
           before <- accounts.find(primaryAdminId)
@@ -124,7 +136,6 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
           assertEquals(result, LoginAccountAdministrationUpdateResult.LastEnabledAdmin)
           assertEquals(foundSession, Some(session))
           assertEquals(foundAccount, before)
-      program.guarantee(resetLoginAccountState)
   }
 
   List(
@@ -134,9 +145,8 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
     ("demotion followed by disabling", changeRole(AccountRole.User), disableLogin),
   ).foreach { case (label, precedingChange, waitingChange) =>
     test(s"concurrent $label preserve the administrator left by the preceding commit"):
-      val program =
+      withResetAccounts:
         for
-          _ <- resetLoginAccountState
           _ <- createAccount(backupAdminData)
           before <- accounts.find(primaryAdminId)
           session <- buildSession("concurrent-admin-session", "concurrent-admin-csrf")
@@ -159,16 +169,14 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
           assertEquals(found, before)
           assertEquals(keptSession, Some(session))
           assertEquals(enabledAdmins, List(primaryAdminId))
-      program.guarantee(resetLoginAccountState)
   }
 
   test(
     "a login waiting for account disabling cannot leave a session that revives after re-enabling"
   ):
     val reEnabledAt = now.plusSeconds(120).plusNanos(123456789)
-    val program =
+    withResetAccounts:
       for
-        _ <- resetLoginAccountState
         _ <- createAccount(backupAdminData)
         before <- accounts.find(primaryAdminId).map(_.getOrElse(fail("administrator missing")))
         session <- buildSession("delayed-login-session", "delayed-login-csrf")
@@ -198,14 +206,12 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
         assertEquals(current.updatedAt.getNano % 1000, 0)
         assert(fresh)
         assertEquals(saved, Some(session))
-    program.guarantee(resetLoginAccountState)
 
   test(
     "account disabling waits for a preceding session creation and revokes that committed session"
   ):
-    val program =
+    withResetAccounts:
       for
-        _ <- resetLoginAccountState
         _ <- createAccount(backupAdminData)
         before <- accounts.find(primaryAdminId).map(_.getOrElse(fail("administrator missing")))
         session <- buildSession("preceding-login-session", "preceding-login-csrf")
@@ -221,7 +227,6 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
         assert(results._1)
         assertEquals(current.map(_.loginEnabled), Some(false))
         assertEquals(remaining, None)
-    program.guarantee(resetLoginAccountState)
 
   private def updateWhileAnotherAdminChangeCommits(
       precedingChange: UpdateLoginAccountData,
@@ -235,7 +240,7 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
     )
 
   private def createAccount(data: CreateLoginAccountData): IO[LoginAccount] = accounts.create(data)
-    .map(_.fold(error => fail(s"could not create account fixture: $error"), identity))
+    .map(assertRight)
 
   private def backupAdminData: CreateLoginAccountData = CreateLoginAccountData(
     id = backupAdminId,
@@ -281,6 +286,10 @@ final class PostgresLoginAccountAdministrationRepositorySpec extends Integration
           expiresAt = now.plusSeconds(3600),
         )
       }
+
+  // Account seeds survive the general application-table cleanup between tests.
+  private def withResetAccounts(testBody: IO[Unit]): IO[Unit] =
+    (resetLoginAccountState *> testBody).guarantee(resetLoginAccountState)
 
   private def resetLoginAccountState: IO[Unit] =
     val deleteSessions = sql"""

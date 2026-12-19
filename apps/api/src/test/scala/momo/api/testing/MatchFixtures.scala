@@ -1,4 +1,4 @@
-package momo.api.usecases.testing
+package momo.api.testing
 
 import java.time.Instant
 
@@ -11,6 +11,7 @@ import momo.api.domain.{
   HeldEvent,
   IncidentCounts,
   MapMaster,
+  MatchDraftCommon,
   MatchNoInEvent,
   MatchRecord,
   MatchUpdate,
@@ -25,7 +26,32 @@ import momo.api.repositories.{
 }
 import momo.api.testing.AppErrorAssertions.assertRight
 
-object MatchFixtures:
+private[api] object MatchFixtures:
+  def draftCommon(id: MatchDraftId, owner: AccountId, createdAt: Instant): MatchDraftCommon =
+    MatchDraftCommon(
+      id = id,
+      createdByAccountId = owner,
+      createdByMemberId = None,
+      heldEventId = None,
+      matchNoInEvent = None,
+      gameTitleId = None,
+      layoutFamily = None,
+      seasonMasterId = None,
+      ownerMemberId = None,
+      mapMasterId = None,
+      playedAt = None,
+      totalAssetsImageId = None,
+      revenueImageId = None,
+      incidentLogImageId = None,
+      totalAssetsDraftId = None,
+      revenueDraftId = None,
+      incidentLogDraftId = None,
+      sourceImagesRetainedUntil = None,
+      sourceImagesDeletedAt = None,
+      createdAt = createdAt,
+      updatedAt = createdAt,
+    )
+
   def update(record: MatchRecord): MatchUpdate = MatchUpdate(
     MatchRecord.ValidatedInput(
       record.heldEventId,
@@ -74,22 +100,13 @@ object MatchFixtures:
     )
 
   def defaultPlayerInputs(memberValues: List[String]): List[PlayerResult.Input] =
-    val members = fourMemberValues(memberValues)
-    List(
-      playerInput(members(0), 1, 1),
-      playerInput(members(1), 2, 2),
-      playerInput(members(2), 3, 3),
-      playerInput(members(3), 4, 4),
-    )
+    fourMemberValues(memberValues).toList.zipWithIndex.map { (id, index) =>
+      playerInput(id, playOrder = index + 1, rank = index + 1)
+    }
 
   def duplicateRankPlayerInputs(memberValues: List[String]): List[PlayerResult.Input] =
-    val members = fourMemberValues(memberValues)
-    List(
-      playerInput(members(0), 1, 1),
-      playerInput(members(1), 2, 1),
-      playerInput(members(2), 3, 3),
-      playerInput(members(3), 4, 4),
-    )
+    val players = defaultPlayerInputs(memberValues)
+    players.updated(1, players(1).copy(rank = 1))
 
   private def fourPlayers(memberValues: List[String]): FourPlayers =
     val members = fourMemberValues(memberValues)
@@ -110,28 +127,13 @@ object MatchFixtures:
       createdAt: Instant,
   ): IO[Unit] =
     for
-      _ <- gameTitles.createWithNextDisplayOrder(GameTitle(
-        titleId,
-        "World",
-        "world",
-        1,
-        createdAt
-      )).map(assertRight)
-      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(
-        mapId,
-        titleId,
-        "East",
-        1,
-        createdAt
-      )).map(assertRight)
+      _ <- gameTitles.createWithNextDisplayOrder(GameTitle(titleId, "World", "world", 1, createdAt))
+        .map(assertRight)
+      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(mapId, titleId, "East", 1, createdAt))
+        .map(assertRight)
       _ <- seasonMasters
-        .createWithNextDisplayOrder(SeasonMaster(
-          seasonId,
-          titleId,
-          "Spring",
-          1,
-          createdAt
-        )).map(assertRight)
+        .createWithNextDisplayOrder(SeasonMaster(seasonId, titleId, "Spring", 1, createdAt))
+        .map(assertRight)
     yield ()
 
   def seedWorldPrereqs(
@@ -161,9 +163,6 @@ object MatchFixtures:
       playedAt: Instant,
       createdAt: Instant,
       memberValues: List[String],
-      totalAssetsDraftId: Option[OcrDraftId],
-      revenueDraftId: Option[OcrDraftId],
-      incidentLogDraftId: Option[OcrDraftId],
   ): MatchRecord =
     val ownerMemberId = MemberId.unsafeFromString(fourMemberValues(memberValues).head)
     MatchRecord(
@@ -176,9 +175,9 @@ object MatchFixtures:
       ownerMemberId = ownerMemberId,
       mapMasterId = mapId,
       playedAt = playedAt,
-      totalAssetsDraftId = totalAssetsDraftId,
-      revenueDraftId = revenueDraftId,
-      incidentLogDraftId = incidentLogDraftId,
+      totalAssetsDraftId = None,
+      revenueDraftId = None,
+      incidentLogDraftId = None,
       players = fourPlayers(memberValues),
       createdByAccountId = AccountId.unsafeFromString(ownerMemberId.value),
       createdByMemberId = Some(ownerMemberId),

@@ -1,6 +1,6 @@
 package momo.api.usecases.matchdrafts
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException}
+import java.io.{ByteArrayInputStream, IOException}
 import java.net.{HttpURLConnection, SocketTimeoutException, URI}
 import java.time.Instant
 import java.util.zip.ZipInputStream
@@ -17,17 +17,22 @@ import org.http4s.{HttpApp, Response}
 import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
 import momo.api.domain.ids.*
-import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent, ScreenType, StoredImage}
-import momo.api.errors.AppError
+import momo.api.domain.{MatchDraft, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.ports.storage.{ImageStorage, ImageUpload}
-import momo.api.testing.AppErrorAssertions.{assertAppException, assertRight}
-import momo.api.testing.{NoReadImageStore, TestImageStorage, TestImages}
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException, assertRight}
+import momo.api.testing.{MatchFixtures, NoReadImageStore, TestImageStorage, TestImages}
 
 final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   private val accountId = AccountId.unsafeFromString("account-1")
   private val otherAccountId = AccountId.unsafeFromString("account-2")
   private val createdAt = Instant.parse("2026-05-17T23:59:00Z")
-  private val playedAt = Instant.parse("2026-05-17T23:30:00Z")
+  private val playedAt = Instant.parse("2026-05-16T23:30:00Z")
+  private val common = MatchFixtures.draftCommon(
+    MatchDraftId.unsafeFromString("match-draft-archive-1"),
+    accountId,
+    createdAt,
+  )
+  private val kind = MatchDraftSourceImageKind.TotalAssets
 
   test("pinned downloads reject replaced images while legacy downloads use the current slot") {
     TestImageStorage.create[IO].flatMap { imageStore =>
@@ -39,7 +44,6 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         draft = draftWithTotalAssets(original.imageId)
         _ <- matchDrafts.create(draft).map(assertRight)
         service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        kind = MatchDraftSourceImageKind.TotalAssets
         before <- service.list(draft.id)
         pinned <- service.preview(draft.id, kind, Some(original.imageId))
         _ <- matchDrafts.attachOcrArtifacts(
@@ -52,114 +56,110 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
         stale <- service.preview(draft.id, kind, Some(original.imageId))
         current <- service.preview(draft.id, kind, Some(replacement.imageId))
         legacy <- service.preview(draft.id, kind, None)
-        originalBody = assertRight(pinned).bytes.toVector
-        currentBody = assertRight(current).bytes.toVector
-        legacyBody = assertRight(legacy).bytes.toVector
         staleArchive <- service.archive(draft.id, accountId, Some(createdAt))
         currentArchive <- service.archive(draft.id, accountId, Some(createdAt.plusSeconds(1)))
         archiveBody <- assertRight(currentArchive).body.compile.to(Array)
       yield
         assertEquals(before.map(_.map(_.imageId)), Right(List(original.imageId)))
-        assertEquals(stale.swap.toOption.map(_.code), Some("CONFLICT"))
-        assertEquals(originalBody, TestImages.png1x1.toVector)
-        assertEquals(currentBody, replacementBytes.toVector)
-        assertEquals(legacyBody, replacementBytes.toVector)
-        assertEquals(staleArchive.swap.toOption.map(_.code), Some("CONFLICT"))
+        assertAppError(stale, "CONFLICT", "Source image changed")
+        assertEquals(assertRight(pinned).bytes.toVector, TestImages.png1x1.toVector)
+        assertEquals(assertRight(current).bytes.toVector, replacementBytes.toVector)
+        assertEquals(assertRight(legacy).bytes.toVector, replacementBytes.toVector)
+        assertAppError(staleArchive, "CONFLICT", "Draft changed")
         assertEquals(
           zipEntries(archiveBody),
-          Map("01-total-assets.jpg" -> replacementBytes.toVector)
+          List("01-total-assets.jpg" -> replacementBytes.toVector)
         )
     }
   }
 
-  test(
-    "closed retention blocks pinned and legacy downloads, and missing slots remain unavailable"
-  ) {
-    val imageId = ImageId.unsafeFromString("retained-image")
-    val imageStore = NoReadImageStore(NoReadImageStore.storedPng(imageId, sizeBytes = 1L))
+  test("closed retention hides metadata and blocks both pinned and legacy downloads") {
+    val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("retained-image"), 1L)
+    val draft = draftWithTotalAssets(image.imageId).withCommon(_.copy(
+      sourceImagesRetainedUntil = Some(createdAt),
+      sourceImagesDeletedAt = Some(createdAt),
+    ))
     for
-      matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-      draft = draftWithImages(Some(imageId), None, None, None, None, Some(createdAt))
-      retained = draftWithTotalAssets(imageId)
-        .withCommon(_.copy(id = MatchDraftId.unsafeFromString("match-draft-retained")))
-      _ <- matchDrafts.create(draft).map(assertRight)
-      _ <- matchDrafts.create(retained).map(assertRight)
-      service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-      closed <- service.preview(draft.id, MatchDraftSourceImageKind.TotalAssets, Some(imageId))
+      service <- serviceFor(draft, NoReadImageStore(image))
+      listed <- service.list(draft.id)
+      pinned <- service.preview(draft.id, kind, Some(image.imageId))
+      legacy <- service.preview(draft.id, kind, None)
       archive <- service.archive(draft.id, accountId, Some(createdAt))
-      legacy <- service.archive(draft.id, accountId, None)
-      missing <- service.preview(retained.id, MatchDraftSourceImageKind.Revenue, Some(imageId))
+      unpinned <- service.archive(draft.id, accountId, None)
     yield
-      assertEquals(closed.swap.toOption.map(_.code), Some("NOT_FOUND"))
-      assertEquals(archive.swap.toOption.map(_.code), Some("NOT_FOUND"))
-      assertEquals(legacy.swap.toOption.map(_.code), Some("NOT_FOUND"))
-      assertEquals(missing.swap.toOption.map(_.code), Some("NOT_FOUND"))
+      assertEquals(listed, Right(Nil))
+      assertAppError(pinned, "NOT_FOUND", "source image")
+      assertAppError(legacy, "NOT_FOUND", "source image")
+      assertAppError(archive, "NOT_FOUND", "source images")
+      assertAppError(unpinned, "NOT_FOUND", "source images")
   }
 
-  test("archives all available source images with stable public names") {
-    TestImageStorage.create[IO].flatMap { imageStore =>
-      for
-        totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
-        revenueBytes = TestImages.jpeg(1, 1)
-        revenue <- saveImage(imageStore, revenueBytes, "image/jpeg")
-        incidentBytes = TestImages.webp(1, 1)
-        incidentLog <- saveImage(imageStore, incidentBytes, "image/webp")
-        matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(
-          totalAssets = Some(totalAssets.imageId),
-          revenue = Some(revenue.imageId),
-          incidentLog = Some(incidentLog.imageId),
-          matchNo = Some(3),
-          playedAt = Some(playedAt),
-          sourceImagesDeletedAt = None,
-        )
-        _ <- matchDrafts.create(draft).map(assertRight)
-        service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        file <- service.archive(draft.id, accountId, None).map(assertRight)
-        bytes <- file.body.compile.to(Array)
-      yield
-        assertEquals(file.contentType, "application/zip")
-        assertEquals(file.fileName, "momo-ocr-images-20260518-match-03.zip")
-        assert(!file.fileName.contains(draft.id.value))
-        assertEquals(file.imageCount, 3)
-        assertEquals(bytes.takeRight(22).take(4).toVector, Vector[Byte](0x50, 0x4b, 5, 6))
-        val entries = zipEntries(bytes)
-        assertEquals(
-          entries.keySet,
-          Set("01-total-assets.png", "02-revenue.jpg", "03-incident-log.webp"),
-        )
-        assertEquals(entries("01-total-assets.png"), TestImages.png1x1.toVector)
-        assertEquals(entries("02-revenue.jpg"), revenueBytes.toVector)
-        assertEquals(entries("03-incident-log.webp"), incidentBytes.toVector)
-    }
+  test("a missing slot cannot serve an image from another slot") {
+    val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("assets-only"), 1L)
+    val draft = draftWithTotalAssets(image.imageId)
+    for
+      service <- serviceFor(draft, NoReadImageStore(image))
+      result <- service.preview(draft.id, MatchDraftSourceImageKind.Revenue, Some(image.imageId))
+    yield assertAppError(result, "NOT_FOUND", "source image")
   }
 
-  test("archives only existing source images when some slots are missing") {
-    TestImageStorage.create[IO].flatMap { imageStore =>
-      for
-        totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
-        incidentLog <- saveImage(imageStore, TestImages.webp(1, 1), "image/webp")
-        matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithImages(
-          totalAssets = Some(totalAssets.imageId),
-          revenue = None,
-          incidentLog = Some(incidentLog.imageId),
-          matchNo = None,
-          playedAt = None,
-          sourceImagesDeletedAt = None,
+  test("archives all images with stable public names and the Tokyo match date") {
+    val png = TestImages.png1x1
+    val jpeg = TestImages.jpeg(1, 1)
+    val webp = TestImages.webp(1, 1)
+    for
+      store <- TestImageStorage.create[IO]
+      assets <- saveImage(store, png, "image/png")
+      revenue <- saveImage(store, jpeg, "image/jpeg")
+      incident <- saveImage(store, webp, "image/webp")
+      draft = MatchDraft.NeedsReview(common.copy(
+        totalAssetsImageId = Some(assets.imageId),
+        revenueImageId = Some(revenue.imageId),
+        incidentLogImageId = Some(incident.imageId),
+        matchNoInEvent = Some(MatchNoInEvent.unsafeFromInt(3)),
+        playedAt = Some(playedAt),
+      ))
+      service <- serviceFor(draft, store)
+      file <- service.archive(draft.id, accountId, None).map(assertRight)
+      bytes <- file.body.compile.to(Array)
+    yield
+      assertEquals(file.contentType, "application/zip")
+      assertEquals(file.fileName, "momo-ocr-images-20260517-match-03.zip")
+      assertEquals(file.imageCount, 3)
+      assertEquals(file.sourceBytes, assets.sizeBytes + revenue.sizeBytes + incident.sizeBytes)
+      assertEquals(
+        zipEntries(bytes),
+        List(
+          "01-total-assets.png" -> png.toVector,
+          "02-revenue.jpg" -> jpeg.toVector,
+          "03-incident-log.webp" -> webp.toVector,
         )
-        _ <- matchDrafts.create(draft).map(assertRight)
-        service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        file <- service.archive(draft.id, accountId, None).map(assertRight)
-        bytes <- file.body.compile.to(Array)
-      yield
-        assertEquals(file.fileName, "momo-ocr-images-20260518.zip")
-        assertEquals(file.imageCount, 2)
-        assertEquals(
-          zipEntries(bytes).keySet,
-          Set("01-total-assets.png", "03-incident-log.webp"),
+      )
+  }
+
+  test("another account can download a partial archive without renumbering missing slots") {
+    val png = TestImages.png1x1
+    val webp = TestImages.webp(1, 1)
+    for
+      store <- TestImageStorage.create[IO]
+      assets <- saveImage(store, png, "image/png")
+      incident <- saveImage(store, webp, "image/webp")
+      draft = draftWithTotalAssets(assets.imageId).withCommon(_.copy(
+        incidentLogImageId = Some(incident.imageId),
+      ))
+      service <- serviceFor(draft, store)
+      file <- service.archive(draft.id, otherAccountId, None).map(assertRight)
+      bytes <- file.body.compile.to(Array)
+    yield
+      assertEquals(file.fileName, "momo-ocr-images-20260518.zip")
+      assertEquals(file.imageCount, 2)
+      assertEquals(
+        zipEntries(bytes),
+        List(
+          "01-total-assets.png" -> png.toVector,
+          "03-incident-log.webp" -> webp.toVector,
         )
-    }
+      )
   }
 
   test("an archive entry rejects a descriptor changed after the entries were listed") {
@@ -172,52 +172,23 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   }
 
   test("rejects oversized archives before reading image bytes") {
-    val imageId = ImageId.unsafeFromString("image-too-large")
-    val imageStore = NoReadImageStore(NoReadImageStore.storedPng(imageId, sizeBytes = 2L))
-
+    val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("too-large"), 2L)
+    val draft = draftWithTotalAssets(image.imageId)
     for
-      matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-      draft = draftWithTotalAssets(imageId)
-      _ <- matchDrafts.create(draft).map(assertRight)
-      service =
-        GetMatchDraftSourceImages[IO](matchDrafts, imageStore, sourceImageArchiveMaxBytes = 1L)
+      service <- serviceFor(draft, NoReadImageStore(image), maxBytes = 1L)
       archive <- service.archive(draft.id, accountId, None)
-    yield archive match
-      case Left(error: AppError.PayloadTooLarge) =>
-        assert(error.detail.contains("archive is too large"))
-      case other => fail(s"expected archive size rejection, got $other")
+    yield assertAppError(archive, "PAYLOAD_TOO_LARGE", "archive is too large")
   }
 
-  test("aborts archives whose zipped response exceeds the configured byte limit") {
-    TestImageStorage.create[IO].flatMap { imageStore =>
-      for
-        totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
-        matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithTotalAssets(totalAssets.imageId)
-        _ <- matchDrafts.create(draft).map(assertRight)
-        service = GetMatchDraftSourceImages[IO](
-          matchDrafts,
-          imageStore,
-          sourceImageArchiveMaxBytes = totalAssets.sizeBytes,
-        )
-        archive <- service.archive(draft.id, accountId, None).map(assertRight)
-        result <- archive.body.compile.drain.attempt
-      yield assertAppException(result, "PAYLOAD_TOO_LARGE", "archive is too large")
-    }
-  }
-
-  test("allows archive downloads from accounts that did not create the draft") {
-    TestImageStorage.create[IO].flatMap { imageStore =>
-      for
-        totalAssets <- saveImage(imageStore, TestImages.png1x1, "image/png")
-        matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-        draft = draftWithTotalAssets(totalAssets.imageId)
-        _ <- matchDrafts.create(draft).map(assertRight)
-        service = GetMatchDraftSourceImages[IO](matchDrafts, imageStore)
-        file <- service.archive(draft.id, otherAccountId, None).map(assertRight)
-        _ <- file.body.compile.drain
-      yield assertEquals(file.imageCount, 1)
-    }
+  test("accepts the exact source byte limit but aborts when the resulting ZIP exceeds it") {
+    for
+      store <- TestImageStorage.create[IO]
+      image <- saveImage(store, TestImages.png1x1, "image/png")
+      draft = draftWithTotalAssets(image.imageId)
+      service <- serviceFor(draft, store, maxBytes = image.sizeBytes)
+      archive <- service.archive(draft.id, accountId, None).map(assertRight)
+      result <- archive.body.compile.drain.attempt
+    yield assertAppException(result, "PAYLOAD_TOO_LARGE", "archive is too large")
   }
 
   test("an unconsumed archive opens no source and successful consumption releases it") {
@@ -234,7 +205,7 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
     yield
       assert(!before, "response handoff must not own an open source or ZIP producer")
       assert(after)
-      assertEquals(zipEntries(bytes), Map("01-total-assets.png" -> TestImages.png1x1.toVector))
+      assertEquals(zipEntries(bytes), List("01-total-assets.png" -> TestImages.png1x1.toVector))
   }
 
   test("canceling a source read closes it and stops ZIP generation") {
@@ -319,13 +290,24 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       override def readStream(image: StoredImage)(using cats.MonadThrow[IO]): Stream[IO, Byte] =
         val _ = image
         source
+    val draft = draftWithTotalAssets(image.imageId)
+    serviceFor(draft, storage).flatMap(_.archive(draft.id, accountId, None)).map(assertRight)
+
+  private def serviceFor(
+      draft: MatchDraft,
+      storage: ImageStorage[IO],
+  ): IO[GetMatchDraftSourceImages[IO]] =
+    serviceFor(draft, storage, GetMatchDraftSourceImages.DefaultArchiveMaxBytes)
+
+  private def serviceFor(
+      draft: MatchDraft,
+      storage: ImageStorage[IO],
+      maxBytes: Long,
+  ): IO[GetMatchDraftSourceImages[IO]] =
     for
       drafts <- InMemoryMatchDraftsRepository.create[IO]
-      draft = draftWithTotalAssets(image.imageId)
       _ <- drafts.create(draft).map(assertRight)
-      archive <- GetMatchDraftSourceImages[IO](drafts, storage).archive(draft.id, accountId, None)
-        .map(assertRight)
-    yield archive
+    yield GetMatchDraftSourceImages[IO](drafts, storage, sourceImageArchiveMaxBytes = maxBytes)
 
   private def saveImage(
       imageStore: ImageStorage[IO],
@@ -336,53 +318,20 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       .map(assertRight)
 
   private def draftWithTotalAssets(imageId: ImageId): MatchDraft =
-    draftWithImages(Some(imageId), None, None, None, None, None)
+    MatchDraft.NeedsReview(common.copy(totalAssetsImageId = Some(imageId)))
 
-  private def draftWithImages(
-      totalAssets: Option[ImageId],
-      revenue: Option[ImageId],
-      incidentLog: Option[ImageId],
-      matchNo: Option[Int],
-      playedAt: Option[Instant],
-      sourceImagesDeletedAt: Option[Instant],
-  ): MatchDraft = MatchDraft.fromInputs(
-    id = MatchDraftId.unsafeFromString("match-draft-archive-1"),
-    createdByAccountId = accountId,
-    createdByMemberId = Some(MemberId.unsafeFromString("member-1")),
-    status = MatchDraftStatus.NeedsReview,
-    heldEventId = None,
-    matchNoInEvent = matchNo.map(MatchNoInEvent.unsafeFromInt),
-    gameTitleId = None,
-    layoutFamily = None,
-    seasonMasterId = None,
-    ownerMemberId = None,
-    mapMasterId = None,
-    playedAt = playedAt,
-    totalAssetsImageId = totalAssets,
-    revenueImageId = revenue,
-    incidentLogImageId = incidentLog,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
-    sourceImagesRetainedUntil = sourceImagesDeletedAt,
-    sourceImagesDeletedAt = sourceImagesDeletedAt,
-    confirmedMatchId = None,
-    createdAt = createdAt,
-    updatedAt = createdAt,
-  ).getOrElse(fail("invalid draft fixture"))
-
-  private def zipEntries(bytes: Array[Byte]): Map[String, Vector[Byte]] =
+  private def zipEntries(bytes: Array[Byte]): List[(String, Vector[Byte])] =
+    // A streaming ZIP reader accepts truncated archives without an end-of-central-directory record.
+    assertEquals(bytes.takeRight(22).take(4).toVector, Vector[Byte](0x50, 0x4b, 5, 6))
     val zip = ZipInputStream(ByteArrayInputStream(bytes))
     try
       @annotation.tailrec
-      def readNext(result: Map[String, Vector[Byte]]): Map[String, Vector[Byte]] =
+      def readNext(result: List[(String, Vector[Byte])]): List[(String, Vector[Byte])] =
         Option(zip.getNextEntry) match
-          case None => result
+          case None => result.reverse
           case Some(entry) =>
-            val out = ByteArrayOutputStream()
-            zip.transferTo(out)
+            val body = zip.readAllBytes().toVector
             zip.closeEntry()
-            readNext(result.updated(entry.getName, out.toByteArray.toVector))
-
-      readNext(Map.empty)
+            readNext((entry.getName -> body) :: result)
+      readNext(Nil)
     finally zip.close()

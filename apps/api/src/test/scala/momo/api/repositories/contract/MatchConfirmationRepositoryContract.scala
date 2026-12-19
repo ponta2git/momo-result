@@ -18,59 +18,53 @@ trait MatchConfirmationRepositoryContract:
 
   protected def confirmationFixture(status: MatchDraftStatus): IO[ConfirmationFixture]
 
-  test("confirmation accepts draft_ready and links the stored match"):
-    assertAccepted(MatchDraftStatus.DraftReady)
+  List(MatchDraftStatus.DraftReady, MatchDraftStatus.NeedsReview, MatchDraftStatus.OcrFailed)
+    .foreach { status =>
+      test(s"confirmation accepts ${status.wire} and links the stored match"):
+        for
+          f <- confirmationFixture(status)
+          result <- f.confirm(f.snapshot)
+          state <- f.readState
+        yield
+          assertEquals(result, Right(MatchConfirmationResult.Confirmed))
+          assertEquals(
+            state,
+            State(MatchDraftStatus.Confirmed, Some(f.matchId), f.confirmedAt, true)
+          )
+    }
 
-  test("confirmation accepts needs_review and links the stored match"):
-    assertAccepted(MatchDraftStatus.NeedsReview)
-
-  test("confirmation accepts ocr_failed and links the stored match"):
-    assertAccepted(MatchDraftStatus.OcrFailed)
-
-  test("confirmation rejects ocr_running without creating a match or changing the draft"):
-    assertStatusRejected(MatchDraftStatus.OcrRunning)
-
-  test("confirmation rejects cancelled without creating a match or changing the draft"):
-    assertStatusRejected(MatchDraftStatus.Cancelled)
+  List(MatchDraftStatus.OcrRunning, MatchDraftStatus.Cancelled).foreach { status =>
+    test(s"confirmation rejects ${status.wire} without saving a match or changing the draft"):
+      assertRejected(status, identity)
+  }
 
   test("confirmation rejects a stale timestamp without changing stored state"):
-    assertSnapshotRejected(snapshot =>
-      snapshot.copy(updatedAt = snapshot.updatedAt.minusSeconds(1))
+    assertRejected(
+      MatchDraftStatus.DraftReady,
+      snapshot =>
+        snapshot.copy(updatedAt = snapshot.updatedAt.minusSeconds(1))
     )
 
   test("confirmation rejects different OCR references without changing stored state"):
-    assertSnapshotRejected(_.copy(totalAssetsDraftId =
-      Some(OcrDraftId.unsafeFromString("other-ocr"))
-    ))
+    assertRejected(
+      MatchDraftStatus.DraftReady,
+      _.copy(totalAssetsDraftId =
+        Some(OcrDraftId.unsafeFromString("other-ocr"))
+      )
+    )
 
-  private def assertAccepted(status: MatchDraftStatus): IO[Unit] =
+  private def assertRejected(
+      status: MatchDraftStatus,
+      change: MatchDraftConfirmation => MatchDraftConfirmation,
+  )(using munit.Location): IO[Unit] =
     for
       f <- confirmationFixture(status)
-      result <- f.confirm(f.snapshot)
-      state <- f.readState
-    yield
-      assertEquals(result, Right(MatchConfirmationResult.Confirmed))
-      assertEquals(state, State(MatchDraftStatus.Confirmed, Some(f.matchId), f.confirmedAt, true))
-
-  private def assertStatusRejected(status: MatchDraftStatus): IO[Unit] =
-    for
-      f <- confirmationFixture(status)
-      before <- f.readState
-      result <- f.confirm(f.snapshot)
-      after <- f.readState
-    yield
-      assertEquals(result, Right(MatchConfirmationResult.DraftSnapshotMismatch))
-      assertEquals(after, before)
-
-  private def assertSnapshotRejected(
-      change: MatchDraftConfirmation => MatchDraftConfirmation
-  ): IO[Unit] =
-    for
-      f <- confirmationFixture(MatchDraftStatus.DraftReady)
       before <- f.readState
       result <- f.confirm(change(f.snapshot))
       after <- f.readState
     yield
+      assertEquals(before.status, status)
+      assertEquals(before.matchExists, false)
       assertEquals(result, Right(MatchConfirmationResult.DraftSnapshotMismatch))
       assertEquals(after, before)
 

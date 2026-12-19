@@ -9,7 +9,7 @@ import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.repositories.OcrSubmissionsRepository
-import momo.api.testing.AppErrorAssertions.assertAppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertValidationFailed}
 
 final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   private val owner = AccountId.unsafeFromString("account-1")
@@ -19,6 +19,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
     OcrJobHints.empty,
     List(OcrSubmissionMember.Input(ScreenType.TotalAssets, "a" * 64, "b" * 64, 1)),
   )
+  private val revenue = OcrSubmissionMember.Input(ScreenType.Revenue, "c" * 64, "d" * 64, 2)
   private val freshCommand = command.copy(id = "00000000-0000-0000-0000-000000000002")
   private val createdAt = Instant.parse("2024-01-01T00:00:00Z")
   private val saved = OcrSubmission(
@@ -43,7 +44,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
       def put(submission: OcrSubmission): IO[Either[AppError, OcrSubmission]] =
         IO.raiseError(new IllegalStateException("a replay must not write"))
       def failAdmission(account: AccountId, key: String, sha: String, length: Int): IO[Unit] =
-        IO.unit
+        IO.raiseError(new IllegalStateException("validation and replay must not change admission"))
 
   private val service =
     OcrSubmissions(repositoryWith(saved), IO.pure(saved.admissionDeadline.plusSeconds(1)))
@@ -59,10 +60,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
   test("an existing ID with another fingerprint conflicts without admission") {
     val changed = command.copy(members = command.members.map(_.copy(imageSha256 = "c" * 64)))
     service.put(changed, owner, mustNotAdmit).map(result =>
-      assert(result.left.exists {
-        case _: AppError.Conflict => true
-        case _ => false
-      })
+      assertAppError(result, "CONFLICT", "another request")
     )
   }
 
@@ -81,7 +79,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
       hints = OcrJobHints.empty.copy(layoutFamily = Some("retained-unknown")),
     )
     service.put(fresh, owner, mustNotAdmit).map(result =>
-      assertEquals(result.left.toOption.map(_.code), Some("VALIDATION_FAILED"))
+      assertValidationFailed(result, "ocrHints.layoutFamily")
     )
   }
 
@@ -104,7 +102,7 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
       command.copy(hints = OcrJobHints.empty.copy(layoutFamily = Some("world"))),
       owner,
       mustNotAdmit,
-    ).map(result => assertEquals(result.left.toOption.map(_.code), Some("CONFLICT")))
+    ).map(result => assertAppError(result, "CONFLICT", "another request"))
   }
 
   test("another account cannot reuse the owner's replay exemption") {
@@ -113,17 +111,22 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
       .map(result => assertEquals(result, Left(denied)))
   }
 
-  test("duplicate screen types are rejected before consuming admission quota") {
-    val invalid = freshCommand.copy(members = freshCommand.members ++ freshCommand.members)
-    service.put(invalid, owner, mustNotAdmit).map(result =>
-      assertEquals(result.left.toOption.map(_.code), Some("VALIDATION_FAILED"))
-    )
+  List(
+    "screen type" -> revenue.copy(screenType = ScreenType.TotalAssets),
+    "upload key" ->
+      revenue.copy(uploadIdempotencyKeyHash = command.members.head.uploadIdempotencyKeyHash),
+  ).foreach { (duplicate, member) =>
+    test(s"duplicate $duplicate alone is rejected before consuming admission quota") {
+      val invalid = freshCommand.copy(members = freshCommand.members :+ member)
+      service.put(invalid, owner, mustNotAdmit).map(result =>
+        assertValidationFailed(result, "distinct OCR screen types")
+      )
+    }
   }
 
   test("request identity ignores member order and outcomes but preserves hint order") {
-    val member = OcrSubmissionMember.Input(ScreenType.Revenue, "c" * 64, "d" * 64, 2)
     val original = saved.copy(
-      members = (command.members :+ member).map(_.pending),
+      members = (command.members :+ revenue).map(_.pending),
       ocrHints = OcrJobHints.empty.copy(computerPlayerAliases = List("first", "second"))
     )
     val reordered = original.copy(
@@ -145,5 +148,5 @@ final class OcrSubmissionsSpec extends MomoCatsEffectSuite:
     assert(open.canAdmit(ScreenType.TotalAssets, open.admissionDeadline.minusNanos(1)))
     assert(!open.canAdmit(ScreenType.TotalAssets, open.admissionDeadline))
     assert(!open.copy(members = saved.members).canAdmit(ScreenType.TotalAssets, createdAt))
-    assert(!saved.canAdmit(ScreenType.TotalAssets, createdAt))
+    assert(!open.copy(status = "settled").canAdmit(ScreenType.TotalAssets, createdAt))
   }

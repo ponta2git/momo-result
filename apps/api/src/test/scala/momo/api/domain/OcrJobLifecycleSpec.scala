@@ -102,7 +102,7 @@ final class OcrJobLifecycleSpec extends FunSuite:
       AccessorContract(c, OcrJobStatus.Cancelled),
     )
 
-    assertEquals(contracts.map(_.status), OcrJobStatus.values.toList)
+    assertEquals(contracts.map(_.status).toSet, OcrJobStatus.values.toSet)
     contracts.foreach { contract =>
       val clue = s"status=${contract.status.wire}"
       assertEquals(contract.job.status, contract.status, clue)

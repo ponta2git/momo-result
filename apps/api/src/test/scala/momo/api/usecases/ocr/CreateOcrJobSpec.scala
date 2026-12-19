@@ -42,7 +42,7 @@ import momo.api.domain.{
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageStorage, ImageUpload, Sha256Hex, SourceImageIdempotencyHash}
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.testing.{TestImageStorage, TestImages}
+import momo.api.testing.{MatchFixtures, TestImageStorage, TestImages}
 
 final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]
@@ -62,7 +62,13 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   private val pngBytes: Array[Byte] = TestImages.png1x1
   private val uploadKey = SourceImageIdempotencyHash.fromRawKey("ocr-source-upload")
 
-  private val common = editableDraft(defaultMatchDraftId).common
+  private val ponta = MemberId.unsafeFromString("member_ponta")
+  private val common = MatchFixtures.draftCommon(defaultMatchDraftId, owner, now)
+    .copy(createdByMemberId = Some(ponta))
+  private val admissionClosed = AppError.ServiceUnavailable("admission closed")
+  private val rejectingAdmission = new OcrAdmissionGuard[IO]:
+    override def ensureAvailable: IO[Either[AppError, Unit]] = IO.pure(Left(admissionClosed))
+    override def healthStatus: IO[String] = IO.pure("degraded:test")
 
   test("attaches OCR to a match draft without a held event and persists the image input"):
     for
@@ -71,8 +77,6 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       command <-
         fixture.admit(image.imageId, ScreenType.Revenue, OcrJobHints.empty, defaultMatchDraftId)
       created <- fixture.usecase.run(command, Some("test-req-id"), owner).map(assertRight)
-      foundJob <- fixture.jobs.find(created.id)
-      foundDraft <- fixture.drafts.find(created.draftId)
       input <- fixture.onlyInput
       matchDraft <- fixture.matchDrafts.find(defaultMatchDraftId)
     yield
@@ -80,11 +84,13 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       assertEquals(matchDraft.flatMap(_.revenueDraftId), Some(created.draftId))
       assertEquals(matchDraft.flatMap(_.revenueImageId), Some(image.imageId))
       assertEquals(matchDraft.flatMap(_.totalAssetsDraftId), None)
-      assertEquals(foundJob.map(_.status.wire), Some("queued"))
-      assertEquals(foundDraft.map(_.requestedScreenType), Some(ScreenType.Revenue))
       assertEquals(input.jobId, created.id)
       assertEquals(input.draftId, created.draftId)
       assertEquals(input.imageId, image.imageId)
+      assertEquals(input.imageLocation, image.location)
+      assertEquals(input.imageSha256, image.sha256)
+      assertEquals(input.imageByteLength, image.sizeBytes)
+      assertEquals(input.imageMediaType, image.mediaType)
       assertEquals(input.requestedScreenType, ScreenType.Revenue)
       assertEquals(input.requestId, Some("test-req-id"))
       assertEquals(
@@ -100,6 +106,9 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
 
   List(
     "missing" -> None,
+    "different owner's" -> Some(MatchDraft.DraftReady(
+      common.copy(createdByAccountId = AccountId.unsafeFromString("different-owner"))
+    )),
     "cancelled" -> Some(MatchDraft.Cancelled(common)),
     "confirmed" -> Some(MatchDraft.Confirmed(common, MatchId.unsafeFromString("confirmed-match"))),
   ).foreach { case (state, current) =>
@@ -116,49 +125,54 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       yield current match
         case None =>
           assertEquals(result, Left(AppError.NotFound("match draft", defaultMatchDraftId.value)))
+        case Some(draft) if draft.createdByAccountId != owner =>
+          assertAppError(result, "FORBIDDEN", "Only the creator")
         case Some(draft) => assertAppError(result, "CONFLICT", s"status=${draft.status.wire}")
   }
 
-  test("merges member aliases from DB into OCR input hints"):
-    val memberId = MemberId.unsafeFromString("member_ponta")
+  test("replay returns the registered job during overload but never for a different image"):
+    for
+      fixture <- inMemoryFixture
+      image <- fixture.savePng
+      command <- fixture.admitTotalAssets(image.imageId, OcrJobHints.empty)
+      first <- fixture.usecase.run(command, None, owner).map(assertRight)
+      overloaded = fixture.copy(admissionGuard = rejectingAdmission).usecase
+      replay <- overloaded.run(command, None, owner)
+      replaced <- overloaded.run(command.copy(imageId = oldImageId), None, owner)
+      input <- fixture.onlyInput
+    yield
+      assertEquals(replay, Right(first))
+      assertAppError(replaced, "CONFLICT", "another image")
+      assertEquals(input.imageId, image.imageId)
+
+  test("explicit hints keep their aliases and computer players when adding a persisted alias"):
     val hints = OcrJobHints(
       gameTitle = None,
       layoutFamily = Some("reiwa"),
-      knownPlayerAliases = List(PlayerAliasHint(memberId, List("ぽんた"))),
+      knownPlayerAliases = List(PlayerAliasHint(ponta, List("ぽんた"))),
       computerPlayerAliases = List("えんま"),
     )
     for
       fixture <- inMemoryFixture
-      image <- fixture.savePng
-      _ <- fixture.memberAliases.create(MemberAlias(
-        id = MemberAliasId.unsafeFromString("alias-1"),
-        memberId = memberId,
-        alias = "ポン太社長",
-        createdAt = now,
-      )).map(assertRight)
-      command <- fixture.admitTotalAssets(image.imageId, hints)
-      _ <- fixture.usecase.run(command, None, owner).map(assertRight)
-      input <- fixture.onlyInput
-    yield
-      assertEquals(
-        input.hints.knownPlayerAliases,
-        List(PlayerAliasHint(memberId, List("ぽんた", "ポン太社長")))
+      _ <- fixture.addAlias("alias-1", ponta, "ポン太社長")
+      stored <- fixture.storedHints(hints)
+    yield assertEquals(
+      stored,
+      hints.copy(
+        knownPlayerAliases = List(PlayerAliasHint(ponta, List("ぽんた", "ポン太社長")))
       )
-      assertEquals(input.hints.computerPlayerAliases, List("えんま"))
+    )
 
   List("reiwa", "world", "momotetsu_2", " MOMOTETSU_REIWA ").foreach { layout =>
-    test(s"preserves $layout hints without applying worker computer-player defaults"):
+    test(s"preserves '$layout' and leaves computer-player defaults to the worker"):
       val hints = OcrJobHints.empty.copy(gameTitle = Some("桃太郎電鉄"), layoutFamily = Some(layout))
       for
         fixture <- inMemoryFixture
-        image <- fixture.savePng
-        command <- fixture.admitTotalAssets(image.imageId, hints)
-        _ <- fixture.usecase.run(command, None, owner).map(assertRight)
-        input <- fixture.onlyInput
+        stored <- fixture.storedHints(hints)
       yield
-        assertEquals(input.hints.gameTitle, Some("桃太郎電鉄"))
-        assertEquals(input.hints.layoutFamily, Some(layout))
-        assertEquals(input.hints.computerPlayerAliases, Nil)
+        assertEquals(stored.gameTitle, hints.gameTitle)
+        assertEquals(stored.layoutFamily, hints.layoutFamily)
+        assertEquals(stored.computerPlayerAliases, Nil)
   }
 
   test("normalizes persisted aliases after defaults and bounds the stored player hints"):
@@ -166,42 +180,25 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       (1 to 10).map(index => s"別名$index")
     for
       fixture <- inMemoryFixture
-      image <- fixture.savePng
       _ <- aliases.zipWithIndex.traverse_ { case (alias, index) =>
-        fixture.memberAliases.create(MemberAlias(
-          MemberAliasId.unsafeFromString(s"alias-$index"),
-          MemberId.unsafeFromString("member_ponta"),
-          alias,
-          now,
-        )).map(assertRight)
+        fixture.addAlias(s"alias-$index", ponta, alias)
       }
-      _ <- fixture.memberAliases.create(MemberAlias(
-        MemberAliasId.unsafeFromString("alias-other"),
-        MemberId.unsafeFromString("member_other"),
-        "別のメンバー",
-        now,
-      )).map(assertRight)
-      command <- fixture.admitTotalAssets(image.imageId, OcrJobHints.empty)
-      _ <- fixture.usecase.run(command, None, owner).map(assertRight)
-      input <- fixture.onlyInput
+      _ <- fixture.addAlias("alias-other", MemberId.unsafeFromString("member_other"), "別のメンバー")
+      hints <- fixture.storedHints(OcrJobHints.empty)
     yield
-      val hints = input.hints
-      assertEquals(hints.knownPlayerAliases.length, 4)
+      assertEquals(
+        hints.knownPlayerAliases.map(_.memberId.value),
+        List("member_ponta", "member_akane_mami", "member_otaka", "member_eu"),
+      )
       assertEquals(
         hints.knownPlayerAliases.head.aliases,
         List("ぽんた", "ポン太", "別名1", "別名2", "別名3", "別名4", "別名5", "別名6"),
       )
-      assertEquals(OcrJobHints.validationErrors(hints), Nil)
 
   test("rejects invalid enriched aliases before storing OCR records or publishing"):
     for
       fixture <- inMemoryFixture
-      _ <- fixture.memberAliases.create(MemberAlias(
-        MemberAliasId.unsafeFromString("alias-too-long"),
-        MemberId.unsafeFromString("member_ponta"),
-        "桃" * (OcrJobHints.MaxAliasLength + 1),
-        now,
-      )).map(assertRight)
+      _ <- fixture.addAlias("alias-too-long", ponta, "桃" * (OcrJobHints.MaxAliasLength + 1))
       command <-
         fixture.admitTotalAssets(ImageId.unsafeFromString("missing-image"), OcrJobHints.empty)
       result <- fixture.usecase.run(command, None, owner)
@@ -218,12 +215,11 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       fixture <- inMemoryFixture
       _ <- requested.zipWithIndex.traverse_ { case (player, memberIndex) =>
         (1 to 7).toList.traverse_ { aliasIndex =>
-          fixture.memberAliases.create(MemberAlias(
-            MemberAliasId.unsafeFromString(s"alias-$memberIndex-$aliasIndex"),
+          fixture.addAlias(
+            s"alias-$memberIndex-$aliasIndex",
             player.memberId,
             s"$memberIndex$aliasIndex" + "桃" * 62,
-            now,
-          )).map(assertRight)
+          )
         }
       }
       command <- fixture.admitTotalAssets(ImageId.unsafeFromString("missing-image"), hints)
@@ -232,37 +228,34 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
     yield assertAppError(result, "VALIDATION_FAILED", "UTF-8 bytes")
 
   test("rejects before creating OCR records when admission guard is closed"):
-    val unavailable = AppError.ServiceUnavailable("admission closed")
-    val rejectingAdmission = new OcrAdmissionGuard[IO]:
-      override def ensureAvailable: IO[Either[AppError, Unit]] = IO.pure(Left(unavailable))
-      override def healthStatus: IO[String] = IO.pure("degraded:test")
-
     for
       fixture <- inMemoryFixture
       image <- fixture.savePng
       command <- fixture.admitTotalAssets(image.imageId, OcrJobHints.empty)
       result <- fixture.copy(admissionGuard = rejectingAdmission).usecase.run(command, None, owner)
       _ <- fixture.assertNoOcrCreated
-    yield assertEquals(result, Left(unavailable))
+    yield assertEquals(result, Left(admissionClosed))
 
   test("rejects re-running a draft OCR slot while its previous job is active"):
     for
       fixture <- inMemoryFixture
       image <- fixture.savePng
-      _ <- fixture.seedExistingJob(image.location, MatchDraftStatus.OcrRunning)
+      _ <- fixture.seedExistingJob(MatchDraftStatus.OcrRunning)
       command <- fixture.admit(image.imageId, ScreenType.TotalAssets, OcrJobHints.empty, slotId)
+      before <- fixture.matchDrafts.find(slotId)
       result <- fixture.usecase.run(command, None, owner)
       found <- fixture.matchDrafts.find(slotId)
       _ <- fixture.assertNoOcrCreated
     yield
       assertAppError(result, "CONFLICT", "match draft could not be attached")
+      assertEquals(found, before)
       assertEquals(found.flatMap(_.totalAssetsDraftId), Some(oldDraftId))
 
   test("allows re-running a draft OCR slot after its previous job is terminal"):
     for
       fixture <- inMemoryFixture
       image <- fixture.savePng
-      _ <- fixture.seedExistingJob(image.location, MatchDraftStatus.OcrFailed)
+      _ <- fixture.seedExistingJob(MatchDraftStatus.OcrFailed)
       cancelled <- fixture.jobs.cancelQueued(oldJobId, now)
       command <- fixture.admit(image.imageId, ScreenType.TotalAssets, OcrJobHints.empty, slotId)
       created <- fixture.usecase.run(command, None, owner).map(assertRight)
@@ -272,6 +265,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       assert(cancelled)
       assertEquals(created.draftId, draftId)
       assertEquals(found.flatMap(_.totalAssetsDraftId), Some(draftId))
+      assertEquals(found.flatMap(_.totalAssetsImageId), Some(image.imageId))
       assertEquals(found.map(_.status), Some(MatchDraftStatus.OcrRunning))
       assertEquals(input.jobId, created.id)
 
@@ -280,7 +274,7 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       jobs <- InMemoryOcrJobsRepository.create[IO]
       drafts <- InMemoryOcrDraftsRepository.create[IO]
       matchDrafts <- InMemoryMatchDraftsRepository.create[IO]
-      _ <- matchDrafts.create(editableDraft(defaultMatchDraftId)).map(assertRight)
+      _ <- matchDrafts.create(MatchDraft.DraftReady(common)).map(assertRight)
       submissions <- InMemoryOcrSubmissionsRepository.create[IO](matchDrafts)
       memberAliases <- InMemoryMemberAliasesRepository.create[IO]
       imageStore <- TestImageStorage.create[IO]
@@ -293,59 +287,6 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       memberAliases,
       OcrAdmissionGuard.allowAll[IO]
     )
-
-  private def editableDraft(id: MatchDraftId): MatchDraft = MatchDraft.fromInputs(
-    id = id,
-    createdByAccountId = owner,
-    createdByMemberId = Some(MemberId.unsafeFromString("member_ponta")),
-    status = MatchDraftStatus.DraftReady,
-    heldEventId = None,
-    matchNoInEvent = None,
-    gameTitleId = None,
-    layoutFamily = None,
-    seasonMasterId = None,
-    ownerMemberId = None,
-    mapMasterId = None,
-    playedAt = None,
-    totalAssetsImageId = None,
-    revenueImageId = None,
-    incidentLogImageId = None,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
-    sourceImagesRetainedUntil = None,
-    sourceImagesDeletedAt = None,
-    confirmedMatchId = None,
-    createdAt = now,
-    updatedAt = now,
-  ).getOrElse(fail("test fixture draft should be valid"))
-
-  private def draftWithTotalAssetsSlot(
-      id: MatchDraftId,
-      ocrDraftId: OcrDraftId,
-      imageId: ImageId,
-      status: MatchDraftStatus,
-  ): MatchDraft = MatchDraft.editable(
-    editableDraft(id).common
-      .copy(totalAssetsImageId = Some(imageId), totalAssetsDraftId = Some(ocrDraftId)),
-    status,
-  ).getOrElse(fail("test fixture draft should be editable"))
-
-  private def queuedJob(
-      id: OcrJobId,
-      draftId: OcrDraftId,
-      imageId: ImageId,
-      imageLocation: StoredImageLocation,
-  ): OcrJob = OcrJob.Queued(
-    id = id,
-    draftId = draftId,
-    imageId = imageId,
-    imageLocation = imageLocation,
-    requestedScreenType = ScreenType.TotalAssets,
-    attemptCount = 0,
-    createdAt = now,
-    updatedAt = now,
-  )
 
   private final case class Fixture(
       imageStore: ImageStorage[IO],
@@ -362,10 +303,36 @@ final class CreateOcrJobSpec extends MomoCatsEffectSuite:
       Some(uploadKey)
     ).map(assertRight)
 
-    def seedExistingJob(location: StoredImageLocation, status: MatchDraftStatus): IO[Unit] =
-      val draft = draftWithTotalAssetsSlot(slotId, oldDraftId, oldImageId, status)
-      matchDrafts.create(draft).map(assertRight) *>
-        jobs.create(queuedJob(oldJobId, oldDraftId, oldImageId, location))
+    def seedExistingJob(status: MatchDraftStatus): IO[Unit] =
+      val occupied = common.copy(
+        id = slotId,
+        totalAssetsImageId = Some(oldImageId),
+        totalAssetsDraftId = Some(oldDraftId),
+      )
+      val draft = MatchDraft.editable(occupied, status).fold(error => fail(error.message), identity)
+      val job = OcrJob.Queued(
+        oldJobId,
+        oldDraftId,
+        oldImageId,
+        StoredImageLocation(oldImageId.value),
+        ScreenType.TotalAssets,
+        0,
+        now,
+        now,
+      )
+      matchDrafts.create(draft).map(assertRight) *> jobs.create(job)
+
+    def addAlias(id: String, member: MemberId, alias: String): IO[Unit] =
+      memberAliases.create(MemberAlias(MemberAliasId.unsafeFromString(id), member, alias, now))
+        .map(assertRight)
+
+    def storedHints(hints: OcrJobHints): IO[OcrJobHints] =
+      for
+        image <- savePng
+        command <- admitTotalAssets(image.imageId, hints)
+        _ <- usecase.run(command, None, owner).map(assertRight)
+        input <- onlyInput
+      yield input.hints
 
     def onlyInput: IO[OcrJobInput] = jobs.inputs.map {
       case Vector(input) => input

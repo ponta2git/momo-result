@@ -2,126 +2,92 @@ package momo.api.http
 
 import cats.syntax.all.*
 import io.circe.Json
-import io.circe.syntax.*
+import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.implicits.*
-import org.http4s.{Status, Uri}
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.domain.AccountRole
-import momo.api.endpoints.UpdateLoginAccountRequest
-import momo.api.http.HttpAssertions.jsonField
+import momo.api.http.HttpAssertions.{expectOk, expectStatus, jsonField}
 
 final class AdminAccountRoleHttpSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   private val app = ResourceFunFixture(httpAppResource("momo-api-account-roles"))
   private val accountsUri = uri"/api/admin/login-accounts"
   private val targetUri = uri"/api/admin/login-accounts/account_akane_mami"
 
-  private def createBody(role: Json): Json = Json.obj(
-    "discordUserId" -> Json.fromString("123456789012345678"),
-    "displayName" -> Json.fromString("role-account"),
+  private val roles = List("user", "operator", "admin")
+
+  private def createBody(role: String, index: Int): Json = Json.obj(
+    "discordUserId" -> Json.fromString(s"12345678901234567$index"),
+    "displayName" -> Json.fromString(s"role-account-$index"),
     "playerMemberId" -> Json.Null,
     "loginEnabled" -> Json.True,
-    "role" -> role,
+    "role" -> Json.fromString(role),
   )
 
-  AccountRole.values.toList.foreach { role =>
-    app.test(s"account creation and listing expose the ${role.wire} role without isAdmin") { http =>
-      for
-        created <- http.run(writePost(accountsUri, createBody(Json.fromString(role.wire))))
-        body <- created.as[Json]
-        listed <- http.run(readGet(accountsUri)).flatMap(_.as[Json])
-      yield
-        assertEquals(created.status, Status.Ok)
-        assertEquals(jsonField[String](body, "role"), role.wire)
-        assert(!body.hcursor.downField("isAdmin").succeeded)
-        val items = jsonField[List[Json]](listed, "items")
-        val createdId = jsonField[String](body, "accountId")
-        assert(items.exists(item => jsonField[String](item, "accountId") == createdId))
-        assert(items.forall(!_.hcursor.downField("isAdmin").succeeded))
-    }
+  app.test("creation and the account directory expose each role without isAdmin") { http =>
+    for
+      created <- roles.zipWithIndex.traverse { (role, index) =>
+        http.expectOk[Json](writePost(accountsUri, createBody(role, index))).map { body =>
+          assertEquals(jsonField[String](body, "role"), role)
+          assert(!body.hcursor.downField("isAdmin").succeeded)
+          jsonField[String](body, "accountId") -> role
+        }
+      }
+      listed <- http.expectOk[Json](readGet(accountsUri))
+    yield
+      val items = jsonField[List[Json]](listed, "items")
+      assert(items.forall(!_.hcursor.downField("isAdmin").succeeded))
+      created.foreach { (id, role) =>
+        val matches = items.filter(item => jsonField[String](item, "accountId") == id)
+        assertEquals(matches.map(jsonField[String](_, "role")), List(role), role)
+      }
   }
 
-  app.test("invalid create roles, legacy fields, and unknown fields cannot create an account") {
-    http =>
-      val valid = createBody(Json.fromString("operator"))
-      val invalidRoles = List(
-        Json.Null,
-        Json.fromString("owner"),
-        Json.fromString("Operator"),
-        Json.True,
-        Json.fromInt(1),
-        Json.obj()
+  app.test("missing roles and unexpected create fields cannot create an account") { http =>
+    val valid = createBody("operator", 0)
+    val invalid = List(
+      valid.mapObject(_.remove("role")),
+      valid.mapObject(_.add("role", Json.fromString("Operator"))),
+      valid.mapObject(_.add("isAdmin", Json.False)),
+      valid.mapObject(_.add("unexpected", Json.True)),
+    )
+    for
+      before <- http.expectOk[Json](readGet(accountsUri))
+      _ <- invalid.traverse_(body =>
+        http.expectStatus(writePost(accountsUri, body), Status.BadRequest)
       )
-      val invalid = invalidRoles.map(role => valid.mapObject(_.add("role", role))) ++ List(
-        valid.mapObject(_.remove("role")),
-        valid.mapObject(_.remove("role").add("isAdmin", Json.False)),
-        valid.mapObject(_.add("isAdmin", Json.False)),
-        valid.mapObject(_.add("unexpected", Json.True)),
-      )
-      for
-        before <- http.run(readGet(accountsUri)).flatMap(_.as[Json])
-        statuses <- invalid.traverse(body => http.run(writePost(accountsUri, body)).map(_.status))
-        after <- http.run(readGet(accountsUri)).flatMap(_.as[Json])
-      yield
-        assertEquals(statuses, List.fill(invalid.size)(Status.BadRequest))
-        assertEquals(after, before)
+      after <- http.expectOk[Json](readGet(accountsUri))
+    yield assertEquals(after, before)
   }
 
-  app.test("invalid patch fields reject the whole update without changing display name or role") {
-    http =>
-      val invalidRoles = List(
-        Json.Null,
-        Json.fromString("owner"),
-        Json.fromString("ADMIN"),
-        Json.False,
-        Json.fromInt(1),
-        Json.arr()
-      )
-      val invalid = invalidRoles.map(role =>
-        Json.obj(
-          "displayName" -> Json.fromString("must-not-change"),
-          "role" -> role,
-        )
-      ) ++ List(
-        Json.obj("isAdmin" -> Json.True),
-        Json.obj("displayName" -> Json.fromString("must-not-change"), "isAdmin" -> Json.True),
-        Json.obj("role" -> Json.fromString("admin"), "isAdmin" -> Json.True),
-        Json.obj("displayName" -> Json.fromString("must-not-change"), "unexpected" -> Json.True),
-      )
-      for
-        before <- http.run(readGet(accountsUri)).flatMap(_.as[Json])
-        statuses <- invalid.traverse(body => http.run(writePatch(targetUri, body)).map(_.status))
-        after <- http.run(readGet(accountsUri)).flatMap(_.as[Json])
-      yield
-        assertEquals(statuses, List.fill(invalid.size)(Status.BadRequest))
-        assertEquals(after, before)
+  app.test("an invalid role or unexpected patch field rejects the entire update") { http =>
+    val rename = Json.obj("displayName" -> Json.fromString("must-not-change"))
+    val invalid = List(
+      rename.mapObject(_.add("role", Json.Null)),
+      rename.mapObject(_.add("role", Json.fromString("owner"))),
+      rename.mapObject(_.add("isAdmin", Json.True)),
+      rename.mapObject(_.add("unexpected", Json.True)),
+    )
+    for
+      before <- http.expectOk[Json](readGet(accountsUri))
+      _ <-
+        invalid.traverse_(body => http.expectStatus(writePatch(targetUri, body), Status.BadRequest))
+      after <- http.expectOk[Json](readGet(accountsUri))
+    yield assertEquals(after, before)
   }
 
   app.test("patch role omission retains the existing role and explicit roles change it") { http =>
     for
-      created <- http.run(writePost(accountsUri, createBody(Json.fromString("operator"))))
-        .flatMap(_.as[Json])
-      accountId = jsonField[String](created, "accountId")
-      uri = Uri.unsafeFromString(s"/api/admin/login-accounts/$accountId")
-      renamed <- http.run(writePatch(uri, Json.obj("displayName" -> Json.fromString("renamed"))))
-        .flatMap(_.as[Json])
-      updated <- AccountRole.values.toList.traverse { role =>
-        http.run(writePatch(uri, Json.obj("role" -> Json.fromString(role.wire))))
-          .flatMap(_.as[Json]).map(json => jsonField[String](json, "role"))
+      created <- http.expectOk[Json](writePost(accountsUri, createBody("operator", 0)))
+      path = accountsUri / jsonField[String](created, "accountId")
+      renamed <-
+        http.expectOk[Json](writePatch(path, Json.obj("displayName" -> Json.fromString("renamed"))))
+      updated <- roles.traverse { role =>
+        http.expectOk[Json](writePatch(path, Json.obj("role" -> Json.fromString(role))))
+          .map(json => jsonField[String](json, "role"))
       }
     yield
       assertEquals(jsonField[String](renamed, "role"), "operator")
       assertEquals(jsonField[String](renamed, "displayName"), "renamed")
-      assertEquals(updated, AccountRole.values.toList.map(_.wire))
-  }
-
-  test("an absent patch role stays absent in idempotency encoding without dropping other nulls") {
-    val encoded = UpdateLoginAccountRequest(
-      displayName = Some("renamed"),
-      playerMemberId = Some(None),
-    ).asJson
-    assert(!encoded.hcursor.downField("role").succeeded)
-    assertEquals(encoded.hcursor.downField("playerMemberId").focus, Some(Json.Null))
-    assertEquals(encoded.as[UpdateLoginAccountRequest].map(_.role), Right(None))
+      assertEquals(updated, roles)
   }

@@ -12,6 +12,7 @@ import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 import momo.api.usecases.masters.*
 
 final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
@@ -28,14 +29,32 @@ final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
   private def members = new PostgresMembersRepository[IO](transactor)
 
   private def seedTitle: IO[Unit] = gameTitles
-    .createWithNextDisplayOrder(GameTitle(titleId, "テストタイトル", "world", 1, now)).void
+    .createWithNextDisplayOrder(GameTitle(
+      titleId,
+      "テストタイトル",
+      "world",
+      1,
+      now
+    )).map(assertRight).void
 
   private def seedScopedMasters: IO[Unit] =
     for
       _ <- seedTitle
-      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(mapId, titleId, "テストマップ", 1, now))
+      _ <- mapMasters.createWithNextDisplayOrder(MapMaster(
+        mapId,
+        titleId,
+        "テストマップ",
+        1,
+        now
+      )).map(assertRight)
       _ <- seasonMasters
-        .createWithNextDisplayOrder(SeasonMaster(seasonId, titleId, "テスト期間", 1, now))
+        .createWithNextDisplayOrder(SeasonMaster(
+          seasonId,
+          titleId,
+          "テスト期間",
+          1,
+          now
+        )).map(assertRight)
     yield ()
 
   test("new game titles record a known empty notification baseline atomically"):
@@ -47,35 +66,44 @@ final class PostgresMasterRepositoriesSpec extends IntegrationSuite:
       """.query[(String, Option[String])].unique.transact(transactor)
     yield assertEquals(baseline, ("initial", None))
 
-  private def checkDisplayOrder(kind: String)(
-      create: (Transactor[IO], String) => IO[Either[AppError, Int]]
+  private def checkCreation(kind: String)(
+      create: (Transactor[IO], String, String) => IO[Either[AppError, Int]]
   ): Unit =
+    test(s"$kind creation rejects a duplicate name without consuming the ID or display order") {
+      for
+        _ <- seedTitle
+        first <- create(transactor, "first", "original").map(assertRight)
+        duplicate <- create(transactor, "second", "original")
+        corrected <- create(transactor, "second", "corrected")
+      yield
+        assertAppError(duplicate, "CONFLICT", "already exists")
+        assertEquals(corrected, Right(first + 1))
+    }
+
     test(s"$kind display order allocation observes a concurrent creator after its lock wait") {
       for
         _ <- seedTitle
         (first, second) <- commitWhileBlocked(
-          xa => create(xa, "first"),
-          create(transactor, "second"),
+          xa => create(xa, "first", "first"),
+          create(transactor, "second", "second"),
         )
-      yield
-        val firstOrder = first.fold(error => fail(s"first $kind creation failed: $error"), identity)
-        assertEquals(second, Right(firstOrder + 1))
+      yield assertEquals(second, Right(assertRight(first) + 1))
     }
 
-  checkDisplayOrder("title") { (xa, name) =>
-    val id = GameTitleId.unsafeFromString(s"title-concurrent-$name")
+  checkCreation("title") { (xa, suffix, name) =>
+    val id = GameTitleId.unsafeFromString(s"title-$suffix")
     new PostgresGameTitlesRepository[IO](xa)
       .createWithNextDisplayOrder(GameTitle(id, name, "world", 1, now)).map(_.map(_.displayOrder))
   }
 
-  checkDisplayOrder("map") { (xa, name) =>
-    val id = MapMasterId.unsafeFromString(s"map-concurrent-$name")
+  checkCreation("map") { (xa, suffix, name) =>
+    val id = MapMasterId.unsafeFromString(s"map-$suffix")
     new PostgresMapMastersRepository[IO](xa)
       .createWithNextDisplayOrder(MapMaster(id, titleId, name, 1, now)).map(_.map(_.displayOrder))
   }
 
-  checkDisplayOrder("season") { (xa, name) =>
-    val id = SeasonMasterId.unsafeFromString(s"season-concurrent-$name")
+  checkCreation("season") { (xa, suffix, name) =>
+    val id = SeasonMasterId.unsafeFromString(s"season-$suffix")
     new PostgresSeasonMastersRepository[IO](xa)
       .createWithNextDisplayOrder(SeasonMaster(
         id,

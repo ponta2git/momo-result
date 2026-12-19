@@ -9,8 +9,8 @@ import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.noop.NoOpFactory
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.errors.AppError
 import momo.api.repositories.OcrJobBacklogSnapshot
+import momo.api.testing.AppErrorAssertions.assertAppError
 import momo.api.testing.FixedClock
 
 final class OcrAdmissionGuardSpec extends MomoCatsEffectSuite:
@@ -50,15 +50,11 @@ final class OcrAdmissionGuardSpec extends MomoCatsEffectSuite:
   private def checkRejected(
       snapshot: Instant => IO[OcrJobBacklogSnapshot],
       reason: String
-  ): IO[Unit] =
+  )(using munit.Location): IO[Unit] =
     val guard = OcrAdmissionGuard.from[IO](snapshot, config)
     for
       result <- guard.ensureAvailable
       health <- guard.healthStatus
     yield
-      assert(result.left.exists {
-        case AppError.ServiceUnavailable(detail) =>
-          detail.contains("OCR processing is temporarily unavailable")
-        case _ => false
-      })
+      assertAppError(result, "SERVICE_UNAVAILABLE", "OCR processing is temporarily unavailable")
       assertEquals(health, s"degraded:$reason")

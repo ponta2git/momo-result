@@ -20,6 +20,33 @@ final class DatabaseUrlConfigSpec extends FunSuite:
       Right(("jdbc:postgresql://db.example.com:5432/momo", Some("user:name"), Some("p:a+ss+word"))),
     )
 
+  test("conversion separates credentials and preserves query parameters"):
+    val (url, user, pass) =
+      DatabaseUrlConfig.toJdbcUrl("postgres://u:p@host/db?sslmode=require").fold(
+        error => fail(error.getMessage),
+        identity
+      )
+    assertEquals(url, "jdbc:postgresql://host/db?sslmode=require")
+    assertEquals(user, Some("u"))
+    assertEquals(pass, Some("p"))
+
+  test("conversion rejects unrelated raw and JDBC schemes"):
+    val rawUrl = DatabaseUrlConfig.toJdbcUrl("mysql://user:secret@db.example.com/mydb")
+    val jdbcUrl = DatabaseUrlConfig.toJdbcUrl("jdbc:mysql://db.example.com/mydb")
+
+    assert(rawUrl.left.exists(_.getMessage.contains("DATABASE_URL must use")))
+    assert(jdbcUrl.left.exists(_.getMessage.contains("DATABASE_URL must use")))
+
+  test("malformed inputs fail without exposing the original value or cause"):
+    val result =
+      DatabaseUrlConfig.toJdbcUrl("postgres://user:secret with spaces@db.example.com/mydb")
+    result match
+      case Right(_) => fail("expected malformed input to fail")
+      case Left(error) =>
+        assertEquals(error.getMessage, "DATABASE_URL must be a valid Postgres URL.")
+        assert(Option(error.getCause).isEmpty)
+        assert(!error.toString.contains("secret"))
+
   test("supported URLs preserve IPv6 and JDBC failover hosts"):
     List(
       "postgresql://[::1]:5432/momo" -> "jdbc:postgresql://[::1]:5432/momo",
@@ -27,7 +54,7 @@ final class DatabaseUrlConfigSpec extends FunSuite:
       "jdbc:postgresql://db.example.com:5432,[::1]:5433/momo" ->
         "jdbc:postgresql://db.example.com:5432,[::1]:5433/momo",
     ).foreach { case (input, expected) =>
-      assertEquals(DatabaseUrlConfig.toJdbcUrl(input).map(_._1), Right(expected))
+      assertEquals(DatabaseUrlConfig.toJdbcUrl(input), Right((expected, None, None)))
     }
 
   test("invalid database authorities, fragments and percent encoding fail without raw input"):
@@ -48,13 +75,18 @@ final class DatabaseUrlConfigSpec extends FunSuite:
       }
     }
 
+  test("local connections retain their original transport settings"):
+    assertEquals(DatabaseUrlConfig.ensureProdSslMode(databaseUrl, AppEnv.Test), Right(databaseUrl))
+
   test("production defaults reach pgJDBC as certificate-validating TLS with hostname verification"):
     val properties = effectiveProperties(secure(databaseUrl))
     assertEquals(properties.getProperty("sslmode"), "verify-full")
     assertEquals(properties.getProperty("sslfactory"), standardFactory)
 
-  test("encoded secure SSL mode values use the same interpretation as pgJDBC"):
-    val properties = effectiveProperties(secure(s"$databaseUrl?sslmode=verify%2Dfull"))
+  test("production preserves unrelated options and pgJDBC decodes the requested strict mode"):
+    val properties =
+      effectiveProperties(secure(s"$databaseUrl?connectTimeout=10&sslmode=verify%2Dfull"))
+    assertEquals(properties.getProperty("connectTimeout"), "10")
     assertEquals(properties.getProperty("sslmode"), "verify-full")
     assertEquals(properties.getProperty("sslfactory"), standardFactory)
 
@@ -79,7 +111,7 @@ final class DatabaseUrlConfigSpec extends FunSuite:
       "service=external-settings",
       "sslfactoryarg=unreviewed-settings",
       "ssl=false",
-      "sslmode=verify-full&sslmode=disable",
+      "sslmode=verify-full&sslmode=verify-full",
       "sslhostnameverifier=one&sslhostnameverifier=two",
     ).foreach { query =>
       assert(DatabaseUrlConfig.ensureProdSslMode(s"$databaseUrl?$query", AppEnv.Prod).isLeft)

@@ -2,7 +2,6 @@ package momo.api.adapters.postgres
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.security.MessageDigest
 import java.time.Instant
 
 import io.circe.Json
@@ -11,25 +10,29 @@ import munit.FunSuite
 
 import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.contracts.seriesanalysis.SeriesAnalysisResponseSchemas
-import momo.api.domain.ids.{GameTitleId, MatchId, MemberId}
+import momo.api.domain.ids.{MatchId, MemberId}
 import momo.api.domain.{
   SeriesAnalysisChunkKind,
   SeriesAnalysisChunkRequest,
   SeriesAnalysisDrilldownMetric,
-  SeriesAnalysisMatchContextExclusion,
-  SeriesAnalysisScope
+  SeriesAnalysisMatchContextExclusion
 }
 import momo.api.errors.AppError
-import momo.api.testing.JsonSchemaAssertions
+import momo.api.testing.AppErrorAssertions.assertRight
 
-final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchemaAssertions:
-  private val gameTitleId = GameTitleId.unsafeFromString("title-chunk-codec")
-  private val scope = SeriesAnalysisScope.Overall
-  private val request = SeriesAnalysisChunkRequest(
-    SeriesAnalysisChunkKind.Aggregate,
-    gameTitleId,
-    "artifact-chunk-codec",
-    scope,
+final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAnalysisChunkFixtures:
+  private def decode(
+      row: SeriesAnalysisStoredChunk,
+      config: SeriesAnalysisReadConfig
+  ): Either[AppError, DecodedSeriesAnalysisChunk] =
+    PostgresSeriesAnalysisChunkCodec.decode(row, request, config, None)
+
+  private def decode(row: SeriesAnalysisStoredChunk): Either[AppError, DecodedSeriesAnalysisChunk] =
+    decode(row, SeriesAnalysisReadConfig.defaults)
+
+  private def aggregateRow = stored(
+    aggregateFixture.getBytes(StandardCharsets.UTF_8),
+    nestingDepth(aggregateFixture)
   )
 
   test(
@@ -40,12 +43,12 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
         {"proofs": [{"matchId":"match","heldEventId":null}]},
         {"proofs": [{"matchId":"match","heldEventId":"event"},{"heldEventId":"event"}]}
       ]}]
-    }""").toOption.get
-    val refs = PostgresAchievementDisplayOps.references(payload).toOption.get
+    }""").fold(error => fail(error.message), identity)
+    val refs = assertRight(PostgresAchievementDisplayOps.references(payload))
     assertEquals(refs.matchIds, List("match"))
     assertEquals(refs.eventIds, List("event"))
     val invalid = payload.hcursor.downField("items").downArray.downField("achievementId")
-      .withFocus(_ => Json.fromString("invalid")).top.get
+      .withFocus(_ => Json.fromString("invalid")).top.getOrElse(fail("missing item identifier"))
     assertEquals(
       PostgresAchievementDisplayOps.references(invalid).left.toOption,
       Some(AppError.Internal("Invalid achievement identifier in artifact.")),
@@ -58,13 +61,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     payload(markerIndex) = 0x80.toByte
 
     assertInternal(
-      PostgresSeriesAnalysisChunkCodec
-        .decode(
-          stored(payload, nestingDepth = nestingDepth(aggregateFixture)),
-          request,
-          SeriesAnalysisReadConfig.defaults,
-          None
-        ),
+      decode(stored(payload, nestingDepth = nestingDepth(aggregateFixture))),
       "Invalid UTF-8 analysis artifact payload.",
     )
 
@@ -74,75 +71,35 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     val payload = text.getBytes(StandardCharsets.UTF_8)
 
     assertInternal(
-      PostgresSeriesAnalysisChunkCodec.decode(
-        stored(payload, nestingDepth = nestingDepth(text)),
-        request,
-        SeriesAnalysisReadConfig.defaults,
-        None,
-      ),
+      decode(stored(payload, nestingDepth = nestingDepth(text))),
       "Analysis artifact contains too many member identifiers.",
     )
 
   test("rejects a payload whose checksum differs from bounded metadata"):
-    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
-
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec.decode(
-        storedWithChecksum(
-          payload,
-          nestingDepth = nestingDepth(aggregateFixture),
-          checksum = "sha256:" + ("0" * 64),
-        ),
-        request,
-        SeriesAnalysisReadConfig.defaults,
-        None,
-      ),
-      "Invalid analysis artifact metadata.",
-    )
+    val tampered = aggregateRow.copy(checksum = Some("sha256:" + ("0" * 64)))
+    assertInternal(decode(tampered), "Invalid analysis artifact metadata.")
 
   test("requires the exact immutable Rust publication attestation"):
-    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
-    val row = stored(payload, nestingDepth = nestingDepth(aggregateFixture))
-
-    List(
-      None,
-      Some("unknown-validation-contract"),
-      Some("series-analysis-artifact-v9-full-validation-v3"),
-      Some("series-analysis-artifact-v11-full-validation-v1"),
-    ).foreach { contract =>
-      assertInternal(
-        PostgresSeriesAnalysisChunkCodec.decode(
-          row.copy(validationContractId = contract),
-          request,
-          SeriesAnalysisReadConfig.defaults,
-          None,
-        ),
-        "Invalid analysis artifact metadata.",
+    val row = aggregateRow
+    val mismatches = List(
+      row.copy(validationContractId = None),
+      row.copy(validationContractId = Some("unknown-validation-contract")),
+      row.copy(validationContractId = Some("series-analysis-artifact-v9-full-validation-v3")),
+      row.copy(validationContractId = Some("series-analysis-artifact-v11-full-validation-v1")),
+      row.copy(artifactSchemaVersion = 1),
+    )
+    mismatches.foreach { invalid =>
+      val reason = (invalid.validationContractId, invalid.artifactSchemaVersion)
+      assertEquals(
+        decode(invalid).left.toOption,
+        Some(AppError.Internal("Invalid analysis artifact metadata.")),
+        reason
       )
     }
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec.decode(
-        row.copy(artifactSchemaVersion = 1),
-        request,
-        SeriesAnalysisReadConfig.defaults,
-        None,
-      ),
-      "Invalid analysis artifact metadata.",
-    )
 
   test("rejects a payload whose actual depth differs from bounded metadata"):
-    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
-
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec
-        .decode(
-          stored(payload, nestingDepth = nestingDepth(aggregateFixture) - 1),
-          request,
-          SeriesAnalysisReadConfig.defaults,
-          None
-        ),
-      "Analysis artifact schema validation failed.",
-    )
+    val row = aggregateRow.copy(nestingDepth = Some(nestingDepth(aggregateFixture) - 1))
+    assertInternal(decode(row), "Analysis artifact schema validation failed.")
 
   test("pre-parse depth scan ignores structural characters inside JSON strings"):
     val text = parse(aggregateFixture)
@@ -155,13 +112,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     val payload = text.getBytes(StandardCharsets.UTF_8)
 
     assertEquals(
-      PostgresSeriesAnalysisChunkCodec
-        .decode(
-          stored(payload, nestingDepth = nestingDepth(text)),
-          request,
-          SeriesAnalysisReadConfig.defaults,
-          None,
-        )
+      decode(stored(payload, nestingDepth = nestingDepth(text)))
         .map(_.payload),
       parse(text).left.map(error => fail(s"invalid test fixture: $error")),
     )
@@ -172,13 +123,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     val payload = text.getBytes(StandardCharsets.UTF_8)
 
     assertInternal(
-      PostgresSeriesAnalysisChunkCodec
-        .decode(
-          stored(payload, nestingDepth = nestingDepth(aggregateFixture)),
-          request,
-          SeriesAnalysisReadConfig.defaults,
-          None
-        ),
+      decode(stored(payload, nestingDepth = nestingDepth(aggregateFixture))),
       "Analysis artifact contains invalid Unicode.",
     )
 
@@ -202,25 +147,17 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     )
 
   test("rejects a decoded tree above the configured JSON node bound"):
-    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
     assertInternal(
-      PostgresSeriesAnalysisChunkCodec.decode(
-        stored(payload, nestingDepth = nestingDepth(aggregateFixture)),
-        request,
-        SeriesAnalysisReadConfig.defaults.copy(maxJsonNodes = 1),
-        None,
-      ),
+      decode(aggregateRow, SeriesAnalysisReadConfig.defaults.copy(maxJsonNodes = 1)),
       "Analysis artifact exceeds the JSON node bound.",
     )
 
   test("rejects excess JSON values before parsing an otherwise malformed document"):
     val payload = "{\"scope\": [0,}".getBytes(StandardCharsets.UTF_8)
     assertInternal(
-      PostgresSeriesAnalysisChunkCodec.decode(
+      decode(
         stored(payload, nestingDepth = 3),
-        request,
-        SeriesAnalysisReadConfig.defaults.copy(maxJsonNodes = 1),
-        None,
+        SeriesAnalysisReadConfig.defaults.copy(maxJsonNodes = 1)
       ),
       "Analysis artifact exceeds the JSON node bound.",
     )
@@ -236,14 +173,16 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       ),
       memberIds = List("member-ponta"),
     )
-    val hydrated = PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
-      decoded,
-      Map("member-ponta" -> "ぽんた"),
-      Some("総合"),
-      SeriesAnalysisReadConfig.defaults,
-      Map.empty,
-    )
-
+    def hydrate(names: Map[String, String], label: String) =
+      PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
+        decoded,
+        names,
+        Some(label),
+        SeriesAnalysisReadConfig.defaults,
+        Map.empty
+      )
+    val names = Map("member-ponta" -> "ぽんた")
+    val hydrated = hydrate(names, "総合")
     assertEquals(
       hydrated.flatMap(chunk =>
         parsePayload(chunk.payload).map(payload =>
@@ -255,36 +194,10 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       ),
       Right((Right("総合"), Right("ぽんた"))),
     )
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
-        decoded,
-        Map.empty,
-        Some("総合"),
-        SeriesAnalysisReadConfig.defaults,
-        Map.empty,
-      ),
-      "Analysis display metadata is unavailable.",
-    )
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
-        decoded,
-        Map("member-ponta" -> ""),
-        Some("総合"),
-        SeriesAnalysisReadConfig.defaults,
-        Map.empty,
-      ),
-      "Analysis display metadata is unavailable.",
-    )
-    assertInternal(
-      PostgresSeriesAnalysisChunkCodec.hydrateAndRender(
-        decoded,
-        Map("member-ponta" -> "ぽんた"),
-        Some(""),
-        SeriesAnalysisReadConfig.defaults,
-        Map.empty,
-      ),
-      "Analysis display metadata is unavailable.",
-    )
+    val missing = "Analysis display metadata is unavailable."
+    assertInternal(hydrate(Map.empty, "総合"), missing)
+    assertInternal(hydrate(Map("member-ponta" -> ""), "総合"), missing)
+    assertInternal(hydrate(names, ""), missing)
 
   test("radar map names retain numeric counts and explicitly tolerate deleted historical masters"):
     val counts = Json.arr(
@@ -402,55 +315,55 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       )
     }
 
-  test("rendered artifact responses satisfy the API-owned schemas"):
-    assertHydratedFixture(
-      "aggregate-payload-v7.json",
-      SeriesAnalysisResponseSchemas.aggregateV5,
-      request,
-      itemCount = 0,
-      sourceMatchRevision = None,
-    )
-    assertHydratedFixture(
-      "review-payload-v4.json",
-      SeriesAnalysisResponseSchemas.reviewV3,
-      request.copy(kind = SeriesAnalysisChunkKind.Review),
-      itemCount = 1,
-      sourceMatchRevision = None,
-    )
-    assertHydratedFixture(
-      "drilldown-payload-v4.json",
-      SeriesAnalysisResponseSchemas.drilldown,
-      request.copy(
-        kind = SeriesAnalysisChunkKind.Drilldown,
-        memberId = Some(MemberId.unsafeFromString("member-1")),
-        metric = Some(SeriesAnalysisDrilldownMetric.RankAverageHistory),
-      ),
-      itemCount = 1,
-      sourceMatchRevision = None,
-    )
-    assertHydratedFixture(
-      "expected-rank-gap-evidence-drilldown-payload-v4.json",
-      SeriesAnalysisResponseSchemas.drilldown,
-      request.copy(
-        kind = SeriesAnalysisChunkKind.Drilldown,
-        memberId = Some(MemberId.unsafeFromString("member-1")),
-        metric = Some(SeriesAnalysisDrilldownMetric.ExpectedRankGapEvidence),
-      ),
-      itemCount = 40,
-      sourceMatchRevision = None,
-    )
+  checkResponseSchema(
+    "aggregate-payload-v7.json",
+    SeriesAnalysisResponseSchemas.aggregateV5,
+    request,
+    itemCount = 0,
+    sourceMatchRevision = None,
+  )
+  checkResponseSchema(
+    "review-payload-v4.json",
+    SeriesAnalysisResponseSchemas.reviewV3,
+    request.copy(kind = SeriesAnalysisChunkKind.Review),
+    itemCount = 1,
+    sourceMatchRevision = None,
+  )
+  checkResponseSchema(
+    "drilldown-payload-v4.json",
+    SeriesAnalysisResponseSchemas.drilldown,
+    request.copy(
+      kind = SeriesAnalysisChunkKind.Drilldown,
+      memberId = Some(MemberId.unsafeFromString("member-1")),
+      metric = Some(SeriesAnalysisDrilldownMetric.RankAverageHistory),
+    ),
+    itemCount = 1,
+    sourceMatchRevision = None,
+  )
+  checkResponseSchema(
+    "expected-rank-gap-evidence-drilldown-payload-v4.json",
+    SeriesAnalysisResponseSchemas.drilldown,
+    request.copy(
+      kind = SeriesAnalysisChunkKind.Drilldown,
+      memberId = Some(MemberId.unsafeFromString("member-1")),
+      metric = Some(SeriesAnalysisDrilldownMetric.ExpectedRankGapEvidence),
+    ),
+    itemCount = 40,
+    sourceMatchRevision = None,
+  )
 
-    assertHydratedFixture(
-      "match-context-payload-v1.json",
-      SeriesAnalysisResponseSchemas.matchContext,
-      request.copy(
-        kind = SeriesAnalysisChunkKind.MatchContext,
-        matchId = Some(MatchId.unsafeFromString("match-1")),
-      ),
-      itemCount = 1,
-      sourceMatchRevision = Some(1),
-    )
+  checkResponseSchema(
+    "match-context-payload-v1.json",
+    SeriesAnalysisResponseSchemas.matchContext,
+    request.copy(
+      kind = SeriesAnalysisChunkKind.MatchContext,
+      matchId = Some(MatchId.unsafeFromString("match-1")),
+    ),
+    itemCount = 1,
+    sourceMatchRevision = Some(1),
+  )
 
+  test("excluded match context satisfies the API response schema"):
     val excluded = PostgresSeriesAnalysisChunkCodec.excludedContext(
       artifact,
       scope,
@@ -468,7 +381,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       .fold(error => fail(s"failed to render excluded context: $error"), identity)
     assertInlineJsonSchemaValid(
       SeriesAnalysisResponseSchemas.matchContext.componentName,
-      responseSchema(SeriesAnalysisResponseSchemas.matchContext).noSpaces,
+      SeriesAnalysisResponseSchemas.schemaFor(SeriesAnalysisResponseSchemas.matchContext).noSpaces,
       new String(rendered.payload, StandardCharsets.UTF_8),
     )
 
@@ -523,35 +436,15 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       List(Json.fromString("売却で現金を作って逃げ切った")),
     )
     assert(notes.filterNot(_._1.contains("match-31")).forall(_._2.contains(Json.Null)))
-    assert(render(config.copy(maxJsonNodes = config.maxJsonNodes - 1)).isLeft)
-    assert(render(config.copy(maxResponseBytes = rendered.payload.length.toLong)).isRight)
-    assert(render(config.copy(maxResponseBytes = rendered.payload.length.toLong - 1)).isLeft)
-
-  private def stored(
-      payload: Array[Byte],
-      nestingDepth: Int,
-  ): SeriesAnalysisStoredChunk = storedWithChecksum(payload, nestingDepth, sha256(payload))
-
-  private def storedWithChecksum(
-      payload: Array[Byte],
-      nestingDepth: Int,
-      checksum: String,
-  ): SeriesAnalysisStoredChunk =
-    SeriesAnalysisStoredChunk(
-      artifactId = request.artifactId,
-      artifactGameTitleId = gameTitleId,
-      inputRevision = 0,
-      algorithmVersion = "series-analysis-v1",
-      artifactSchemaVersion = 11,
-      validationContractId = Some("series-analysis-artifact-v11-full-validation-v3"),
-      publishedAt = Instant.parse("2026-08-09T00:00:00Z"),
-      scopeKind = Some(scope.kind),
-      payload = Some(payload),
-      encodedBytes = Some(payload.length),
-      decodedBytes = Some(payload.length),
-      itemCount = Some(0),
-      nestingDepth = Some(nestingDepth),
-      checksum = Some(checksum),
+    assertInternal(
+      render(config.copy(maxJsonNodes = config.maxJsonNodes - 1)),
+      "Analysis artifact exceeds the JSON node bound."
+    )
+    val exact = assertRight(render(config.copy(maxResponseBytes = rendered.payload.length.toLong)))
+    assertEquals(exact.payload.toList, rendered.payload.toList)
+    assertInternal(
+      render(config.copy(maxResponseBytes = rendered.payload.length.toLong - 1)),
+      "Analysis response exceeds the configured bound."
     )
 
   private def artifact = momo.api.domain.SeriesAnalysisArtifactRef(
@@ -563,16 +456,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
     Instant.parse("2026-08-09T00:00:00Z"),
   )
 
-  private def decodedAggregate() =
-    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
-    PostgresSeriesAnalysisChunkCodec
-      .decode(
-        stored(payload, nestingDepth = nestingDepth(aggregateFixture)),
-        request,
-        SeriesAnalysisReadConfig.defaults,
-        None,
-      )
-      .fold(error => fail(s"invalid decoded aggregate fixture: $error"), identity)
+  private def decodedAggregate()(using munit.Location) = assertRight(decode(aggregateRow))
 
   private def decodedMatchContext(): DecodedSeriesAnalysisChunk =
     val text = Files.readString(repositoryFile(
@@ -588,75 +472,55 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with JsonSchem
       Some(1),
     ).fold(error => fail(s"invalid stored match context: $error"), identity)
 
-  private def assertHydratedFixture(
+  private def checkResponseSchema(
       fixtureName: String,
       resource: SeriesAnalysisResponseSchemas.Resource,
       fixtureRequest: SeriesAnalysisChunkRequest,
       itemCount: Int,
       sourceMatchRevision: Option[Long],
-  ): Unit =
-    val text = Files.readString(
-      repositoryFile(s"docs/schemas/fixtures/series-analysis/$fixtureName")
-    )
-    val payload = text.getBytes(StandardCharsets.UTF_8)
-    val row = stored(payload, nestingDepth(text)).copy(itemCount = Some(itemCount))
-    val decoded = PostgresSeriesAnalysisChunkCodec
-      .decode(
-        row,
-        fixtureRequest,
-        SeriesAnalysisReadConfig.defaults,
-        sourceMatchRevision,
+  )(using munit.Location): Unit =
+    test(s"$fixtureName renders a valid ${resource.componentName} response"):
+      val text = Files.readString(
+        repositoryFile(s"docs/schemas/fixtures/series-analysis/$fixtureName")
       )
-      .fold(error => fail(s"failed to decode $fixtureName: $error"), identity)
-    val publicChunk = sourceMatchRevision.fold(decoded)(revision =>
-      PostgresSeriesAnalysisChunkCodec.includedContext(
-        decoded,
-        SeriesAnalysisMatchSnapshot(revision, MemberId.unsafeFromString("member-1")),
-      ).fold(error => fail(s"failed to project $fixtureName: $error"), identity)
-    )
-    val memberNames = publicChunk.memberIds.map(id => id -> s"name-$id").toMap
-    val rendered = PostgresSeriesAnalysisChunkCodec
-      .hydrateAndRender(
-        publicChunk,
-        memberNames,
-        Some("総合"),
-        SeriesAnalysisReadConfig.defaults,
-        Map.empty,
+      val payload = text.getBytes(StandardCharsets.UTF_8)
+      val row = stored(payload, nestingDepth(text)).copy(itemCount = Some(itemCount))
+      val decoded = PostgresSeriesAnalysisChunkCodec
+        .decode(
+          row,
+          fixtureRequest,
+          SeriesAnalysisReadConfig.defaults,
+          sourceMatchRevision,
+        )
+        .fold(error => fail(s"failed to decode $fixtureName: $error"), identity)
+      val publicChunk = sourceMatchRevision.fold(decoded)(revision =>
+        PostgresSeriesAnalysisChunkCodec.includedContext(
+          decoded,
+          SeriesAnalysisMatchSnapshot(revision, MemberId.unsafeFromString("member-1")),
+        ).fold(error => fail(s"failed to project $fixtureName: $error"), identity)
       )
-      .fold(error => fail(s"failed to hydrate $fixtureName: $error"), identity)
-    assertInlineJsonSchemaValid(
-      resource.componentName,
-      responseSchema(resource).noSpaces,
-      new String(rendered.payload, StandardCharsets.UTF_8),
-    )
-
-  private def responseSchema(resource: SeriesAnalysisResponseSchemas.Resource): Json =
-    SeriesAnalysisResponseSchemas.schemaFor(resource)
+      val memberNames = publicChunk.memberIds.map(id => id -> s"name-$id").toMap
+      val rendered = PostgresSeriesAnalysisChunkCodec
+        .hydrateAndRender(
+          publicChunk,
+          memberNames,
+          Some("総合"),
+          SeriesAnalysisReadConfig.defaults,
+          Map.empty,
+        )
+        .fold(error => fail(s"failed to hydrate $fixtureName: $error"), identity)
+      assertInlineJsonSchemaValid(
+        resource.componentName,
+        SeriesAnalysisResponseSchemas.schemaFor(resource).noSpaces,
+        new String(rendered.payload, StandardCharsets.UTF_8),
+      )
 
   private def parsePayload(payload: Array[Byte]): Either[AppError, Json] =
     parse(new String(payload, StandardCharsets.UTF_8))
       .left.map(error => AppError.Internal(error.message))
 
-  private def assertInternal[A](result: Either[AppError, A], expectedDetail: String): Unit =
-    result match
-      case Left(AppError.Internal(detail)) => assertEquals(detail, expectedDetail)
-      case other => fail(s"expected Internal($expectedDetail), got $other")
-
-  private lazy val aggregateFixture =
-    Files.readString(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-
-  private def nestingDepth(text: String): Int =
-    def loop(value: Json): Int = value.arrayOrObject(
-      1,
-      values => 1 + values.map(loop).maxOption.getOrElse(0),
-      fields => 1 + fields.values.map(loop).maxOption.getOrElse(0),
-    )
-    parse(text).fold(error => fail(s"invalid JSON fixture: $error"), loop)
-
-  private def sha256(bytes: Array[Byte]): String =
-    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-    s"sha256:${digest.map(value => f"${value & 0xff}%02x").mkString}"
+  private def assertInternal[A](result: Either[AppError, A], expectedDetail: String)(using
+      munit.Location): Unit =
+    assertEquals(result.left.toOption, Some(AppError.Internal(expectedDetail)))
 
 end PostgresSeriesAnalysisChunkCodecSpec

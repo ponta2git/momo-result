@@ -29,9 +29,8 @@ import momo.api.errors.AppError
 import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
 import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
-import momo.api.testing.AppErrorAssertions.assertRight as right
-import momo.api.testing.TestTags
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.AppErrorAssertions.{assertAppException, assertRight as right}
+import momo.api.testing.{MatchFixtures, TestTags}
 
 final class PostgresAchievementsRepositorySpec extends IntegrationSuite with HttpAppTestFixtures:
   override protected def databaseTag: munit.Tag = TestTags.CanonicalDbIntegration
@@ -94,7 +93,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           now
         )).map(right)
       _ <- new PostgresHeldEventsRepository[IO](transactor, identities = identitySchema)
-        .create(HeldEvent(world.event, now))
+        .create(HeldEvent(world.event, now)).map(right)
     yield world
   private def definition(world: World): CreateAchievement =
     CreateAchievement(
@@ -118,9 +117,6 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       now.minusSeconds(7200),
       now,
       memberValues,
-      None,
-      None,
-      None
     )
       .copy(createdByAccountId = account, layoutFamily = "momotetsu_2")
   private def revision(world: World): IO[Long] =
@@ -131,6 +127,34 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       world: World
   ): IO[List[AchievementClaim]] =
     repo.catalog(world.title).map(value => right(value).claims)
+  private def initialPatrolClaims(
+      world: World,
+      parentId: UUID,
+      childId: UUID
+  ): AchievementInitialization =
+    AchievementInitialization(
+      List(
+        InitialAchievementItem(parentId, "momotetsu2-patrol-four", definition(world)),
+        InitialAchievementItem(
+          childId,
+          "momotetsu2-patrol-dubbing-four",
+          definition(world).copy(name = "下位実績")
+        )
+      ),
+      List(InitialAchievementClaim(parentId, member, "achieved"))
+    )
+
+  private def initialize(initial: AchievementInitialization): IO[Unit] =
+    PostgresAchievementInitialization.initialize(
+      initial,
+      context,
+      identitySchema
+    ).transact(transactor)
+
+  private def retirementSources(item: UUID): IO[List[(UUID, UUID)]] =
+    sql"SELECT claim_id, generation_id FROM achievement_retired_manual_sources WHERE item_id = $item"
+      .query[(UUID, UUID)].to[List].transact(transactor)
+
   private def legacyAutomaticClaim(item: UUID): IO[Unit] =
     val id = UUID.randomUUID()
     val generation = UUID.randomUUID()
@@ -619,33 +643,15 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       repo <- repository
       parentId = UUID.randomUUID()
       childId = UUID.randomUUID()
-      initial = AchievementInitialization(
-        List(
-          InitialAchievementItem(parentId, "momotetsu2-patrol-four", definition(world)),
-          InitialAchievementItem(
-            childId,
-            "momotetsu2-patrol-dubbing-four",
-            definition(world).copy(name = "下位実績")
-          )
-        ),
-        List(InitialAchievementClaim(parentId, member, "achieved"))
-      )
-      _ <- PostgresAchievementInitialization.initialize(
-        initial,
-        context,
-        identitySchema
-      ).transact(transactor)
+      initial = initialPatrolClaims(world, parentId, childId)
+      _ <- initialize(initial)
       imported <- claims(repo, world).map(_.head)
       cancelled <- repo.correctClaim(
         imported.id,
         CorrectAchievementClaim(imported.version, 1, "cancelled", None, None, None),
         context
       ).map(right)
-      _ <- PostgresAchievementInitialization.initialize(
-        initial,
-        context,
-        identitySchema
-      ).transact(transactor)
+      _ <- initialize(initial)
       preserved <- claims(repo, world).map(_.find(_.id.equals(imported.id)).get)
       matched = record(world, 1)
       _ <- confirmations.confirm(
@@ -657,8 +663,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       direct <- claims(repo, world).map(_.find(_.sourceKind == "direct").get)
       retired <- repo.retire(childId, 1, context).map(right)
       allowance <-
-        sql"SELECT claim_id, generation_id FROM achievement_retired_manual_sources WHERE item_id = $childId"
-          .query[(UUID, UUID)].to[List].transact(transactor)
+        retirementSources(childId)
       cancelledDirect <- repo.correctClaim(
         direct.id,
         CorrectAchievementClaim(direct.version, 1, "cancelled", None, None, None),
@@ -691,8 +696,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       ).map(right)
       newGeneration <- claims(repo, world).map(_.find(_.id.equals(direct.id)).get)
       frozen <-
-        sql"SELECT claim_id, generation_id FROM achievement_retired_manual_sources WHERE item_id = $childId"
-          .query[(UUID, UUID)].to[List].transact(transactor)
+        retirementSources(childId)
     yield
       assertEquals(preserved, cancelled)
       assertEquals(retired.retiredAt, Some(now))
@@ -707,31 +711,25 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       second <- seed
       original = record(first, 1)
       extra = record(second, 2).copy(heldEventId = first.event)
-      _ <- confirmations.confirm(original, None, now).map(right)
       beforeFirst <- revision(first)
       beforeSecond <- revision(second)
-      _ <- Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-        val xa = Transactor.fromConnection[IO](connection, None)
-        (for
-          _ <- IO.blocking(connection.setAutoCommit(false))
-          _ <- xa.rawTrans.apply(PostgresAchievementMatchLocks.lockEvents(List(first.event)))
-          blocker <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-          _ <- confirmations.confirm(extra, None, now).background.use { completed =>
-            for
-              _ <- awaitBackendBlockedBy(blocker)
-              _ <- IO.blocking(connection.commit())
-              result <- completed.flatMap(_.embedNever)
-            yield assertEquals(result, Right(MatchConfirmationResult.Confirmed))
-          }
-        yield ()).guarantee(IO.blocking(connection.rollback()))
-      }
+      (firstResult, secondResult) <- commitWhileBlocked(
+        xa =>
+          new PostgresMatchConfirmationRepository[IO](
+            xa,
+            identitySchema
+          ).confirm(original, None, now),
+        confirmations.confirm(extra, None, now),
+      )
+      _ = assertEquals(firstResult, Right(MatchConfirmationResult.Confirmed))
+      _ = assertEquals(secondResult, Right(MatchConfirmationResult.Confirmed))
       insertedFirst <- revision(first)
       insertedSecond <- revision(second)
       _ <- matches.delete(extra.id, Some(account))
       deletedFirst <- revision(first)
       deletedSecond <- revision(second)
     yield
-      assertEquals(insertedFirst, beforeFirst + 1)
+      assertEquals(insertedFirst, beforeFirst + 2)
       assertEquals(insertedSecond, beforeSecond + 1)
       assertEquals(deletedFirst, insertedFirst + 1)
       assertEquals(deletedSecond, insertedSecond + 1)
@@ -742,30 +740,16 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       repo <- repository
       _ <-
         repo.create(definition(world).copy(common = true, mapMasterIds = Nil), context).map(right)
-      result <-
-        Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-          val xa = Transactor.fromConnection[IO](connection, None)
-          (for
-            _ <- IO.blocking(connection.setAutoCommit(false))
-            _ <- xa.rawTrans.apply(
-              sql"SELECT id FROM map_masters WHERE id = ${UUID.fromString(world.map.value)} FOR UPDATE".query[
-                UUID
-              ].unique
-            )
-            blocker <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-            result <- repo.create(definition(world), context).background.use { completed =>
-              for
-                _ <- awaitBackendBlockedBy(blocker)
-                _ <- xa.rawTrans.apply(PostgresMapMasters.alg.delete(world.map))
-                _ <- IO.blocking(connection.commit())
-                value <- completed.flatMap(_.embedNever)
-              yield value
-            }
-          yield result).guarantee(IO.blocking(connection.rollback()))
-        }
+      (_, result) <- commitWhileBlocked(
+        xa =>
+          sql"SELECT id FROM map_masters WHERE id = ${UUID.fromString(world.map.value)} FOR UPDATE"
+            .query[UUID].unique.transact(xa),
+        repo.create(definition(world), context),
+        finishFirst = xa => xa.rawTrans.apply(PostgresMapMasters.alg.delete(world.map)),
+      )
       catalog <- repo.catalog(world.title).map(right)
     yield
-      assert(result.isLeft)
+      assert(result.left.exists(isConflict))
       assertEquals(catalog.items.size, 1)
       assertEquals(catalog.maps, Nil)
 
@@ -783,21 +767,13 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         List(automatic),
         List(InitialAchievementClaim(automaticId, member, "achieved"))
       )
-      rejected <- PostgresAchievementInitialization.initialize(initial, context, identitySchema)
-        .transact(transactor).attempt
+      rejected <- initialize(initial).attempt
       empty <- repo.catalog(world.title).map(right)
-      _ <- PostgresAchievementInitialization.initialize(
-        initial.copy(claims = Nil),
-        context,
-        identitySchema
-      )
-        .transact(transactor)
+      _ <- initialize(initial.copy(claims = Nil))
       before <- revision(world)
-      spoofed <- PostgresAchievementInitialization.initialize(
-        initial.copy(items = List(automatic.copy(definition = definition(world)))),
-        context,
-        identitySchema
-      ).transact(transactor).attempt
+      spoofed <- initialize(initial.copy(items =
+        List(automatic.copy(definition = definition(world)))
+      )).attempt
       noClaims <- claims(repo, world)
       _ <- legacyAutomaticClaim(automaticId)
       imported <- claims(repo, world).map(_.head)
@@ -808,18 +784,13 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
           context
         )
       )
-      _ <- PostgresAchievementInitialization.initialize(
-        initial.copy(claims = Nil),
-        context,
-        identitySchema
-      )
-        .transact(transactor)
+      _ <- initialize(initial.copy(claims = Nil))
       preserved <- claims(repo, world)
       after <- revision(world)
     yield
-      assert(rejected.isLeft)
+      assertAppException(rejected, "CONFLICT", "only for manual achievements")
+      assertAppException(spoofed, "CONFLICT", "only for manual achievements")
       assertEquals(empty.items, Nil)
-      assert(spoofed.isLeft)
       assertEquals(noClaims, Nil)
       assert(corrections.forall(_.left.exists(isConflict)))
       assertEquals(preserved, List(imported))
@@ -855,11 +826,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         ),
         Nil
       )
-      _ <- PostgresAchievementInitialization.initialize(
-        initial,
-        context,
-        identitySchema
-      ).transact(transactor)
+      _ <- initialize(initial)
       _ <- legacyAutomaticClaim(automaticId)
       unavailable <- repo.retire(automaticId, 1, context)
       artifact <- publishAchievementFixture(world, automaticId, manualId, matched.id)
@@ -1273,53 +1240,28 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       repo <- repository
       parentId = UUID.randomUUID()
       childId = UUID.randomUUID()
-      initial = AchievementInitialization(
-        List(
-          InitialAchievementItem(parentId, "momotetsu2-patrol-four", definition(world)),
-          InitialAchievementItem(
-            childId,
-            "momotetsu2-patrol-dubbing-four",
-            definition(world).copy(name = "下位実績")
-          )
-        ),
-        List(InitialAchievementClaim(parentId, member, "achieved"))
-      )
-      _ <- PostgresAchievementInitialization.initialize(
-        initial,
-        context,
-        identitySchema
-      ).transact(transactor)
+      initial = initialPatrolClaims(world, parentId, childId)
+      _ <- initialize(initial)
       parent <- claims(repo, world).map(_.head)
-      corrected <-
-        Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-          val xa = Transactor.fromConnection[IO](connection, None)
-          (for
-            _ <- IO.blocking(connection.setAutoCommit(false))
-            _ <- xa.rawTrans.apply(PostgresAchievementReadOps.lockItems(List(childId)))
-            _ <- xa.rawTrans.apply(PostgresAchievementRetirementOps.state(world.title, lock = true))
-            blocker <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-            result <- repo.correctClaim(
-              parent.id,
-              CorrectAchievementClaim(parent.version, 1, "cancelled", None, None, None),
-              context
-            ).background.use { completed =>
-              for
-                _ <- awaitBackendBlockedBy(blocker)
-                _ <- xa.rawTrans.apply(PostgresAchievementRetirementOps.retire(
-                  childId,
-                  1,
-                  None,
-                  context
-                ))
-                _ <- IO.blocking(connection.commit())
-                value <- completed.flatMap(_.embedNever).map(right)
-              yield value
-            }
-          yield result).guarantee(IO.blocking(connection.rollback()))
-        }
+      (_, corrected) <- commitWhileBlocked(
+        xa =>
+          (PostgresAchievementReadOps.lockItems(List(childId)) *>
+            PostgresAchievementRetirementOps.state(world.title, lock = true)).transact(xa),
+        repo.correctClaim(
+          parent.id,
+          CorrectAchievementClaim(parent.version, 1, "cancelled", None, None, None),
+          context
+        ).map(right),
+        finishFirst = xa =>
+          xa.rawTrans.apply(PostgresAchievementRetirementOps.retire(
+            childId,
+            1,
+            None,
+            context
+          ).void),
+      )
       sources <-
-        sql"SELECT claim_id, generation_id FROM achievement_retired_manual_sources WHERE item_id = $childId"
-          .query[(UUID, UUID)].to[List].transact(transactor)
+        retirementSources(childId)
     yield
       assertEquals(corrected.state, "cancelled")
       assertEquals(sources, List(parent.id -> parent.generationId))

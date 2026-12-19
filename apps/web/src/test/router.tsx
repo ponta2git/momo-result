@@ -7,8 +7,14 @@ import { createMemoryRouter } from "react-router";
 import type { RouteObject } from "react-router";
 import { RouterProvider } from "react-router/dom";
 
-export function renderWithRouter(client: QueryClient, initialEntry: string, routes: RouteObject[]) {
-  const router = createMemoryRouter(routes, { initialEntries: [initialEntry] });
+export function renderWithRouter(
+  client: QueryClient,
+  history: string | string[],
+  routes: RouteObject[],
+) {
+  const router = createMemoryRouter(routes, {
+    initialEntries: typeof history === "string" ? [history] : history,
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />

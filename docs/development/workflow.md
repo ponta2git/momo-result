@@ -35,6 +35,7 @@ Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`�
 | スイート | コマンド | 検証対象 | 事前指定する成果物・イメージ |
 | --- | --- | --- | --- |
 | UI E2E | `pnpm web:e2e:ui` | ビルド済み Web と制御した HTTP 応答によるブラウザ操作 | なし |
+| メモリ制限下の混合 E2E | `pnpm e2e --memory` | 専用の隔離環境で画像送受信・分析・出力の同時処理と再実行、Runtime のメモリ上限と上限到達の有無 | システム E2E と同じ |
 | システム E2E | `pnpm e2e` | 実 Runtime / Worker を通す保存・OCR・分析・通知・権限と記録操作の回復 | `MOMO_E2E_EDGE_DIR`（Web edge）、`MOMO_E2E_RUNTIME_IMAGE`（Runtime 本番イメージ）、`MOMO_E2E_WORKER_IMAGE`（Worker 本番イメージ）、`MOMO_E2E_SESSION_FIXTURE_DIR`（対応セッションフィクスチャ） |
 | 回復 E2E | `pnpm e2e:recovery` | 制御 Worker による OCR 回復と、ブラウザ非経由の通知結合契約 | `MOMO_E2E_EDGE_DIR`、`MOMO_E2E_RUNTIME_IMAGE`、`MOMO_E2E_CONTROLLED_WORKER_IMAGE`（Worker `e2e-test` ターゲット）、`MOMO_E2E_SESSION_FIXTURE_DIR` |
 

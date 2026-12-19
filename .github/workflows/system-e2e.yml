@@ -127,15 +127,21 @@ jobs:
         env:
           MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
         run: pnpm e2e:recovery
-      - name: Confirm both suites used the same manifest
+      - name: Verify mixed requests under the runtime memory limit
+        id: memory
+        env:
+          MOMO_DB_MIGRATIONS_DIR: ${{ github.workspace }}/_deps/momo-db/drizzle
+        run: pnpm e2e --memory
+      - name: Confirm all suites used the same manifest
         id: accept
         if: github.event_name != 'workflow_dispatch'
         env:
           JOURNEYS: ${{ steps.journeys.outcome }}
           RECOVERY: ${{ steps.recovery.outcome }}
+          MEMORY: ${{ steps.memory.outcome }}
           EXPECTED: ${{ steps.selection.outputs.sha256 }}
         run: |
-          [[ "${JOURNEYS}" == success && "${RECOVERY}" == success ]]
+          [[ "${JOURNEYS}" == success && "${RECOVERY}" == success && "${MEMORY}" == success ]]
           scripts/ci/ci-tool.sh file-digest-match "${RUNNER_TEMP}/candidate.json" "${EXPECTED}"
           printf 'sha256=%s\n' "${EXPECTED}" >> "${GITHUB_OUTPUT}"
       - name: Upload browser evidence
@@ -146,9 +152,11 @@ jobs:
           name: system-e2e-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/web/playwright-system-report/
+            apps/web/playwright-memory-report/
             apps/web/playwright-recovery-report/
             apps/web/playwright-contracts-report/
             apps/web/test-results-system/
+            apps/web/test-results-memory/
             apps/web/test-results-recovery/
             apps/web/test-results-contracts/
           if-no-files-found: ignore

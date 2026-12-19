@@ -266,6 +266,7 @@ func TestReleaseUsesTheTestedManifest(t *testing.T) {
 	expect(t, "manual boundary", accept.If, "github.event_name != 'workflow_dispatch'")
 	expect(t, "system suite", accept.Env["JOURNEYS"], "${{ steps.journeys.outcome }}")
 	expect(t, "recovery suite", accept.Env["RECOVERY"], "${{ steps.recovery.outcome }}")
+	expect(t, "memory suite", accept.Env["MEMORY"], "${{ steps.memory.outcome }}")
 	expect(t, "tested hash", system.Outputs["verified_sha256"], "${{ steps.accept.outputs.sha256 }}")
 	for _, s := range release["release-ready"].Steps {
 		if s.ID == "confirm" {

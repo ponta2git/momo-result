@@ -51,12 +51,14 @@ export async function seedHeldEventContext(request: APIRequestContext, e2eRun: E
     ...masters,
     heldEventId,
     heldEventLabelPrefix: localDateTime.replaceAll("-", "/").replace("T", " "),
+    playedDate: localDateTime.slice(0, 10),
     playedAt,
   };
 }
 
 export async function seedConfirmedContext(request: APIRequestContext, e2eRun: E2eRun) {
   const context = await seedHeldEventContext(request, e2eRun);
+  const players = makePlayers();
   const match = await postJson(request, e2eRun, "/api/matches", {
     draftIds: {},
     gameTitleId: context.gameTitleId,
@@ -65,7 +67,7 @@ export async function seedConfirmedContext(request: APIRequestContext, e2eRun: E
     matchNoInEvent: 1,
     ownerMemberId: "member_ponta",
     playedAt: context.playedAt,
-    players: makePlayers(),
+    players,
     seasonMasterId: context.seasonMasterId,
   } satisfies components["schemas"]["ConfirmMatchRequest"]);
   const matchId = expectGeneratedId(match["matchId"], "match ID");
@@ -74,6 +76,7 @@ export async function seedConfirmedContext(request: APIRequestContext, e2eRun: E
   return {
     ...context,
     matchId,
+    players,
     matchPublicId: await readPublicId(request, `/api/matches/${matchId}`),
   };
 }

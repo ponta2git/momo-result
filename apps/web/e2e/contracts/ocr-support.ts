@@ -35,6 +35,7 @@ const runtimeSchema = z.object({
   messagesFile: z.string().min(1),
   postgresContainer: z.string().regex(/^[0-9a-f]{64}$/u),
   databaseName: z.literal("mom24_e2e"),
+  workerMode: z.enum(["native", "controlled"]),
   webOrigin: z.url(),
   images: z.record(
     z.enum(["total_assets", "revenue", "incident_log"]),
@@ -175,13 +176,27 @@ export function ocrNonce(id: string): string {
 export async function messages(id: string): Promise<Message[]> {
   return (await recordedMessages()).filter((message) => message.body.nonce === ocrNonce(id));
 }
+
+export async function waitForSettledSubmission(request: APIRequestContext, id: string) {
+  let current: Submission | undefined;
+  await expect
+    .poll(
+      async () => {
+        current = await submission(request, id);
+        return current.status;
+      },
+      { timeout: 45_000 },
+    )
+    .toBe("settled");
+  if (!current) throw new Error("Missing settled OCR submission");
+  return current;
+}
+
 export async function delivered(
   request: APIRequestContext,
   operation: Pick<CapturedSubmission, "id" | "draftId">,
 ) {
-  await expect
-    .poll(async () => (await submission(request, operation.id)).status, { timeout: 45_000 })
-    .toBe("settled");
+  await waitForSettledSubmission(request, operation.id);
   await expect
     .poll(async () => (await receipt(operation.id))?.status, { timeout: 45_000 })
     .toBe("DELIVERED");
@@ -286,18 +301,12 @@ async function admitAndUpload(
   for (const member of body.members ?? []) {
     const screen = screens.find((value) => value === member.screenType);
     if (!screen) throw new Error("Unexpected owned OCR screen");
-    const image = images[screen];
     const memberHeaders = { ...headers, "Idempotency-Key": member.uploadIdempotencyKey };
-    const uploaded = await request.post("/api/uploads/images", {
-      headers: memberHeaders,
-      multipart: {
-        file: { name: `${screen}.png`, mimeType: "image/png", buffer: await readFile(image.path) },
-      },
-    });
-    await expectOk(uploaded, "upload contract image");
-    const imageId = expectGeneratedId(
-      (await readJsonObject(uploaded))["imageId"],
-      "uploaded image ID",
+    const imageId = await uploadImage(
+      request,
+      memberHeaders,
+      screen,
+      await readFile(images[screen].path),
     );
     await expectOk(
       await request.post("/api/ocr-jobs", {
@@ -310,10 +319,39 @@ async function admitAndUpload(
   return { id, draftId: previousRequest.matchDraftId, request: body };
 }
 
+/** Fetch the session before concurrent requests. Every call creates a fresh upload. */
+export async function prepareFreshUpload(request: APIRequestContext, run: E2eRun) {
+  const headers = await mutationHeaders(request);
+  return (screen: Screen, buffer: Buffer) =>
+    uploadImage(
+      request,
+      { ...headers, "Idempotency-Key": run.nextIdempotencyKey(`upload-${screen}`) },
+      screen,
+      buffer,
+    );
+}
+
+async function uploadImage(
+  request: APIRequestContext,
+  headers: Record<string, string>,
+  screen: Screen,
+  buffer: Buffer,
+) {
+  const response = await request.post("/api/uploads/images", {
+    headers,
+    multipart: { file: { name: `${screen}.png`, mimeType: "image/png", buffer } },
+  });
+  expect(response.status(), "upload image").toBe(200);
+  const uploaded = await readJsonObject(response);
+  expect(uploaded["mediaType"]).toBe("image/png");
+  expect(uploaded["sizeBytes"]).toBe(buffer.length);
+  return expectGeneratedId(uploaded["imageId"], "uploaded image ID");
+}
+
 async function mutationHeaders(request: APIRequestContext): Promise<Record<string, string>> {
   const response = await request.get("/api/auth/me");
-  await expectOk(response, "read mutation session");
+  expect(response.status(), "read mutation session").toBe(200);
   const body = await readJsonObject(response);
-  if (typeof body["csrfToken"] !== "string") throw new Error("Missing session mutation token");
+  if (typeof body["csrfToken"] !== "string") throw new TypeError("Invalid mutation session");
   return { "X-CSRF-Token": body["csrfToken"] };
 }

@@ -6,6 +6,8 @@ import {
   makeFourPlayerResults,
   makeHeldEventDetailResponse,
   makeHeldEventListItem,
+  makeHeldEventListPage,
+  makeMatchListPage,
   makeHeldEventResponse,
   makeMatchDetail,
 } from "../../src/test/factories";
@@ -150,12 +152,12 @@ export const test = base.extend<{ mockedApi: void }>({
               url.searchParams.get("pageSize") ?? url.searchParams.get("limit") ?? 10,
             );
             await route.fulfill({
-              json: {
+              json: makeHeldEventListPage(
                 items,
-                latestHeldEventId: confirmedContext.heldEventId,
-                pagination: pagination(1, pageSize, items.length),
-                totalMatchCount: items.reduce((sum, item) => sum + item.matchCount, 0),
-              } satisfies components["schemas"]["HeldEventListResponse"],
+                Number(url.searchParams.get("page") ?? 1),
+                pageSize,
+                confirmedContext.heldEventId,
+              ),
             });
             return;
           }
@@ -196,7 +198,7 @@ export const test = base.extend<{ mockedApi: void }>({
             });
             const pageSize = Number(url.searchParams.get("pageSize") ?? 25);
             await route.fulfill({
-              json: { items, pagination: pagination(1, pageSize, items.length) },
+              json: makeMatchListPage(items, 1, pageSize),
             });
             return;
           }
@@ -246,20 +248,6 @@ export const test = base.extend<{ mockedApi: void }>({
     { auto: true },
   ],
 });
-
-function pagination(page: number, pageSize: number, totalItems: number) {
-  return {
-    hasNextPage: false,
-    hasPreviousPage: false,
-    lastCursor: null,
-    nextCursor: null,
-    page,
-    pageSize,
-    previousCursor: null,
-    totalItems,
-    totalPages: totalItems ? 1 : 0,
-  };
-}
 
 export async function installUiAuth(page: Page): Promise<void> {
   await page.addInitScript(() =>

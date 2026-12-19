@@ -1,24 +1,20 @@
 import type { Page } from "@playwright/test";
 
-import type { components } from "../../src/shared/api/generated";
 import { createDeferred } from "../../src/test/deferred";
+import { makeHeldEventListItem, makeHeldEventListPage } from "../../src/test/factories";
 import { expect, installUiAuth, test } from "./support";
 
 type Deferred = ReturnType<typeof createDeferred<void>>;
 
-const heldEvents: Array<components["schemas"]["HeldEventSummaryResponse"]> = Array.from(
-  { length: 41 },
-  (_, index) => ({
-    draftCount: 0,
+const heldEvents = Array.from({ length: 41 }, (_, index) =>
+  makeHeldEventListItem({
     heldAt: new Date(Date.UTC(2026, 1, 11 - index)).toISOString(),
     id: `held-continuity-${index + 1}`,
     matchCount: index + 1,
-    nextMatchNo: index + 2,
   }),
 );
 const firstHeldEvent = heldEvents[0];
 if (!firstHeldEvent) throw new Error("pagination continuity requires a held-event fixture");
-const latestHeldEventId = firstHeldEvent.id;
 
 async function installHeldEventDirectory(page: Page, pageTwoGate: Deferred): Promise<void> {
   await page.route(/\/api\/held-events(?:\?.*)?$/u, async (route) => {
@@ -26,47 +22,13 @@ async function installHeldEventDirectory(page: Page, pageTwoGate: Deferred): Pro
     const pageNumber = Number(url.searchParams.get("page") ?? "1");
     const pageSize = Number(url.searchParams.get("pageSize") ?? "10");
     if (pageNumber === 2) await pageTwoGate.promise;
-    const offset = (pageNumber - 1) * pageSize;
-    await route.fulfill({
-      json: {
-        items: heldEvents.slice(offset, offset + pageSize),
-        latestHeldEventId,
-        pagination: {
-          hasNextPage: pageNumber * pageSize < heldEvents.length,
-          hasPreviousPage: pageNumber > 1,
-          page: pageNumber,
-          pageSize,
-          totalItems: heldEvents.length,
-          totalPages: Math.ceil(heldEvents.length / pageSize),
-        },
-        totalMatchCount: heldEvents.reduce((sum, event) => sum + event.matchCount, 0),
-      } satisfies components["schemas"]["HeldEventListResponse"],
-    });
+    await route.fulfill({ json: makeHeldEventListPage(heldEvents, pageNumber, pageSize) });
   });
   await page.route(/\/api\/held-events\/[^/?]+\/summary(?:\?.*)?$/u, async (route) => {
     const eventId = new URL(route.request().url()).pathname.split("/").at(-2);
     const event = heldEvents.find((candidate) => candidate.id === eventId);
     if (!event) throw new Error(`Unknown held-event fixture: ${eventId}`);
-    await route.fulfill({
-      json: event satisfies components["schemas"]["HeldEventSummaryResponse"],
-    });
-  });
-  await page.route(/\/api\/held-events\/[^/?]+(?:\?.*)?$/u, async (route) => {
-    const eventId = new URL(route.request().url()).pathname.split("/").at(-1);
-    const event = heldEvents.find((candidate) => candidate.id === eventId);
-    if (!event) throw new Error(`Unknown held-event fixture: ${eventId}`);
-    const position = heldEvents.findIndex((candidate) => candidate.id === event.id);
-    await route.fulfill({
-      json: {
-        ...event,
-        drafts: [],
-        matches: [],
-        navigation: {
-          ...(heldEvents[position + 1] ? { previous: heldEvents[position + 1] } : {}),
-          ...(heldEvents[position - 1] ? { next: heldEvents[position - 1] } : {}),
-        },
-      } satisfies components["schemas"]["HeldEventDetailResponse"],
-    });
+    await route.fulfill({ json: event });
   });
 }
 

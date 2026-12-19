@@ -1,4 +1,5 @@
 import type { components } from "@/shared/api/generated";
+import type { MatchIdentityResponse } from "@/shared/api/matches";
 
 export type IncidentCountsResponse = components["schemas"]["IncidentCountsResponse"];
 export type PlayerResultResponse = components["schemas"]["PlayerResultResponse"];
@@ -50,22 +51,31 @@ export function makeFourPlayerResults(
   );
 }
 
-export function makeMatchDetail(overrides: Partial<MatchDetailResponse> = {}): MatchDetailResponse {
+export function makeMatchIdentity(
+  overrides: Partial<MatchIdentityResponse> = {},
+): MatchIdentityResponse {
   return {
+    matchId: "match-1",
+    gameTitleId: "gt_momotetsu_2",
+    mapMasterId: "map_east",
     version: "0",
-    heldAt: "2026-04-04T12:34:56.000Z",
+    matchNoInEvent: 1,
+    playedAt: "2026-01-01T00:00:00.000Z",
     gameTitleName: "桃太郎電鉄2",
     seasonName: "今シーズン",
+    ...overrides,
+  };
+}
+
+export function makeMatchDetail(overrides: Partial<MatchDetailResponse> = {}): MatchDetailResponse {
+  return {
+    ...makeMatchIdentity({ playedAt: "2026-04-04T12:34:56.000Z" }),
+    heldAt: "2026-04-04T12:34:56.000Z",
     mapName: "東日本編",
-    matchId: "match-1",
     heldEventId: "held-1",
-    matchNoInEvent: 1,
-    gameTitleId: "gt_momotetsu_2",
     layoutFamily: "default",
     seasonMasterId: "season_current",
     ownerMemberId: "member_ponta",
-    mapMasterId: "map_east",
-    playedAt: "2026-04-04T12:34:56.000Z",
     createdByAccountId: "account_ponta",
     createdByMemberId: "member_ponta",
     createdAt: "2026-04-04T13:00:00.000Z",

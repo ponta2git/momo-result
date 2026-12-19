@@ -1,5 +1,5 @@
 import { makeHeldEventDetailResponse } from "../../src/test/factories";
-import { confirmedContext, confirmedMatchIds } from "./fixtures/records";
+import { confirmedMatchIds } from "./fixtures/records";
 import { expect, installUiAuth, test } from "./support";
 
 test.beforeEach(async ({ page }) => {
@@ -57,43 +57,21 @@ test("preserves the selection when tabbing out of the list in either direction",
 });
 
 test("changes an export choice by keyboard and restores focus", async ({ page }) => {
-  const { heldEventId } = confirmedContext;
-  // Keep the keyboard candidate order explicit for this browser scenario.
-  // Candidate records and their directory scope are controlled.
-  await page.route(/\/api\/matches(?:\?.*)?$/u, async (route) => {
-    const url = new URL(route.request().url());
-    url.searchParams.set("heldEventId", heldEventId);
-    await route.fallback({ url: url.toString() });
-  });
+  const [selected, next] = confirmedMatchIds;
+  await page.setViewportSize({ height: 812, width: 375 });
+  await page.goto(`/exports?matchId=${encodeURIComponent(selected)}`);
 
-  await test.step("keep export choices native and restore focus after keyboard selection", async () => {
-    const selectedMatchId = confirmedMatchIds[0];
+  const changeMatch = page.getByRole("button", { name: "試合を変更" });
+  await changeMatch.click();
+  const dialog = page.getByRole("dialog", { name: "試合を選択" });
+  await expect(dialog.getByRole("radio")).toHaveCount(2);
+  const checked = dialog.getByRole("radio", { checked: true });
+  await expect(checked).toHaveAccessibleName(/第1試合/u);
+  await expect(dialog.getByRole("radio", { checked: false })).toHaveAccessibleName(/第2試合/u);
+  await checked.press("ArrowDown");
 
-    await page.setViewportSize({ height: 812, width: 375 });
-    await page.goto(`/exports?matchId=${encodeURIComponent(selectedMatchId)}`);
-    await expect(page.getByRole("region", { exact: true, name: "出力条件" })).toBeVisible();
-
-    const changeMatch = page.getByRole("button", { name: "試合を変更" });
-    await changeMatch.click();
-    const dialog = page.getByRole("dialog", { name: "試合を選択" });
-    await expect(dialog).toBeVisible();
-
-    const radios = dialog.getByRole("radio");
-    const radioValues = await radios.evaluateAll((elements) =>
-      elements.map((element) => (element as HTMLInputElement).value),
-    );
-    expect(radioValues).toHaveLength(2);
-    expect(radioValues).toEqual(expect.arrayContaining([...confirmedMatchIds]));
-    const nextMatchId = confirmedMatchIds[1];
-
-    const selectedRadio = dialog.locator(`input[type="radio"][value="${selectedMatchId}"]`);
-    await expect(selectedRadio).toBeChecked();
-    await selectedRadio.focus();
-    await selectedRadio.press(" ");
-    await selectedRadio.press("ArrowDown");
-
-    await expect(dialog).toHaveCount(0);
-    await expect.poll(() => new URL(page.url()).searchParams.get("matchId")).toBe(nextMatchId);
-    await expect(changeMatch).toBeFocused();
-  });
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL((url) => url.searchParams.get("matchId") === next);
+  await expect(page.getByText(/第2試合.*CSVで書き出します/u)).toBeVisible();
+  await expect(changeMatch).toBeFocused();
 });

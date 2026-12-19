@@ -33,6 +33,6 @@ describe("exportUrlState", () => {
       selectedId: "held-1",
     });
 
-    expect(params.toString()).toBe("format=csv&heldEventId=held-1");
+    expect(Object.fromEntries(params)).toEqual({ format: "csv", heldEventId: "held-1" });
   });
 });

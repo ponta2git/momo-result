@@ -12,15 +12,17 @@ describe("exports API facade", () => {
   ] as const)(
     "exports only the selected %s scope even when other IDs remain in input",
     (scope, query) => {
-      expect(
-        buildExportMatchesPath({
-          format: "tsv",
-          seasonMasterId: "season-1",
-          heldEventId: "held-1",
-          matchId: "match-1",
-          scope,
-        }),
-      ).toBe(`/api/exports/matches?${query}`);
+      const [path, queryString] = buildExportMatchesPath({
+        format: "tsv",
+        seasonMasterId: "season-1",
+        heldEventId: "held-1",
+        matchId: "match-1",
+        scope,
+      }).split("?");
+      const params = new URLSearchParams(queryString);
+      params.sort();
+      expect(path).toBe("/api/exports/matches");
+      expect(params.toString()).toBe(query);
     },
   );
 });

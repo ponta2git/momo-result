@@ -338,9 +338,10 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         http.expectOk[Json](writePost(drafts, HttpRequestBodies.Matches.emptyMatchDraft, owner))
       id = jsonField[String](created, "matchDraftId")
       path = drafts / id
-      denied <- http.run(mutate(path, DefaultAccountId))
-      _ <- assertProblem(denied, Status.Forbidden, "FORBIDDEN")
-      unchanged <- http.expectOk[Json](readGet(path))
+      _ <- List(DefaultAccountId, "account_otaka").traverse_ { other =>
+        http.run(mutate(path, other)).flatMap(assertProblem(_, Status.Forbidden, "FORBIDDEN"))
+      }
+      unchanged <- http.expectOk[Json](readGet(path, "account_otaka"))
       _ = assertEquals(jsonField[String](unchanged, "matchDraftId"), id)
       _ = assertEquals(jsonField[String](unchanged, "status"), "draft_ready")
       owned <- http.expectOk[Json](mutate(path, owner))

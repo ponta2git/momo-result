@@ -14,10 +14,10 @@ import org.http4s.{Header, HttpApp as Http4sApp, MediaType, Method, Request, Uri
 import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.auth.AuthHeaderNames
+import momo.api.auth.{AuthHeaderNames, SessionCookieCodec}
 import momo.api.bootstrap.{ApiApp, HttpTestRuntime}
-import momo.api.config.{AppConfig, AppEnv}
-import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
+import momo.api.config.{AppConfig, AppEnv, AuthConfig, ResourceLimitsConfig}
+import momo.api.domain.ids.{AccountId, GameTitleId, MapMasterId, SeasonMasterId}
 import momo.api.errors.AppError
 import momo.api.http.HttpAssertions.{expectOk, jsonField}
 import momo.api.testing.{MatchFixtures, TestImages}
@@ -163,8 +163,32 @@ trait HttpAppTestFixtures:
   protected def writeDelete(uri: Uri, accountId: String): Request[IO] =
     writeRequest(Method.DELETE, uri, accountId)
 
-  protected def sessionCookieHeader(value: String): Header.Raw = Header
-    .Raw(CIString("Cookie"), s"momo_result_session=$value")
+  protected final class SessionApp(
+      val app: TestHttpApp,
+      val cookie: Header.Raw,
+      val csrf: Header.Raw
+  )
+
+  protected def sessionAppResource(
+      env: AppEnv,
+      limits: ResourceLimitsConfig,
+  ): Resource[IO, SessionApp] =
+    val auth = AuthConfig.defaults(env)
+    wiredRuntime("momo-api-session", env, _.copy(auth = auth, resourceLimits = limits)).evalMap {
+      wired =>
+        for
+          account <- wired.handles.loginAccounts.find(AccountId.unsafeFromString(DefaultAccountId))
+            .flatMap(IO.fromOption(_)(new IllegalStateException("missing test account")))
+          created <- wired.handles.createSession(account)
+          tokens <- IO.fromOption(SessionCookieCodec.decode(created.cookieValue))(
+            new IllegalStateException("invalid test session")
+          )
+        yield new SessionApp(
+          wired.runtime.app,
+          Header.Raw(CIString("Cookie"), s"${auth.sessionCookieName}=${created.cookieValue}"),
+          Header.Raw(CIString("X-CSRF-Token"), tokens.csrfToken),
+        )
+    }
 
   protected def uploadPngRequest(): IO[Request[IO]] = uploadPngRequest(1)
 

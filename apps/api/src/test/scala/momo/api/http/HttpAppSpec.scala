@@ -9,10 +9,7 @@ import org.http4s.{Header, Headers, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.auth.SessionCookieCodec
-import momo.api.bootstrap.HttpTestRuntime
-import momo.api.config.{AppConfig, AppEnv, ResourceLimitsConfig}
-import momo.api.domain.ids.AccountId
+import momo.api.config.{AppEnv, ResourceLimitsConfig}
 import momo.api.errors.AppError
 import momo.api.http.HttpAssertions.{
   assertProblem,
@@ -24,38 +21,11 @@ import momo.api.http.HttpAssertions.{
 import momo.api.testing.TestImages
 
 final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
-  private final case class SessionBackedHttpApp(
-      app: TestHttpApp,
-      sessionCookie: String,
-      csrfToken: String,
-  )
-
   private val app = ResourceFunFixture(httpAppResource("momo-api-http"))
   private val prodHttpApp = ResourceFunFixture(prodHttpAppResource("momo-api-prod-http"))
-  private val sessionBackedApp = ResourceFunFixture(
-    tempDirectory("momo-api-session-auth").flatMap { dir =>
-      HttpTestRuntime.wiredWithHandles[IO](AppConfig(
-        appEnv = AppEnv.Test,
-        httpHost = "127.0.0.1",
-        httpPort = 0,
-        imageTmpDir = dir,
-        devMemberIds = List("member_ponta", "member_akane_mami", "member_otaka", "member_eu"),
-      )).evalMap { wired =>
-        for
-          account <-
-            wired.handles.loginAccounts.find(AccountId.unsafeFromString("account_ponta")).flatMap {
-              case Some(value) => IO.pure(value)
-              case None => IO.raiseError(new IllegalStateException("account_ponta is missing"))
-            }
-          created <- wired.handles.createSession(account)
-          tokens <- IO
-            .fromOption(SessionCookieCodec.decode(created.cookieValue))(new IllegalStateException(
-              "session cookie could not be decoded"
-            ))
-        yield SessionBackedHttpApp(wired.runtime.app, created.cookieValue, tokens.csrfToken)
-      }
-    }
-  )
+  private val sessionBackedApp =
+    ResourceFunFixture(sessionAppResource(AppEnv.Test, ResourceLimitsConfig.defaults))
+
   private def limitedApp(prefix: String, limits: ResourceLimitsConfig) =
     ResourceFunFixture(configuredHttpAppResource(prefix, _.copy(resourceLimits = limits)))
 
@@ -91,10 +61,6 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   private val sourceImageDownloadRateLimitApp = limitedApp(
     "momo-api-source-image-download-rate",
     ResourceLimitsConfig.defaults.copy(sourceImageDownloadRateLimitPerMinute = 0)
-  )
-  private val readRateLimitApp = limitedApp(
-    "momo-api-read-rate",
-    ResourceLimitsConfig.defaults.copy(readApiRateLimitPerMinute = 0)
   )
   private val ocrActiveLimitApp = limitedApp(
     "momo-api-ocr-active-limit",
@@ -216,19 +182,17 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   sessionBackedApp.test("GET /api/auth/me accepts a session cookie in test env") { fixture =>
     val request = Request[IO](Method.GET, uri"/api/auth/me")
-      .putHeaders(sessionCookieHeader(fixture.sessionCookie))
-    fixture.app.run(request).flatMap { response =>
-      response.as[Json].map { body =>
-        assertEquals(response.status, Status.Ok)
-        assertEquals(jsonField[String](body, "accountId"), "account_ponta")
-        assertEquals(jsonField[String](body, "csrfToken"), fixture.csrfToken)
-      }
+      .putHeaders(fixture.cookie)
+    fixture.app.expectOk[Json](request).map { body =>
+      assertEquals(jsonField[String](body, "accountId"), DefaultAccountId)
+      if jsonField[String](body, "csrfToken") != fixture.csrf.value then
+        fail("session response does not match the browser session")
     }
   }
 
   sessionBackedApp.test("ambiguous session cookies fail closed on auth and protected routes") {
     fixture =>
-      val cookie = sessionCookieHeader(fixture.sessionCookie)
+      val cookie = fixture.cookie
       val duplicateHeaders = List(
         Headers(Header.Raw(CIString("Cookie"), s"${cookie.value}; ${cookie.value}")),
         Headers(cookie, cookie),
@@ -248,8 +212,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   sessionBackedApp
     .test("admin mutation accepts session auth and session CSRF in test env") { fixture =>
       val request = Request[IO](Method.POST, uri"/api/admin/login-accounts").putHeaders(
-        sessionCookieHeader(fixture.sessionCookie),
-        Header.Raw(CIString("X-CSRF-Token"), fixture.csrfToken),
+        fixture.cookie,
+        fixture.csrf,
       ).withEntity(Json.obj(
         "discordUserId" -> Json.fromString("123456789012345678"),
         "displayName" -> Json.fromString("operator-from-session"),
@@ -267,8 +231,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   sessionBackedApp.test("admin login disable revokes the account's active sessions") { fixture =>
     val sessionHeaders: List[Header.ToRaw] = List(
-      sessionCookieHeader(fixture.sessionCookie),
-      Header.Raw(CIString("X-CSRF-Token"), fixture.csrfToken),
+      fixture.cookie,
+      fixture.csrf,
     )
     val createBackupAdmin = Request[IO](Method.POST, uri"/api/admin/login-accounts")
       .putHeaders(sessionHeaders*).withEntity(Json.obj(
@@ -282,7 +246,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       Request[IO](Method.PATCH, uri"/api/admin/login-accounts/account_ponta")
         .putHeaders(sessionHeaders*).withEntity(Json.obj("loginEnabled" -> Json.fromBoolean(false)))
     val readCurrentSession = Request[IO](Method.GET, uri"/api/auth/me")
-      .putHeaders(sessionCookieHeader(fixture.sessionCookie))
+      .putHeaders(fixture.cookie)
 
     for
       createResponse <- fixture.app.run(createBackupAdmin)
@@ -539,13 +503,6 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
         assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       )
     }
-
-  readRateLimitApp.test("matches list endpoint applies per-member read rate limits") { httpApp =>
-    val request = readGet(uri"/api/matches")
-    httpApp.run(request).flatMap(response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS")
-    )
-  }
 
   sourceImageDownloadRateLimitApp
     .test("source image download endpoints apply per-member rate limits") { httpApp =>

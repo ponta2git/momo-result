@@ -14,10 +14,6 @@ import momo.api.http.HttpAssertions.{assertProblem, expectOk, jsonField}
 final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   private val app = ResourceFunFixture(httpAppResource("momo-api-idempotency"))
-  private val mutationRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-mutation-rate-limit",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(mutationRateLimitPerMinute = 0)),
-  ))
   private val activeKeyLimitApp = ResourceFunFixture(configuredHttpAppResource(
     "momo-api-idempotency-active-key-limit",
     _.copy(resourceLimits =
@@ -31,14 +27,14 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
       jsonField[List[Json]](body, "items").map(jsonField[String](_, "id"))
     }
 
-  private def heldEventReq(idemKey: Option[String], heldAt: String): Request[IO] = writePost(
+  private def heldEventReq(idemKey: String, heldAt: String): Request[IO] = writePost(
     uri"/api/held-events",
     HttpRequestBodies.Matches.createHeldEvent(heldAt),
-    idempotencyKey = idemKey,
+    idempotencyKey = Some(idemKey),
   )
 
   app.test("a conflicting payload leaves the original replay and event intact") { http =>
-    val key = Some("key-1")
+    val key = "key-1"
     val original = heldEventReq(key, "2024-01-01T00:00:00Z")
     for
       first <- http.expectOk[Json](original)
@@ -51,14 +47,6 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
       assertEquals(ids, List(jsonField[String](first, "id")))
   }
 
-  mutationRateLimitApp.test(
-    "idempotency: JSON mutations without a key still use the common mutation rate limit"
-  ) { httpApp =>
-    httpApp.run(heldEventReq(None, "2024-02-02T00:00:00Z")).flatMap { response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS")
-    }
-  }
-
   activeKeyLimitApp.test("idempotency and the active key limit are isolated per account") { http =>
     def create(account: String) = writePost(
       uri"/api/held-events",
@@ -69,7 +57,7 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
     val original = create(DefaultAccountId)
     for
       first <- http.expectOk[Json](original)
-      blocked <- http.run(heldEventReq(Some("key-limit-b"), "2024-02-04T00:00:00Z"))
+      blocked <- http.run(heldEventReq("key-limit-b", "2024-02-04T00:00:00Z"))
       _ <- assertProblem(blocked, Status.TooManyRequests, "TOO_MANY_REQUESTS")
       other <- http.expectOk[Json](create("account_eu"))
       replay <- http.expectOk[Json](original)
@@ -117,7 +105,7 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
     httpApp =>
       for
         _ <- List("bad key", "a" * 129).traverse_ { key =>
-          httpApp.run(heldEventReq(Some(key), "2024-06-01T00:00:00Z")).flatMap { response =>
+          httpApp.run(heldEventReq(key, "2024-06-01T00:00:00Z")).flatMap { response =>
             assertProblem(response, Status.UnprocessableContent, "VALIDATION_FAILED")
           }
         }

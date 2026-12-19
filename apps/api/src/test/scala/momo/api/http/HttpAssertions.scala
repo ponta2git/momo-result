@@ -11,7 +11,9 @@ object HttpAssertions:
   extension (app: HttpApp[IO])
     def expectStatus(request: Request[IO], expected: Status)(using munit.Location): IO[Unit] =
       app.run(request).flatMap(response =>
-        response.body.compile.drain.map(_ => assertEquals(response.status, expected))
+        response.body.compile.drain.map(_ =>
+          assertEquals(response.status, expected, s"${request.method} ${request.uri.path}")
+        )
       )
 
     def expectOk[A](request: Request[IO])(using EntityDecoder[IO, A], munit.Location): IO[A] =

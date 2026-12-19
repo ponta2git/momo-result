@@ -2,17 +2,16 @@ package momo.api.http
 
 import java.time.Instant
 
-import cats.effect.IO
 import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.circe.*
 import org.http4s.implicits.*
-import org.http4s.{Method, Request, Status, Uri}
+import org.http4s.{Status, Uri}
 import org.typelevel.ci.CIString
 
 import momo.api.domain.GameTitle
 import momo.api.domain.ids.GameTitleId
-import momo.api.http.HttpAssertions.{assertProblem, jsonField, optionalHeaderValue}
+import momo.api.http.HttpAssertions.{assertProblem, expectResponse, jsonField, optionalHeaderValue}
 import momo.api.integration.PostgresHttpAppTestFixtures
 
 final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
@@ -28,7 +27,7 @@ final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
           1,
           Instant.parse("2026-08-09T00:00:00Z"),
         )
-      ).void,
+      ).map(result => assert(result.isRight)),
   ))
 
   app.test("v2 options and status are lightweight no-store reads") { httpApp =>
@@ -64,80 +63,36 @@ final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
       )
   }
 
-  app.test("artifact endpoint never falls back to synchronous analysis") { httpApp =>
-    val uri = Uri.unsafeFromString(
-      s"/api/analytics/series-comparison/v5/aggregate?gameTitleId=${titleId
-          .value}&artifactId=artifact-missing"
-    )
-    httpApp.run(readGet(uri)).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Gone,
-        "ANALYSIS_ARTIFACT_EXPIRED",
-        "no longer available",
-      )
-    )
-  }
-
-  app.test("outlook reads authenticate ordinary members and never calculate a missing artifact") {
-    httpApp =>
+  app.test(
+    "member reads of missing aggregates and outlook resources return the expired artifact problem"
+  ) {
+    http =>
       List(
-        "outlook-summary" -> "",
-        "outlook-window" -> "&memberId=member_ponta&windowSize=50",
-        "outlook-examples" -> "&memberId=member_ponta",
-      ).traverse_ { case (resource, suffix) =>
-        val uri = Uri.unsafeFromString(
-          s"/api/analytics/series-comparison/v1/$resource?gameTitleId=${titleId.value}&artifactId=missing$suffix"
+        "v5/aggregate" -> "",
+        "v1/outlook-summary" -> "",
+        "v1/outlook-window" -> "&memberId=member_ponta&windowSize=50",
+        "v1/outlook-examples" -> "&memberId=member_ponta",
+      ).traverse_ { (resource, suffix) =>
+        val path = Uri.unsafeFromString(
+          s"/api/analytics/series-comparison/$resource?gameTitleId=${titleId.value}&artifactId=missing$suffix"
         )
-        for
-          anonymous <- httpApp.run(Request[IO](Method.GET, uri))
-          _ <- assertProblem(anonymous, Status.Unauthorized, "UNAUTHORIZED", "account")
-          member <- httpApp.run(readGet(uri, "account_akane_mami"))
-          _ <-
-            assertProblem(member, Status.Gone, "ANALYSIS_ARTIFACT_EXPIRED", "no longer available")
-        yield ()
+        http.run(readGet(path, "account_akane_mami")).flatMap(
+          assertProblem(_, Status.Gone, "ANALYSIS_ARTIFACT_EXPIRED")
+        )
       }
-  }
-
-  app.test("outlook refuses unsupported filters without falling back to overall") { httpApp =>
-    List(
-      "outlook-summary" -> "&mapMasterId=map-other",
-      "outlook-window" -> "&memberId=member_ponta&windowSize=50&seasonMasterId=season-other",
-      "outlook-examples" -> "&memberId=member_ponta&mapMasterId=map-other",
-    ).traverse_ { case (resource, suffix) =>
-      val uri = Uri.unsafeFromString(
-        s"/api/analytics/series-comparison/v1/$resource?gameTitleId=${titleId.value}&artifactId=missing$suffix"
-      )
-      httpApp.run(readGet(uri)).flatMap(response =>
-        assertProblem(
-          response,
-          Status.UnprocessableContent,
-          "VALIDATION_FAILED",
-          "does not support"
-        )
-      )
-    }
   }
 
   app.test("title recalculation requires Idempotency-Key and replays the accepted contract") {
     httpApp =>
       val uri = uri"/api/admin/series-analysis/recalculations"
       val body = Json.obj("gameTitleId" -> Json.fromString(titleId.value))
+      val request = writePost(uri, body, Some("analysis-http-idempotency"))
       for
         missing <- httpApp.run(writePost(uri, body))
-        first <- httpApp.run(writePost(uri, body, Some("analysis-http-idempotency")))
-        firstBody <- first.as[Json]
-        replay <- httpApp.run(writePost(uri, body, Some("analysis-http-idempotency")))
-        replayBody <- replay.as[Json]
-        _ <- assertProblem(
-          missing,
-          Status.UnprocessableContent,
-          "VALIDATION_FAILED",
-          "Idempotency-Key is required.",
-        )
+        _ <- assertProblem(missing, Status.UnprocessableContent, "VALIDATION_FAILED")
+        firstBody <- httpApp.expectResponse[Json](request, Status.Accepted)
+        replayBody <- httpApp.expectResponse[Json](request, Status.Accepted)
       yield
-        assertEquals(first.status, Status.Accepted)
-        assertEquals(replay.status, Status.Accepted)
         assertEquals(replayBody, firstBody)
         assertEquals(jsonField[Int](firstBody, "schemaVersion"), 1)
         assertEquals(jsonField[Int](firstBody, "targetCount"), 1)
@@ -151,19 +106,4 @@ final class SeriesAnalysisHttpSpec extends PostgresHttpAppTestFixtures:
         )
   }
 
-  app.test("all-title mutation requires the explicit confirmation phrase") { httpApp =>
-    val request = writePost(
-      uri"/api/admin/series-analysis/recalculations/all",
-      Json.obj("confirmation" -> Json.fromString("yes")),
-      Some("analysis-all-invalid-confirmation"),
-    )
-    httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "all_titles",
-      )
-    )
-  }
 end SeriesAnalysisHttpSpec

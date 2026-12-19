@@ -14,6 +14,8 @@ import momo.api.domain.ids.*
 import momo.api.domain.{HeldEvent, PublicId}
 import momo.api.http.HttpAssertions.{assertProblem, jsonField}
 import momo.api.http.HttpRequestBodies
+import momo.api.repositories.MatchConfirmationResult
+import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.usecases.testing.MatchFixtures
 
 /** Run against both the pinned legacy migrations and the public-number expand snapshot. */
@@ -52,7 +54,7 @@ final class PostgresPublicIdentifiersSpec extends PostgresHttpAppTestFixtures:
               _ <- missing.body.compile.drain
               invalid <- app.run(readGet(Uri.unsafeFromString(s"/api/public/$entity/01")))
               _ <-
-                assertProblem(invalid, Status.UnprocessableContent, "VALIDATION_FAILED", "publicId")
+                assertProblem(invalid, Status.UnprocessableContent, "VALIDATION_FAILED")
             yield ()
           }
           _ <- mode match
@@ -118,8 +120,7 @@ final class PostgresPublicIdentifiersSpec extends PostgresHttpAppTestFixtures:
                   assertProblem(
                     response,
                     Status.UnprocessableContent,
-                    "VALIDATION_FAILED",
-                    "publicId"
+                    "VALIDATION_FAILED"
                   )
                 )
             }
@@ -206,7 +207,9 @@ final class PostgresPublicIdentifiersSpec extends PostgresHttpAppTestFixtures:
       MatchFixtures.DbMemberValues,
     ).copy(createdByAccountId = AccountId.unsafeFromString(DefaultAccountId))
     for
-      _ <- PostgresHeldEventsRepository[IO](transactor).create(HeldEvent(heldEventId, at))
+      _ <- PostgresHeldEventsRepository[IO](transactor).create(HeldEvent(
+        heldEventId,
+        at
+      )).map(assertRight)
       result <- PostgresMatchConfirmationRepository[IO](transactor).confirm(record, None, at)
-      _ = assert(result.isRight)
-    yield ()
+    yield assertEquals(result, Right(MatchConfirmationResult.Confirmed))

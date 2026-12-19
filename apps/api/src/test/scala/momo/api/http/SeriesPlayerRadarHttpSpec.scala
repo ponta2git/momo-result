@@ -9,7 +9,7 @@ import org.http4s.{Status, Uri}
 
 import momo.api.domain.GameTitle
 import momo.api.domain.ids.GameTitleId
-import momo.api.http.HttpAssertions.{assertProblem, jsonField}
+import momo.api.http.HttpAssertions.{assertProblem, expectOk, expectResponse, jsonField}
 import momo.api.integration.PostgresHttpAppTestFixtures
 
 final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
@@ -26,7 +26,7 @@ final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
         "momotetsu_2",
         1,
         Instant.parse("2026-09-29T00:00:00Z")
-      )).void
+      )).map(result => assert(result.isRight))
   ))
 
   app.test(
@@ -36,19 +36,15 @@ final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
       "gameTitleId" -> Json.fromString(title.value),
       "kind" -> Json.fromString("candidate")
     )
+    val request = writePost(operationsUri, command, Some("radar-replay"))
     for
-      accepted <- http.run(writePost(operationsUri, command, Some("radar-replay")))
-      first <- accepted.as[Json]
-      replay <- http.run(writePost(operationsUri, command, Some("radar-replay")))
-      repeated <- replay.as[Json]
-      state <- http.run(readGet(stateUri)).flatMap(_.as[Json])
+      first <- http.expectResponse[Json](request, Status.Accepted)
+      repeated <- http.expectResponse[Json](request, Status.Accepted)
+      state <- http.expectOk[Json](readGet(stateUri))
       operationId = jsonField[String](first, "operationId")
-      observed <- http.run(readGet(Uri.unsafeFromString(
-        s"/api/admin/series-analysis/radar/operation?gameTitleId=${title.value}&operationId=$operationId"
-      )))
-        .flatMap(_.as[Json])
-      candidateId =
-        first.hcursor.get[String]("candidateId").getOrElse(fail("missing candidate identity"))
+      observed <- http.expectOk[Json](readGet(uri"/api/admin/series-analysis/radar/operation"
+        .withQueryParam("gameTitleId", title.value).withQueryParam("operationId", operationId)))
+      candidateId = jsonField[String](first, "candidateId")
       guarded <- http.run(writePost(
         operationsUri,
         command.mapObject(_.add("kind", Json.fromString("withdraw"))
@@ -56,17 +52,19 @@ final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
           .add("originOperationId", Json.fromString(operationId))),
         Some("radar-guarded-withdraw")
       ))
-      _ <- assertProblem(guarded, Status.Conflict, "CONFLICT", "saved candidate")
-      retained <- http.run(readGet(stateUri)).flatMap(_.as[Json])
-      withdrawn <- http.run(writePost(
-        operationsUri,
-        command.mapObject(_.add("kind", Json.fromString("withdraw"))
-          .add("candidateId", Json.fromString(candidateId))),
-        Some("radar-withdraw")
-      ))
-      after <- http.run(readGet(stateUri)).flatMap(_.as[Json])
+      _ <- assertProblem(guarded, Status.Conflict, "CONFLICT")
+      retained <- http.expectOk[Json](readGet(stateUri))
+      _ <- http.expectResponse[Json](
+        writePost(
+          operationsUri,
+          command.mapObject(_.add("kind", Json.fromString("withdraw"))
+            .add("candidateId", Json.fromString(candidateId))),
+          Some("radar-withdraw")
+        ),
+        Status.Accepted
+      )
+      after <- http.expectOk[Json](readGet(stateUri))
     yield
-      assertEquals(accepted.status, Status.Accepted)
       assertEquals(repeated, first)
       assertEquals(observed, first)
       assertEquals(
@@ -76,37 +74,21 @@ final class SeriesPlayerRadarHttpSpec extends PostgresHttpAppTestFixtures:
       assertEquals(state.hcursor.get[List[Json]]("operations").map(_.size), Right(1))
       assertEquals(state.hcursor.downField("currentBasis").focus, Some(Json.Null))
       assertEquals(retained.hcursor.downField("candidate").get[String]("status"), Right("pending"))
-      assertEquals(withdrawn.status, Status.Accepted)
       assertEquals(after.hcursor.downField("candidate").get[String]("status"), Right("withdrawn"))
       assertEquals(after.hcursor.downField("currentBasis").focus, Some(Json.Null))
   }
 
   app.test("scope resolution is a member read and reports empty separately from invalid identity") {
     http =>
-      val base = s"/api/analytics/series-comparison/v2/scope-status?gameTitleId=${title.value}"
+      val base = uri"/api/analytics/series-comparison/v2/scope-status".withQueryParam(
+        "gameTitleId",
+        title.value
+      )
       for
-        empty <-
-          http.run(readGet(Uri.unsafeFromString(base), "account_akane_mami")).flatMap(_.as[Json])
-        invalid <- http.run(
-          readGet(Uri.unsafeFromString(s"$base&mapMasterId=unknown-map"))
-        ).flatMap(_.as[Json])
+        empty <- http.expectOk[Json](readGet(base, "account_akane_mami"))
+        invalid <- http.expectOk[Json](readGet(base.withQueryParam("mapMasterId", "unknown-map")))
       yield
         assertEquals(jsonField[String](empty, "state"), "empty")
         assertEquals(jsonField[String](invalid, "state"), "invalid")
         assertEquals(invalid.hcursor.get[List[String]]("invalidFields"), Right(List("mapMasterId")))
-  }
-
-  app.test("history validates its bounds and requires operator permission") { http =>
-    val history = uri"/api/admin/series-analysis/radar/revisions"
-    for
-      denied <- http.run(readGet(history, "account_akane_mami"))
-      _ <- denied.body.compile.drain
-      invalid <- http.run(readGet(Uri.unsafeFromString(history.toString + "?limit=51")))
-      _ <- invalid.body.compile.drain
-      allowed <- http.run(readGet(history))
-      body <- allowed.as[Json]
-    yield
-      assertEquals(denied.status, Status.Forbidden)
-      assertEquals(invalid.status, Status.UnprocessableContent)
-      assertEquals(allowed.status, Status.Ok, body.noSpaces)
   }

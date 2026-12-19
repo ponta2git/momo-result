@@ -1,33 +1,15 @@
 package momo.api.http
 
-import java.time.Instant
-
 import cats.effect.IO
-import io.circe.Json
-import org.http4s.circe.*
 import org.http4s.implicits.*
 import org.http4s.{Response, Status}
 import org.typelevel.ci.CIString
 
-import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
-import momo.api.http.HttpAssertions.{headerValue, jsonField}
+import momo.api.http.HttpAssertions.headerValue
 import momo.api.integration.PostgresHttpAppTestFixtures
-import momo.api.usecases.testing.MatchFixtures
 
 final class MatchExportHttpSpec extends PostgresHttpAppTestFixtures:
-  private val app = ResourceFunFixture(seededWiredHttpAppResource(
-    "momo-match-export",
-    handles =>
-      MatchFixtures.seedWorldMasters(
-        handles.gameTitles,
-        handles.mapMasters,
-        handles.seasonMasters,
-        GameTitleId.unsafeFromString("title_world"),
-        MapMasterId.unsafeFromString("map_east"),
-        SeasonMasterId.unsafeFromString("season_2024_spring"),
-        Instant.parse("2024-01-01T00:00:00Z"),
-      ),
-  ))
+  private val app = ResourceFunFixture(matchHttpAppResource("momo-match-export"))
 
   app.test("all-match CSV downloads the confirmed players and their saved results") { http =>
     for
@@ -53,21 +35,6 @@ final class MatchExportHttpSpec extends PostgresHttpAppTestFixtures:
       )
     yield ()
   }
-
-  private def createEvent(http: TestHttpApp): IO[String] = http.run(writePost(
-    uri"/api/held-events",
-    HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z"),
-  )).flatMap { response =>
-    assertEquals(response.status, Status.Ok)
-    response.as[Json].map(jsonField[String](_, "id"))
-  }
-
-  private def confirmMatch(http: TestHttpApp, eventId: String, matchNo: Int): IO[String] =
-    val body = HttpRequestBodies.Matches.confirmMatchWithNo(eventId, matchNo)
-    http.run(writePost(uri"/api/matches", body)).flatMap { response =>
-      assertEquals(response.status, Status.Ok)
-      response.as[Json].map(jsonField[String](_, "matchId"))
-    }
 
   private def assertDownload(
       response: Response[IO],

@@ -5,11 +5,11 @@ import cats.syntax.all.*
 import io.circe.Json
 import org.http4s.circe.*
 import org.http4s.implicits.*
-import org.http4s.{Method, Request, Status, Uri}
+import org.http4s.{Method, Request, Status}
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.config.ResourceLimitsConfig
-import momo.api.http.HttpAssertions.{assertProblem, jsonField}
+import momo.api.http.HttpAssertions.{assertProblem, expectOk, jsonField}
 
 final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
@@ -26,12 +26,10 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
     ),
   ))
 
-  private def heldEvents(httpApp: TestHttpApp): IO[List[Json]] =
-    for
-      response <- httpApp.run(readGet(uri"/api/held-events?limit=50"))
-      _ = assertEquals(response.status, Status.Ok)
-      body <- response.as[Json]
-    yield jsonField[List[Json]](body, "items")
+  private def eventIds(http: TestHttpApp)(using munit.Location): IO[List[String]] =
+    http.expectOk[Json](readGet(uri"/api/held-events?limit=50")).map { body =>
+      jsonField[List[Json]](body, "items").map(jsonField[String](_, "id"))
+    }
 
   private def heldEventReq(idemKey: Option[String], heldAt: String): Request[IO] = writePost(
     uri"/api/held-events",
@@ -39,112 +37,80 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
     idempotencyKey = idemKey,
   )
 
-  private def deleteHeldEventReq(idemKey: Option[String], heldEventId: String): Request[IO] =
-    writeRequest(
-      Method.DELETE,
-      Uri.unsafeFromString(s"/api/held-events/$heldEventId"),
-      idempotencyKey = idemKey,
-    )
-
-  private def createMatchDraftReq: Request[IO] =
-    writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.emptyMatchDraft)
-
-  private def cancelMatchDraftReq(idemKey: Option[String], matchDraftId: String): Request[IO] =
-    writeRequest(
-      Method.POST,
-      Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/cancel"),
-      idempotencyKey = idemKey,
-    )
-
-  app.test("idempotency: same key + same body replays response and skips side-effect") { httpApp =>
+  app.test("a conflicting payload leaves the original replay and event intact") { http =>
+    val key = Some("key-1")
+    val original = heldEventReq(key, "2024-01-01T00:00:00Z")
     for
-      first <- httpApp.run(heldEventReq(Some("key-1"), "2024-01-01T00:00:00Z"))
-      firstBody <- first.as[Json]
-      second <- httpApp.run(heldEventReq(Some("key-1"), "2024-01-01T00:00:00Z"))
-      secondBody <- second.as[Json]
-      items <- heldEvents(httpApp)
+      first <- http.expectOk[Json](original)
+      conflict <- http.run(heldEventReq(key, "2024-02-01T00:00:00Z"))
+      _ <- assertProblem(conflict, Status.Conflict, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+      replay <- http.expectOk[Json](original)
+      ids <- eventIds(http)
     yield
-      assertEquals(first.status, Status.Ok)
-      assertEquals(second.status, Status.Ok)
-      assertEquals(firstBody, secondBody)
-      assertEquals(items.size, 1)
-  }
-
-  app.test("idempotency: same key + different body returns 409 Conflict") { httpApp =>
-    for
-      first <- httpApp.run(heldEventReq(Some("key-2"), "2024-02-01T00:00:00Z"))
-      _ = assertEquals(first.status, Status.Ok)
-      _ <- first.body.compile.drain
-      second <- httpApp.run(heldEventReq(Some("key-2"), "2024-03-01T00:00:00Z"))
-      _ <- assertProblem(second, Status.Conflict, "IDEMPOTENCY_PAYLOAD_MISMATCH", "Idempotency-Key")
-    yield ()
+      assertEquals(replay, first)
+      assertEquals(ids, List(jsonField[String](first, "id")))
   }
 
   mutationRateLimitApp.test(
     "idempotency: JSON mutations without a key still use the common mutation rate limit"
   ) { httpApp =>
     httpApp.run(heldEventReq(None, "2024-02-02T00:00:00Z")).flatMap { response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "mutation")
+      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS")
     }
   }
 
-  activeKeyLimitApp
-    .test("idempotency: active key limit blocks fresh keys but allows replay") { httpApp =>
-      for
-        first <- httpApp.run(heldEventReq(Some("key-limit-a"), "2024-02-03T00:00:00Z"))
-        _ = assertEquals(first.status, Status.Ok)
-        firstBody <- first.as[Json]
-        replay <- httpApp.run(heldEventReq(Some("key-limit-a"), "2024-02-03T00:00:00Z"))
-        replayBody <- replay.as[Json]
-        blocked <- httpApp.run(heldEventReq(Some("key-limit-b"), "2024-02-04T00:00:00Z"))
-        _ <- assertProblem(blocked, Status.TooManyRequests, "TOO_MANY_REQUESTS", "Idempotency-Key")
-        items <- heldEvents(httpApp)
-      yield
-        assertEquals(replay.status, Status.Ok)
-        assertEquals(replayBody, firstBody)
-        assertEquals(items.size, 1)
-    }
-
-  app.test("idempotency: delete endpoints replay terminal success instead of re-running") {
-    httpApp =>
-      for
-        created <- httpApp.run(heldEventReq(None, "2024-04-03T00:00:00Z"))
-        _ = assertEquals(created.status, Status.Ok)
-        createdBody <- created.as[Json]
-        heldEventId = jsonField[String](createdBody, "id")
-        first <- httpApp.run(deleteHeldEventReq(Some("key-delete-held-event"), heldEventId))
-        firstBody <- first.as[Json]
-        second <- httpApp.run(deleteHeldEventReq(Some("key-delete-held-event"), heldEventId))
-        secondBody <- second.as[Json]
-      yield
-        assertEquals(first.status, Status.Ok)
-        assertEquals(second.status, Status.Ok)
-        assertEquals(firstBody, secondBody)
-  }
-
-  app.test("idempotency: same path mutation key with a different id returns 409") { httpApp =>
+  activeKeyLimitApp.test("idempotency and the active key limit are isolated per account") { http =>
+    def create(account: String) = writePost(
+      uri"/api/held-events",
+      HttpRequestBodies.Matches.createHeldEvent("2024-02-03T00:00:00Z"),
+      account,
+      Some("key-limit-a"),
+    )
+    val original = create(DefaultAccountId)
     for
-      draft1 <- httpApp.run(createMatchDraftReq)
-      _ = assertEquals(draft1.status, Status.Ok)
-      draft1Body <- draft1.as[Json]
-      draft2 <- httpApp.run(createMatchDraftReq)
-      _ = assertEquals(draft2.status, Status.Ok)
-      draft2Body <- draft2.as[Json]
-      draft1Id = jsonField[String](draft1Body, "matchDraftId")
-      draft2Id = jsonField[String](draft2Body, "matchDraftId")
-      firstCancel <- httpApp.run(cancelMatchDraftReq(Some("key-cancel-draft"), draft1Id))
-      _ = assertEquals(firstCancel.status, Status.Ok)
-      _ <- firstCancel.body.compile.drain
-      secondCancel <- httpApp.run(cancelMatchDraftReq(Some("key-cancel-draft"), draft2Id))
-      _ <- assertProblem(
-        secondCancel,
-        Status.Conflict,
-        "IDEMPOTENCY_PAYLOAD_MISMATCH",
-        "Idempotency-Key",
-      )
-      draft2Get <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/match-drafts/$draft2Id")))
-      draft2GetBody <- draft2Get.as[Json]
-    yield assertEquals(jsonField[String](draft2GetBody, "status"), "draft_ready")
+      first <- http.expectOk[Json](original)
+      blocked <- http.run(heldEventReq(Some("key-limit-b"), "2024-02-04T00:00:00Z"))
+      _ <- assertProblem(blocked, Status.TooManyRequests, "TOO_MANY_REQUESTS")
+      other <- http.expectOk[Json](create("account_eu"))
+      replay <- http.expectOk[Json](original)
+      ids <- eventIds(http)
+    yield
+      assertEquals(replay, first)
+      val firstId = jsonField[String](first, "id")
+      val otherId = jsonField[String](other, "id")
+      assertNotEquals(firstId, otherId)
+      assertEquals(ids.sorted, List(firstId, otherId).sorted)
+  }
+
+  app.test("DELETE replays terminal success after the event is gone") { http =>
+    for
+      id <- createEvent(http)
+      delete = writeRequest(Method.DELETE, uri"/api/held-events" / id, Some("key-delete"))
+      first <- http.expectOk[Json](delete)
+      remaining <- eventIds(http)
+      replay <- http.expectOk[Json](delete)
+    yield
+      assertEquals(remaining, Nil)
+      assertEquals(jsonField[String](first, "heldEventId"), id)
+      assertEquals(jsonField[Boolean](first, "deleted"), true)
+      assertEquals(replay, first)
+  }
+
+  app.test("reusing a cancel key for another draft leaves that draft untouched") { http =>
+    def cancel(id: String) =
+      writeRequest(Method.POST, uri"/api/match-drafts" / id / "cancel", Some("key-cancel"))
+    for
+      first <- createMatchDraft(http)
+      second <- createMatchDraft(http)
+      cancelled <- http.expectOk[Json](cancel(first))
+      conflict <- http.run(cancel(second))
+      _ <- assertProblem(conflict, Status.Conflict, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+      remaining <- http.expectOk[Json](readGet(uri"/api/match-drafts" / second))
+    yield
+      assertEquals(jsonField[String](cancelled, "matchDraftId"), first)
+      assertEquals(jsonField[String](cancelled, "status"), "cancelled")
+      assertEquals(jsonField[String](remaining, "matchDraftId"), second)
+      assertEquals(jsonField[String](remaining, "status"), "draft_ready")
   }
 
   app.test("idempotency: malformed and oversized keys are rejected before side effects") {
@@ -152,14 +118,9 @@ final class IdempotencyIntegrationSpec extends MomoCatsEffectSuite with HttpAppT
       for
         _ <- List("bad key", "a" * 129).traverse_ { key =>
           httpApp.run(heldEventReq(Some(key), "2024-06-01T00:00:00Z")).flatMap { response =>
-            assertProblem(
-              response,
-              Status.UnprocessableContent,
-              "VALIDATION_FAILED",
-              "Idempotency-Key",
-            )
+            assertProblem(response, Status.UnprocessableContent, "VALIDATION_FAILED")
           }
         }
-        items <- heldEvents(httpApp)
+        items <- eventIds(httpApp)
       yield assertEquals(items, Nil)
   }

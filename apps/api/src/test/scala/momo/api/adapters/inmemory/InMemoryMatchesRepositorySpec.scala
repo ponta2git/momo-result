@@ -72,7 +72,4 @@ final class InMemoryMatchesRepositorySpec extends MomoCatsEffectSuite:
     playedAt = now,
     createdAt = now,
     memberValues = MatchFixtures.DevMemberValues,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
   )

@@ -52,9 +52,6 @@ final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
     now,
     now,
     MatchFixtures.DbMemberValues,
-    None,
-    None,
-    None,
   ).copy(createdByAccountId = AccountId.unsafeFromString("account_ponta"))
 
   /** The writer reaches the real enqueue path while retaining its parent FK lock. */

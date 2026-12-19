@@ -118,9 +118,6 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       now.minusSeconds(7200),
       now,
       memberValues,
-      None,
-      None,
-      None
     )
       .copy(createdByAccountId = account, layoutFamily = "momotetsu_2")
   private def revision(world: World): IO[Long] =

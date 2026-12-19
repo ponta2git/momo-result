@@ -63,9 +63,6 @@ final class ListHeldEventsSpec extends CatsEffectSuite:
         playedAt = heldAt,
         createdAt = heldAt,
         memberValues = MatchFixtures.DbMemberValues,
-        totalAssetsDraftId = None,
-        revenueDraftId = None,
-        incidentLogDraftId = None,
       ))
       _ <- drafts.create(activeDraft(
         5,

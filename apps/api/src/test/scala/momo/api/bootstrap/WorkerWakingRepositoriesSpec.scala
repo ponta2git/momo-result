@@ -266,9 +266,6 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     playedAt = now,
     createdAt = now,
     memberValues = List("member-1", "member-2", "member-3", "member-4"),
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
   )
 
   private def ocrPlan =

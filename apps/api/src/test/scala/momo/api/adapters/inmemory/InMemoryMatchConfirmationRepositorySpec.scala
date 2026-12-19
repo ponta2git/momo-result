@@ -82,7 +82,4 @@ final class InMemoryMatchConfirmationRepositorySpec
     playedAt = now,
     createdAt = now,
     memberValues = MatchFixtures.DevMemberValues,
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
   )

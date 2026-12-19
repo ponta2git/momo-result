@@ -38,9 +38,6 @@ final class InMemoryMatchListReadModelSpec extends MomoCatsEffectSuite:
         playedAt = now,
         createdAt = now,
         memberValues = MatchFixtures.DbMemberValues,
-        totalAssetsDraftId = None,
-        revenueDraftId = None,
-        incidentLogDraftId = None,
       ))
       _ <- drafts.create(draft(MatchDraftId.unsafeFromString("draft-read-model")))
       events <- InMemoryHeldEventsRepository.create[IO]

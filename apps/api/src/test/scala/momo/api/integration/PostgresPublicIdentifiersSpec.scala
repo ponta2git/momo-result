@@ -204,9 +204,6 @@ final class PostgresPublicIdentifiersSpec extends PostgresHttpAppTestFixtures:
       at,
       at,
       MatchFixtures.DbMemberValues,
-      None,
-      None,
-      None,
     ).copy(createdByAccountId = AccountId.unsafeFromString(DefaultAccountId))
     for
       _ <- PostgresHeldEventsRepository[IO](transactor).create(HeldEvent(heldEventId, at))

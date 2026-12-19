@@ -378,9 +378,6 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     now,
     now,
     MatchFixtures.DbMemberValues,
-    None,
-    None,
-    None,
   ).copy(createdByAccountId = account, createdByMemberId = None)
 
   test("confirming through either held-event ID enforces the same match number"):

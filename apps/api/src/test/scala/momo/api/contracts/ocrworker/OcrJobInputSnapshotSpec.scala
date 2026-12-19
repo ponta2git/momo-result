@@ -11,7 +11,9 @@ import momo.api.domain.{OcrJobHints, PlayerAliasHint, ScreenType}
 import momo.api.testing.JsonSchemaAssertions
 
 final class OcrJobInputSnapshotSpec extends FunSuite with JsonSchemaAssertions:
-  test("Scala producer matches the shared Rust consumer fixture") {
+  private val threeMiB = 3L * 1024 * 1024
+
+  test("Scala producer matches the shared Rust consumer fixture at the 3 MiB limit") {
     val fixture = Files.readString(
       repositoryFile("docs/schemas/fixtures/ocr-worker/valid-job-input-v2.json")
     )
@@ -68,63 +70,55 @@ final class OcrJobInputSnapshotSpec extends FunSuite with JsonSchemaAssertions:
   }
 
   test("rejects URL-like, absolute, ambiguous, or unsafe object keys") {
-    val canonicalJson = OcrJobInputSnapshot.toJson(canonicalPayload())
-    List(
-      "/source-images/image.png",
-      "https://example.invalid/image.png",
-      "s3:bucket/image.png",
-      "source-images//image.png",
-      "source-images/./image.png",
-      "source-images/../image.png",
-      "source-images/image.png/",
-      "source-images/画像.png",
-    ).foreach { key =>
-      assert(build(canonicalInput.copy(imageObjectKey = key)).isLeft, clues(key))
-      assertJsonSchemaInvalid(
-        ocrJobInputSchemaPath,
-        canonicalJson.mapObject(_.add("imageObjectKey", Json.fromString(key))).noSpaces,
+    rejectField(
+      "imageObjectKey",
+      List(
+        "/source-images/image.png",
+        "https://example.invalid/image.png",
+        "s3:bucket/image.png",
+        "source-images//image.png",
+        "source-images/./image.png",
+        "source-images/../image.png",
+        "source-images/image.png/",
+        "source-images/画像.png",
       )
+    )(key => canonicalInput.copy(imageObjectKey = key))
+  }
+
+  test("producer and schema enforce verified image metadata and size limits") {
+    val smallest = build(canonicalInput.copy(byteLength = 1L)).fold(fail(_), identity)
+    assertEquals(smallest.fields.get("byteLength"), Some("1"))
+    assertOcrJobInputSnapshotSchemaValid(smallest)
+    rejectField("byteLength", List(0L, threeMiB + 1L))(size =>
+      canonicalInput.copy(byteLength = size)
+    )
+    rejectField("sha256", List("AB" * 32, "a" * 63))(hash => canonicalInput.copy(sha256 = hash))
+    rejectField("mediaType", List("image/gif"))(media => canonicalInput.copy(mediaType = media))
+  }
+
+  test("job and request IDs keep their full wire lengths without accepting longer values") {
+    val job = "x" * 128
+    val request = "r" * 64
+    val input = canonicalInput.copy(jobId = job, requestId = Some(request))
+    val payload = build(input).fold(fail(_), identity)
+    assertEquals(payload.fields.get("jobId"), Some(job))
+    assertEquals(payload.fields.get("requestId"), Some(request))
+    assertOcrJobInputSnapshotSchemaValid(payload)
+    rejectField("jobId", List(job + "x", "job-日本語"))(id => canonicalInput.copy(jobId = id))
+    rejectField("requestId", List(request + "r", "bad value"))(id =>
+      canonicalInput.copy(requestId = Some(id))
+    )
+  }
+
+  // Every v2 value, including the byte count, crosses the worker boundary as a string.
+  private def rejectField[A](field: String, values: List[A])(change: A => BuildInput)(using
+      munit.Location): Unit =
+    val valid = OcrJobInputSnapshot.toJson(canonicalPayload())
+    values.foreach { value =>
+      assert(build(change(value)).isLeft, clues(field, value))
+      val invalid = valid.mapObject(_.add(field, Json.fromString(value.toString)))
+      assertJsonSchemaInvalid(ocrJobInputSchemaPath, invalid.noSpaces)
     }
-  }
-
-  test("enforces verified image metadata and the exact 3 MiB boundary") {
-    assert(build(canonicalInput.copy(byteLength = 1L)).isRight)
-    assert(build(canonicalInput.copy(byteLength = OcrJobInputSnapshot.MaxByteLength)).isRight)
-    assert(build(canonicalInput.copy(byteLength = 0L)).isLeft)
-    assert(
-      build(canonicalInput.copy(byteLength = OcrJobInputSnapshot.MaxByteLength + 1L)).isLeft
-    )
-    assert(build(canonicalInput.copy(sha256 = "AB" * 32)).isLeft)
-    assert(build(canonicalInput.copy(sha256 = "a" * 63)).isLeft)
-    assert(build(canonicalInput.copy(mediaType = "image/gif")).isLeft)
-
-    val baseJson = OcrJobInputSnapshot.toJson(canonicalPayload())
-    assertJsonSchemaValid(
-      ocrJobInputSchemaPath,
-      baseJson.mapObject(
-        _.add("byteLength", Json.fromString(OcrJobInputSnapshot.MaxByteLength.toString))
-      ).noSpaces,
-    )
-    assertJsonSchemaInvalid(
-      ocrJobInputSchemaPath,
-      baseJson.mapObject(
-        _.add("byteLength", Json.fromString((OcrJobInputSnapshot.MaxByteLength + 1L).toString))
-      ).noSpaces,
-    )
-  }
-
-  test("bounds identifiers and request correlation fields") {
-    assert(
-      build(canonicalInput.copy(jobId = "x" * OcrJobInputSnapshot.MaxIdLength)).isRight
-    )
-    assert(
-      build(
-        canonicalInput.copy(jobId = "x" * (OcrJobInputSnapshot.MaxIdLength + 1))
-      ).isLeft
-    )
-    assert(build(canonicalInput.copy(jobId = "job-日本語")).isLeft)
-    assert(build(canonicalInput.copy(requestId = Some("bad value"))).isLeft)
-  }
 
   test("rejects semantically invalid and oversized hint payloads") {
     val invalid = OcrJobHints.empty.copy(gameTitle = Some(""))
@@ -179,7 +173,7 @@ final class OcrJobInputSnapshotSpec extends FunSuite with JsonSchemaAssertions:
     jobId = "job-v2-1",
     imageObjectKey = "source-images/2026/image-v2-1.webp",
     sha256 = "ab" * 32,
-    byteLength = OcrJobInputSnapshot.MaxByteLength,
+    byteLength = threeMiB,
     mediaType = "image/webp",
     requestedScreenType = ScreenType.IncidentLog,
     hints = OcrJobHints.empty,

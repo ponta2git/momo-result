@@ -24,10 +24,11 @@ import momo.api.config.{AppConfig, AppEnv, AuthConfig, SeriesAnalysisReadConfig}
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
-import momo.api.http.HttpAssertions.jsonField
+import momo.api.http.HttpAssertions.{expectOk, expectResponse, jsonField}
 import momo.api.http.{HttpAppTestFixtures, HttpRequestBodies}
 import momo.api.integration.PublishedArtifactInsertContract
 import momo.api.repositories.*
+import momo.api.testing.SeriesAnalysisPublicationFixtures.radarDocument
 import momo.api.testing.{JsonSchemaAssertions, TestImages, TestTags}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
 import momo.api.usecases.testing.MatchFixtures
@@ -47,11 +48,6 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   private def fresh: String = UUID.randomUUID().toString
   private def canonical(entity: Entity, legacy: String): UUID =
     CanonicalIdentity.structured(entity, legacy).fold(error => fail(error.toString), identity)
-
-  private def radarDocument(value: Either[AppError, SeriesPlayerRadarDocument]): Json =
-    val document = value.fold(error => fail(error.toString), identity)
-    parser.parse(new String(document.payload, StandardCharsets.UTF_8))
-      .fold(error => fail(error.toString), identity)
 
   override protected def runtimeResource(config: AppConfig): Resource[IO, ApiApp.WiredRuntime[IO]] =
     ApiApp.wiredWithHandles[IO](config.copy(database = Some(dbFixture().databaseConfig)))
@@ -83,20 +79,15 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       VALUES ($heldId, $held, '2026-10-18', $now)
     """.update.run).transact(transactor).void
 
-  private def json(app: TestHttpApp, request: Request[IO]): IO[Json] = json(app, request, Status.Ok)
-  private def json(app: TestHttpApp, request: Request[IO], status: Status): IO[Json] =
-    app.run(request).flatMap(response =>
-      response.as[Json].map { body =>
-        assertEquals(response.status, status, body.noSpaces)
-        body
-      }
-    )
-  private def get(app: TestHttpApp, path: String): IO[Json] =
-    json(app, readGet(Uri.unsafeFromString(path)))
-  private def post(app: TestHttpApp, path: String, body: Json): IO[Json] =
+  private def get(app: TestHttpApp, path: String)(using munit.Location): IO[Json] =
+    app.expectOk[Json](readGet(Uri.unsafeFromString(path)))
+
+  private def post(app: TestHttpApp, path: String, body: Json)(using munit.Location): IO[Json] =
     post(app, path, body, fresh)
-  private def post(app: TestHttpApp, path: String, body: Json, key: String): IO[Json] =
-    json(app, writePost(Uri.unsafeFromString(path), body, Some(key)))
+
+  private def post(app: TestHttpApp, path: String, body: Json, key: String)(using
+      munit.Location): IO[Json] =
+    app.expectOk[Json](writePost(Uri.unsafeFromString(path), body, Some(key)))
 
   test("startup accepts the complete canonical schema and rejects partial or reordered contracts"):
     for
@@ -180,8 +171,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         _ = assertEquals(principal.playerMemberId.map(_.value), Some("member_ponta"))
         session <- wired.handles.createSession(principal)
         tokens = SessionCookieCodec.decode(session.cookieValue).getOrElse(fail("invalid session"))
-        me <- json(
-          wired.runtime.app,
+        me <- wired.runtime.app.expectOk[Json](
           Request[IO](Method.GET, Uri.unsafeFromString("/api/auth/me"))
             .putHeaders(Header.Raw(
               CIString("Cookie"),
@@ -224,10 +214,10 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         first <- listed(id)
         patch = writeRequest(Method.PATCH, Uri.unsafeFromString(s"$path/$id"), Some(fresh))
           .withEntity(body("member_otaka"))
-        updated <- json(app, patch)
+        updated <- app.expectOk[Json](patch)
         second <- listed(id)
         replayedCreate <- post(app, path, original, createKey)
-        replayedUpdate <- json(app, patch)
+        replayedUpdate <- app.expectOk[Json](patch)
       yield
         assertEquals(jsonField[String](created, "memberId"), "member_ponta")
         assertEquals(jsonField[String](updated, "memberId"), "member_otaka")
@@ -260,8 +250,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           assertEquals(jsonField[String](created, "id"), newTitle)
           assertEquals(jsonField[String](created, "layoutFamily"), "world")
           assertEquals(jsonField[String](mapped, "gameTitleId"), title)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/game-titles"),
             HttpRequestBodies.Master.createGameTitle("new-slug", "Invalid", "world"),
@@ -269,8 +258,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           ),
           Status.UnprocessableContent
         )
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/match-drafts"),
             HttpRequestBodies.Matches.emptyMatchDraft.mapObject(_.add(
@@ -314,8 +302,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         _ = assertEquals(first, replay)
         matchId = jsonField[String](first, "matchId")
         _ = assertEquals(jsonField[String](first, "heldEventId"), held)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/matches"),
             body.mapObject(_.add("heldEventId", Json.fromString(held))),
@@ -339,8 +326,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           assertEquals(jsonField[String](public, "matchId"), matchId)
           assertEquals(jsonField[String](event, "id"), held)
           assertEquals(jsonField[List[Json]](listed, "items").size, 1)
-        changed <- json(
-          app,
+        changed <- app.expectOk[Json](
           writePost(
             Uri.unsafeFromString(s"/api/matches/$matchId"),
             body.mapObject(_.add("matchNoInEvent", Json.fromInt(2))
@@ -596,14 +582,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           latest <- get(app, "/api/held-events/lookup/latest")
           firstPage <- get(app, "/api/matches?sort=held_asc&pageSize=1")
           cursor = jsonField[String](jsonField[Json](firstPage, "pagination"), "nextCursor")
-          nextPage <- json(
-            app,
+          nextPage <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/matches")
               .withQueryParam("sort", "held_asc").withQueryParam("pageSize", "1")
               .withQueryParam("cursor", cursor))
           )
-          searched <- json(
-            app,
+          searched <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/matches")
               .withQueryParam("kind", "match").withQueryParam("sort", "held_asc")
               .withQueryParam("mapMasterId", canonical(Entity.MapMasters, map).toString)
@@ -612,8 +596,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
               .withQueryParam("recordRange", "lte")
               .withQueryParam("from", "2026-10-18").withQueryParam("to", "2026-10-18"))
           )
-          heldSearch <- json(
-            app,
+          heldSearch <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/held-events")
               .withQueryParam("sort", "held_asc")
               .withQueryParam("gameTitleId", canonical(Entity.GameTitles, title).toString)
@@ -706,26 +689,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
                   "incidentLog" -> Json.Null
                 )
               ))
-          key = fresh
-          updated <- json(
-            app,
-            writePost(
-              Uri.unsafeFromString(s"/api/matches/$firstUuid"),
-              update,
-              Some(key)
-            ).withMethod(Method.PUT)
-          )
-          replay <- json(
-            app,
-            writePost(
-              Uri.unsafeFromString(s"/api/matches/$firstUuid"),
-              update,
-              Some(key)
-            ).withMethod(Method.PUT)
-          )
+          put = writePost(Uri.unsafeFromString(s"/api/matches/$firstUuid"), update, Some(fresh))
+            .withMethod(Method.PUT)
+          updated <- app.expectOk[Json](put)
+          replay <- app.expectOk[Json](put)
           refreshed <- get(app, s"/api/matches/$firstMatch")
-          equivalent <- json(
-            app,
+          equivalent <- app.expectOk[Json](
             writePost(
               Uri.unsafeFromString(s"/api/matches/$firstMatch"),
               update.mapObject(_.add("heldEventId", Json.fromString(firstEvent))
@@ -1138,7 +1107,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         created <- post(app, "/api/match-drafts", create)
         path = s"/api/match-drafts/${jsonField[String](created, "matchDraftId")}"
         before <- get(app, path)
-        _ <- json(app, writePatch(Uri.unsafeFromString(path), edit))
+        _ <- app.expectOk[Json](writePatch(Uri.unsafeFromString(path), edit))
         after <- get(app, path)
       yield
         refs.foreach { (field, _, id) =>
@@ -1196,13 +1165,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           )
         """.update.run.transact(transactor)
         before <- preserved
-        edited <- json(app, patch)
+        edited <- app.expectOk[Json](patch)
         at = Instant.parse(jsonField[String](edited, "updatedAt"))
         saved <- sql"""
           SELECT match_no_in_event, owner_member_id, status
           FROM match_drafts WHERE id = $draftId AND updated_at = $at
         """.query[(Int, UUID, String)].unique.transact(transactor)
-        replay <- json(app, patch)
+        replay <- app.expectOk[Json](patch)
         after <- preserved
       yield
         assertEquals(
@@ -1248,7 +1217,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           )
           assertEquals(byUuid, statuses)
         upload <- uploadPngRequestWithIdempotency(uploadKey)
-        image <- json(app, upload)
+        image <- app.expectOk[Json](upload)
         imageId = jsonField[String](image, "imageId")
         opaqueImage = "historical-image-object"
         _ <-
@@ -1265,23 +1234,18 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             "imageByteLength" -> Json.fromInt(TestImages.png1x1.length)
           ))
         )
-        _ <- json(
-          app,
+        _ <- app.expectOk[Json](
           writeRequest(
             Method.PUT,
             Uri.unsafeFromString(s"/api/ocr-submissions/$submissionId")
           ).withEntity(submission)
         )
         body = HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId)
-        accepted <- json(
-          app,
-          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh)),
-          Status.Ok
+        accepted <- app.expectOk[Json](
+          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh))
         )
-        replay <- json(
-          app,
-          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh)),
-          Status.Ok
+        replay <- app.expectOk[Json](
+          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh))
         )
         _ = assertEquals(replay, accepted)
         jobId = jsonField[String](accepted, "jobId")
@@ -1349,8 +1313,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
               3600
             )})""".update.run.transact(transactor)
         replay <- post(app, "/api/game-titles", body, key)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/game-titles"),
             body.mapObject(_.add("id", Json.fromString(fresh))),
@@ -1358,8 +1321,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           ),
           Status.Conflict
         )
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(Uri.unsafeFromString("/api/game-titles"), body, Some("new master key !")),
           Status.UnprocessableContent
         )

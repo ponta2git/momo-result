@@ -19,6 +19,9 @@ import momo.api.domain.SeriesPlayerRadarCommand as Command
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.integration.IntegrationSuite
+import momo.api.repositories.MatchConfirmationResult
+import momo.api.testing.AppErrorAssertions.assertRight
+import momo.api.testing.SeriesAnalysisPublicationFixtures.radarDocument
 import momo.api.testing.{JsonSchemaAssertions, SeriesAnalysisPublicationFixtures}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
 import momo.api.usecases.testing.MatchFixtures
@@ -31,12 +34,27 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
   private val candidateId = "radar-candidate-ready"
   private val basisId = "radar-basis-ready"
   private val previewId = "radar-preview-ready"
+  private val manualPreviewId = "manual-comparison-preview"
 
   private def readers =
     PostgresSeriesAnalysisRepositories.create[IO](transactor, SeriesAnalysisReadConfig.defaults)
   private def repo = readers.map(_.radar)
-  private def seedTitle: IO[Unit] = new PostgresGameTitlesRepository[IO](transactor)
-    .createWithNextDisplayOrder(GameTitle(title, "レーダー契約作品", "momotetsu_2", 1, now)).void
+  private def seedTitle(using
+      munit.Location): IO[Unit] = new PostgresGameTitlesRepository[IO](transactor)
+    .createWithNextDisplayOrder(GameTitle(
+      title,
+      "レーダー契約作品",
+      "momotetsu_2",
+      1,
+      now
+    )).map(assertRight).void
+
+  private def confirm(record: MatchRecord)(using munit.Location): IO[Unit] =
+    new PostgresMatchConfirmationRepository[IO](transactor).confirm(record, None, now)
+      .map(result => assertEquals(result, Right(MatchConfirmationResult.Confirmed)))
+
+  private def candidateOf(operation: SeriesPlayerRadarOperation)(using munit.Location): String =
+    operation.candidateId.getOrElse(fail(s"operation ${operation.operationId} has no candidate"))
 
   private def fixture(kind: String): Json = parser.parse(Files.readString(repositoryFile(
     s"docs/schemas/fixtures/series-analysis/radar-$kind-v1.json"
@@ -58,11 +76,17 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     val memberIds =
       List("a", "b", "c", "d").zip(List("member-1", "member-2", "member-3", "member-4")).toMap
     val achievementSummaries =
-      emptyAchievements.hcursor.get[List[Json]]("summaries").toOption.get.map { summary =>
-        val players = summary.hcursor.get[List[Json]]("players").toOption.get.map(player =>
+      emptyAchievements.hcursor.get[List[Json]](
+        "summaries"
+      ).getOrElse(fail("invalid summaries in radar fixture")).map { summary =>
+        val players = summary.hcursor.get[List[Json]](
+          "players"
+        ).getOrElse(fail("invalid players in radar fixture")).map(player =>
           player.mapObject(_.add(
             "memberId",
-            Json.fromString(memberIds(player.hcursor.get[String]("memberId").toOption.get))
+            Json.fromString(memberIds(player.hcursor.get[String](
+              "memberId"
+            ).getOrElse(fail("invalid memberId in radar fixture"))))
           ))
         )
         summary.mapObject(_.add("players", Json.fromValues(players)))
@@ -125,7 +149,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     Database.transactor[IO](dbFixture().databaseConfig.copy(poolSize = 1)).use { single =>
       for
         _ <- seedTitle *> seedMatchPrerequisites
-        _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
+        _ <- confirm(matchRecord)
         _ <- seedReady
         readers <- PostgresSeriesAnalysisRepositories.create[IO](single, config)
         materializing <- Deferred[IO, Unit]
@@ -189,11 +213,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(results._1, results._2)
       assertEquals(results._1.map(_.status), Right("pending"))
       assertEquals(counts, (1, 1))
-      assert(state.isRight)
-      val pending = parser.parse(new String(
-        state.toOption.get.payload,
-        java.nio.charset.StandardCharsets.UTF_8
-      )).toOption.get
+      val pending = radarDocument(state)
       assertEquals(pending.hcursor.downField("currentBasis").focus, Some(Json.Null))
       assertEquals(
         pending.hcursor.downField("candidate").downField("achievementCurve").focus,
@@ -231,11 +251,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         document <- repository.radarState(title)
       yield
         assertEquals(accepted.map(_.status), Right("pending"))
-        assert(document.isRight, document.toString)
-        val state = parser.parse(new String(
-          document.toOption.get.payload,
-          java.nio.charset.StandardCharsets.UTF_8
-        )).toOption.get
+        val state = radarDocument(document)
         val candidate = state.hcursor.downField("candidate")
         assertEquals(candidate.get[String]("originKind"), Right("generated"))
         assertEquals(candidate.downField("basisId").focus, Some(Json.Null))
@@ -308,15 +324,16 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         "apply-queued"
       )
       applied <- queuedRadar
-      _ <- useCase.run(
+      withdrawal <- useCase.run(
         Command.Withdraw(title, candidateId),
         account,
         "withdraw-queued"
       )
       withdrawn <- queuedRadar
     yield
-      assert(queued.isRight)
-      assert(accepted.isRight)
+      assertEquals(assertRight(queued).target.map(_.gameTitleId), Some(title))
+      assertEquals(accepted.map(_.status), Right("pending"))
+      assertEquals(withdrawal.map(_.status), Right("succeeded"))
       assertEquals(applied, (Some(basisId), 1L))
       assertEquals(withdrawn, (None, 2L))
 
@@ -363,7 +380,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     val resultEdit = ownerEdit.copy(playedAt = now.plusSeconds(1))
     for
       _ <- seedTitle *> seedMatchPrerequisites
-      _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(original, None, now)
+      _ <- confirm(original)
       _ <- seedReady
       repository <- repo
       matches = new PostgresMatchesRepository[IO](transactor)
@@ -377,28 +394,25 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         Command.Apply(title, candidateId, previewId, None),
         account,
         "owner-safe-apply"
-      )
+      ).map(assertRight)
       _ <- matches.update(
         resultEdit.id,
         MatchFixtures.update(resultEdit).copy(expectedVersion =
           savedOwner.fold(error => fail(error.toString), _.analysisRevision)
         ),
         now.plusSeconds(2)
-      )
+      ).map(assertRight)
       candidate <- sql"SELECT status FROM series_radar_candidates WHERE id = $candidateId"
         .query[String].unique.transact(transactor)
-      application <- accepted.traverse(value => repository.radarOperation(title, value.operationId))
+      application <- repository.radarOperation(title, accepted.operationId).map(assertRight)
       restored <- titleState
       rebound <- queuedRadar
     yield
       assertEquals(retained, ("ready", "ready"))
-      assert(accepted.isRight, accepted.toString)
       assertEquals(candidate, "invalid")
       assertEquals(
-        application.toOption.flatMap(_.toOption).map(value =>
-          value.status -> value.safeFailureCode
-        ),
-        Some("failed" -> Some("source_changed"))
+        application.status -> application.safeFailureCode,
+        "failed" -> Some("source_changed")
       )
       assertEquals(restored, (None, None, 2L, None))
       assertEquals(rebound, (None, 2L))
@@ -410,25 +424,25 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         original.players.toList.map(player =>
           player.copy(incidents = IncidentCounts.unsafeFromInts(1, 0, 0, 0, 0, 0))
         )
-      ).toOption.get
+      ).fold(errors => fail(errors.toString), identity)
     )
     for
       _ <- seedTitle *> seedMatchPrerequisites
-      _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(original, None, now)
+      _ <- confirm(original)
       _ <- seedReady
       repository <- repo
       accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
         Command.Apply(title, candidateId, previewId, None),
         account,
         "incident-change-apply"
-      )
-      changed <- new PostgresMatchesRepository[IO](transactor)
-        .update(corrected.id, MatchFixtures.update(corrected), now.plusSeconds(1))
+      ).map(assertRight)
+      _ <- new PostgresMatchesRepository[IO](transactor)
+        .update(corrected.id, MatchFixtures.update(corrected), now.plusSeconds(1)).map(assertRight)
       retained <- sql"""
         SELECT c.status, c.basis_id, p.status FROM series_radar_candidates c
         JOIN series_radar_previews p ON p.candidate_id = c.id WHERE c.id = $candidateId
       """.query[(String, Option[String], String)].unique.transact(transactor)
-      operation <- accepted.traverse(value => repository.radarOperation(title, value.operationId))
+      operation <- repository.radarOperation(title, accepted.operationId).map(assertRight)
       restored <- titleState
       rebound <- queuedRadar
       refused <- RequestSeriesPlayerRadarOperation[IO](repository).run(
@@ -437,17 +451,15 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         "incident-change-stale-apply"
       )
       retried <- RequestSeriesPlayerRadarOperation[IO](repository).run(
-        Command.Retry(title, accepted.toOption.get.operationId),
+        Command.Retry(title, accepted.operationId),
         account,
         "incident-change-retry"
       )
     yield
-      assert(accepted.isRight, accepted.toString)
-      assert(changed.isRight, changed.toString)
       assertEquals(retained, ("ready", Some(basisId), "stale"))
       assertEquals(
-        operation.toOption.flatMap(_.toOption).map(value => value.status -> value.safeFailureCode),
-        Some("failed" -> Some("evaluation_changed"))
+        operation.status -> operation.safeFailureCode,
+        "failed" -> Some("evaluation_changed")
       )
       assertEquals(restored, (None, None, 2L, None))
       assertEquals(rebound, (None, 2L))
@@ -497,7 +509,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- seedTitle *> seedMatchPrerequisites
       analysis <- readers.map(_.analysis)
       empty <- analysis.scopeStatus(SeriesAnalysisScopeStatusRequest(title, None, scope))
-      _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
+      _ <- confirm(matchRecord)
       waiting <- analysis.scopeStatus(SeriesAnalysisScopeStatusRequest(title, None, scope))
       _ <-
       (sql"""
@@ -558,10 +570,10 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       saved <- useCase.run(manualCommand, account, "manual-original")
-        .map(_.toOption.getOrElse(fail("manual candidate was not accepted")))
+        .map(assertRight)
       _ <- failPreparation(saved)
       preview <- useCase.run(Command.Retry(title, saved.operationId), account, "manual-retry")
-        .map(_.toOption.getOrElse(fail("manual retry was not accepted")))
+        .map(assertRight)
       _ <- failPreparation(preview)
       compared <- useCase.run(Command.Retry(title, preview.operationId), account, "preview-retry")
     yield
@@ -697,13 +709,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     yield
       assertEquals(refused.left.toOption.map(_.code), Some("CONFLICT"))
       assertEquals(accepted.map(_.status), Right("succeeded"))
-      val saved = document.toOption.map(value =>
-        parser.parse(new String(
-          value.payload,
-          java.nio.charset.StandardCharsets.UTF_8
-        )).toOption.getOrElse(fail("invalid saved state"))
-      )
-        .getOrElse(fail("state read failed"))
+      val saved = radarDocument(document)
       assertEquals(
         saved.hcursor.get[List[String]]("acknowledgedEvidenceKeys"),
         Right(List(evidence))
@@ -723,7 +729,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     )).noSpaces
     for
       _ <- seedTitle *> seedMatchPrerequisites
-      _ <- new PostgresMatchConfirmationRepository[IO](transactor).confirm(matchRecord, None, now)
+      _ <- confirm(matchRecord)
       _ <- seedReady
       _ <-
       (sql"UPDATE series_radar_candidates SET status='withdrawn' WHERE id=$candidateId".update.run *>
@@ -740,16 +746,16 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         Command.Apply(title, "manual-restore", "manual-preview", None),
         account,
         "manual-restore-apply"
-      )
+      ).map(assertRight)
       _ <- new PostgresMatchesRepository[IO](transactor).update(
         matchRecord.id,
         MatchFixtures.update(matchRecord.copy(playedAt = now.plusSeconds(1))),
         now.plusSeconds(1)
-      )
+      ).map(assertRight)
       candidate <- sql"SELECT status FROM series_radar_candidates WHERE id='manual-restore'".query[
         String
       ].unique.transact(transactor)
-      operation <- accepted.traverse(value => repository.radarOperation(title, value.operationId))
+      operation <- repository.radarOperation(title, accepted.operationId).map(assertRight)
       state <- titleState
       // The Worker's publication fence records this code on the retained candidate as well.
       _ <- sql"""UPDATE series_radar_candidates SET safe_failure_code='evaluation_changed'
@@ -763,10 +769,9 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         sql"SELECT safe_failure_code FROM series_radar_candidates WHERE id='manual-restore'"
           .query[Option[String]].unique.transact(transactor)
     yield
-      assert(accepted.isRight, accepted.toString)
       assertEquals(candidate, "ready")
       assertEquals(
-        operation.toOption.flatMap(_.toOption).flatMap(_.safeFailureCode),
+        operation.safeFailureCode,
         Some("evaluation_changed")
       )
       assertEquals(state, (None, None, 2L, None))
@@ -796,8 +801,10 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     val axes = fixture("basis").hcursor.get[List[Json]]("axes").toOption.getOrElse(fail("axes"))
       .map { axis =>
         SeriesPlayerRadarManualAxis(
-          axis.hcursor.get[String]("axisId").toOption.get,
-          axis.hcursor.get[List[Double]]("thresholds").toOption.get
+          axis.hcursor.get[String]("axisId").getOrElse(fail("invalid axisId in radar fixture")),
+          axis.hcursor.get[List[Double]](
+            "thresholds"
+          ).getOrElse(fail("invalid thresholds in radar fixture"))
         )
       }
     Command.Manual(
@@ -805,7 +812,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       expectedCandidateId = Some(candidateId),
       sourceBasisId = basisId,
       sourceCandidateId = Some(candidateId),
-      manualInput = SeriesPlayerRadarManualInput.from(axes, None).toOption.get
+      manualInput = assertRight(SeriesPlayerRadarManualInput.from(axes, None))
     )
 
   test(
@@ -838,7 +845,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       repository <- repo
       saved <- RequestSeriesPlayerRadarOperation[IO](repository)
         .run(manualCommand, account, "manual-before-achievement-change")
-        .map(_.toOption.getOrElse(fail("manual candidate was not accepted")))
+        .map(assertRight)
       before <-
         sql"SELECT manual_input::text FROM series_radar_candidates WHERE id=${saved.candidateId}"
           .query[String].unique.transact(transactor)
@@ -871,7 +878,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     )
     def withCurve(curve: SeriesPlayerRadarAchievementCurve) = current.copy(
       manualInput =
-        SeriesPlayerRadarManualInput.from(current.manualInput.axes, Some(curve)).toOption.get
+        assertRight(SeriesPlayerRadarManualInput.from(current.manualInput.axes, Some(curve)))
     )
     for
       _ <- seedTitle *> seedReadyWithBasis(legacyBasis)
@@ -901,16 +908,13 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(replay, saved)
       assertEquals(differentPayload.left.toOption.map(_.code), Some("IDEMPOTENCY_PAYLOAD_MISMATCH"))
       assertEquals(
-        parser.parse(
-          stored
-        ).toOption.get.hcursor.downField("achievementCurve").get[List[Double]]("pointThresholds"),
+        parser.parse(stored).fold(
+          error => fail(error.message),
+          identity
+        ).hcursor.downField("achievementCurve").get[List[Double]]("pointThresholds"),
         Right(custom.pointThresholds)
       )
-      assert(document.isRight, document.toString)
-      val state = parser.parse(new String(
-        document.toOption.get.payload,
-        java.nio.charset.StandardCharsets.UTF_8
-      )).toOption.get
+      val state = radarDocument(document)
       assertEquals(
         state.hcursor.downField(
           "candidate"
@@ -937,9 +941,9 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       _ <- seedTitle *> seedReady
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
-      saved <- useCase.run(manualCommand, account, "discard-manual").map(_.toOption.get)
+      saved <- useCase.run(manualCommand, account, "discard-manual").map(assertRight)
       discard =
-        Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)): Command.Withdraw
+        Command.Withdraw(title, candidateOf(saved), Some(saved.operationId)): Command.Withdraw
       wrongActor <-
         useCase.run(discard, AccountId.unsafeFromString("account_akane_mami"), "wrong-actor")
       wrongCandidate <-
@@ -977,17 +981,17 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         Some("IDEMPOTENCY_PAYLOAD_MISMATCH")
       )
       assertEquals(cancelled.map(_.status), Right("withdrawn"))
-      assertEquals(statuses.toMap.get(saved.candidateId.get), Some("withdrawn"))
-      assertEquals(statuses.toMap.get(next.toOption.flatMap(_.candidateId).get), Some("pending"))
+      assertEquals(statuses.toMap.get(candidateOf(saved)), Some("withdrawn"))
+      assertEquals(statuses.toMap.get(candidateOf(assertRight(next))), Some("pending"))
       assertEquals(unchanged, (None, None, 0L, None))
 
-  /** Materialize a completed comparison so acceptance tests can race real apply and discard commands. */
-  private def readyManualForDiscard: IO[SeriesPlayerRadarOperation] =
+  /** Materialize a completed manual comparison for application, discard, and publication. */
+  private def readyManualComparison: IO[SeriesPlayerRadarOperation] =
     for
       _ <- seedTitle *> seedReady
       repository <- repo
       saved <- RequestSeriesPlayerRadarOperation[IO](repository)
-        .run(manualCommand, account, "ready-manual-discard").map(_.toOption.get)
+        .run(manualCommand, account, "ready-manual-discard").map(assertRight)
       _ <-
       (sql"""UPDATE series_radar_candidates SET status='ready', basis_id=$basisId
         WHERE id=${saved.candidateId}""".update.run *>
@@ -995,7 +999,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
           WHERE id=${saved.operationId}""".update.run *>
         sql"""INSERT INTO series_radar_previews
           (id,game_title_id,candidate_id,before_basis_id,input_revision,status,evaluation_snapshot,scope_keys)
-          SELECT 'discard-preview',game_title_id,${saved.candidateId},before_basis_id,input_revision,'ready',evaluation_snapshot,scope_keys
+          SELECT $manualPreviewId,game_title_id,${saved.candidateId},before_basis_id,input_revision,'ready',evaluation_snapshot,scope_keys
           FROM series_radar_previews WHERE id=$previewId""".update.run).transact(transactor)
     yield saved
 
@@ -1003,17 +1007,17 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     "editing discard never cancels an accepted application, while explicit withdrawal remains available"
   ):
     for
-      saved <- readyManualForDiscard
+      saved <- readyManualComparison
       repository <- repo
       useCase = RequestSeriesPlayerRadarOperation[IO](repository)
       applied <- useCase.run(
-        Command.Apply(title, saved.candidateId.get, "discard-preview", None),
+        Command.Apply(title, candidateOf(saved), manualPreviewId, None),
         AccountId.unsafeFromString("account_akane_mami"),
         "another-actor-apply"
       )
       before <- titleState
       discard =
-        Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)): Command.Withdraw
+        Command.Withdraw(title, candidateOf(saved), Some(saved.operationId)): Command.Withdraw
       rejected <- useCase.run(discard, account, "discard-after-apply")
       retained <- titleState
       operation <- applied.traverse(value => repository.radarOperation(title, value.operationId))
@@ -1028,51 +1032,58 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(explicit.map(_.status), Right("succeeded"))
       assertEquals(stillRejected.left.toOption.map(_.code), Some("CONFLICT"))
 
-  test("concurrent application and editing discard serialize without cancelling an accepted apply"):
+  test("an apply waiting for a committed editing discard cannot revive the candidate"):
     for
-      saved <- readyManualForDiscard
+      saved <- readyManualComparison
       repository <- repo
-      useCase = RequestSeriesPlayerRadarOperation[IO](repository)
-      results <- (
-        useCase.run(
-          Command.Apply(title, saved.candidateId.get, "discard-preview", None),
+      id = candidateOf(saved)
+      (discarded, applied) <- commitWhileBlocked(
+        xa =>
+          PostgresSeriesAnalysisRepositories.create[IO](xa, SeriesAnalysisReadConfig.defaults)
+            .flatMap(readers =>
+              RequestSeriesPlayerRadarOperation[IO](readers.radar).run(
+                Command.Withdraw(title, id, Some(saved.operationId)),
+                account,
+                "racing-discard"
+              )
+            ),
+        RequestSeriesPlayerRadarOperation[IO](repository).run(
+          Command.Apply(title, id, manualPreviewId, None),
           AccountId.unsafeFromString("account_akane_mami"),
           "racing-apply"
         ),
-        useCase.run(
-          Command.Withdraw(title, saved.candidateId.get, Some(saved.operationId)),
-          account,
-          "racing-discard"
-        )
-      ).parTupled
+      )
       finalState <- titleState
-      candidate <- sql"SELECT status FROM series_radar_candidates WHERE id=${saved.candidateId}"
+      candidate <- sql"SELECT status FROM series_radar_candidates WHERE id=$id"
         .query[String].unique.transact(transactor)
       applications <- sql"SELECT status FROM series_radar_operations WHERE kind='apply'"
         .query[String].to[List].transact(transactor)
     yield
-      assertEquals(List(results._1, results._2).count(_.isRight), 1)
-      if results._1.isRight then
-        assertEquals(candidate, "ready")
-        assertEquals(applications, List("pending"))
-        assertEquals(finalState._4, results._1.toOption.map(_.operationId))
-      else
-        assertEquals(candidate, "withdrawn")
-        assertEquals(applications, Nil)
-        assertEquals(finalState, (None, None, 0L, None))
+      assertEquals(discarded.map(_.status), Right("succeeded"))
+      assertEquals(applied.left.toOption.map(_.code), Some("CONFLICT"))
+      assertEquals(candidate, "withdrawn")
+      assertEquals(applications, Nil)
+      assertEquals(finalState, (None, None, 0L, None))
 
   test(
-    "history paginates immutable publications and detail keeps recorded actors and basis payloads"
+    "history paginates publications and preserves distinct manual saving and applying actors"
   ):
+    val appliedBy = AccountId.unsafeFromString("account_akane_mami")
     for
-      _ <- seedTitle *> seedReady
-      _ <- List("history-a", "history-b", "history-c").traverse_ { id =>
+      saved <- readyManualComparison
+      _ <- List(
+        ("history-a", candidateId, previewId),
+        ("history-b", candidateId, previewId),
+        ("history-c", candidateOf(saved), manualPreviewId),
+      ).traverse_ { (id, candidate, preview) =>
         (sql"""INSERT INTO series_radar_operations(id,game_title_id,kind,status,candidate_id,preview_id,basis_id,
           requested_by,requested_by_display_name,idempotency_key_hash,request_fingerprint,finished_at)
-          VALUES ($id,$title,'apply','succeeded',$candidateId,$previewId,$basisId,$account,'当時の適用者',$id,$id,$now)""".update.run *>
+          VALUES ($id,$title,'apply','succeeded',$candidate,$preview,$basisId,$appliedBy,'当時の適用者',$id,$id,$now)""".update.run *>
           sql"""INSERT INTO series_radar_revisions(operation_id,game_title_id,candidate_id,after_basis_id,change_kind,
-          requested_by,requested_by_display_name,published_at)
-          VALUES ($id,$title,$candidateId,$basisId,'generated',$account,'当時の適用者',$now)""".update.run).transact(
+          requested_by,requested_by_display_name,saved_by,saved_by_display_name,published_at)
+          SELECT $id,$title,id,$basisId,origin_kind,$appliedBy,'当時の適用者',saved_by,
+                 CASE WHEN saved_by IS NOT NULL THEN '当時の保存者' END,$now
+          FROM series_radar_candidates WHERE id = $candidate""".update.run).transact(
           transactor
         ).void
       }
@@ -1082,22 +1093,27 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         repository.radarHistory(SeriesPlayerRadarHistoryRequest(Some(title), 2, Some("history-b")))
       detail <- repository.radarRevision("history-c")
     yield
-      def json(value: Either[momo.api.errors.AppError, SeriesPlayerRadarDocument]): Json =
-        value.toOption.flatMap(doc =>
-          parser.parse(new String(doc.payload, java.nio.charset.StandardCharsets.UTF_8)).toOption
-        )
-          .getOrElse(fail(value.toString))
-      assertEquals(json(first).hcursor.get[String]("nextCursor"), Right("history-b"))
-      assertEquals(json(first).hcursor.get[List[Json]]("items").map(_.size), Right(2))
-      assertEquals(json(next).hcursor.get[List[Json]]("items").map(_.size), Right(1))
-      assertEquals(json(next).hcursor.downField("nextCursor").focus, Some(Json.Null))
-      assertEquals(
-        json(
-          detail
-        ).hcursor.downField("revision").downField("appliedBy").get[String]("displayName"),
-        Right("当時の適用者")
+      val firstPage = radarDocument(first).hcursor
+      val nextPage = radarDocument(next).hcursor
+      val revision = radarDocument(detail).hcursor
+      assertEquals(firstPage.get[String]("nextCursor"), Right("history-b"))
+      def revisionIds(page: io.circe.HCursor) =
+        page.get[List[Json]]("items").flatMap(_.traverse(_.hcursor.get[String]("revisionId")))
+      assertEquals(revisionIds(firstPage), Right(List("history-c", "history-b")))
+      assertEquals(revisionIds(nextPage), Right(List("history-a")))
+      assertEquals(nextPage.downField("nextCursor").focus, Some(Json.Null))
+      val manual = revision.downField("revision")
+      val listed = firstPage.downField("items").downArray
+      assertEquals(listed.focus, manual.focus)
+      assertEquals(listed.right.downField("savedBy").focus, Some(Json.Null))
+      assertEquals(manual.get[String]("kind"), Right("manual"))
+      def actor(id: AccountId, name: String) = Json.obj(
+        "accountId" -> Json.fromString(id.value),
+        "displayName" -> Json.fromString(name)
       )
-      assertEquals(json(detail).hcursor.downField("afterBasis").focus, Some(fixture("basis")))
+      assertEquals(manual.get[Json]("savedBy"), Right(actor(account, "当時の保存者")))
+      assertEquals(manual.get[Json]("appliedBy"), Right(actor(appliedBy, "当時の適用者")))
+      assertEquals(revision.downField("afterBasis").focus, Some(fixture("basis")))
 
   private def titleState: IO[(Option[String], Option[String], Long, Option[String])] = sql"""
     SELECT desired_basis_id, current_basis_id, generation, active_operation_id
@@ -1115,35 +1131,14 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       sql"INSERT INTO held_events(id, held_date_iso, start_at) VALUES ('event-0000', '2026-09-29', $now)".update.run)
       .transact(transactor).void
 
-  private def matchRecord: MatchRecord =
-    def player(id: String, order: Int): PlayerResult = PlayerResult.unsafeFromInts(
-      MemberId.unsafeFromString(id),
-      order,
-      order,
-      1000 * order,
-      100 * order,
-      IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0)
-    )
-    MatchRecord(
-      MatchId.unsafeFromString("match-0000"),
-      HeldEventId.unsafeFromString("event-0000"),
-      MatchNoInEvent.unsafeFromInt(1),
-      title,
-      "momotetsu_2",
-      SeasonMasterId.unsafeFromString("winter"),
-      MemberId.unsafeFromString("member_ponta"),
-      MapMasterId.unsafeFromString("east"),
-      now,
-      None,
-      None,
-      None,
-      FourPlayers(
-        player("member_ponta", 1),
-        player("member_eu", 2),
-        player("member_otaka", 3),
-        player("member_akane_mami", 4)
-      ),
-      account,
-      Some(MemberId.unsafeFromString("member_ponta")),
-      now
-    )
+  private def matchRecord: MatchRecord = MatchFixtures.matchRecord(
+    id = MatchId.unsafeFromString("match-0000"),
+    heldEventId = HeldEventId.unsafeFromString("event-0000"),
+    matchNoInEvent = 1,
+    titleId = title,
+    seasonId = SeasonMasterId.unsafeFromString("winter"),
+    mapId = MapMasterId.unsafeFromString("east"),
+    playedAt = now,
+    createdAt = now,
+    memberValues = MatchFixtures.DbMemberValues,
+  ).copy(layoutFamily = "momotetsu_2", createdByAccountId = account)

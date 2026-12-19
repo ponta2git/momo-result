@@ -34,6 +34,7 @@ import momo.api.domain.{
   SeriesAnalysisScope
 }
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.{JsonSchemaAssertions, SeriesAnalysisPublicationFixtures}
 import momo.api.usecases.testing.MatchFixtures
 
@@ -41,6 +42,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
   private val now = Instant.parse("2026-08-09T00:00:00Z")
   private val titleId = GameTitleId.unsafeFromString("title-analysis-contract")
   private val accountId = AccountId.unsafeFromString("account_ponta")
+
+  private def createTitle(id: GameTitleId, name: String): IO[Unit] =
+    PostgresGameTitlesRepository[IO](transactor)
+      .createWithNextDisplayOrder(GameTitle(id, name, "momotetsu_2", 1, now)).map(assertRight).void
 
   private def seedTitle: IO[Unit] =
     val activateRelease = sql"""
@@ -51,8 +56,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           updated_at = clock_timestamp()
       WHERE singleton_key = 'current'
     """.update.run.void.transact(transactor)
-    activateRelease *> new PostgresGameTitlesRepository[IO](transactor)
-      .createWithNextDisplayOrder(GameTitle(titleId, "分析契約作品", "momotetsu_2", 1, now)).void
+    activateRelease *> createTitle(titleId, "分析契約作品")
 
   private def repository: IO[PostgresSeriesAnalysisRepository[IO]] =
     PostgresSeriesAnalysisRepositories.create[IO](
@@ -65,13 +69,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- seedTitle
       repo <- repository
       result <- repo.status(titleId)
-    yield result match
-      case Right(status) =>
-        assertEquals(status.desired.inputRevision, 0L)
-        assertEquals(status.artifactFreshness, "unavailable")
-        assertEquals(status.currentArtifact, None)
-        assertEquals(status.calculation, None)
-      case Left(error) => fail(s"expected status, got $error")
+    yield
+      val status = assertRight(result)
+      assertEquals(status.desired.inputRevision, 0L)
+      assertEquals(status.artifactFreshness, "unavailable")
+      assertEquals(status.currentArtifact, None)
+      assertEquals(status.calculation, None)
 
   test("options preserve empty titles and count only observed season-map combinations"):
     for
@@ -79,9 +82,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       empty <- repo.options
       emptyAdmin <- repo.adminOverview(None)
       _ <- seedTitle
-      _ <- new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
-        GameTitle(GameTitleId.unsafeFromString("title-empty"), "未記録作品", "momotetsu_2", 2, now)
-      )
+      _ <- createTitle(GameTitleId.unsafeFromString("title-empty"), "未記録作品")
       unplayed <- repo.options
       unplayedAdmin <- repo.adminOverview(None)
       // The title with the latest match can follow an unplayed one in display order.
@@ -136,19 +137,17 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         playedAdmin.map(_.titleOptions.map(row => row.gameTitleId -> row.confirmedMatchCount)),
         played.map(_.titles.map(row => row.gameTitleId -> row.confirmedMatchCount))
       )
-      played match
-        case Right(options) =>
-          assertEquals(options.defaultGameTitleId, Some(titleId))
-          assertEquals(options.titles.map(_.confirmedMatchCount), List(0L, 3L))
-          val title = options.titles.last
-          assertEquals(title.seasons.map(_.displayName), List("年度B", "年度A"))
-          assertEquals(title.maps.map(_.displayName), List("地図A", "地図B"))
-          assertEquals(
-            title.seasonMapPairs.map(pair => pair.seasonMasterId.value -> pair.mapMasterId.value),
-            List("analysis-season-b" -> "analysis-map-b", "analysis-season-a" -> "analysis-map-a"),
-          )
-          assertEquals(options.titles.head.seasonMapPairs, Nil)
-        case Left(error) => fail(s"expected options, got $error")
+      val options = assertRight(played)
+      assertEquals(options.defaultGameTitleId, Some(titleId))
+      assertEquals(options.titles.map(_.confirmedMatchCount), List(0L, 3L))
+      val title = options.titles.last
+      assertEquals(title.seasons.map(_.displayName), List("年度B", "年度A"))
+      assertEquals(title.maps.map(_.displayName), List("地図A", "地図B"))
+      assertEquals(
+        title.seasonMapPairs.map(pair => pair.seasonMasterId.value -> pair.mapMasterId.value),
+        List("analysis-season-b" -> "analysis-map-b", "analysis-season-a" -> "analysis-map-a"),
+      )
+      assertEquals(options.titles.head.seasonMapPairs, Nil)
 
   test(
     "status prioritizes active jobs over pending intent and pending intent over terminal history"
@@ -227,14 +226,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     val otherTitleId = GameTitleId.unsafeFromString("title-other-audit")
     for
       _ <- seedTitle
-      _ <- new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
-        GameTitle(otherTitleId, "別作品監査", "momotetsu_2", 2, now)
-      )
+      _ <- createTitle(otherTitleId, "別作品監査")
       repo <- repository
-      first <- repo.requestTitleRecalculation(titleId, accountId, "audit-first")
-      second <- repo.requestTitleRecalculation(titleId, accountId, "audit-second")
-      other <- repo.requestTitleRecalculation(otherTitleId, accountId, "audit-other")
-      firstJobId = first.toOption.flatMap(_.target.flatMap(_.jobId))
+      first <- repo.requestTitleRecalculation(titleId, accountId, "audit-first").map(assertRight)
+      _ <- repo.requestTitleRecalculation(titleId, accountId, "audit-second").map(assertRight)
+      _ <- repo.requestTitleRecalculation(otherTitleId, accountId, "audit-other").map(assertRight)
+      firstJobId = first.target.flatMap(_.jobId)
         .getOrElse(fail("first title request did not create a job"))
       _ <- sql"""
         INSERT INTO series_analysis_job_requests (
@@ -248,19 +245,20 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       """.update.run.transact(transactor)
       overview <- repo.adminOverview(Some(titleId))
     yield
-      assert(first.isRight && second.isRight && other.isRight)
-      overview match
-        case Right(value) =>
-          val byTitle = value.recentJobs.map(job => job.gameTitleId -> job).toMap
-          assertEquals(byTitle(titleId).manualRequestCount, 2002)
-          assertEquals(byTitle(titleId).requestedBy, "mixed")
-          assertEquals(byTitle(titleId).coalescedTriggers, List("manual", "match_mutation"))
-          assertEquals(byTitle(otherTitleId).manualRequestCount, 1)
-          assertEquals(byTitle(otherTitleId).requestedBy, "administrator")
-          value.recentJobs.foreach(job =>
-            assertEquals(job.firstManualRequester.map(_.accountId), Some(accountId))
-          )
-        case Left(error) => fail(s"expected per-job audit, got $error")
+      val admin = assertRight(overview)
+      assertEquals(
+        admin.recentJobs.map(_.gameTitleId.value).sorted,
+        List(titleId.value, otherTitleId.value).sorted
+      )
+      val byTitle = admin.recentJobs.map(job => job.gameTitleId -> job).toMap
+      assertEquals(byTitle(titleId).manualRequestCount, 2002)
+      assertEquals(byTitle(titleId).requestedBy, "mixed")
+      assertEquals(byTitle(titleId).coalescedTriggers, List("manual", "match_mutation"))
+      assertEquals(byTitle(otherTitleId).manualRequestCount, 1)
+      assertEquals(byTitle(otherTitleId).requestedBy, "administrator")
+      admin.recentJobs.foreach(job =>
+        assertEquals(job.firstManualRequester.map(_.accountId), Some(accountId))
+      )
 
   test("admin overview returns its titles and latest ten jobs in one consistent snapshot"):
     val otherTitleId = GameTitleId.unsafeFromString("title-analysis-contract-other")
@@ -272,11 +270,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     }
     for
       _ <- seedTitle
-      _ <- new PostgresGameTitlesRepository[IO](transactor)
-        .createWithNextDisplayOrder(
-          GameTitle(otherTitleId, "別の分析契約作品", "momotetsu_2", 2, now)
-        )
-        .void
+      _ <- createTitle(otherTitleId, "別の分析契約作品")
       _ <- jobs.traverse_ { case (jobId, jobTitleId, createdAt) =>
         sql"""
           INSERT INTO series_analysis_jobs (
@@ -297,23 +291,21 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         ).map(_.analysis)
           .flatMap(_.adminOverview(Some(titleId)))
       )
-    yield result match
-      case Right(overview) =>
-        assertEquals(overview.titleOptions.map(_.gameTitleId).toSet, Set(titleId, otherTitleId))
-        assertEquals(overview.selectedTitle.map(_.gameTitleId), Some(titleId))
-        assertEquals(overview.recentJobs.map(_.jobId), jobs.reverse.take(10).map(_._1))
-        assertEquals(
-          overview.recentJobs.map(_.gameTitleId).distinct.toSet,
-          Set(titleId, otherTitleId)
-        )
-      case Left(error) => fail(s"expected admin overview, got $error")
+    yield
+      val overview = assertRight(result)
+      assertEquals(overview.titleOptions.map(_.gameTitleId).toSet, Set(titleId, otherTitleId))
+      assertEquals(overview.selectedTitle.map(_.gameTitleId), Some(titleId))
+      assertEquals(overview.recentJobs.map(_.jobId), jobs.reverse.take(10).map(_._1))
+      assertEquals(
+        overview.recentJobs.map(_.gameTitleId).toSet,
+        Set(titleId, otherTitleId)
+      )
 
   test("admin overview counts running jobs across titles and reports attempt timing"):
     val otherTitle = GameTitleId.unsafeFromString("title-analysis-other-running")
     for
       _ <- seedTitle
-      _ <- new PostgresGameTitlesRepository[IO](transactor)
-        .createWithNextDisplayOrder(GameTitle(otherTitle, "別の実行中の作品", "momotetsu_2", 2, now))
+      _ <- createTitle(otherTitle, "別の実行中の作品")
       _ <- sql"""
         INSERT INTO series_analysis_jobs (
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
@@ -341,16 +333,15 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       """.update.run.transact(transactor)
       repo <- repository
       result <- repo.adminOverview(Some(titleId))
-    yield result match
-      case Right(overview) =>
-        val times = overview.recentJobs.map(job =>
-          job.jobId -> (job.elapsedMilliseconds, job.queueWaitMilliseconds)
-        ).toMap
-        assertEquals(overview.globalExecution.runningCount, 2)
-        assertEquals(times("timing-finished"), (Some(19000L), Some(7000L)))
-        assertEquals(times("timing-unstarted"), (None, None))
-        assertEquals(times("timing-running"), (None, Some(9000L)))
-      case Left(error) => fail(s"expected admin timing, got $error")
+    yield
+      val overview = assertRight(result)
+      val times = overview.recentJobs.map(job =>
+        job.jobId -> (job.elapsedMilliseconds, job.queueWaitMilliseconds)
+      ).toMap
+      assertEquals(overview.globalExecution.runningCount, 2)
+      assertEquals(times("timing-finished"), (Some(19000L), Some(7000L)))
+      assertEquals(times("timing-unstarted"), (None, None))
+      assertEquals(times("timing-running"), (None, Some(9000L)))
 
   test("validation-contract promotion stays exact in storage and stable on the public wire"):
     val jobId = "job-validation-contract-update"
@@ -402,22 +393,18 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           ("validation_contract_update", Some("series-analysis-artifact-v11-full-validation-v3"))
         ),
       )
-      status match
-        case Right(value) =>
-          assertEquals(value.calculation.map(_.status), Some("queued"))
-          assertEquals(value.calculation.map(_.trigger), Some("artifact_schema_update"))
-        case Left(error) => fail(s"expected promotion status, got $error")
-      overview match
-        case Right(value) =>
-          assertEquals(
-            value.selectedTitle.flatMap(_.status.calculation).map(_.trigger),
-            Some("artifact_schema_update"),
-          )
-          val recent = value.recentJobs.headOption.getOrElse(fail("promotion job is missing"))
-          assertEquals(recent.trigger, "artifact_schema_update")
-          assertEquals(recent.coalescedTriggers, List("artifact_schema_update"))
-          assertEquals(recent.requestedBy, "system")
-        case Left(error) => fail(s"expected promotion admin overview, got $error")
+      val currentStatus = assertRight(status)
+      assertEquals(currentStatus.calculation.map(_.status), Some("queued"))
+      assertEquals(currentStatus.calculation.map(_.trigger), Some("artifact_schema_update"))
+      val admin = assertRight(overview)
+      assertEquals(
+        admin.selectedTitle.flatMap(_.status.calculation).map(_.trigger),
+        Some("artifact_schema_update"),
+      )
+      val recent = admin.recentJobs.headOption.getOrElse(fail("promotion job is missing"))
+      assertEquals(recent.trigger, "artifact_schema_update")
+      assertEquals(recent.coalescedTriggers, List("artifact_schema_update"))
+      assertEquals(recent.requestedBy, "system")
 
   test("admin overview fails closed when a persisted failure code is not in the wire vocabulary"):
     for
@@ -485,35 +472,31 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         .transact(transactor)
       status <- repo.status(titleId)
     yield
-      accepted match
-        case Right(value) =>
-          assertEquals(value.targetCount, 1)
-          value.target match
-            case Some(target) =>
-              assertEquals(target.gameTitleId, titleId)
-              assertEquals(target.requestDisposition, "created_job")
-              assertEquals(
-                control,
-                (
-                  value.requestId,
-                  "pending",
-                  target.jobId,
-                  target.jobId.getOrElse(fail("created job id is missing")),
-                  "queued",
-                  "manual",
-                  Some("series-analysis-artifact-v11-full-validation-v3"),
-                  Some("series-analysis-artifact-v11-full-validation-v3"),
-                ),
-              )
-            case None => fail("accepted title recalculation has no target")
-        case Left(error) => fail(s"expected accepted request, got $error")
+      val request = assertRight(accepted)
+      assertEquals(request.targetCount, 1)
+      request.target match
+        case Some(target) =>
+          assertEquals(target.gameTitleId, titleId)
+          assertEquals(target.requestDisposition, "created_job")
+          assertEquals(
+            control,
+            (
+              request.requestId,
+              "pending",
+              target.jobId,
+              target.jobId.getOrElse(fail("created job id is missing")),
+              "queued",
+              "manual",
+              Some("series-analysis-artifact-v11-full-validation-v3"),
+              Some("series-analysis-artifact-v11-full-validation-v3"),
+            ),
+          )
+        case None => fail("accepted title recalculation has no target")
       assertEquals(counts, (1, 1, 1, 1))
-      status match
-        case Right(value) =>
-          assertEquals(value.gameTitleId, titleId)
-          assertEquals(value.calculation.map(_.status), Some("queued"))
-          assertEquals(value.calculation.map(_.trigger), Some("manual"))
-        case Left(error) => fail(s"expected queued status, got $error")
+      val currentStatus = assertRight(status)
+      assertEquals(currentStatus.gameTitleId, titleId)
+      assertEquals(currentStatus.calculation.map(_.status), Some("queued"))
+      assertEquals(currentStatus.calculation.map(_.trigger), Some("manual"))
 
   test("manual title request advances an existing queued job to the exact desired contract"):
     val queuedJobId = "job-manual-contract-coalescing"
@@ -544,14 +527,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         WHERE job.id = $queuedJobId
       """.query[(Option[String], Option[String], Option[String])].unique.transact(transactor)
     yield
-      accepted match
-        case Right(value) =>
-          assertEquals(value.target.flatMap(_.jobId), Some(queuedJobId))
-          assertEquals(
-            value.target.map(_.requestDisposition),
-            Some("coalesced_into_queued_job"),
-          )
-        case Left(error) => fail(s"expected coalesced title request, got $error")
+      val request = assertRight(accepted)
+      assertEquals(request.target.flatMap(_.jobId), Some(queuedJobId))
+      assertEquals(
+        request.target.map(_.requestDisposition),
+        Some("coalesced_into_queued_job"),
+      )
       assertEquals(
         stored,
         (
@@ -580,8 +561,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     val secondId = GameTitleId.unsafeFromString("title-analysis-contract-2")
     for
       _ <- seedTitle
-      _ <- new PostgresGameTitlesRepository[IO](transactor)
-        .createWithNextDisplayOrder(GameTitle(secondId, "分析契約作品2", "momotetsu_2", 2, now))
+      _ <- createTitle(secondId, "分析契約作品2")
       _ <- sql"""
         UPDATE series_analysis_title_states
         SET algorithm_version = 'series-analysis-v16',
@@ -603,9 +583,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           (SELECT COUNT(*)::int FROM series_analysis_operation_requests),
           (SELECT COUNT(*)::int FROM series_analysis_campaigns),
           (SELECT COUNT(*)::int FROM series_analysis_campaign_targets),
-          (SELECT COUNT(*)::int FROM series_analysis_jobs),
-          (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-      """.query[(Int, Int, Int, Int, Int)].unique.transact(transactor)
+          (SELECT COUNT(*)::int FROM series_analysis_jobs)
+      """.query[(Int, Int, Int, Int)].unique.transact(transactor)
       snapshots <- sql"""
         SELECT game_title_id, input_revision, algorithm_version,
                artifact_schema_version, validation_contract_id, status, job_request_id
@@ -618,15 +597,11 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       """.query[Option[String]].unique.transact(transactor)
     yield
       assertEquals(replay, first)
-      first match
-        case Right(value) =>
-          assertEquals(value.targetCount, 2)
-          assertEquals(value.target, None)
-          value.campaign match
-            case Some(campaign) => assertEquals(campaign.status, "expanding")
-            case None => fail("accepted all-title recalculation has no campaign")
-        case Left(error) => fail(s"expected accepted all-title request, got $error")
-      assertEquals(snapshotCounts, (1, 1, 2, 0, 0))
+      val request = assertRight(first)
+      assertEquals(request.targetCount, 2)
+      assertEquals(request.target, None)
+      assertEquals(request.campaign.map(_.status), Some("expanding"))
+      assertEquals(snapshotCounts, (1, 1, 2, 0))
       assertEquals(campaignContract, Some("series-analysis-artifact-v11-full-validation-v3"))
       assertEquals(
         snapshots,
@@ -656,8 +631,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       val secondId = GameTitleId.unsafeFromString("title-analysis-unsupported")
       for
         _ <- seedTitle
-        _ <- new PostgresGameTitlesRepository[IO](transactor)
-          .createWithNextDisplayOrder(GameTitle(secondId, "未対応作品", "momotetsu_2", 2, now))
+        _ <- createTitle(secondId, "未対応作品")
         _ <- sql"""
           UPDATE series_analysis_title_states SET artifact_schema_version = $version, validation_contract_id = $contract
           WHERE game_title_id = $secondId
@@ -671,33 +645,22 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
                  (SELECT COUNT(*)::int FROM series_analysis_campaigns),
                  (SELECT COUNT(*)::int FROM series_analysis_campaign_targets),
                  (SELECT COUNT(*)::int FROM series_analysis_jobs),
-                 (SELECT COUNT(*)::int FROM series_analysis_job_requests),
-                 (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now())
-        """.query[(Int, Int, Int, Int, Int, Int)].unique.transact(transactor)
+                 (SELECT COUNT(*)::int FROM series_analysis_job_requests)
+        """.query[(Int, Int, Int, Int, Int)].unique.transact(transactor)
       yield
         assertEquals(title, Left(AppError.AnalysisStateUnavailable()))
         assertEquals(campaign, Left(AppError.AnalysisStateUnavailable()))
-        assertEquals(counts, (0, 0, 0, 0, 0, 0))
+        assertEquals(counts, (0, 0, 0, 0, 0))
   }
 
   test("deleting a title closes its pending campaign target"):
-    val artifactPayload = "{}".getBytes(StandardCharsets.UTF_8)
     for
       _ <- seedTitle
-      _ <- insertPublishedArtifact(
-        "artifact-analysis-delete",
-        artifactPayload,
-        0,
-        1,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        None,
-      )
+      _ <- insertPublishedArtifact("artifact-analysis-delete")
       _ <- pointToArtifacts("artifact-analysis-delete", None)
       analysis <- repository
-      _ <- analysis.requestAllRecalculation(accountId, "hash-delete-campaign")
-      _ <- new PostgresGameTitlesRepository[IO](transactor).delete(titleId)
+      _ <- analysis.requestAllRecalculation(accountId, "hash-delete-campaign").map(assertRight)
+      _ <- new PostgresGameTitlesRepository[IO](transactor).delete(titleId).map(assertRight)
       state <-
         sql"""
         SELECT
@@ -708,13 +671,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           (SELECT status FROM series_analysis_operation_requests),
           (SELECT COUNT(*)::int FROM series_analysis_job_requests),
           (SELECT COUNT(*)::int FROM series_analysis_jobs),
-          (SELECT COUNT(*)::int FROM series_analysis_jobs WHERE status = 'queued' AND available_at <= now()),
           (SELECT COUNT(*)::int FROM series_analysis_artifacts)
-      """.query[(String, String, Int, Int, String, Int, Int, Int, Int)].unique
+      """.query[(String, String, Int, Int, String, Int, Int, Int)].unique
           .transact(transactor)
     yield assertEquals(
       state,
-      ("skipped_title_deleted", "terminal", 1, 1, "terminal", 0, 0, 0, 0),
+      ("skipped_title_deleted", "terminal", 1, 1, "terminal", 0, 0, 0),
     )
 
   test("concurrent title deletion counts both campaign targets after a campaign lock wait"):
@@ -722,11 +684,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     val titles = new PostgresGameTitlesRepository[IO](transactor)
     for
       _ <- seedTitle
-      _ <- titles.createWithNextDisplayOrder(
-        GameTitle(otherTitleId, "並行削除作品", "momotetsu_2", 2, now)
-      )
+      _ <- createTitle(otherTitleId, "並行削除作品")
       analysis <- repository
-      _ <- analysis.requestAllRecalculation(accountId, "hash-concurrent-delete-campaign")
+      _ <- analysis.requestAllRecalculation(
+        accountId,
+        "hash-concurrent-delete-campaign"
+      ).map(assertRight)
       (first, second) <- commitWhileBlocked(
         xa => new PostgresGameTitlesRepository[IO](xa).delete(titleId),
         titles.delete(otherTitleId),
@@ -742,53 +705,15 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(state, ("terminal", 2, 2, 2, "terminal"))
 
   test("aggregate reader accepts only current or previous bounded checksummed chunk"):
-    val payload = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val payloadDepth = parser.parse(new String(payload, StandardCharsets.UTF_8))
-      .fold(error => fail(s"invalid shared aggregate fixture: $error"), jsonDepth)
     for
       _ <- seedTitle
-      _ <- insertPublishedArtifact(
-        "artifact-analysis-previous",
-        payload,
-        0,
-        payloadDepth,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        None,
-      )
-      _ <- insertPublishedArtifact(
-        "artifact-analysis-current",
-        payload,
-        0,
-        payloadDepth,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        None,
-      )
+      _ <- insertPublishedArtifact("artifact-analysis-previous")
+      _ <- insertPublishedArtifact("artifact-analysis-current")
       _ <- pointToArtifacts("artifact-analysis-current", Some("artifact-analysis-previous"))
       repo <- repository
-      current <- repo.chunk(SeriesAnalysisChunkRequest(
-        SeriesAnalysisChunkKind.Aggregate,
-        titleId,
-        "artifact-analysis-current",
-        SeriesAnalysisScope.Overall,
-      ))
-      previous <- repo.chunk(SeriesAnalysisChunkRequest(
-        SeriesAnalysisChunkKind.Aggregate,
-        titleId,
-        "artifact-analysis-previous",
-        SeriesAnalysisScope.Overall,
-      ))
-      expired <- repo.chunk(SeriesAnalysisChunkRequest(
-        SeriesAnalysisChunkKind.Aggregate,
-        titleId,
-        "artifact-not-readable",
-        SeriesAnalysisScope.Overall,
-      ))
+      current <- repo.chunk(aggregateRequest("artifact-analysis-current"))
+      previous <- repo.chunk(aggregateRequest("artifact-analysis-previous"))
+      expired <- repo.chunk(aggregateRequest("artifact-not-readable"))
     yield
       assertHydratedAggregate(current, "artifact-analysis-current")
       assertHydratedAggregate(previous, "artifact-analysis-previous")
@@ -798,11 +723,6 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       )
 
   test("chunk display metadata uses one read-only repeatable-read transaction"):
-    val payload = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val depth = parser.parse(new String(payload, StandardCharsets.UTF_8))
-      .fold(error => fail(s"invalid aggregate fixture: $error"), jsonDepth)
     val transactions = new java.util.concurrent.atomic.AtomicInteger(0)
     val after =
       for
@@ -817,27 +737,13 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       yield ()
     for
       _ <- seedTitle
-      _ <- insertPublishedArtifact(
-        "artifact-metadata-snapshot",
-        payload,
-        0,
-        depth,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        None,
-      )
+      _ <- insertPublishedArtifact("artifact-metadata-snapshot")
       _ <- pointToArtifacts("artifact-metadata-snapshot", None)
       repo <- PostgresSeriesAnalysisRepositories.create[IO](
         Transactor.after.set(transactor, after),
         SeriesAnalysisReadConfig.defaults,
       ).map(_.analysis)
-      result <- repo.chunk(SeriesAnalysisChunkRequest(
-        SeriesAnalysisChunkKind.Aggregate,
-        titleId,
-        "artifact-metadata-snapshot",
-        SeriesAnalysisScope.Overall,
-      ))
+      result <- repo.chunk(aggregateRequest("artifact-metadata-snapshot"))
     yield
       assertHydratedAggregate(result, "artifact-metadata-snapshot")
       assertEquals(transactions.get(), 2)
@@ -850,24 +756,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         s"reader rejects stored generation $obsoleteVersion / $contract without deleting history"
       ):
         // Keep payload constant to isolate the publication metadata guard.
-        val payload = Files.readAllBytes(
-          repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-        )
-        val depth = parser.parse(new String(payload, StandardCharsets.UTF_8))
-          .fold(error => fail(s"invalid fixture: $error"), jsonDepth)
         for
           _ <- seedTitle
-          _ <-
-            insertPublishedArtifact(
-              "old",
-              payload,
-              0,
-              depth,
-              Some(contract),
-              None,
-              obsoleteVersion,
-              None
-            )
+          _ <- insertPublishedArtifact("old", obsoleteVersion, Some(contract), None, None)
           _ <- sql"""
           UPDATE series_analysis_title_states
           SET artifact_schema_version = $obsoleteVersion, validation_contract_id = $contract,
@@ -883,12 +774,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         """.update.run.transact(transactor)
           repo <- repository
           status <- repo.status(titleId)
-          chunk <- repo.chunk(SeriesAnalysisChunkRequest(
-            SeriesAnalysisChunkKind.Aggregate,
-            titleId,
-            "old",
-            SeriesAnalysisScope.Overall
-          ))
+          chunk <- repo.chunk(aggregateRequest("old"))
           retained <- sql"SELECT COUNT(*)::int FROM series_analysis_artifacts WHERE id = 'old'"
             .query[Int].unique.transact(transactor)
         yield
@@ -898,29 +784,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
   }
 
   test("bounded reads distinguish invalid scopes, corrupted indexed chunks and oversized material"):
-    val payload = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val depth =
-      parser.parse(new String(payload, StandardCharsets.UTF_8)).toOption.map(jsonDepth).get
-    val request = SeriesAnalysisChunkRequest(
-      SeriesAnalysisChunkKind.Aggregate,
-      titleId,
-      "artifact-bounded",
-      SeriesAnalysisScope.Overall,
-    )
+    val request = aggregateRequest("artifact-bounded")
     for
       _ <- seedTitle
-      _ <- insertPublishedArtifact(
-        request.artifactId,
-        payload,
-        0,
-        depth,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        None,
-      )
+      _ <- insertPublishedArtifact(request.artifactId)
       _ <- pointToArtifacts(request.artifactId, None)
       repo <- repository
       absent <- repo.chunk(request.copy(kind = SeriesAnalysisChunkKind.Review))
@@ -931,7 +798,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       ))
       bounded <- PostgresSeriesAnalysisRepositories.create[IO](
         transactor,
-        SeriesAnalysisReadConfig.defaults.copy(maxEncodedBytes = payload.length.toLong - 1)
+        SeriesAnalysisReadConfig.defaults.copy(maxEncodedBytes = aggregatePayload.length.toLong - 1)
       ).map(_.analysis)
       oversized <- bounded.chunk(request)
     yield
@@ -943,11 +810,6 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(oversized, Left(AppError.Internal("Invalid analysis artifact metadata.")))
 
   test("match context classifies live identity and pinned content in one snapshot"):
-    val aggregate = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val depth =
-      parser.parse(new String(aggregate, StandardCharsets.UTF_8)).toOption.map(jsonDepth).get
     val context = Files.readString(
       repositoryFile("docs/schemas/fixtures/series-analysis/match-context-payload-v1.json")
     ).replace("member-1", "member_ponta").getBytes(StandardCharsets.UTF_8)
@@ -958,41 +820,17 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       SeriesAnalysisScope.Overall,
       matchId = Some(MatchId.unsafeFromString("match-1"))
     )
-    def inclusion(result: Either[AppError, momo.api.domain.SeriesAnalysisChunk]) =
-      result.flatMap(chunk =>
-        parser.parse(new String(chunk.payload, StandardCharsets.UTF_8)).flatMap(
-          _.hcursor.downField("inclusion").get[String]("status")
-        ).leftMap(_ => AppError.Internal("invalid context response"))
-      )
+    def contextJson(result: Either[AppError, SeriesAnalysisChunk], expected: String)(using
+        munit.Location): Json =
+      val json = parsePayload(assertRight(result).payload)
+      assertEquals(json.hcursor.downField("inclusion").get[String]("status"), Right(expected))
+      json
     for
       _ <- seedTitle
-      _ <-
-      (sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
-          VALUES ('context-season', $titleId, '年度', 1), ('different-season', $titleId, '別年度', 2)""".update.run *>
-        sql"""INSERT INTO map_masters (id, game_title_id, name, display_order)
-          VALUES ('context-map', $titleId, '地図', 1)""".update.run *>
-        sql"""INSERT INTO held_events (id, held_date_iso, start_at)
-          VALUES ('context-event', '2026-08-09', $now)""".update.run *>
-        sql"""INSERT INTO matches (id, held_event_id, match_no_in_event, game_title_id,
-          layout_family, season_master_id, owner_member_id, map_master_id, played_at,
-          created_by_account_id, analysis_revision)
-          VALUES ('match-1', 'context-event', 1, $titleId, 'momotetsu_2', 'context-season',
-            'member_ponta', 'context-map', $now, $accountId, 1)""".update.run *>
-        sql"""INSERT INTO match_players (match_id, member_id, play_order, rank,
-          total_assets_man_yen, revenue_man_yen)
-          SELECT 'match-1', p.id, p.n, p.n, 0, 0 FROM (
-            VALUES ('member_eu', 1), ('member_ponta', 2), ('member_akane_mami', 3), ('member_otaka', 4)
-          ) p(id, n)""".update.run).transact(transactor)
-      _ <- insertPublishedArtifact(
-        request.artifactId,
-        aggregate,
-        0,
-        depth,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        Some(context),
-        11,
-        None,
-      )
+      _ <- seedLiveMatch(MatchId.unsafeFromString("match-1"), 1L)
+      _ <- sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
+          VALUES ('different-season', $titleId, '別年度', 2)""".update.run.transact(transactor)
+      _ <- insertPublishedArtifact(request.artifactId, 11, currentContract, Some(context), None)
       _ <- pointToArtifacts(request.artifactId, None)
       repo <- repository
       included <- repo.chunk(request)
@@ -1015,40 +853,25 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         record.id,
         MatchFixtures.update(record.copy(ownerMemberId = MemberId.unsafeFromString("member_eu"))),
         now.plusSeconds(1)
-      )
+      ).map(assertRight)
       revised <- sql"SELECT owner_member_id, analysis_revision FROM matches WHERE id = 'match-1'"
         .query[(String, Long)].unique.transact(transactor)
       changed <- repo.chunk(request)
     yield
-      assertEquals(inclusion(included), Right("included"))
-      assertEquals(missing, Left(AppError.NotFound("match", "missing-match")))
-      assertEquals(expired, Left(AppError.AnalysisArtifactExpired()))
-      assertEquals(inclusion(outside), Right("not_in_scope"))
-      assertEquals(inclusion(noChunk), Right("not_in_artifact"))
-      assertEquals(inclusion(changed), Right("match_changed_since_artifact"))
-      assertEquals(revised, ("member_eu", 2L))
-      val includedJson = included.toOption.flatMap(chunk =>
-        parser.parse(new String(chunk.payload, StandardCharsets.UTF_8)).toOption
-      ).get
+      val includedJson = contextJson(included, "included")
       assertEquals(
         includedJson.hcursor.downField("match").get[String]("ownerMemberId"),
         Right("member_ponta")
       )
-      val changedJson = changed.toOption.flatMap(chunk =>
-        parser.parse(new String(chunk.payload, StandardCharsets.UTF_8)).toOption
-      ).get
+      assertEquals(missing, Left(AppError.NotFound("match", "missing-match")))
+      assertEquals(expired, Left(AppError.AnalysisArtifactExpired()))
+      val _ = contextJson(outside, "not_in_scope")
+      val _ = contextJson(noChunk, "not_in_artifact")
+      assertEquals(revised, ("member_eu", 2L))
+      val changedJson = contextJson(changed, "match_changed_since_artifact")
       assertEquals(changedJson.hcursor.downField("match").focus, Some(Json.Null))
-      assertEquals(
-        changedJson.hcursor.downField("match").get[String]("ownerMemberId").toOption,
-        None
-      )
 
   test("exact reader fails closed when the active release still points to a legacy artifact"):
-    val payload = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val payloadDepth = parser.parse(new String(payload, StandardCharsets.UTF_8))
-      .fold(error => fail(s"invalid shared aggregate fixture: $error"), jsonDepth)
     val artifactId = "artifact-analysis-legacy"
     for
       _ <- seedTitle
@@ -1057,16 +880,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         SET artifact_schema_version = 2, validation_contract_id = NULL
         WHERE game_title_id = $titleId
       """.update.run.transact(transactor)
-      _ <- insertPublishedArtifact(
-        artifactId,
-        payload,
-        itemCount = 0,
-        nestingDepth = payloadDepth,
-        validationContractId = None,
-        contextPayload = None,
-        2,
-        None,
-      )
+      _ <- insertPublishedArtifact(artifactId, 2, None, None, None)
       _ <- sql"""
         UPDATE series_analysis_title_states
         SET current_artifact_id = $artifactId, pending_work = false
@@ -1074,20 +888,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       """.update.run.transact(transactor)
       repo <- repository
       status <- repo.status(titleId)
-      chunk <- repo.chunk(SeriesAnalysisChunkRequest(
-        SeriesAnalysisChunkKind.Aggregate,
-        titleId,
-        artifactId,
-        SeriesAnalysisScope.Overall,
-      ))
+      chunk <- repo.chunk(aggregateRequest(artifactId))
     yield
       assertEquals(status, Left(AppError.AnalysisStateUnavailable()))
       assertEquals(chunk, Left(AppError.AnalysisArtifactExpired()))
 
   test("pinned evidence reads current notes without changing its selection or stored payload"):
-    val aggregate = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
     val evidence = Files.readString(repositoryFile(
       "docs/schemas/fixtures/series-analysis/expected-rank-gap-evidence-drilldown-payload-v4.json"
     )).replace("member-1", "member_ponta").getBytes(StandardCharsets.UTF_8)
@@ -1102,46 +908,20 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     val matchId = MatchId.unsafeFromString("match-31")
     val maximumNote = "😀" * MatchNoteBody.MaximumCodePoints
     def rows(result: Either[AppError, SeriesAnalysisChunk]): List[Json] =
-      val chunk = result.fold(error => fail(s"failed to read evidence: $error"), identity)
+      val chunk = assertRight(result)
       assertEquals(chunk.artifact.artifactId, request.artifactId)
-      parser.parse(new String(chunk.payload, StandardCharsets.UTF_8))
-        .flatMap(_.hcursor.downField("payload").get[List[Json]]("above"))
+      parsePayload(chunk.payload).hcursor.downField("payload").get[List[Json]]("above")
         .fold(error => fail(s"invalid evidence response: $error"), identity)
     for
       _ <- seedTitle
-      _ <-
-      (sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
-          VALUES ('evidence-season', $titleId, '年度', 1)""".update.run *>
-        sql"""INSERT INTO map_masters (id, game_title_id, name, display_order)
-          VALUES ('evidence-map', $titleId, '地図', 1)""".update.run *>
-        sql"""INSERT INTO held_events (id, held_date_iso, start_at)
-          VALUES ('evidence-event', '2026-08-09', $now)""".update.run *>
-        sql"""INSERT INTO matches (id, held_event_id, match_no_in_event, game_title_id,
-          layout_family, season_master_id, owner_member_id, map_master_id, played_at,
-          created_by_account_id)
-          VALUES ($matchId, 'evidence-event', 1, $titleId, 'momotetsu_2', 'evidence-season',
-            'member_ponta', 'evidence-map', $now, $accountId)""".update.run *>
-        sql"""INSERT INTO match_players (match_id, member_id, play_order, rank,
-          total_assets_man_yen, revenue_man_yen)
-          SELECT $matchId, p.id, p.n, p.n, 0, 0 FROM (
-            VALUES ('member_eu', 1), ('member_ponta', 2), ('member_akane_mami', 3), ('member_otaka', 4)
-          ) p(id, n)""".update.run).transact(transactor)
-      _ <- insertPublishedArtifact(
-        request.artifactId,
-        aggregate,
-        0,
-        parser.parse(new String(aggregate, StandardCharsets.UTF_8)).toOption.map(jsonDepth).get,
-        Some("series-analysis-artifact-v11-full-validation-v3"),
-        None,
-        11,
-        Some(evidence),
-      )
+      _ <- seedLiveMatch(matchId, 0L)
+      _ <- insertPublishedArtifact(request.artifactId, 11, currentContract, None, Some(evidence))
       _ <- pointToArtifacts(request.artifactId, None)
       notes = new PostgresMatchNotesRepository[IO](transactor)
       _ <- notes.replace(
         matchId,
         MatchNoteVersion.Initial,
-        MatchNoteBody.fromString(maximumNote).toOption.flatten,
+        Some(MatchNoteBody.fromRequiredString(maximumNote).getOrElse(fail("invalid maximum note"))),
         accountId,
         now
       )
@@ -1150,7 +930,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- notes.replace(
         matchId,
         MatchNoteVersion.Initial.next,
-        MatchNoteBody.fromString("更新したメモ").toOption.flatten,
+        Some(MatchNoteBody.fromRequiredString("更新したメモ").getOrElse(fail("invalid updated note"))),
         accountId,
         now.plusSeconds(1)
       )
@@ -1172,16 +952,54 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(withoutNotes(firstRows), withoutNotes(deletedRows))
       assertEquals(stored.toList, evidence.toList)
 
+  private def seedLiveMatch(matchId: MatchId, revision: Long): IO[Unit] =
+    (sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
+          VALUES ('context-season', $titleId, '年度', 1)""".update.run *>
+      sql"""INSERT INTO map_masters (id, game_title_id, name, display_order)
+          VALUES ('context-map', $titleId, '地図', 1)""".update.run *>
+      sql"""INSERT INTO held_events (id, held_date_iso, start_at)
+          VALUES ('context-event', '2026-08-09', $now)""".update.run *>
+      sql"""INSERT INTO matches (id, held_event_id, match_no_in_event, game_title_id,
+          layout_family, season_master_id, owner_member_id, map_master_id, played_at,
+          created_by_account_id, analysis_revision)
+          VALUES ($matchId, 'context-event', 1, $titleId, 'momotetsu_2', 'context-season',
+            'member_ponta', 'context-map', $now, $accountId, $revision)""".update.run *>
+      sql"""INSERT INTO match_players (match_id, member_id, play_order, rank,
+          total_assets_man_yen, revenue_man_yen)
+          SELECT $matchId, p.id, p.n, p.n, 0, 0 FROM (
+            VALUES ('member_eu', 1), ('member_ponta', 2), ('member_akane_mami', 3), ('member_otaka', 4)
+          ) p(id, n)""".update.run).transact(transactor).void
+
+  private def currentContract = Some("series-analysis-artifact-v11-full-validation-v3")
+
+  private def aggregatePayload = Files.readAllBytes(
+    repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
+  )
+
+  private def aggregateRequest(id: String) =
+    SeriesAnalysisChunkRequest(
+      SeriesAnalysisChunkKind.Aggregate,
+      titleId,
+      id,
+      SeriesAnalysisScope.Overall
+    )
+
+  private def parsePayload(payload: Array[Byte])(using munit.Location): Json =
+    parser.parse(new String(payload, StandardCharsets.UTF_8))
+      .fold(error => fail(s"invalid analysis JSON: $error"), identity)
+
+  private def insertPublishedArtifact(artifactId: String): IO[Unit] =
+    insertPublishedArtifact(artifactId, 11, currentContract, None, None)
+
   private def insertPublishedArtifact(
       artifactId: String,
-      payload: Array[Byte],
-      itemCount: Int,
-      nestingDepth: Int,
+      artifactSchemaVersion: Int,
       validationContractId: Option[String],
       contextPayload: Option[Array[Byte]],
-      artifactSchemaVersion: Int,
       drilldownPayload: Option[Array[Byte]],
   ): IO[Unit] =
+    val payload = aggregatePayload
+    val nestingDepth = jsonDepth(parsePayload(payload))
     val algorithmVersion = "series-analysis-v16"
     val length = payload.length
     val checksum = sha256(payload)
@@ -1208,13 +1026,12 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum
       ) VALUES (
         $artifactId, 'overall', 'overall', $payload,
-        $length, $length, $itemCount, $nestingDepth, $checksum
+        $length, $length, 0, $nestingDepth, $checksum
       )
     """.update.run.void *> contextPayload.traverse_ { context =>
       val size = context.length
       val checksum = sha256(context)
-      val depth =
-        parser.parse(new String(context, StandardCharsets.UTF_8)).toOption.map(jsonDepth).get
+      val depth = jsonDepth(parsePayload(context))
       sql"""INSERT INTO series_analysis_match_context_artifacts (
         artifact_id, scope_key, scope_kind, match_id, source_match_revision, payload,
         encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum
@@ -1223,8 +1040,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     } *> drilldownPayload.traverse_ { drilldown =>
       val size = drilldown.length
       val checksum = sha256(drilldown)
-      val depth = parser.parse(new String(drilldown, StandardCharsets.UTF_8))
-        .toOption.map(jsonDepth).get
+      val depth = jsonDepth(parsePayload(drilldown))
       sql"""INSERT INTO series_analysis_drilldown_artifacts (
         artifact_id, scope_key, scope_kind, member_id, metric_id, payload,
         encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum
@@ -1253,17 +1069,13 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     """.update.run.void.transact(transactor)
 
   private def assertHydratedAggregate(
-      result: Either[AppError, momo.api.domain.SeriesAnalysisChunk],
+      result: Either[AppError, SeriesAnalysisChunk],
       artifactId: String,
-  ): Unit = result match
-    case Right(chunk) =>
-      val payload = parser.parse(new String(chunk.payload, StandardCharsets.UTF_8))
-        .fold(error => fail(s"expected JSON analysis payload, got $error"), identity)
-      val cursor = payload.hcursor
-      assertEquals(cursor.get[Int]("schemaVersion"), Right(7))
-      assertEquals(cursor.downField("artifact").get[String]("artifactId"), Right(artifactId))
-      assertEquals(cursor.downField("scope").get[String]("displayName"), Right("総合"))
-    case Left(error) => fail(s"expected hydrated aggregate $artifactId, got $error")
+  )(using munit.Location): Unit =
+    val cursor = parsePayload(assertRight(result).payload).hcursor
+    assertEquals(cursor.get[Int]("schemaVersion"), Right(7))
+    assertEquals(cursor.downField("artifact").get[String]("artifactId"), Right(artifactId))
+    assertEquals(cursor.downField("scope").get[String]("displayName"), Right("総合"))
 
   private def jsonDepth(value: Json): Int = value.arrayOrObject(
     1,

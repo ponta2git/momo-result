@@ -19,7 +19,7 @@ import momo.api.repositories.contract.OcrJobCreationStoreContract
 import momo.api.repositories.contract.OcrJobCreationStoreContract.{CreationFixture, CreationState}
 import momo.api.repositories.{OcrJobCreationPlan, OcrJobSubmissionBinding}
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class InMemoryOcrJobCreationStoreSpec
     extends MomoCatsEffectSuite with OcrJobCreationStoreContract:

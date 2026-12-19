@@ -29,9 +29,8 @@ import momo.api.http.{HttpAppTestFixtures, HttpRequestBodies}
 import momo.api.integration.PublishedArtifactInsertContract
 import momo.api.repositories.*
 import momo.api.testing.SeriesAnalysisPublicationFixtures.radarDocument
-import momo.api.testing.{JsonSchemaAssertions, TestImages, TestTags}
+import momo.api.testing.{JsonSchemaAssertions, MatchFixtures, TestImages, TestTags}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
-import momo.api.usecases.testing.MatchFixtures
 
 final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertContract
     with HttpAppTestFixtures

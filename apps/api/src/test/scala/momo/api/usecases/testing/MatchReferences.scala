@@ -13,6 +13,7 @@ import momo.api.adapters.inmemory.{
 import momo.api.domain.ids.*
 import momo.api.domain.{GameTitle, MapMaster, SeasonMaster}
 import momo.api.testing.AppErrorAssertions.assertRight
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.matchdrafts.MatchDraftInput
 
 private[usecases] final case class MatchReferences(
@@ -57,8 +58,15 @@ private[usecases] object MatchReferences:
     for
       refs <- empty
       _ <- MatchFixtures.seedWorldPrereqs(
-        refs.heldEvents, refs.gameTitles, refs.mapMasters, refs.seasonMasters,
-        heldEventId, titleId, mapId, seasonId, createdAt,
+        refs.heldEvents,
+        refs.gameTitles,
+        refs.mapMasters,
+        refs.seasonMasters,
+        heldEventId,
+        titleId,
+        mapId,
+        seasonId,
+        createdAt,
       )
       _ <- refs.gameTitles
         .createWithNextDisplayOrder(GameTitle(otherTitleId, "Japan", "reiwa", 2, createdAt))
@@ -67,6 +75,12 @@ private[usecases] object MatchReferences:
         .createWithNextDisplayOrder(MapMaster(otherMapId, otherTitleId, "West", 1, createdAt))
         .map(assertRight)
       _ <- refs.seasonMasters
-        .createWithNextDisplayOrder(SeasonMaster(otherSeasonId, otherTitleId, "Winter", 1, createdAt))
+        .createWithNextDisplayOrder(SeasonMaster(
+          otherSeasonId,
+          otherTitleId,
+          "Winter",
+          1,
+          createdAt
+        ))
         .map(assertRight)
     yield refs

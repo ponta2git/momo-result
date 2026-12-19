@@ -14,7 +14,7 @@ import momo.api.repositories.contract.MatchConfirmationRepositoryContract.{
   State
 }
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class InMemoryMatchConfirmationRepositorySpec
     extends MomoCatsEffectSuite with MatchConfirmationRepositoryContract:

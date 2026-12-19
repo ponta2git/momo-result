@@ -1,4 +1,4 @@
-package momo.api.usecases.testing
+package momo.api.testing
 
 import java.time.Instant
 
@@ -26,7 +26,7 @@ import momo.api.repositories.{
 }
 import momo.api.testing.AppErrorAssertions.assertRight
 
-object MatchFixtures:
+private[api] object MatchFixtures:
   def draftCommon(id: MatchDraftId, owner: AccountId, createdAt: Instant): MatchDraftCommon =
     MatchDraftCommon(
       id = id,

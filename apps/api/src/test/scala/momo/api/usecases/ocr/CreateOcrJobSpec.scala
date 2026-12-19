@@ -42,8 +42,7 @@ import momo.api.domain.{
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageStorage, ImageUpload, Sha256Hex, SourceImageIdempotencyHash}
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.testing.{TestImageStorage, TestImages}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.{MatchFixtures, TestImageStorage, TestImages}
 
 final class CreateOcrJobSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]

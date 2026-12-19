@@ -4,7 +4,7 @@ import munit.FunSuite
 
 import momo.api.domain.MatchValidationError.*
 import momo.api.domain.ids.MemberId
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class FourPlayersSpec extends FunSuite:
   private val allowed = MatchFixtures.allowedMembers(List("m1", "m2", "m3", "m4", "m5"))

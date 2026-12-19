@@ -15,7 +15,7 @@ import momo.api.domain.ids.*
 import momo.api.errors.AppError
 import momo.api.repositories.MatchConfirmationResult
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class PostgresGameTitleDeletionConcurrencySpec extends IntegrationSuite:
   private val now = Instant.parse("2026-10-16T00:00:00Z")

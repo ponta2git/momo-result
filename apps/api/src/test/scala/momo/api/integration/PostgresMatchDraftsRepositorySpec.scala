@@ -13,7 +13,7 @@ import momo.api.domain.{HeldEvent, MatchDraft, MatchDraftEdit, MatchDraftStatus,
 import momo.api.errors.AppError
 import momo.api.repositories.{MatchDraftAttachmentResult, MatchDraftUpdateResult}
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class PostgresMatchDraftsRepositorySpec extends IntegrationSuite:
 

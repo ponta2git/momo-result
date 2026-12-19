@@ -35,8 +35,7 @@ import momo.api.domain.{
 }
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.testing.{JsonSchemaAssertions, SeriesAnalysisPublicationFixtures}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.{JsonSchemaAssertions, MatchFixtures, SeriesAnalysisPublicationFixtures}
 
 final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with JsonSchemaAssertions:
   private val now = Instant.parse("2026-08-09T00:00:00Z")

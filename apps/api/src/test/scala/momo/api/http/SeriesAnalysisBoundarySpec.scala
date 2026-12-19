@@ -24,7 +24,10 @@ final class SeriesAnalysisBoundarySpec extends MomoCatsEffectSuite with HttpAppT
         uri"/api/analytics/series-comparison/v2/status?gameTitleId=title_momotetsu_2",
       )
       requests.traverse_ { path =>
-        httpApp.run(Request[IO](Method.GET, path)).flatMap(assertProblem(_, Status.Unauthorized, "UNAUTHORIZED"))
+        httpApp.run(Request[IO](
+          Method.GET,
+          path
+        )).flatMap(assertProblem(_, Status.Unauthorized, "UNAUTHORIZED"))
       }
   }
 
@@ -110,6 +113,10 @@ final class SeriesAnalysisBoundarySpec extends MomoCatsEffectSuite with HttpAppT
   app.test("radar history rejects limits outside the supported range") { http =>
     List(0, 51).traverse_ { limit =>
       val history = uri"/api/admin/series-analysis/radar/revisions".withQueryParam("limit", limit)
-      http.run(readGet(history)).flatMap(assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED"))
+      http.run(readGet(history)).flatMap(assertProblem(
+        _,
+        Status.UnprocessableContent,
+        "VALIDATION_FAILED"
+      ))
     }
   }

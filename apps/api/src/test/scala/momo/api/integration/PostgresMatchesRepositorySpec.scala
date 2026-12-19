@@ -38,7 +38,7 @@ import momo.api.repositories.{
   SourceImageStatus
 }
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException, assertRight}
-import momo.api.testing.TestImages
+import momo.api.testing.{MatchFixtures, TestImages}
 import momo.api.usecases.matchdrafts.{GetMatchDraftSourceImages, MatchDraftSourceImageKind}
 import momo.api.usecases.matches.{
   ConfirmMatch,
@@ -47,7 +47,6 @@ import momo.api.usecases.matches.{
   UpdateMatch,
   UpdateMatchCommand
 }
-import momo.api.usecases.testing.MatchFixtures
 
 final class PostgresMatchesRepositorySpec extends PostgresMatchFixtures
     with MatchConfirmationRepositoryContract:

@@ -22,9 +22,8 @@ import momo.api.integration.IntegrationSuite
 import momo.api.repositories.MatchConfirmationResult
 import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.SeriesAnalysisPublicationFixtures.radarDocument
-import momo.api.testing.{JsonSchemaAssertions, SeriesAnalysisPublicationFixtures}
+import momo.api.testing.{JsonSchemaAssertions, MatchFixtures, SeriesAnalysisPublicationFixtures}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
-import momo.api.usecases.testing.MatchFixtures
 
 final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     with JsonSchemaAssertions:

@@ -19,7 +19,9 @@ final class ListSearchCodecSpec extends FunSuite:
       "from must be on or before to",
     )
 
-  test("note filters trim browser whitespace before counting code points and reject internal controls"):
+  test(
+    "note filters trim browser whitespace before counting code points and reject internal controls"
+  ):
     val whitespace = " \u3000\u00a0\ufeff\u2028\t\r\n"
     val query = "𠮷" * 50
     assertEquals(parseNoteQuery(Some(whitespace)), Right(None))

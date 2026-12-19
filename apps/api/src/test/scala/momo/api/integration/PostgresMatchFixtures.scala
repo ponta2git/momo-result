@@ -9,7 +9,7 @@ import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.repositories.MatchConfirmationResult
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 /** The match and event readers consume the same persisted records as the write suite. */
 abstract class PostgresMatchFixtures extends IntegrationSuite:
@@ -53,8 +53,15 @@ abstract class PostgresMatchFixtures extends IntegrationSuite:
       at: Instant,
       players: FourPlayers,
   ): MatchRecord = MatchFixtures.matchRecord(
-    MatchId.unsafeFromString(id), event, matchNo, gameTitleId, seasonMasterId, mapMasterId,
-    at, at, MatchFixtures.DbMemberValues,
+    MatchId.unsafeFromString(id),
+    event,
+    matchNo,
+    gameTitleId,
+    seasonMasterId,
+    mapMasterId,
+    at,
+    at,
+    MatchFixtures.DbMemberValues,
   ).copy(createdByAccountId = AccountId.unsafeFromString("account_ponta"), players = players)
 
   /** Ranks are supplied in member order, independent of the query's sort order. */

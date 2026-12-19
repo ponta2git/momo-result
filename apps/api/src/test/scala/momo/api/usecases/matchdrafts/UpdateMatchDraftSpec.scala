@@ -8,7 +8,7 @@ import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchDraftStatus, MatchNoInEvent}
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.testing.MatchReferences.*
 
 final class UpdateMatchDraftSpec extends MomoCatsEffectSuite:

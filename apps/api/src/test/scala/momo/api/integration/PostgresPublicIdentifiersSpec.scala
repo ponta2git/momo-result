@@ -16,7 +16,7 @@ import momo.api.http.HttpAssertions.{assertProblem, jsonField}
 import momo.api.http.HttpRequestBodies
 import momo.api.repositories.MatchConfirmationResult
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 /** Run against both the pinned legacy migrations and the public-number expand snapshot. */
 final class PostgresPublicIdentifiersSpec extends PostgresHttpAppTestFixtures:

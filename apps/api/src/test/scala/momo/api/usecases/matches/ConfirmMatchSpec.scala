@@ -13,7 +13,7 @@ import momo.api.domain.{GameTitle, MatchDraft}
 import momo.api.errors.AppError
 import momo.api.repositories.MatchConfirmationRepository
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.testing.MatchReferences.*
 
 final class ConfirmMatchSpec extends MomoCatsEffectSuite:

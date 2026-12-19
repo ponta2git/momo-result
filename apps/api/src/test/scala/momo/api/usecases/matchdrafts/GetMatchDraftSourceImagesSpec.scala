@@ -20,8 +20,7 @@ import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchNoInEvent, ScreenType, StoredImage}
 import momo.api.ports.storage.{ImageStorage, ImageUpload}
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException, assertRight}
-import momo.api.testing.{NoReadImageStore, TestImageStorage, TestImages}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.{MatchFixtures, NoReadImageStore, TestImageStorage, TestImages}
 
 final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
   private val accountId = AccountId.unsafeFromString("account-1")

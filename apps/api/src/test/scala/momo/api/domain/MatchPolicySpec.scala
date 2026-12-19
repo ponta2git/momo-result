@@ -4,7 +4,7 @@ import munit.FunSuite
 
 import momo.api.domain.MatchValidationError.*
 import momo.api.domain.ids.*
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class MatchPolicySpec extends FunSuite:
   private val memberValues = List("a", "b", "c", "d")

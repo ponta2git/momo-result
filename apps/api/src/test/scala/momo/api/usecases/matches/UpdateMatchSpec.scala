@@ -14,7 +14,7 @@ import momo.api.domain.{
   MatchRecord
 }
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.testing.MatchReferences.*
 
 final class UpdateMatchSpec extends MomoCatsEffectSuite:

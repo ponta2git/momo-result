@@ -5,7 +5,7 @@ import java.time.Instant
 import munit.FunSuite
 
 import momo.api.domain.ids.*
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class MatchDraftLifecycleSpec extends FunSuite:
   private val createdAt = Instant.parse("2026-05-04T10:00:00Z")

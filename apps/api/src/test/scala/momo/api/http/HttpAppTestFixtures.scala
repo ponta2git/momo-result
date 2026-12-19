@@ -20,8 +20,7 @@ import momo.api.config.{AppConfig, AppEnv}
 import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
 import momo.api.errors.AppError
 import momo.api.http.HttpAssertions.{expectOk, jsonField}
-import momo.api.testing.TestImages
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.{MatchFixtures, TestImages}
 
 trait HttpAppTestFixtures:
   this: MomoCatsEffectSuite =>

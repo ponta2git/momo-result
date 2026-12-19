@@ -30,8 +30,7 @@ import momo.api.http.HttpAppTestFixtures
 import momo.api.integration.IntegrationSuite
 import momo.api.repositories.{MatchConfirmationResult, MatchDraftConfirmation, RepositoryResult}
 import momo.api.testing.AppErrorAssertions.{assertAppException, assertRight as right}
-import momo.api.testing.TestTags
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.{MatchFixtures, TestTags}
 
 final class PostgresAchievementsRepositorySpec extends IntegrationSuite with HttpAppTestFixtures:
   override protected def databaseTag: munit.Tag = TestTags.CanonicalDbIntegration

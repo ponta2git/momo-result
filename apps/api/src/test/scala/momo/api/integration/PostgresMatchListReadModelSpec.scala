@@ -12,7 +12,7 @@ import momo.api.domain.ids.*
 import momo.api.domain.matchlist.MatchListProjection
 import momo.api.repositories.MatchListReadModel
 import momo.api.testing.AppErrorAssertions.assertRight
-import momo.api.usecases.testing.MatchFixtures
+import momo.api.testing.MatchFixtures
 
 final class PostgresMatchListReadModelSpec extends PostgresMatchFixtures:
   private val westMapId = MapMasterId.unsafeFromString("map_west")

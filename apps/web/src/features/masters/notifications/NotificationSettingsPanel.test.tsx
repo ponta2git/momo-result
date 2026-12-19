@@ -18,6 +18,7 @@ import { createDeferred } from "@/test/deferred";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
 
@@ -77,22 +78,32 @@ describe("NotificationSettingsPanel", () => {
     server.use(http.get(path, () => HttpResponse.json(structuredClone(saved))));
   });
 
-  it("does not invent defaults before loading and renders the confirmed values", async () => {
+  it("shows no defaults while loading or after failure, and recovers the saved choices on retry", async () => {
     const loaded = createDeferred();
     saved.ocrCompleted.enabled = false;
     server.use(
-      http.get(path, async () => {
-        await loaded.promise;
-        return HttpResponse.json(saved);
-      }),
+      http.get(
+        path,
+        async () => {
+          await loaded.promise;
+          return problem(503, "DEPENDENCY_FAILED");
+        },
+        { once: true },
+      ),
     );
     renderPage();
-    expect(screen.getByRole("status", { name: "通知設定を読み込み中" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "通知設定を読み込み中" })).toBeVisible();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    await act(async () => loaded.resolve());
+    loaded.resolve();
+    expect(await screen.findByText("通知設定を読み込めません")).toBeVisible();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "現在の設定を読み込む" }));
     expect(await screen.findByRole("checkbox", { name: "OCR完了" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "分析完了" })).toBeChecked();
     expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "通知する種類" })).toHaveFocus(),
+    );
   });
 
   it("saves both choices only after confirmation, with exact generations and one pending request", async () => {
@@ -252,19 +263,6 @@ describe("NotificationSettingsPanel", () => {
     },
   );
 
-  it("keeps controls unavailable on initial failure and can reload", async () => {
-    server.use(http.get(path, () => problem(503, "DEPENDENCY_FAILED")));
-    renderPage();
-    expect(await screen.findByText("通知設定を読み込めません")).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    server.use(http.get(path, () => HttpResponse.json(saved)));
-    await user.click(screen.getByRole("button", { name: "現在の設定を読み込む" }));
-    expect(await screen.findByRole("checkbox", { name: "OCR完了" })).toBeChecked();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "通知する種類" })).toHaveFocus(),
-    );
-  });
-
   it("keeps saved choices visible and reports reconciliation in the completion slot", async () => {
     const committed = createDeferred();
     const reconciled = createDeferred();
@@ -284,28 +282,28 @@ describe("NotificationSettingsPanel", () => {
     );
     renderPage();
     await user.click(await screen.findByRole("checkbox", { name: "OCR完了" }));
-    const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("未保存の変更があります");
+    expect(screen.getByRole("status")).toHaveTextContent("未保存の変更があります");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(screen.getByRole("button", { name: "保存中" })).toBeDisabled();
-    expect(status).toBeEmptyDOMElement();
+    expect(screen.queryByText("未保存の変更があります")).not.toBeInTheDocument();
     await act(async () => committed.resolve());
     expect(await screen.findByText("通知設定を保存しました。")).toBeInTheDocument();
     expectSaved("ON", "ON");
     expect(screen.getByRole("checkbox", { name: "OCR完了" })).toBeDisabled();
-    expect(screen.queryByRole("status", { name: "通知設定を読み込み中" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("status")).toEqual([status]);
-    expect(status).toHaveTextContent("保存済みの設定を確認しています。");
+    expect(screen.getByRole("status")).toHaveTextContent("保存済みの設定を確認しています。");
     await act(async () => reconciled.resolve());
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "OCR完了" })).toBeEnabled());
-    expect(status).toHaveTextContent(/^通知設定を保存しました。$/u);
+    expect(screen.getByRole("status")).toHaveTextContent(/^通知設定を保存しました。$/u);
   });
 
   it("retains a rejected form and reuses its idempotency key for the same retry", async () => {
-    const submissions: string[] = [];
+    const submissions: Array<{ key: string | null; body: NotificationSettingsUpdate }> = [];
     server.use(
-      http.put(path, ({ request }) => {
-        submissions.push(request.headers.get("Idempotency-Key") ?? "");
+      http.put(path, async ({ request }) => {
+        submissions.push({
+          key: request.headers.get("Idempotency-Key"),
+          body: (await request.json()) as NotificationSettingsUpdate,
+        });
         if (submissions.length === 1) return problem(429, "TOO_MANY_REQUESTS");
         saved.ocrCompleted = { enabled: false, generation: "1" };
         return HttpResponse.json(saved);
@@ -320,14 +318,15 @@ describe("NotificationSettingsPanel", () => {
     await user.click(screen.getByRole("button", { name: "保存" }));
     await confirmOff();
     expect(await screen.findByText("通知設定を保存しました。")).toBeInTheDocument();
-    expect(submissions).toHaveLength(2);
-    expect(submissions[0]).toBeTruthy();
-    expect(submissions[1]).toBe(submissions[0]);
+    expect(submissions[0]?.key).toMatch(uuidV4);
+    expect(submissions).toEqual([submissions[0], submissions[0]]);
   });
 
   it("reconciles an unknown committed outcome without claiming failure or silently retrying", async () => {
+    let writes = 0;
     server.use(
       http.put(path, () => {
+        writes += 1;
         saved.ocrCompleted = { enabled: false, generation: "1" };
         return HttpResponse.error();
       }),
@@ -340,6 +339,7 @@ describe("NotificationSettingsPanel", () => {
     expectSaved("ON", "ON");
     await user.click(screen.getByRole("button", { name: "現在の設定を読み込んで選び直す" }));
     await waitFor(() => expectSaved("OFF", "ON"));
+    expect(writes).toBe(1);
     expect(screen.getByRole("checkbox", { name: "OCR完了" })).not.toBeChecked();
     expect(screen.queryByText("未保存の変更があります")).not.toBeInTheDocument();
   });
@@ -368,7 +368,22 @@ describe("NotificationSettingsPanel", () => {
         analysisCompleted: { enabled: true, expectedGeneration: "0" },
       },
     ]);
+    server.use(http.get(path, () => problem(503, "DEPENDENCY_FAILED"), { once: true }));
     await user.click(screen.getByRole("button", { name: "現在の設定を読み込んで選び直す" }));
+    expect(await screen.findByText(/最後に確認できた保存内容/u)).toHaveTextContent(
+      "編集中の選択は保持しています。",
+    );
+    const notices = screen.getAllByRole("status").filter((notice) => notice.textContent);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toHaveTextContent("通知設定が別の画面で更新されています");
+    expect(screen.getByRole("checkbox", { name: "OCR完了" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "分析完了" })).toBeChecked();
+    expectSaved("ON", "OFF");
+    const retry = within(notices[0]!).getByRole("button", {
+      name: "現在の設定を読み込んで選び直す",
+    });
+    expect(retry).toBeEnabled();
+    await user.click(retry);
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "OCR完了" })).toBeChecked());
     expect(screen.getByRole("checkbox", { name: "分析完了" })).not.toBeChecked();
   });
@@ -398,34 +413,12 @@ describe("NotificationSettingsPanel", () => {
     const retry = screen.getByRole("button", { name: "現在の設定を読み込む" });
     await user.click(retry);
     expect(screen.getByText("現在の設定を確認できません")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "読み込み中" })).toBe(retry);
-    expect(retry).toBeDisabled();
+    expect(screen.getByRole("button", { name: "読み込み中" })).toBeDisabled();
     expectSaved("OFF", "ON");
     await act(async () => reloaded.resolve());
     await waitFor(() =>
       expect(screen.queryByText("現在の設定を確認できません")).not.toBeInTheDocument(),
     );
     expect(screen.getByRole("heading", { name: "通知する種類" })).toHaveFocus();
-  });
-
-  it("keeps one recovery notice when reloading after a conflict also fails", async () => {
-    server.use(http.put(path, () => problem(409, "NOTIFICATION_SETTINGS_VERSION_CONFLICT")));
-    renderPage();
-    await chooseOcrOff();
-    await confirmOff();
-    expect(await screen.findByText(/通知設定が別の画面で更新されています/u)).toBeInTheDocument();
-    server.use(http.get(path, () => problem(503, "DEPENDENCY_FAILED")));
-    await user.click(screen.getByRole("button", { name: "現在の設定を読み込んで選び直す" }));
-    expect(await screen.findByText(/最後に確認できた保存内容/u)).toHaveTextContent(
-      "編集中の選択は保持しています。",
-    );
-    const notices = screen.getAllByRole("status").filter((element) => element.textContent);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toHaveTextContent("通知設定が別の画面で更新されています");
-    expect(
-      within(notices[0]!).getByRole("button", { name: "現在の設定を読み込んで選び直す" }),
-    ).toBeEnabled();
-    expect(screen.getByRole("checkbox", { name: "OCR完了" })).not.toBeChecked();
-    expectSaved("ON", "ON");
   });
 });

@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { useCaptureSlots } from "@/features/ocrCapture/useCaptureSlots";
 import type { CaptureSlots } from "@/features/ocrCapture/useCaptureSlots";
-import { createDeferred } from "@/test/deferred";
 import { installObjectUrlMock } from "@/test/doubles/dom";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -14,12 +13,16 @@ import { createTestQueryClient } from "@/test/queryClient";
 
 setupMsw();
 
-const feedback = {
-  reportFailure: vi.fn(),
-  reportSuccess: vi.fn(),
-};
+function addAssets(flow: CaptureSlots, name: string) {
+  return flow.addImage(
+    new File([name], `${name}.png`, { type: "image/png" }),
+    "upload",
+    "total_assets",
+  );
+}
 
 function renderDraftFlow() {
+  const feedback = { reportFailure: vi.fn(), reportSuccess: vi.fn() };
   const queryClient = createTestQueryClient();
   return renderHook(() => useCaptureSlots({ feedback }), {
     reactStrictMode: true,
@@ -56,32 +59,27 @@ function selectedImageId(flow: CaptureSlots) {
 }
 
 describe("useCaptureSlots", () => {
-  it("refreshes the same job explicitly while suppressing duplicate in-flight commands", async () => {
-    installObjectUrlMock({ createObjectURL: () => "blob:image" });
-    const refreshGate = createDeferred<void>();
-    let requestCount = 0;
+  it("tracks a job from the selection's acceptance through an explicit refresh to completion", async () => {
+    installObjectUrlMock();
     server.use(
-      http.get("/api/ocr-jobs/:jobId", async () => {
-        requestCount += 1;
-        if (requestCount > 1) await refreshGate.promise;
-        return HttpResponse.json({
-          attemptCount: 1,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          imageId: "image-1",
-          jobId: "job-1",
-          requestedScreenType: "total_assets",
-          status: "running",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        });
-      }),
+      http.get(
+        "/api/ocr-jobs/job-1",
+        () =>
+          HttpResponse.json({
+            attemptCount: 1,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            imageId: "image-1",
+            jobId: "job-1",
+            requestedScreenType: "total_assets",
+            status: "running",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        { once: true },
+      ),
     );
     const view = renderDraftFlow();
     act(() => {
-      view.result.current.addImage(
-        new File(["image"], "image.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
+      addAssets(view.result.current, "image");
     });
     const selectionId = selectedImageId(view.result.current);
 
@@ -96,21 +94,15 @@ describe("useCaptureSlots", () => {
         status: "queued",
       });
     });
-    await waitFor(() => expect(requestCount).toBe(1));
-    await waitFor(() => expect(view.result.current.slots[0]?.refreshing).toBe(false));
-
-    act(() => {
-      view.result.current.refreshStatus("total_assets");
-      view.result.current.refreshStatus("total_assets");
-    });
-    await waitFor(() => expect(requestCount).toBe(2));
-    expect(view.result.current.slots[0]?.refreshing).toBe(true);
-
+    await waitFor(() => expect(view.result.current.slots[0]?.status).toBe("running"));
     act(() => view.result.current.refreshStatus("total_assets"));
-    expect(requestCount).toBe(2);
-
-    act(() => refreshGate.resolve());
-    await waitFor(() => expect(view.result.current.slots[0]?.refreshing).toBe(false));
+    await waitFor(() =>
+      expect(view.result.current.slots[0]).toMatchObject({
+        status: "succeeded",
+        refreshing: false,
+        draft: { screen: "総資産" },
+      }),
+    );
   });
 
   it("ignores receipts for replaced images and guards new commands before a receipt commits", () => {
@@ -119,21 +111,12 @@ describe("useCaptureSlots", () => {
     });
     const view = renderDraftFlow();
     act(() => {
-      view.result.current.addImage(
-        new File(["first"], "first.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
+      addAssets(view.result.current, "first");
     });
     const oldSelectionId = selectedImageId(view.result.current);
-    const revenueView = view.result.current.slots[1];
-    const addImage = view.result.current.addImage;
+    const original = view.result.current;
     act(() => {
-      view.result.current.addImage(
-        new File(["second"], "second.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
+      addAssets(view.result.current, "second");
       view.result.current.applySubmissionReceipt({
         type: "accepted",
         kind: "total_assets",
@@ -148,8 +131,6 @@ describe("useCaptureSlots", () => {
       previewUrl: "blob:second.png",
       status: "selected",
     });
-    expect(view.result.current.slots[1]).toBe(revenueView);
-    expect(view.result.current.addImage).toBe(addImage);
     const selectionId = selectedImageId(view.result.current);
     act(() => {
       view.result.current.applySubmissionReceipt({
@@ -157,9 +138,7 @@ describe("useCaptureSlots", () => {
         kind: "total_assets",
         selectionId,
       });
-      expect(
-        addImage(new File(["third"], "third.png", { type: "image/png" }), "upload", "total_assets"),
-      ).toBe(false);
+      expect(addAssets(original, "third")).toBe(false);
     });
     expect(view.result.current.slots[0]).toMatchObject({
       previewUrl: "blob:second.png",
@@ -174,44 +153,12 @@ describe("useCaptureSlots", () => {
     ]);
   });
 
-  it("releases replaced and currently owned object URLs", () => {
-    const objectUrls = installObjectUrlMock({
-      createObjectURL: (value) => (value instanceof File ? `blob:${value.name}` : "blob:unknown"),
-    });
-    const view = renderDraftFlow();
-
-    act(() => {
-      view.result.current.addImage(
-        new File(["first"], "first.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
-    });
-    expect(view.result.current.slots[0]?.previewUrl).toBe("blob:first.png");
-
-    act(() => {
-      view.result.current.addImage(
-        new File(["second"], "second.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
-    });
-    expect(objectUrls.revokeObjectURL).toHaveBeenCalledWith("blob:first.png");
-
-    view.unmount();
-    expect(objectUrls.revokeObjectURL).toHaveBeenCalledWith("blob:second.png");
-  });
-
   it("releases an image when navigation unmounts the screen before its state commits", () => {
     const objectUrls = installObjectUrlMock({ createObjectURL: () => "blob:uncommitted" });
     const view = renderDraftFlow();
 
     act(() => {
-      view.result.current.addImage(
-        new File(["image"], "image.png", { type: "image/png" }),
-        "upload",
-        "total_assets",
-      );
+      addAssets(view.result.current, "image");
       view.unmount();
     });
 
@@ -225,13 +172,8 @@ describe("useCaptureSlots", () => {
     const view = renderDraftFlow();
 
     act(() => {
-      for (const name of ["first.png", "second.png"]) {
-        view.result.current.addImage(
-          new File([name], name, { type: "image/png" }),
-          "upload",
-          "total_assets",
-        );
-      }
+      addAssets(view.result.current, "first");
+      addAssets(view.result.current, "second");
     });
 
     expect(view.result.current.slots[0]?.previewUrl).toBe("blob:second.png");

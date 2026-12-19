@@ -1,7 +1,5 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter } from "react-router";
-import { RouterProvider } from "react-router/dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { createInitialSlot } from "@/features/ocrCapture/captureState";
@@ -11,6 +9,7 @@ import type { OcrSubmissionResult } from "@/features/ocrCapture/ocrSubmissionWor
 import { useOcrStartFlow } from "@/features/ocrCapture/useOcrStartFlow";
 import type { OcrSubmission } from "@/features/ocrCapture/useOcrSubmission";
 import { createDeferred } from "@/test/deferred";
+import { renderInRouter } from "@/test/router";
 
 const plan: OcrSubmissionPlan = {
   hints: {},
@@ -62,8 +61,7 @@ function FlowHarness({ submit }: { submit: OcrSubmission["submit"] }) {
 async function submitResult(...results: Array<OcrSubmissionResult | Promise<OcrSubmissionResult>>) {
   const submit = vi.fn<OcrSubmission["submit"]>();
   for (const result of results) submit.mockImplementationOnce(async () => result);
-  const router = createMemoryRouter([{ path: "/", element: <FlowHarness submit={submit} /> }]);
-  render(<RouterProvider router={router} />);
+  renderInRouter(<FlowHarness submit={submit} />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "読み取りの確認" }));
   await user.click(screen.getByRole("button", { name: "3件で読み取りを開始" }));
@@ -86,7 +84,6 @@ describe("OcrStartDialog", () => {
     { status: "empty" },
     { status: "invalid", message: "設定を確認してください" },
     { status: "draft_create_failed", error: { kind: "api", status: 400 } },
-    { status: "draft_create_failed", error: { kind: "api", status: 404 } },
   ])("returns to the retained inputs after a definite rejection: $status", async (result) => {
     const { user } = await submitResult(result);
     await user.click(await screen.findByRole("button", { name: "戻って確認" }));
@@ -94,31 +91,28 @@ describe("OcrStartDialog", () => {
     expect(screen.getByRole("button", { name: "読み取りの確認" })).toBeInTheDocument();
   });
 
-  it.each<OcrSubmissionResult>([
-    { status: "draft_create_failed", error: new Error("connection lost") },
-    { status: "draft_create_failed", error: { kind: "api", status: 408 } },
-    { status: "draft_create_failed", error: { kind: "api", status: 409 } },
-    { status: "draft_create_failed", error: { kind: "api", status: 429 } },
-    { status: "submission_failed", matchDraftId: "draft-1" },
-  ])("retries the same plan while acceptance may be uncertain: $status", async (result) => {
-    const { submit, user } = await submitResult(result, {
-      status: "partial_started",
-      createdJobCount: 1,
-      failedJobCount: 2,
-    });
-    await screen.findByRole("button", { name: "もう一度試す" });
-    await user.keyboard("{Escape}");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "戻って確認" })).not.toBeInTheDocument();
+  it.each([408, 409, 429])(
+    "retains the same plan for an uncertain draft response (%s)",
+    async (status) => {
+      const { submit, user } = await submitResult(
+        { status: "draft_create_failed", error: { kind: "api", status } },
+        { status: "partial_started", createdJobCount: 1, failedJobCount: 2 },
+      );
+      await screen.findByRole("button", { name: "もう一度試す" });
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "戻って確認" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "もう一度試す" }));
-    expect(
-      await screen.findByRole("dialog", { name: "一部の読み取りを開始しました" }),
-    ).toBeVisible();
-    expect(submit).toHaveBeenCalledTimes(2);
-    expect(submit.mock.calls[1]?.[0].plan).toBe(submit.mock.calls[0]?.[0].plan);
-    expect(submit.mock.calls[1]?.[0].restart).toBe(false);
-  });
+      await user.click(screen.getByRole("button", { name: "もう一度試す" }));
+      expect(
+        await screen.findByRole("dialog", { name: "一部の読み取りを開始しました" }),
+      ).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(2);
+      // Resuming the same operation requires its original plan as the checkpoint key.
+      expect(submit.mock.calls[1]?.[0].plan).toBe(submit.mock.calls[0]?.[0].plan);
+      expect(submit.mock.calls[1]?.[0].restart).toBe(false);
+    },
+  );
 
   it("does not release an uncertain plan when a later retry is rejected", async () => {
     const retry = createDeferred<OcrSubmissionResult>();

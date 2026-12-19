@@ -201,12 +201,12 @@ describe("exact presentation", () => {
   });
 });
 
-function record(counts: [number, number, number, number]) {
-  return {
-    rankCounts: counts,
-    window: { averageRank: 0, period: {} as never, rankSum: 0, windowSize: 20 },
-  };
+function record(rankCounts: [number, number, number, number]) {
+  const windowSize = rankCounts.reduce((games, count) => games + count, 0);
+  const rankSum = rankCounts.reduce((sum, count, index) => sum + count * (index + 1), 0);
+  return { rankCounts, window: { averageRank: rankSum / windowSize, period, rankSum, windowSize } };
 }
+
 function data(types: Array<ReturnType<typeof record>>) {
   return { examples: { status: "available" as const, types } };
 }

@@ -79,8 +79,7 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
   const recentRankScrollbar = page.getByRole("slider", { name: "直近順位を横スクロール" });
   const recentRankPlayerLinks = page
     .getByRole("table", { name: "直近の試合順位" })
-    .getByRole("row")
-    .nth(1)
+    .getByRole("row", { name: /ぽんた/u })
     .getByRole("link");
   await recentRankScrollbar.focus();
   await recentRankScrollbar.press("Home");

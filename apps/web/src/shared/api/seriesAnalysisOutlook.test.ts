@@ -71,20 +71,16 @@ describe("outlook artifact reads", () => {
     };
     const one = seriesAnalysisOutlookWindowQueryOptions({ ...query, windowSize: 1 });
     const thousand = seriesAnalysisOutlookWindowQueryOptions({ ...query, windowSize: 1000 });
-    try {
-      await expect(client.fetchQuery(one)).resolves.toMatchObject({
-        status: "available",
-        windowSize: 1,
-      });
-      await expect(client.fetchQuery(thousand)).resolves.toMatchObject({
-        status: "insufficient",
-        windowSize: 1000,
-        window: null,
-      });
-      expect(client.getQueryData(one.queryKey)).toEqual(first);
-    } finally {
-      client.clear();
-    }
+    await expect(client.fetchQuery(one)).resolves.toMatchObject({
+      status: "available",
+      windowSize: 1,
+    });
+    await expect(client.fetchQuery(thousand)).resolves.toMatchObject({
+      status: "insufficient",
+      windowSize: 1000,
+      window: null,
+    });
+    expect(client.getQueryData(one.queryKey)).toEqual(first);
   });
 
   it("rejects a response from an obsolete artifact generation before exposing it to consumers", async () => {

@@ -71,7 +71,6 @@ describe("series analysis live query options", () => {
         error: null,
         unavailable: false,
       });
-      client.clear();
     },
   );
 });

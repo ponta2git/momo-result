@@ -95,14 +95,15 @@ export function dockerFailure(operation: string, phase: string, error: unknown) 
   );
 }
 
-// Full HD synthetic inputs exercise the real upload / checksum / image decoder boundary.
-export async function writeImages(directory: string) {
+// Use uncompressed 16:9 RGB for the memory suite to exercise both transfer directions
+// near the upload bound. The normal suites keep their small, full-HD inputs.
+export async function writeImages(directory: string, large = false) {
   const images: Partial<
     Record<(typeof screens)[number], { path: string; size: number; sha256: string }>
   > = {};
   for (const [index, screen] of screens.entries()) {
-    const width = 1920;
-    const height = 1080;
+    const width = large ? 1360 : 1920;
+    const height = large ? 765 : 1080;
     const scanlines = Buffer.alloc(height * (width * 3 + 1), 80 + index * 40);
     for (let y = 0; y < height; y += 1) scanlines[y * (width * 3 + 1)] = 0;
     const header = Buffer.alloc(13);
@@ -113,7 +114,7 @@ export async function writeImages(directory: string) {
     const bytes = Buffer.concat([
       Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
       chunk("IHDR", header),
-      chunk("IDAT", deflateSync(scanlines)),
+      chunk("IDAT", deflateSync(scanlines, large ? { level: 0 } : undefined)),
       chunk("IEND", Buffer.alloc(0)),
     ]);
     const path = join(directory, `${screen}.png`);

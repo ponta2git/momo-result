@@ -33,6 +33,7 @@ require_flag InitialHeapSize 33554432
 require_flag MaxHeapFreeRatio 60
 require_flag MaxHeapSize 201326592
 require_flag MaxMetaspaceSize 167772160
+require_flag MinHeapFreeRatio 40
 require_flag NativeMemoryTracking summary
 require_flag PrintNMTStatistics true
 require_flag ReservedCodeCacheSize 50331648

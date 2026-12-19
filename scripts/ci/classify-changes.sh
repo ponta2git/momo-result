@@ -182,8 +182,9 @@ while IFS= read -r -d '' path; do
       analysis=true
       analysis_image=true
       ;;
-    scripts/ci/load-e2e-artifacts.sh | scripts/ci/candidate-manifest.sh | .github/actions/load-candidates/*)
-      # Verifies and loads the System E2E test artifacts before the runner starts.
+    scripts/ci/load-e2e-artifacts.sh | scripts/ci/candidate-manifest.sh | .github/actions/load-candidates/* | \
+      scripts/ci/runtime-memory-check.sh)
+      # Shared checks on the assembled system and its candidate inputs.
       system_e2e=true
       ;;
     scripts/ci/check-workflow-gates.sh | scripts/ci/classify-changes.sh)

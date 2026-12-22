@@ -7,7 +7,7 @@ import scala.util.control.NoStackTrace
 
 import cats.syntax.all.*
 import io.circe.jawn.JawnParser
-import io.circe.{Json, Printer}
+import io.circe.{Json, JsonObject, Printer}
 
 import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
@@ -275,7 +275,7 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       scopeName: String,
       mapNames: Map[String, String],
   ): Json =
-    val memberHydrated = hydrateMemberObjects(chunk.payload, names, mapNames)._1
+    val memberHydrated = hydrateMemberObjects(chunk.payload, names, mapNames)
     val storedScope = memberHydrated.hcursor.downField("scope").focus
       .flatMap(_.asObject).orElse(scopeJson(chunk.scope).asObject)
       .getOrElse(io.circe.JsonObject.empty)
@@ -288,53 +288,48 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
         .add("scope", hydratedScope)
     )
 
-  /** Returns the original subtree when no descendant needs display-name hydration. */
+  /** Preserve reference identity on unchanged paths, including the leaves of large histories. */
   private def hydrateMemberObjects(
       json: Json,
       names: Map[String, String],
       mapNames: Map[String, String],
-  ): (Json, Boolean) = json.arrayOrObject(
-    json -> false,
+  ): Json = json.arrayOrObject(
+    json,
     values =>
       var hydrated = values
-      var changed = false
       var index = 0
       while index < values.length do
-        val (child, childChanged) = hydrateMemberObjects(values(index), names, mapNames)
-        if childChanged then
-          hydrated = hydrated.updated(index, child)
-          changed = true
+        val value = values(index)
+        val child = hydrateMemberObjects(value, names, mapNames)
+        if child ne value then hydrated = hydrated.updated(index, child)
         index += 1
-      if changed then Json.fromValues(hydrated) -> true else json -> false
+      if hydrated eq values then json else Json.fromValues(hydrated)
     ,
     fields =>
       var hydrated = fields
-      var changed = false
       fields.toIterable.foreach { case (key, value) =>
-        val (child, childChanged) = hydrateMemberObjects(value, names, mapNames)
-        if childChanged then
-          hydrated = hydrated.add(key, child)
-          changed = true
+        val child = hydrateMemberObjects(value, names, mapNames)
+        if child ne value then hydrated = hydrated.add(key, child)
       }
       fields("memberId").flatMap(_.asString).flatMap(names.get).foreach { name =>
         hydrated = hydrated.add("displayName", Json.fromString(name))
-        changed = true
       }
-      if fields.keys.toSet == Set("mapMasterId", "matchCount") then
+      if isRadarMapCount(fields) then
         fields("mapMasterId").flatMap(_.asString).foreach { id =>
           hydrated = hydrated.add("displayName", mapNames.get(id).fold(Json.Null)(Json.fromString))
-          changed = true
         }
-      if changed then Json.fromJsonObject(hydrated) -> true else json -> false,
+      if hydrated eq fields then json else Json.fromJsonObject(hydrated),
   )
+
+  private def isRadarMapCount(fields: JsonObject): Boolean =
+    fields.size == 2 && fields.contains("mapMasterId") && fields.contains("matchCount")
 
   private[postgres] def radarMapIds(value: Json): List[String] =
     def collect(json: Json): List[String] = json.arrayOrObject(
       Nil,
       _.toList.flatMap(collect),
       fields =>
-        if fields.keys.toSet == Set("mapMasterId", "matchCount") then
-          fields("mapMasterId").flatMap(_.asString).toList
+        if isRadarMapCount(fields) then fields("mapMasterId").flatMap(_.asString).toList
         else fields.values.toList.flatMap(collect)
     )
     value.hcursor.downField("playerRadar").focus.toList.flatMap(collect).distinct
@@ -451,41 +446,35 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       maximumNodes: Int,
   ): Either[AppError, JsonInspection] =
     val memberIds = mutable.HashSet.empty[String]
-    val pending = mutable.ArrayDeque.empty[(Iterator[Json], Int)]
-    var current = Option(json -> 1)
+    // One iterator per open level. Its position gives the depth without a pair per node.
+    val pending = mutable.ArrayDeque(Iterator.single(json))
     var deepest = 0
     var nodeCount = 0
     var tooManyMembers = false
     var invalidUnicode = false
 
-    def nextNode(): Option[(Json, Int)] =
-      var next = Option.empty[(Json, Int)]
-      while next.isEmpty && pending.nonEmpty do
-        val (values, depth) = pending.last
-        if values.hasNext then next = Some(values.next() -> depth)
-        else
-          val _ = pending.removeLast()
-      next
-
-    while current.nonEmpty && nodeCount <= maximumNodes && deepest <= maximumDepth do
-      val (value, depth) = current.get
-      nodeCount += 1
-      deepest = math.max(deepest, depth)
-      value.asString.foreach(string => invalidUnicode ||= !isUnicodeScalarString(string))
-      val children = value.arrayOrObject(
-        Iterator.empty,
-        _.iterator,
-        fields =>
-          fields.keys.foreach(key => invalidUnicode ||= !isUnicodeScalarString(key))
-          fields("memberId").flatMap(_.asString).filter(_.nonEmpty).foreach { memberId =>
-            if memberIds.size < MaximumMemberCount || memberIds.contains(memberId) then
-              val _ = memberIds.add(memberId)
-            else tooManyMembers = true
-          }
-          fields.values.iterator,
-      )
-      if children.hasNext then pending.append(children -> (depth + 1))
-      current = nextNode()
+    while pending.nonEmpty && nodeCount <= maximumNodes && deepest <= maximumDepth do
+      val values = pending.last
+      if !values.hasNext then
+        val _ = pending.removeLast()
+      else
+        val value = values.next()
+        nodeCount += 1
+        deepest = math.max(deepest, pending.size)
+        value.asString.foreach(string => invalidUnicode ||= !isUnicodeScalarString(string))
+        val children = value.arrayOrObject(
+          Iterator.empty,
+          _.iterator,
+          fields =>
+            fields.keys.foreach(key => invalidUnicode ||= !isUnicodeScalarString(key))
+            fields("memberId").flatMap(_.asString).filter(_.nonEmpty).foreach { memberId =>
+              if memberIds.size < MaximumMemberCount || memberIds.contains(memberId) then
+                val _ = memberIds.add(memberId)
+              else tooManyMembers = true
+            }
+            fields.values.iterator,
+        )
+        if children.hasNext then pending.append(children)
 
     if nodeCount > maximumNodes then
       AppError.Internal("Analysis artifact exceeds the JSON node bound.").asLeft

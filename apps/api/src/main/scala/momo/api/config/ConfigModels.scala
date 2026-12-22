@@ -19,8 +19,8 @@ final case class SeriesAnalysisReadConfig(
 ):
   /** Admits complexity against the actual chunk size, before either JSON tree is allocated. */
   def admittedJsonNodeLimit(encodedBytes: Long): Int =
-    // Decode can retain the database bytes and both Circe/Jackson UTF-16 string contents.
-    // The encoded bytes and temporary validation tree are released before hydration/rendering.
+    // Keep the original allowance for database bytes and two UTF-16 copies even when the
+    // validation tree shares strings with Circe. Sharing must not widen the admitted workload.
     val decodingBytes = BigInt(encodedBytes) * 5
     val renderingBytes = BigInt(encodedBytes) * 2 + maxResponseBytes
     val available = BigInt(SeriesAnalysisReadConfig.MaximumConcurrentMaterializationBytes) /

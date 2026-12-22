@@ -114,7 +114,11 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
         _ <- validateUtf8(payload)
         nodeLimit = config.admittedJsonNodeLimit(encoded.toLong)
         _ <- validateJsonTextBounds(payload, config.maxNestingDepth, nodeLimit)
-        json <- JawnParser(math.min(config.maxDecodedBytes, Int.MaxValue.toLong).toInt)
+        // The schema now sees the parsed tree. Reject duplicates before any value can be hidden.
+        json <- JawnParser(
+          math.min(config.maxDecodedBytes, Int.MaxValue.toLong).toInt,
+          allowDuplicateKeys = false,
+        )
           .parseByteArray(payload)
           .leftMap(_ => AppError.Internal("Invalid analysis artifact payload."))
         inspection <- inspectJson(json, config.maxNestingDepth, nodeLimit)
@@ -130,7 +134,6 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
         )
         _ <- validateDecodedJson(
           json,
-          payload,
           request,
           sourceMatchRevision,
           row.artifactSchemaVersion,
@@ -517,7 +520,6 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
 
   private def validateDecodedJson(
       json: Json,
-      encoded: Array[Byte],
       request: SeriesAnalysisChunkRequest,
       sourceMatchRevision: Option[Long],
       artifactSchemaVersion: Int,
@@ -526,7 +528,6 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
   ): Either[AppError, Unit] = Either.cond(
     SeriesAnalysisPayloadValidator.validate(
       json,
-      encoded,
       request,
       sourceMatchRevision,
       artifactSchemaVersion,

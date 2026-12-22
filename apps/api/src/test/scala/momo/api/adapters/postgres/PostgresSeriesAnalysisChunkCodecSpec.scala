@@ -127,6 +127,40 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
       "Analysis artifact contains invalid Unicode.",
     )
 
+  test("rejects duplicate keys before schema validation can see only the last value"):
+    val text = aggregateFixture.replace(
+      "\"totalGinjiCount\": 0",
+      "\"totalGinjiCount\": -1, \"totalGinjiCount\": 0",
+    )
+    assertInternal(
+      decode(stored(text.getBytes(StandardCharsets.UTF_8), nestingDepth(aggregateFixture))),
+      "Invalid analysis artifact payload.",
+    )
+
+  test("preserves decimal and exponent spellings and rejects out-of-bounds numeric tokens"):
+    def withNumber(field: String, value: String) =
+      val text = aggregateFixture.replace(field, value)
+      assertNotEquals(text, aggregateFixture)
+      decode(stored(text.getBytes(StandardCharsets.UTF_8), nestingDepth(aggregateFixture)))
+
+    List("1.25", "1.234567890123456789", "1.5e-3").foreach { token =>
+      val result = assertRight(withNumber(
+        "\"averageRankSpread\": null",
+        s"\"averageRankSpread\": $token",
+      ))
+      val rendered = assertRight(PostgresSeriesAnalysisChunkCodec.renderJson(
+        result.payload,
+        SeriesAnalysisReadConfig.defaults.maxResponseBytes,
+      ))
+      assert(new String(rendered, StandardCharsets.UTF_8).contains(s"\"averageRankSpread\":$token"))
+    }
+    List("1000001", "1.7976931348623157e+308", "9" * 1001).foreach { token =>
+      assertInternal(
+        withNumber("\"totalGinjiCount\": 0", s"\"totalGinjiCount\": $token"),
+        "Analysis artifact schema validation failed.",
+      )
+    }
+
   test("renders exact UTF-8 response bytes without a full JSON String"):
     assertEquals(
       PostgresSeriesAnalysisChunkCodec

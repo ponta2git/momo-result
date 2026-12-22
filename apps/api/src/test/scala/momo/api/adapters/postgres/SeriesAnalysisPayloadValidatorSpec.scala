@@ -1,6 +1,5 @@
 package momo.api.adapters.postgres
 
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 import io.circe.Json
@@ -220,7 +219,6 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
       artifactSchemaVersion: Int,
   ): Boolean = SeriesAnalysisPayloadValidator.validate(
     json,
-    json.noSpaces.getBytes(StandardCharsets.UTF_8),
     request,
     revision,
     artifactSchemaVersion,

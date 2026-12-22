@@ -1,14 +1,16 @@
 package momo.api.adapters.postgres
 
-import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 
 import com.networknt.schema.dialect.{Dialect, Dialects}
 import com.networknt.schema.keyword.NonValidationKeyword
 import com.networknt.schema.serialization.NodeReader
 import com.networknt.schema.{InputFormat, OutputFormat, Schema, SchemaLocation}
-import io.circe.Json
 import io.circe.parser.parse
+import io.circe.{Json, JsonNumber, JsonObject}
+import tools.jackson.core.JacksonException
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.node.JsonNodeFactory
 
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 import momo.api.domain.{
@@ -47,14 +49,13 @@ private[postgres] object SeriesAnalysisPayloadValidator:
 
   def validate(
       json: Json,
-      encoded: Array[Byte],
       request: SeriesAnalysisChunkRequest,
       sourceMatchRevision: Option[Long],
       artifactSchemaVersion: Int,
   ): Boolean =
     artifactSchemaVersion == SeriesAnalysisArtifactContract.ArtifactSchemaVersion &&
       stringsWithinOwnerBounds(json) &&
-      validateShape(encoded, request.kind) &&
+      validateShape(json, request.kind) &&
       payloadIdentityMatches(json, request, sourceMatchRevision)
 
   /** JSON Schema maxLength counts code points, while the producer contract bounds UTF-8 bytes. */
@@ -76,16 +77,43 @@ private[postgres] object SeriesAnalysisPayloadValidator:
     schema.initializeValidators()
     schema
 
-  private def validateShape(
-      encoded: Array[Byte],
-      kind: SeriesAnalysisChunkKind
-  ): Boolean =
-    // The bytes have already passed the checksum, UTF-8 and JSON complexity checks. Reuse them
-    // instead of rendering a second full JSON String just to feed the schema reader. Only the
-    // validity is consumed: BOOLEAN bounds error collection and stops after a decisive failure.
-    val node = JsonReader.readTree(new ByteArrayInputStream(encoded), InputFormat.JSON)
-    val schema = Schemas(kind)
-    schema.validate(node, OutputFormat.BOOLEAN).booleanValue()
+  private def validateShape(json: Json, kind: SeriesAnalysisChunkKind): Boolean =
+    try Schemas(kind).validate(json.foldWith(SchemaTree), OutputFormat.BOOLEAN).booleanValue()
+    catch case _: JacksonException => false
+
+  /** Share the bounded Circe tree's strings with the temporary schema tree. */
+  private object SchemaTree extends Json.Folder[JsonNode]:
+    private val factory = JsonNodeFactory.instance
+    // A signed Double with 17 significant digits, decimal point and signed exponent (E-324).
+    private val MaximumDoubleTextLength = 24
+
+    override def onNull: JsonNode = factory.nullNode()
+    override def onBoolean(value: Boolean): JsonNode = factory.booleanNode(value)
+    override def onString(value: String): JsonNode = factory.stringNode(value)
+
+    override def onNumber(value: JsonNumber): JsonNode =
+      // Never round a high-precision token into a valid schema range. Use the schema reader
+      // unless the original spelling can be reproduced exactly by a primitive number.
+      val token = value.toString
+      token.toIntOption match
+        case Some(n) => factory.numberNode(n)
+        case None if token.length <= MaximumDoubleTextLength && token.contains('.') =>
+          val n = value.toDouble
+          if n.toString == token then factory.numberNode(n)
+          else JsonReader.readTree(token, InputFormat.JSON)
+        case None => JsonReader.readTree(token, InputFormat.JSON)
+
+    override def onArray(values: Vector[Json]): JsonNode =
+      val array = factory.arrayNode(values.size)
+      values.foreach(value => array.add(value.foldWith(this)))
+      array
+
+    override def onObject(fields: JsonObject): JsonNode =
+      val obj = factory.objectNode()
+      fields.toIterable.foreach { case (key, value) =>
+        obj.set(key, value.foldWith(this))
+      }
+      obj
 
   private def payloadIdentityMatches(
       json: Json,

@@ -1,0 +1,47 @@
+name: Checkout pinned momo-db
+description: Verify the migration source and optional shared OCR fixture for isolated tests.
+inputs:
+  include-ocr-fixture:
+    description: Include the shared OCR wire example for Worker tests
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Read pinned momo-db revision
+      id: pin
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        ref="$(<.momo-db-ref)"
+        [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid .momo-db-ref.' >&2; exit 1; }
+        printf 'ref=%s\n' "${ref}" >> "${GITHUB_OUTPUT}"
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository_owner }}/momo-db
+        ref: ${{ steps.pin.outputs.ref }}
+        path: _deps/momo-db
+        sparse-checkout: |
+          drizzle
+          ${{ inputs.include-ocr-fixture == 'true' && 'docs/examples' || '' }}
+        persist-credentials: false
+
+    - name: Verify checked-out revision and files
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        EXPECTED_REF: ${{ steps.pin.outputs.ref }}
+        INCLUDE_OCR_FIXTURE: ${{ inputs.include-ocr-fixture }}
+      run: |
+        db=_deps/momo-db
+        [[ "$(git -C "${db}" rev-parse HEAD)" == "${EXPECTED_REF}" ]] || {
+          echo 'momo-db checkout differs from the pinned commit.' >&2
+          exit 1
+        }
+        # The shared resolver also rejects hidden or locally modified migrations.
+        [[ -d "${db}/drizzle" ]]
+        env -u MOMO_DB_MIGRATIONS_DIR scripts/ci/resolve-momo-db-migrations.sh > /dev/null
+        if [[ "${INCLUDE_OCR_FIXTURE}" == true ]]; then
+          fixture=docs/examples/ocr-completed-v2.json
+          git -C "${db}" show "HEAD:${fixture}" | cmp -s - "${db}/${fixture}"
+        fi

@@ -4,8 +4,8 @@ import java.sql.SQLException
 
 import cats.effect.IO
 import cats.syntax.all.*
-import doobie.Fragment
-import doobie.implicits.*
+import org.typelevel.doobie.Fragment
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresIdentities
 

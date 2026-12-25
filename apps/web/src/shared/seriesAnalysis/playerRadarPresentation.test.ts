@@ -1,17 +1,25 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 
+import {
+  playerRadarBasisDisplay,
+  playerRadarEvaluationDisplay,
+} from "@/shared/seriesAnalysis/playerRadarDisplay";
 import {
   achievementRadarScore,
   achievementCurveThresholds,
   playerRadarAchievementCurve,
-  defaultAchievementCurve,
   formatPlayerRadarBoundary,
   formatPlayerRadarRawValue,
   playerRadarSettingCell,
   playerRadarSettingThresholds,
 } from "@/shared/seriesAnalysis/playerRadarPresentation";
-// @vitest-environment node
-import { pointAchievementCurveFixture } from "@/test/msw/playerRadarFixtures";
+import {
+  makePlayerRadarBasis,
+  makePlayerRadarEvaluation,
+  pointAchievementCurveFixture,
+} from "@/test/msw/playerRadarFixtures";
 
 describe("player radar values", () => {
   it("does not create scores or thresholds when the achievement curve is unavailable", () => {
@@ -65,12 +73,12 @@ describe("player radar values", () => {
   });
 
   it("keeps historical percentage interpolation and exposes earned points without recalculating a published score", () => {
-    expect(
-      achievementRadarScore({ earnedPoints: 65, totalPoints: 100 }, defaultAchievementCurve),
-    ).toBe(8.5);
-    expect(
-      achievementRadarScore({ earnedPoints: 65, totalPoints: 200 }, defaultAchievementCurve),
-    ).toBe(5.6);
+    const basis = playerRadarBasisDisplay(makePlayerRadarBasis(), []);
+    delete basis.achievementCurve;
+    const legacy = playerRadarEvaluationDisplay(makePlayerRadarEvaluation(), basis, []);
+    const curve = playerRadarAchievementCurve(legacy);
+    expect(achievementRadarScore({ earnedPoints: 65, totalPoints: 100 }, curve)).toBe(8.5);
+    expect(achievementRadarScore({ earnedPoints: 65, totalPoints: 200 }, curve)).toBe(5.6);
     expect(playerRadarSettingThresholds(null, "achievement")).toEqual([]);
     const cell = playerRadarSettingCell(
       {

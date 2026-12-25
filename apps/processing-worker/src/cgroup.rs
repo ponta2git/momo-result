@@ -9,6 +9,9 @@ use thiserror::Error;
 
 mod cpu;
 
+#[cfg(test)]
+pub(crate) mod fixture;
+
 pub(crate) const CGROUP_DIRECTORY_NAME: &str = "momo-heavy-child";
 pub(crate) const CGROUP_HIERARCHY_ENV: &str = "MOMO_HEAVY_CGROUP_HIERARCHY";
 pub(crate) const CGROUP_DIRECTORY_ENV: &str = "MOMO_HEAVY_CGROUP_DIRECTORY";
@@ -838,23 +841,14 @@ fn controller_open_error(error: io::Error) -> CgroupError {
 mod tests {
     use super::*;
 
-    fn fixture(hierarchy: CgroupHierarchy) -> (tempfile::TempDir, PathBuf) {
-        let temporary = tempfile::tempdir().expect("temporary cgroup root must be created");
+    fn controller_fixture(hierarchy: CgroupHierarchy) -> (tempfile::TempDir, PathBuf) {
+        let temporary = match hierarchy {
+            CgroupHierarchy::V1 => fixture::v1_root(201_326_592).expect("v1 controller files"),
+            CgroupHierarchy::V2 => tempfile::tempdir().expect("temporary cgroup root"),
+        };
         let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-        fs::create_dir(&directory).expect("fixture cgroup must be created");
-        fs::write(directory.join("cgroup.procs"), "").expect("process fixture must be written");
         match hierarchy {
             CgroupHierarchy::V1 => {
-                fs::write(directory.join("cpu.cfs_quota_us"), "100000")
-                    .expect("v1 CPU quota fixture must be written");
-                fs::write(directory.join("cpu.cfs_period_us"), "100000")
-                    .expect("v1 CPU period fixture must be written");
-                fs::write(directory.join("memory.limit_in_bytes"), "201326592\n")
-                    .expect("v1 limit fixture must be written");
-                fs::write(directory.join("memory.usage_in_bytes"), "4096\n")
-                    .expect("v1 usage fixture must be written");
-                fs::write(directory.join("memory.max_usage_in_bytes"), "8192\n")
-                    .expect("v1 peak fixture must be written");
                 fs::write(directory.join("memory.failcnt"), "1\n")
                     .expect("v1 limit-hit fixture must be written");
                 fs::write(
@@ -864,6 +858,8 @@ mod tests {
                 .expect("v1 event fixture must be written");
             }
             CgroupHierarchy::V2 => {
+                fs::create_dir(&directory).expect("create v2 cgroup");
+                fs::write(directory.join("cgroup.procs"), "").expect("write v2 process list");
                 fs::write(directory.join("cpu.max"), "100000 100000")
                     .expect("v2 CPU quota fixture must be written");
                 fs::write(directory.join("cgroup.kill"), "")
@@ -884,27 +880,27 @@ mod tests {
         (temporary, directory)
     }
 
-    #[test]
-    fn v1_and_v2_validate_the_same_runtime_contract() {
-        for hierarchy in [CgroupHierarchy::V1, CgroupHierarchy::V2] {
-            let (_temporary, directory) = fixture(hierarchy);
-            let cgroup = ChildCgroup::open_fixture(hierarchy, directory, 201_326_592)
-                .expect("valid cgroup fixture must open");
-            assert_eq!(
-                cgroup.snapshot().expect("snapshot must be readable"),
-                CgroupMemorySnapshot {
-                    current_bytes: 4096,
-                    peak_bytes: 8192,
-                    limit_hit_count: 1,
-                    oom_kill_count: 2,
-                }
-            );
-        }
+    #[rstest::rstest]
+    #[case::v1(CgroupHierarchy::V1)]
+    #[case::v2(CgroupHierarchy::V2)]
+    fn controller_snapshot_reports_memory_and_oom_counts(#[case] hierarchy: CgroupHierarchy) {
+        let (_temporary, directory) = controller_fixture(hierarchy);
+        let cgroup = ChildCgroup::open_fixture(hierarchy, directory, 201_326_592)
+            .expect("valid cgroup fixture must open");
+        assert_eq!(
+            cgroup.snapshot().expect("snapshot must be readable"),
+            CgroupMemorySnapshot {
+                current_bytes: 4096,
+                peak_bytes: 8192,
+                limit_hit_count: 1,
+                oom_kill_count: 2,
+            }
+        );
     }
 
     #[test]
     fn attach_requires_an_empty_group_and_exact_pid_readback() {
-        let (_temporary, directory) = fixture(CgroupHierarchy::V1);
+        let (_temporary, directory) = controller_fixture(CgroupHierarchy::V1);
         let cgroup = ChildCgroup::open_fixture(CgroupHierarchy::V1, directory.clone(), 201_326_592)
             .expect("valid cgroup fixture must open");
         cgroup.attach(42).expect("first child must attach");
@@ -918,8 +914,8 @@ mod tests {
 
     #[test]
     fn v1_separate_cpu_membership_is_attached_and_must_be_reaped() {
-        let (_memory_root, memory) = fixture(CgroupHierarchy::V1);
-        let (_cpu_root, cpu_directory) = fixture(CgroupHierarchy::V1);
+        let (_memory_root, memory) = controller_fixture(CgroupHierarchy::V1);
+        let (_cpu_root, cpu_directory) = controller_fixture(CgroupHierarchy::V1);
         let cpu = cpu::ChildCpuCgroup::open(
             CgroupHierarchy::V1,
             cpu_directory.clone(),
@@ -953,7 +949,7 @@ mod tests {
 
     #[test]
     fn wrong_limit_and_stale_membership_fail_closed() {
-        let (_temporary, directory) = fixture(CgroupHierarchy::V2);
+        let (_temporary, directory) = controller_fixture(CgroupHierarchy::V2);
         assert!(matches!(
             ChildCgroup::open_fixture(CgroupHierarchy::V2, directory.clone(), 64),
             Err(CgroupError::LimitMismatch)
@@ -969,7 +965,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn v2_hard_kill_uses_the_cgroup_wide_controller() {
-        let (_temporary, directory) = fixture(CgroupHierarchy::V2);
+        let (_temporary, directory) = controller_fixture(CgroupHierarchy::V2);
         let cgroup = ChildCgroup::open_fixture(CgroupHierarchy::V2, directory.clone(), 201_326_592)
             .expect("valid cgroup fixture must open");
         fs::write(directory.join("cgroup.procs"), "91\n").expect("process fixture must be written");

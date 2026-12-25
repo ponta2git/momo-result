@@ -9,155 +9,68 @@ import {
 } from "./queryErrorState";
 
 describe("queryErrorState", () => {
-  it.each([
-    {
-      error: new Error("failed"),
-      expected: true,
-      isFetching: false,
-      name: "shows the error after fetching settles",
-    },
-    {
-      error: new Error("failed"),
-      expected: false,
-      isFetching: true,
-      name: "keeps a refetching error hidden",
-    },
-    {
-      error: undefined,
-      expected: false,
-      isFetching: false,
-      name: "does not show without an error object",
-    },
-  ] satisfies Array<{
-    error: unknown;
-    expected: boolean;
-    isFetching: boolean;
-    name: string;
-  }>)("$name", ({ error, expected, isFetching }) => {
-    expect(shouldShowQueryError({ error, isFetching })).toBe(expected);
-  });
+  const failure = new Error("unavailable");
+  const cached = { id: "cached" };
 
   it.each([
     {
+      name: "first read failed",
       data: undefined,
-      expected: true,
-      isError: true,
+      error: failure,
       isFetching: false,
-      name: "blocks only after an initial error with no cached data and no active fetch",
+      visible: true,
+      blocking: true,
     },
     {
-      data: { id: "cached" },
-      expected: false,
-      isError: true,
+      name: "refresh failed",
+      data: cached,
+      error: failure,
       isFetching: false,
-      name: "keeps cached data visible after an error",
+      visible: true,
+      blocking: false,
     },
     {
+      name: "retry in progress",
       data: undefined,
-      expected: false,
-      isError: true,
+      error: failure,
       isFetching: true,
-      name: "keeps initial refetch in progress visible",
+      visible: false,
+      blocking: false,
     },
     {
+      name: "no error",
       data: undefined,
-      expected: false,
-      isError: false,
+      error: null,
       isFetching: false,
-      name: "does not block an empty non-error state",
+      visible: false,
+      blocking: false,
     },
-  ] satisfies Array<{
-    data: unknown | undefined;
-    expected: boolean;
-    isError: boolean;
-    isFetching: boolean;
-    name: string;
-  }>)("$name", ({ data, expected, isError, isFetching }) => {
-    expect(
-      shouldShowBlockingQueryError({
-        data,
-        error: isError ? new Error("failed") : null,
-        isError,
-        isFetching,
-      }),
-    ).toBe(expected);
+  ])(
+    "distinguishes blocking and local errors ($name)",
+    ({ data, error, isFetching, visible, blocking }) => {
+      const state = { data, error, isError: error !== null, isFetching };
+      expect(shouldShowQueryError(state)).toBe(visible);
+      expect(shouldShowBlockingQueryError(state)).toBe(blocking);
+    },
+  );
+
+  it.each([
+    ["initial load", { data: undefined, isFetching: true, isLoading: true }, true],
+    ["first retry", { data: undefined, isFetching: true, isLoading: false }, true],
+    ["refresh", { data: cached, isFetching: true, isLoading: false }, false],
+    ["idle", { data: undefined, isFetching: false, isLoading: false }, false],
+  ] as const)("reports initial loading during %s", (_name, state, expected) => {
+    expect(isInitialQueryLoading(state)).toBe(expected);
   });
 
   it.each([
-    {
-      data: undefined,
-      expected: true,
-      isFetching: true,
-      isLoading: true,
-      name: "is loading while the query reports initial loading",
-    },
-    {
-      data: undefined,
-      expected: true,
-      isFetching: true,
-      isLoading: false,
-      name: "is loading while the first fetch is in flight",
-    },
-    {
-      data: { id: "cached" },
-      expected: false,
-      isFetching: true,
-      isLoading: false,
-      name: "does not treat background refresh as initial loading",
-    },
-    {
-      data: undefined,
-      expected: false,
-      isFetching: false,
-      isLoading: false,
-      name: "is not loading after an empty settled state",
-    },
-  ] satisfies Array<{
-    data: unknown | undefined;
-    expected: boolean;
-    isFetching: boolean;
-    isLoading: boolean;
-    name: string;
-  }>)("$name", ({ data, expected, isFetching, isLoading }) => {
-    expect(isInitialQueryLoading({ data, isFetching, isLoading })).toBe(expected);
-  });
-
-  it.each([
-    {
-      expected: true,
-      name: "shields while UI state is settling",
-      state: { isSettling: true },
-    },
-    {
-      expected: true,
-      name: "shields placeholder data while its replacement is loading",
-      state: { isPlaceholderData: true, isRefreshing: true },
-    },
-    {
-      expected: false,
-      name: "does not leave settled placeholder data behind a busy shield",
-      state: { isPlaceholderData: true, isRefreshing: false },
-    },
-    {
-      expected: true,
-      name: "shields visible data during refresh",
-      state: { hasVisibleData: true, isRefreshing: true },
-    },
-    {
-      expected: false,
-      name: "does not shield initial refresh without visible data",
-      state: { hasVisibleData: false, isRefreshing: true },
-    },
-    {
-      expected: false,
-      name: "does not shield a settled fresh view",
-      state: {},
-    },
-  ] satisfies Array<{
-    expected: boolean;
-    name: string;
-    state: Parameters<typeof shouldShowStaleShield>[0];
-  }>)("$name", ({ expected, state }) => {
+    ["selection settling", { isSettling: true }, true],
+    ["refreshing placeholder", { isPlaceholderData: true, isRefreshing: true }, true],
+    ["settled placeholder", { isPlaceholderData: true, isRefreshing: false }, false],
+    ["refreshing visible data", { hasVisibleData: true, isRefreshing: true }, true],
+    ["no visible data", { hasVisibleData: false, isRefreshing: true }, false],
+    ["settled results", { hasVisibleData: true, isRefreshing: false }, false],
+  ] as const)("guards the displayed results (%s)", (_name, state, expected) => {
     expect(shouldShowStaleShield(state)).toBe(expected);
   });
 });

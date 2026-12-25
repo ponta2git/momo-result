@@ -43,29 +43,33 @@ describe("Disclosure", () => {
     function Controlled({ disabled }: { disabled: boolean }) {
       const [open, setOpen] = useState(false);
       return (
-        <Disclosure
-          disabled={disabled}
-          onOpenChange={(next) => {
-            onOpenChange(next);
-            setOpen(next);
-          }}
-          open={open}
-          summary="詳細条件"
-        >
-          追加条件
-        </Disclosure>
+        <>
+          <Disclosure
+            disabled={disabled}
+            onOpenChange={(next) => {
+              onOpenChange(next);
+              setOpen(next);
+            }}
+            open={open}
+            summary="詳細条件"
+          >
+            追加条件
+          </Disclosure>
+          <button type="button">次の操作</button>
+        </>
       );
     }
     const { rerender } = render(<Controlled disabled />);
     const trigger = screen.getByRole("button", { name: "詳細条件" });
-    expect(trigger).toHaveAttribute("aria-disabled", "true");
+    expect(trigger).toBeDisabled();
     await user.click(trigger);
-    trigger.focus();
-    await user.keyboard("{Enter} ");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "次の操作" })).toHaveFocus();
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     rerender(<Controlled disabled={false} />);
-    trigger.focus();
+    await user.tab({ shift: true });
+    expect(trigger).toHaveFocus();
     await user.keyboard(" ");
     expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(trigger).toHaveAttribute("aria-expanded", "true");

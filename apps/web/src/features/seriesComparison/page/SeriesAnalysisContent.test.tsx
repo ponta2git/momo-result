@@ -1,7 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { MemoryRouter } from "react-router";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { SeriesAnalysisDisplayBundle } from "@/features/seriesComparison/model/seriesAnalysisDisplayBundle";
@@ -12,13 +13,18 @@ import type {
   SeriesAnalysisMatchContextV3,
   SeriesComparisonAggregate,
 } from "@/shared/api/seriesAnalysis";
+import { setupMsw } from "@/test/msw/lifecycle";
 import {
   makeFourPlayerSeriesAnalysisReview,
+  makeSeriesAnalysisReview,
   makeOwnerComparisonAggregate,
   makeSeriesAnalysisAggregate,
   makeFourPlayerSeriesAnalysisMatchContext,
 } from "@/test/msw/seriesAnalysisFixtures";
+import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+
+setupMsw();
 
 // Navigation assertions start after real lazy view modules are available.
 beforeAll(() =>
@@ -33,34 +39,56 @@ type AnalysisViewId = Exclude<SeriesAnalysisViewId, "review" | "outlook">;
 function analysisBundle(
   aggregate: SeriesComparisonAggregate,
   view: AnalysisViewId,
-): Extract<SeriesAnalysisDisplayBundle, { kind: "analysis" }> {
-  return { aggregate, kind: "analysis", matchContext: undefined, view };
+  matchContext?: SeriesAnalysisMatchContextV3,
+): SeriesAnalysisDisplayBundle {
+  return { aggregate, kind: "analysis", matchContext, view };
+}
+
+function reviewBundle(
+  review: ReturnType<typeof makeSeriesAnalysisReview>,
+): SeriesAnalysisDisplayBundle {
+  return { kind: "review", view: "review", review, matchContext: undefined };
+}
+
+function renderContent(
+  initial: SeriesAnalysisDisplayBundle,
+  path = "/analytics/series?gameTitleId=gt_momotetsu_2",
+) {
+  const client = createTestQueryClient();
+  const props = {
+    onArtifactExpired: vi.fn(),
+    onClearFocusedMatch: vi.fn(),
+    onFocusMatch: vi.fn(),
+    onViewChange: vi.fn(),
+  };
+  const content = (bundle: SeriesAnalysisDisplayBundle) => (
+    <SeriesAnalysisContent {...props} bundle={bundle} />
+  );
+  const { rerender } = render(content(initial), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[path]}>
+          <SeriesAnalysisNavigation>{children}</SeriesAnalysisNavigation>
+        </MemoryRouter>
+      </QueryClientProvider>
+    ),
+  });
+  return {
+    onViewChange: props.onViewChange,
+    rerender: (bundle: SeriesAnalysisDisplayBundle) => rerender(content(bundle)),
+  };
 }
 
 describe("SeriesAnalysisContent", () => {
   it("closes review evidence when its displayed scope changes instead of retargeting an open dialog", async () => {
     const user = userEvent.setup();
-    const review = makeFourPlayerSeriesAnalysisReview();
-    const callbacks = {
-      onArtifactExpired: vi.fn(),
-      onClearFocusedMatch: vi.fn(),
-      onFocusMatch: vi.fn(),
-      onViewChange: vi.fn(),
-    };
-    const renderBundle = (response: typeof review) => (
-      <MemoryRouter>
-        <SeriesAnalysisContent
-          {...callbacks}
-          bundle={{ kind: "review", view: "review", review: response, matchContext: undefined }}
-        />
-      </MemoryRouter>
-    );
-    const rendered = render(renderBundle(review));
+    const review = makeSeriesAnalysisReview();
+    const { rerender } = renderContent(reviewBundle(review));
     const purpose = screen.getByRole("tab", { name: "次戦に備える" });
-    await user.click(screen.getAllByRole("button", { name: "根拠・注意・試合後の確認" })[0]!);
+    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
     expect(screen.getByRole("dialog", { name: "根拠・注意・試合後の確認" })).toBeInTheDocument();
-    rendered.rerender(
-      renderBundle({
+    rerender(
+      reviewBundle({
         ...review,
         scope: { ...review.scope, kind: "season", seasonMasterId: "season-next" },
       }),
@@ -82,33 +110,13 @@ describe("SeriesAnalysisContent", () => {
       ownerMemberId: "member_akane_mami",
     });
     nextContext.scope = aggregate.scope;
-    const queryClient = createTestQueryClient();
-    const props = {
-      onArtifactExpired: vi.fn(),
-      onClearFocusedMatch: vi.fn(),
-      onFocusMatch: vi.fn(),
-      onViewChange: vi.fn(),
-    };
-    const view = (
-      matchContext: SeriesAnalysisMatchContextV3,
-      activeView: AnalysisViewId = "context",
-    ) => (
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <SeriesAnalysisContent
-            {...props}
-            bundle={{ ...analysisBundle(aggregate, activeView), matchContext }}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
-    const rendered = render(view(context));
+    const { rerender, onViewChange } = renderContent(analysisBundle(aggregate, "context", context));
     expect(
       await screen.findByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
     ).toHaveAttribute("data-highlighted", "true");
     expect(screen.getByRole("link", { name: "第12戦の試合結果を見る" })).toBeInTheDocument();
 
-    rendered.rerender(view(nextContext));
+    rerender(analysisBundle(aggregate, "context", nextContext));
     expect(
       await screen.findByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
     ).toHaveAttribute("data-highlighted", "true");
@@ -116,13 +124,15 @@ describe("SeriesAnalysisContent", () => {
     expect(screen.queryByRole("link", { name: "第12戦の試合結果を見る" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "今の差" }));
-    rendered.rerender(view(nextContext, "overview"));
+    expect(onViewChange).toHaveBeenLastCalledWith("overview");
+    rerender(analysisBundle(aggregate, "overview", nextContext));
     expect(screen.getByRole("tab", { name: "今の差" })).toHaveFocus();
     expect(screen.queryByText("この試合のオーナー")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "第13戦の試合結果を見る" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "条件別" }));
-    rendered.rerender(view(nextContext));
+    expect(onViewChange).toHaveBeenLastCalledWith("context");
+    rerender(analysisBundle(aggregate, "context", nextContext));
     expect(
       await screen.findByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
     ).toHaveAttribute("data-highlighted", "true");
@@ -131,24 +141,7 @@ describe("SeriesAnalysisContent", () => {
   });
 
   it("links review artifacts without presentation metadata to local evidence sections", () => {
-    render(
-      <QueryClientProvider client={createTestQueryClient()}>
-        <MemoryRouter initialEntries={["/analytics/series?gameTitleId=gt_momotetsu_2"]}>
-          <SeriesAnalysisContent
-            bundle={{
-              kind: "review",
-              view: "review",
-              review: makeFourPlayerSeriesAnalysisReview(),
-              matchContext: undefined,
-            }}
-            onArtifactExpired={vi.fn()}
-            onClearFocusedMatch={vi.fn()}
-            onFocusMatch={vi.fn()}
-            onViewChange={vi.fn()}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    renderContent(reviewBundle(makeFourPlayerSeriesAnalysisReview()));
     const links = screen.getAllByRole("link", { name: "物件収益の根拠を見る" });
     expect(links).toHaveLength(4);
     for (const link of links) {
@@ -161,82 +154,69 @@ describe("SeriesAnalysisContent", () => {
 
   it("keeps analysis and its controls usable with a malformed section fragment", async () => {
     const user = userEvent.setup();
-    render(
-      <QueryClientProvider client={createTestQueryClient()}>
-        <MemoryRouter initialEntries={["/analytics/series#%E0%A4%A"]}>
-          <SeriesAnalysisNavigation>
-            <SeriesAnalysisContent
-              bundle={analysisBundle(makeSeriesAnalysisAggregate(), "overview")}
-              onArtifactExpired={vi.fn()}
-              onClearFocusedMatch={vi.fn()}
-              onFocusMatch={vi.fn()}
-              onViewChange={vi.fn()}
-            />
-          </SeriesAnalysisNavigation>
-        </MemoryRouter>
-      </QueryClientProvider>,
+    renderContent(
+      analysisBundle(makeSeriesAnalysisAggregate(), "overview"),
+      "/analytics/series#%E0%A4%A",
     );
     expect(await screen.findByRole("heading", { name: "順位と基礎比較" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "指標の読み方" }));
     expect(await screen.findByRole("dialog", { name: "指標の読み方" })).toBeInTheDocument();
   });
 
+  it("retries a failed history read in the same dialog", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get(
+        "/api/analytics/series-comparison/v2/drilldown",
+        () => new HttpResponse(null, { status: 503 }),
+        { once: true },
+      ),
+    );
+    renderContent(analysisBundle(makeSeriesAnalysisAggregate(), "overview"));
+    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
+    const dialog = await screen.findByRole("dialog", { name: "平均順位の推移" });
+    const history = within(dialog);
+    expect(await history.findByText("詳細を読み込めません")).toBeVisible();
+    await user.click(history.getByRole("button", { name: "再読み込み" }));
+    expect(await history.findByLabelText("ぽんたの平均順位推移の要約")).toHaveTextContent(
+      "対象12戦",
+    );
+    expect(history.queryByText("詳細を読み込めません")).not.toBeInTheDocument();
+  });
+
   it("resets drilldown state when the artifact, scope, or analysis view identity changes", async () => {
     const user = userEvent.setup();
-    const queryClient = createTestQueryClient();
     const aggregate = makeSeriesAnalysisAggregate();
     const nextAggregate = {
-      ...makeSeriesAnalysisAggregate(),
-      artifact: {
-        ...aggregate.artifact,
-        artifactId: "artifact-next",
+      ...aggregate,
+      artifact: { ...aggregate.artifact, artifactId: "artifact-next" },
+    };
+    const season: SeriesComparisonAggregate = {
+      ...nextAggregate,
+      scope: { ...aggregate.scope, kind: "season", seasonMasterId: "season_current" },
+    };
+    const seasonMap: SeriesComparisonAggregate = {
+      ...season,
+      scope: {
+        ...season.scope,
+        kind: "season_map",
+        seasonMasterId: "season_current",
+        mapMasterId: "map_east",
       },
     };
-    const props = {
-      onArtifactExpired: vi.fn(),
-      onClearFocusedMatch: vi.fn(),
-      onFocusMatch: vi.fn(),
-      onViewChange: vi.fn(),
-    };
-    const view = (bundle: SeriesAnalysisDisplayBundle) => (
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <SeriesAnalysisContent {...props} bundle={bundle} />
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
-    const rendered = render(view(analysisBundle(aggregate, "overview")));
-
-    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(screen.getByRole("dialog", { name: "平均順位の推移" })).toHaveAccessibleDescription(
-      "比較に使った試合を確認します。",
-    );
-    rendered.rerender(view(analysisBundle(nextAggregate, "overview")));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-
-    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-
-    const seasonAggregate: SeriesComparisonAggregate = {
-      ...nextAggregate,
-      scope: { ...nextAggregate.scope, kind: "season", seasonMasterId: "season_current" },
-    };
-    rendered.rerender(view(analysisBundle(seasonAggregate, "overview")));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-
-    const mapAggregate: SeriesComparisonAggregate = {
-      ...nextAggregate,
-      scope: { ...nextAggregate.scope, kind: "map", mapMasterId: "map_japan" },
-    };
-    rendered.rerender(view(analysisBundle(mapAggregate, "overview")));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-
-    rendered.rerender(view(analysisBundle(mapAggregate, "drivers")));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const { rerender } = renderContent(analysisBundle(aggregate, "overview"));
+    for (const next of [
+      analysisBundle(nextAggregate, "overview"),
+      analysisBundle(season, "overview"),
+      analysisBundle(seasonMap, "overview"),
+      analysisBundle(seasonMap, "drivers"),
+    ]) {
+      await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
+      expect(screen.getByRole("dialog", { name: "平均順位の推移" })).toHaveAccessibleDescription(
+        "比較に使った試合を確認します。",
+      );
+      rerender(next);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
   });
 });

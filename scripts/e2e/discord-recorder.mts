@@ -1,35 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { once } from "node:events";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export type DiscordFailure = "rate-limit" | "unavailable" | "lost-response" | "forbidden";
-type Attempt = { nonce: string; outcome: DiscordFailure | "success"; at: number };
-export const discordRetryAfterMs = 1_500;
-
-function scriptPath(controlDir: string, nonce: string) {
-  return join(controlDir, `discord-${Buffer.from(nonce).toString("base64url")}`);
-}
-
-export async function scriptDiscordFailures(
-  controlDir: string,
-  nonce: string,
-  failures: DiscordFailure[],
-) {
-  await writeFile(scriptPath(controlDir, nonce), failures.join("\n"), { flag: "wx", mode: 0o600 });
-}
-
-export async function discordAttempts(controlDir: string, nonce: string): Promise<Attempt[]> {
-  const lines = await readFile(scriptPath(controlDir, nonce) + ".attempts", "utf8");
-  return lines
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Attempt);
-}
+import {
+  discordRetryAfterMs,
+  discordScriptPath,
+} from "../../apps/web/scripts/e2e/discord-control.mts";
 
 /** Discord's create-message boundary. The Worker owns all DB, rendering and retry behavior. */
 export async function startDiscordRecorder(runDir: string, retainedChannel?: string) {
@@ -86,7 +67,7 @@ export async function startDiscordRecorder(runDir: string, retainedChannel?: str
       return;
     }
     const key = `${channelId}/${body.nonce}`;
-    const script = scriptPath(controlDir, body.nonce);
+    const script = discordScriptPath(controlDir, body.nonce);
     let outcome = "success";
     if (existsSync(script)) {
       const number = attempts.get(key) ?? 0;

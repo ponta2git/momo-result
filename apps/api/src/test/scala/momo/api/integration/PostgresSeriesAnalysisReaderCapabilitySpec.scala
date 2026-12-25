@@ -9,8 +9,8 @@ import scala.concurrent.duration.DurationInt
 import cats.data.Kleisli
 import cats.effect.{Deferred, IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
 import org.http4s.{Request, Response, Status, Uri}
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.PostgresSeriesAnalysisReaderCapability
 
@@ -28,7 +28,7 @@ final class PostgresSeriesAnalysisReaderCapabilitySpec extends IntegrationSuite:
         active,
         (
           "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v2\"]",
+          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
           false
         ),
       )
@@ -36,7 +36,7 @@ final class PostgresSeriesAnalysisReaderCapabilitySpec extends IntegrationSuite:
         draining,
         (
           "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v2\"]",
+          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
           true
         ),
       )

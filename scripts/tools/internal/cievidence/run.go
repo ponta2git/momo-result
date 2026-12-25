@@ -11,49 +11,50 @@ import (
 )
 
 var usages = map[string]string{
-	"runtime-candidate":          "<artifact-directory> <run-id> <run-attempt> <commit> <image-ref>",
-	"analysis-candidate":         "<candidate.json> <run-id> <run-attempt> <commit> [--config file]",
-	"runtime-deployment":         "<deployment.json> <run-id> <run-attempt> <commit> [--config file]",
-	"runtime-release-selection":  "<run-id> <commit> <candidate-run-attempt> <artifact-name> <artifact-id> <artifact-digest> <image-ref>",
-	"postdeploy-evidence":        "<evidence.json> [--require-check name]...",
-	"worker-readiness":           "<provider-json-log> <machine-id> <analysis-worker-id> <ocr-worker-id>",
-	"artifact-digest":            "<artifact-digest>",
-	"analysis-archive":           "<artifact-directory> <expected-image-ref> <expected-tar-sha256>",
-	"image-id-match":             "<expected-id> <actual-id>",
-	"file-digest-match":          "<file> <bare-sha256>",
-	"analysis-release-selection": "<run-id> <producer-attempt> <metadata-name> <metadata-id> <metadata-digest>",
-	"e2e-artifact-selection":     "<producer-attempt> <artifact-id> <artifact-digest>",
-	"edge-candidate":             "<artifact-directory> <run-id> <producer-attempt> <commit> <artifact-id> <artifact-digest>",
-	"edge-deployment":            "<wrangler-output.jsonl> <worker-name>",
-	"create-edge-candidate":      "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA",
-	"e2e-candidate":              "controlled-worker|session-fixture <artifact-directory> <run-id> <producer-attempt> <commit> <artifact-id> <artifact-digest> [<runtime-image-id> for session-fixture]",
-	"create-http4s-patch":        "--repository URL --scala-version VERSION --source-sha SHA --version VERSION",
-	"create-runtime-candidate":   "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA --image-ref REF",
-	"create-analysis-candidate":  "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA --image-ref REF --artifact-id ID --artifact-digest DIGEST",
-	"create-e2e-candidate":       "--kind controlled-worker|session-fixture --artifact-dir DIR --run-id ID --run-attempt N --commit SHA [--runtime-image-id ID for session-fixture]",
-	"create-runtime-deployment":  "--candidate FILE --run-attempt N --registry-ref REF --source-artifact-id ID --source-artifact-digest DIGEST --manifest FILE --manifest-artifact-id ID --manifest-artifact-digest DIGEST --edge-candidate FILE --edge-artifact-id ID --edge-artifact-digest DIGEST --edge-deployment FILE",
-	"resolve-pushed-image":       "IMAGE_TAG < docker-repo-digests.json",
-	"resolve-deployment-run":     "REPOSITORY < github-run.json",
-	"verify-manifest-artifact":   "DEPLOYMENT_JSON RUN_ID < github-artifact.json",
-	"runtime-machine-evidence":   "IMAGE_REF < machines.json",
-	"runtime-machine-id":         "IMAGE_REF < machines.json",
-	"runtime-machine-start-id":   "IMAGE_REF < machines.json",
-	"analysis-machine-start-id":  "IMAGE_REF RELEASE_SHA ANALYSIS_WORKER_ID OCR_WORKER_ID < machines.json",
-	"analysis-reusable-release":  "IMAGE_REF < machines.json",
-	"analysis-machine-identity":  "< machines.json",
-	"analysis-machine-evidence":  "IMAGE_REF RELEASE_SHA ANALYSIS_WORKER_ID OCR_WORKER_ID < machines.json",
-	"analysis-secrets":           "ready|unstaged < secrets.json",
-	"canonical-json":             "< manifest.json",
-	"public-edge-evidence":       "< edge-smoke.json",
+	"release-receipt":           "RUN_ID MAX_ATTEMPT COMMIT MANIFEST_SHA256 < receipt.json",
+	"serving-edge-version":      "< deployments-status.json",
+	"candidate-manifest":        "RUN_ID MAX_ATTEMPT COMMIT < producers.json",
+	"verify-candidate-manifest": "FILE RUN_ID MAX_ATTEMPT COMMIT < inventory.json",
+	"verify-run-artifact":       "RUN_ID NAME ID DIGEST < inventory.json",
+	"runtime-candidate":         "<artifact-directory> <run-id> <run-attempt> <commit> <image-ref>",
+	"analysis-candidate":        "<candidate.json> <run-id> <run-attempt> <commit> [--config file]",
+	"runtime-deployment":        "<deployment.json> <run-id> <run-attempt> <commit> [--config file]",
+	"postdeploy-evidence":       "<evidence.json> [--require-check name]...",
+	"worker-readiness":          "<provider-json-log> <machine-id> <analysis-worker-id> <ocr-worker-id>",
+	"artifact-digest":           "<artifact-digest>",
+	"analysis-archive":          "<artifact-directory> <expected-image-ref> <expected-tar-sha256>",
+	"image-id-match":            "<expected-id> <actual-id>",
+	"file-digest-match":         "<file> <bare-sha256>",
+	"edge-candidate":            "<artifact-directory> <run-id> <producer-attempt> <commit> <artifact-id> <artifact-digest>",
+	"edge-deployment":           "<wrangler-output.jsonl> <worker-name>",
+	"create-edge-candidate":     "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA",
+	"e2e-candidate":             "controlled-worker|session-fixture <artifact-directory> <run-id> <producer-attempt> <commit> <artifact-id> <artifact-digest> [<runtime-image-id> for session-fixture]",
+	"create-http4s-patch":       "--repository URL --scala-version VERSION --source-sha SHA --version VERSION",
+	"create-runtime-candidate":  "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA --image-ref REF",
+	"create-analysis-candidate": "--artifact-dir DIR --run-id ID --run-attempt N --commit SHA --image-ref REF --artifact-id ID --artifact-digest DIGEST",
+	"create-e2e-candidate":      "--kind controlled-worker|session-fixture --artifact-dir DIR --run-id ID --run-attempt N --commit SHA [--runtime-image-id ID for session-fixture]",
+	"create-runtime-deployment": "--candidate FILE --run-attempt N --registry-ref REF --source-artifact-id ID --source-artifact-digest DIGEST --manifest FILE --manifest-artifact-id ID --manifest-artifact-digest DIGEST --edge-candidate FILE --edge-artifact-id ID --edge-artifact-digest DIGEST --edge-deployment FILE",
+	"resolve-pushed-image":      "IMAGE_TAG < docker-repo-digests.json",
+	"resolve-deployment-run":    "REPOSITORY < github-run.json",
+	"verify-manifest-artifact":  "DEPLOYMENT_JSON RUN_ID < github-artifact.json",
+	"runtime-machine-evidence":  "IMAGE_REF < machines.json",
+	"runtime-machine-id":        "IMAGE_REF < machines.json",
+	"runtime-machine-start-id":  "IMAGE_REF < machines.json",
+	"analysis-machine-start-id": "IMAGE_REF RELEASE_SHA ANALYSIS_WORKER_ID OCR_WORKER_ID < machines.json",
+	"analysis-reusable-release": "IMAGE_REF < machines.json",
+	"analysis-machine-identity": "< machines.json",
+	"analysis-machine-evidence": "IMAGE_REF RELEASE_SHA ANALYSIS_WORKER_ID OCR_WORKER_ID < machines.json",
+	"analysis-secrets":          "ready|unstaged < secrets.json",
+	"canonical-json":            "< manifest.json",
+	"public-edge-evidence":      "< edge-smoke.json",
 }
 
 var argumentCounts = map[string]int{
 	"runtime-candidate": 5, "analysis-candidate": 4, "runtime-deployment": 4,
-	"runtime-release-selection": 7, "worker-readiness": 4, "artifact-digest": 1,
+	"worker-readiness": 4, "artifact-digest": 1,
 	"analysis-archive": 3, "image-id-match": 2,
-	"file-digest-match": 2, "analysis-release-selection": 5,
-	"e2e-artifact-selection": 3,
-	"edge-candidate":         6, "edge-deployment": 2,
+	"file-digest-match": 2,
+	"edge-candidate":    6, "edge-deployment": 2,
 }
 
 // Run preserves the validators' positional arguments and stdout contracts.
@@ -85,12 +86,6 @@ func Run(command string, args []string, in io.Reader, out, errOut io.Writer, rep
 		result, err = analysisCandidate(args)
 	case "runtime-deployment":
 		result, err = runtimeDeployment(args)
-	case "runtime-release-selection":
-		result, err = runtimeReleaseSelection(args)
-	case "analysis-release-selection":
-		err = analysisReleaseSelection(args)
-	case "e2e-artifact-selection":
-		err = e2eArtifactSelection(args[0], args[1], args[2])
 	case "e2e-candidate":
 		result, err = e2eCandidate(args)
 	case "edge-candidate":

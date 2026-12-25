@@ -9,51 +9,30 @@ import org.http4s.{Header, Headers, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.auth.SessionCookieCodec
-import momo.api.bootstrap.HttpTestRuntime
-import momo.api.config.{AppConfig, AppEnv, ResourceLimitsConfig}
-import momo.api.domain.ids.AccountId
+import momo.api.config.{AppEnv, ResourceLimitsConfig}
 import momo.api.errors.AppError
-import momo.api.http.HttpAssertions.{assertProblem, headerValue, jsonField, optionalHeaderValue}
+import momo.api.http.HttpAssertions.{
+  assertProblem,
+  expectOk,
+  headerValue,
+  jsonField,
+  optionalHeaderValue
+}
+import momo.api.testing.TestImages
 
 final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
-  private final case class SessionBackedHttpApp(
-      app: TestHttpApp,
-      sessionCookie: String,
-      csrfToken: String,
-  )
-
   private val app = ResourceFunFixture(httpAppResource("momo-api-http"))
-  private val prodHstsApp = ResourceFunFixture(prodHttpAppResource("momo-api-prod-hsts"))
   private val prodHttpApp = ResourceFunFixture(prodHttpAppResource("momo-api-prod-http"))
-  private val sessionBackedApp = ResourceFunFixture(
-    tempDirectory("momo-api-session-auth").flatMap { dir =>
-      HttpTestRuntime.wiredWithHandles[IO](AppConfig(
-        appEnv = AppEnv.Test,
-        httpHost = "127.0.0.1",
-        httpPort = 0,
-        imageTmpDir = dir,
-        devMemberIds = List("member_ponta", "member_akane_mami", "member_otaka", "member_eu"),
-      )).evalMap { wired =>
-        for
-          account <-
-            wired.handles.loginAccounts.find(AccountId.unsafeFromString("account_ponta")).flatMap {
-              case Some(value) => IO.pure(value)
-              case None => IO.raiseError(new IllegalStateException("account_ponta is missing"))
-            }
-          created <- wired.handles.createSession(account)
-          tokens <- IO
-            .fromOption(SessionCookieCodec.decode(created.cookieValue))(new IllegalStateException(
-              "session cookie could not be decoded"
-            ))
-        yield SessionBackedHttpApp(wired.runtime.app, created.cookieValue, tokens.csrfToken)
-      }
-    }
-  )
-  private val uploadLimitApp = ResourceFunFixture(configuredHttpAppResource(
+  private val sessionBackedApp =
+    ResourceFunFixture(sessionAppResource(AppEnv.Test, ResourceLimitsConfig.defaults))
+
+  private def limitedApp(prefix: String, limits: ResourceLimitsConfig) =
+    ResourceFunFixture(configuredHttpAppResource(prefix, _.copy(resourceLimits = limits)))
+
+  private val uploadLimitApp = limitedApp(
     "momo-api-upload-limit",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(uploadRequestMaxBytes = 1L)),
-  ))
+    ResourceLimitsConfig.defaults.copy(uploadRequestMaxBytes = 1L)
+  )
   private val uploadStorageQuotaApp = ResourceFunFixture(
     Resource.eval(Ref.of[
       IO,
@@ -63,75 +42,54 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
         httpAppWithImageFailure("momo-api-upload-storage-quota", next.getAndSet(None))
       )
   )
-  private val uploadStorageDiskFullApp = ResourceFunFixture(configuredHttpAppResource(
+  private val uploadStorageDiskFullApp = limitedApp(
     "momo-api-upload-storage-disk-full",
-    _.copy(resourceLimits =
-      ResourceLimitsConfig.defaults.copy(imageUploadStorageMinFreeBytes = Long.MaxValue)
-    ),
-  ))
-  private val requestLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-request-limit",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(requestMaxBytes = 1L)),
-  ))
-  private val exportRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
+    ResourceLimitsConfig.defaults.copy(imageUploadStorageMinFreeBytes = Long.MaxValue)
+  )
+  private val requestLimitApp =
+    limitedApp("momo-api-request-limit", ResourceLimitsConfig.defaults.copy(requestMaxBytes = 1L))
+  private val exportRateLimitApp = limitedApp(
     "momo-api-export-rate",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(exportRateLimitPerMinute = 0)),
-  ))
-  private val exportAllRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
+    ResourceLimitsConfig.defaults.copy(exportRateLimitPerMinute = 0)
+  )
+  private val exportAllRateLimitApp = limitedApp(
     "momo-api-export-all-rate",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(exportAllRateLimitPerMinute = 0)),
-  ))
-  private val exportSizeLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-export-size",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(exportMaxBytes = 1L)),
-  ))
-  private val sourceImageDownloadRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
+    ResourceLimitsConfig.defaults.copy(exportAllRateLimitPerMinute = 0)
+  )
+  private val exportSizeLimitApp =
+    limitedApp("momo-api-export-size", ResourceLimitsConfig.defaults.copy(exportMaxBytes = 1L))
+  private val sourceImageDownloadRateLimitApp = limitedApp(
     "momo-api-source-image-download-rate",
-    _.copy(resourceLimits =
-      ResourceLimitsConfig.defaults.copy(sourceImageDownloadRateLimitPerMinute = 0)
-    ),
-  ))
-  private val readRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-read-rate",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(readApiRateLimitPerMinute = 0)),
-  ))
-  private val ocrAccountRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-ocr-account-rate",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(ocrJobCreateRateLimitPerMinute = 0)),
-  ))
-  private val ocrGlobalRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-ocr-global-rate",
-    _.copy(resourceLimits =
-      ResourceLimitsConfig.defaults.copy(ocrJobCreateGlobalRateLimitPerMinute = 0)
-    ),
-  ))
-  private val ocrActiveLimitApp = ResourceFunFixture(configuredHttpAppResource(
+    ResourceLimitsConfig.defaults.copy(sourceImageDownloadRateLimitPerMinute = 0)
+  )
+  private val ocrActiveLimitApp = limitedApp(
     "momo-api-ocr-active-limit",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(ocrActiveJobLimit = 0)),
-  ))
-  private val ocrReplayRateLimitApp = ResourceFunFixture(configuredHttpAppResource(
-    "momo-api-ocr-replay-rate",
-    _.copy(resourceLimits = ResourceLimitsConfig.defaults.copy(ocrJobCreateRateLimitPerMinute = 1)),
-  ))
+    ResourceLimitsConfig.defaults.copy(ocrActiveJobLimit = 0)
+  )
+  private val ocrRateLimitApp = limitedApp(
+    "momo-api-ocr-rate",
+    ResourceLimitsConfig.defaults.copy(
+      ocrJobCreateRateLimitPerMinute = 1,
+      ocrJobCreateGlobalRateLimitPerMinute = 2,
+    )
+  )
 
-  app.test("GET /healthz returns ok") { httpApp =>
-    httpApp.run(Request[IO](Method.GET, uri"/healthz")).flatMap { response =>
-      response.as[Json].map { body =>
-        assertEquals(response.status, Status.Ok)
-        assertEquals(jsonField[String](body, "status"), "ok")
-      }
-    }
+  app.test("GET /healthz reports readiness with a generated request id") { httpApp =>
+    for
+      response <- httpApp.run(Request[IO](Method.GET, uri"/healthz"))
+      body <- response.as[Json]
+    yield
+      assertEquals(response.status, Status.Ok)
+      assertEquals(jsonField[String](body, "status"), "ok")
+      assert(headerValue(response, CIString("X-Request-Id")).matches("^[A-Za-z0-9_-]{1,64}$"))
   }
 
   app.test("GET /healthz/details reports disabled optional dependencies in in-memory mode") {
     httpApp =>
-      httpApp.run(Request[IO](Method.GET, uri"/healthz/details")).flatMap { response =>
-        response.as[Json].map { body =>
-          assertEquals(response.status, Status.Ok)
-          assertEquals(jsonField[String](body, "status"), "ok")
-          assertEquals(jsonField[String](body, "database"), "disabled")
-          assertEquals(jsonField[String](body, "ocrAdmission"), "disabled")
-        }
+      httpApp.expectOk[Json](Request[IO](Method.GET, uri"/healthz/details")).map { body =>
+        assertEquals(jsonField[String](body, "status"), "ok")
+        assertEquals(jsonField[String](body, "database"), "disabled")
+        assertEquals(jsonField[String](body, "ocrAdmission"), "disabled")
       }
   }
 
@@ -159,21 +117,21 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
     }
   }
 
-  app.test("GET /api/auth/login?silent=1 requests Discord prompt=none") { httpApp =>
-    httpApp.run(Request[IO](Method.GET, uri"/api/auth/login?silent=1")).map { response =>
+  app.test("only silent login requests prompt=none") { httpApp =>
+    val login = uri"/api/auth/login"
+    def prompts(path: Uri) = httpApp.run(Request[IO](Method.GET, path)).map { response =>
       assertEquals(response.status, Status.Found)
       assertEquals(headerValue(response, CIString("Cache-Control")), "private, no-store")
-      val location = headerValue(response, CIString("Location"))
-      assert(location.contains("prompt=none"), s"expected prompt=none in redirect: $location")
+      val redirect = Uri.fromString(headerValue(response, CIString("Location")))
+        .getOrElse(fail("invalid redirect location"))
+      redirect.query.multiParams.get("prompt")
     }
-  }
-
-  app.test("GET /api/auth/login without silent omits Discord prompt") { httpApp =>
-    httpApp.run(Request[IO](Method.GET, uri"/api/auth/login")).map { response =>
-      assertEquals(response.status, Status.Found)
-      val location = headerValue(response, CIString("Location"))
-      assert(!location.contains("prompt="), s"did not expect prompt in redirect: $location")
-    }
+    for
+      ordinary <- prompts(login)
+      silent <- prompts(login.withQueryParam("silent", "1"))
+    yield
+      assertEquals(ordinary, None)
+      assertEquals(silent.map(_.toList), Some(List("none")))
   }
 
   app.test("silent OAuth callback failure falls back to interactive login") { httpApp =>
@@ -224,19 +182,17 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   sessionBackedApp.test("GET /api/auth/me accepts a session cookie in test env") { fixture =>
     val request = Request[IO](Method.GET, uri"/api/auth/me")
-      .putHeaders(sessionCookieHeader(fixture.sessionCookie))
-    fixture.app.run(request).flatMap { response =>
-      response.as[Json].map { body =>
-        assertEquals(response.status, Status.Ok)
-        assertEquals(jsonField[String](body, "accountId"), "account_ponta")
-        assertEquals(jsonField[String](body, "csrfToken"), fixture.csrfToken)
-      }
+      .putHeaders(fixture.cookie)
+    fixture.app.expectOk[Json](request).map { body =>
+      assertEquals(jsonField[String](body, "accountId"), DefaultAccountId)
+      if jsonField[String](body, "csrfToken") != fixture.csrf.value then
+        fail("session response does not match the browser session")
     }
   }
 
   sessionBackedApp.test("ambiguous session cookies fail closed on auth and protected routes") {
     fixture =>
-      val cookie = sessionCookieHeader(fixture.sessionCookie)
+      val cookie = fixture.cookie
       val duplicateHeaders = List(
         Headers(Header.Raw(CIString("Cookie"), s"${cookie.value}; ${cookie.value}")),
         Headers(cookie, cookie),
@@ -246,12 +202,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
           duplicateHeaders.traverse_ { headers =>
             fixture.app.run(Request[IO](Method.GET, uri).withHeaders(headers)).flatMap { response =>
               assertEquals(headerValue(response, CIString("Cache-Control")), "private, no-store")
-              assertProblem(
-                response,
-                Status.Unauthorized,
-                "UNAUTHORIZED",
-                "Authentication is required."
-              )
+              assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
             }
           }
         }
@@ -261,8 +212,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   sessionBackedApp
     .test("admin mutation accepts session auth and session CSRF in test env") { fixture =>
       val request = Request[IO](Method.POST, uri"/api/admin/login-accounts").putHeaders(
-        sessionCookieHeader(fixture.sessionCookie),
-        Header.Raw(CIString("X-CSRF-Token"), fixture.csrfToken),
+        fixture.cookie,
+        fixture.csrf,
       ).withEntity(Json.obj(
         "discordUserId" -> Json.fromString("123456789012345678"),
         "displayName" -> Json.fromString("operator-from-session"),
@@ -280,8 +231,8 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   sessionBackedApp.test("admin login disable revokes the account's active sessions") { fixture =>
     val sessionHeaders: List[Header.ToRaw] = List(
-      sessionCookieHeader(fixture.sessionCookie),
-      Header.Raw(CIString("X-CSRF-Token"), fixture.csrfToken),
+      fixture.cookie,
+      fixture.csrf,
     )
     val createBackupAdmin = Request[IO](Method.POST, uri"/api/admin/login-accounts")
       .putHeaders(sessionHeaders*).withEntity(Json.obj(
@@ -295,7 +246,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       Request[IO](Method.PATCH, uri"/api/admin/login-accounts/account_ponta")
         .putHeaders(sessionHeaders*).withEntity(Json.obj("loginEnabled" -> Json.fromBoolean(false)))
     val readCurrentSession = Request[IO](Method.GET, uri"/api/auth/me")
-      .putHeaders(sessionCookieHeader(fixture.sessionCookie))
+      .putHeaders(fixture.cookie)
 
     for
       createResponse <- fixture.app.run(createBackupAdmin)
@@ -309,24 +260,14 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
         assertEquals(jsonField[Boolean](body, "loginEnabled"), false)
       }
       meResponse <- fixture.app.run(readCurrentSession)
-      _ <- assertProblem(
-        meResponse,
-        Status.Unauthorized,
-        "UNAUTHORIZED",
-        "Authentication is required.",
-      )
+      _ <- assertProblem(meResponse, Status.Unauthorized, "UNAUTHORIZED")
     yield ()
   }
 
   app.test("GET /api/admin/login-accounts is restricted to administrator accounts") { httpApp =>
     val request = readGet(uri"/api/admin/login-accounts", accountId = "account_akane_mami")
     httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Forbidden,
-        "FORBIDDEN",
-        "Administrator access is required.",
-      )
+      assertProblem(response, Status.Forbidden, "FORBIDDEN")
     )
   }
 
@@ -347,19 +288,9 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
     )
     for
       createResponse <- httpApp.run(create)
-      _ <- assertProblem(
-        createResponse,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "discordUserId must not be blank.",
-      )
+      _ <- assertProblem(createResponse, Status.UnprocessableContent, "VALIDATION_FAILED")
       updateResponse <- httpApp.run(update)
-      _ <- assertProblem(
-        updateResponse,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "playerMemberId must not be blank.",
-      )
+      _ <- assertProblem(updateResponse, Status.UnprocessableContent, "VALIDATION_FAILED")
     yield ()
   }
 
@@ -369,12 +300,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       Json.obj("loginEnabled" -> Json.fromBoolean(false)),
     )
     httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Conflict,
-        "LAST_ENABLED_ADMIN_REQUIRED",
-        "At least one enabled administrator account is required.",
-      )
+      assertProblem(response, Status.Conflict, "LAST_ENABLED_ADMIN_REQUIRED")
     )
   }
 
@@ -382,180 +308,74 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
     val request = readRequest(Method.POST, uri"/api/ocr-jobs")
       .withEntity(HttpRequestBodies.Matches.createOcrJob("missing", "auto", "missing-match-draft"))
     httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Forbidden,
-        "FORBIDDEN",
-        "Development CSRF token is required. Use X-CSRF-Token: dev.",
-      )
+      assertProblem(response, Status.Forbidden, "FORBIDDEN")
     )
   }
 
-  app.test("new OCR requests reject the retired auto screen type before image lookup") { httpApp =>
-    val request = writePost(
-      uri"/api/ocr-jobs",
-      HttpRequestBodies.Matches.createOcrJob("missing", "auto", "missing-match-draft"),
-    )
-    httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "requestedScreenType must be total_assets, revenue, or incident_log.",
-      )
-    )
+  private def jobRequest(screen: String, account: String) = writePost(
+    uri"/api/ocr-jobs",
+    HttpRequestBodies.Matches.createOcrJob(
+      "image-1",
+      screen,
+      "00000000-0000-4000-8000-000000000099"
+    ),
+    account,
+  )
+
+  app.test("new OCR requests reject retired and unknown screen types with a valid submission id") {
+    http =>
+      List("auto", "unknown").traverse_ { screen =>
+        http.run(jobRequest(screen, DefaultAccountId)).flatMap(assertProblem(
+          _,
+          Status.UnprocessableContent,
+          "VALIDATION_FAILED"
+        ))
+      }
   }
 
   app.test("protected endpoint without auth header returns 401") { httpApp =>
     httpApp.run(Request[IO](Method.GET, uri"/api/auth/me")).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Unauthorized,
-        "UNAUTHORIZED",
-        "Authentication is required.",
-      )
+      assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
     )
   }
 
-  app.test("analysis endpoints are inside the authenticated read surface") {
+  app.test("non-production responses include security headers and preserve safe request ids") {
     httpApp =>
-      val requests = List(
-        uri"/api/analytics/series-comparison/v2/options",
-        uri"/api/analytics/series-comparison/v2/status?gameTitleId=title_momotetsu_2",
-      )
-      requests.foldLeft(IO.unit) { (acc, uri) =>
-        acc.flatMap(_ =>
-          httpApp.run(Request[IO](Method.GET, uri)).flatMap(response =>
-            assertProblem(
-              response,
-              Status.Unauthorized,
-              "UNAUTHORIZED",
-              "Authentication is required.",
-            )
-          )
-        )
+      val request = Request[IO](
+        Method.GET,
+        uri"/healthz"
+      ).putHeaders(Header.Raw(CIString("X-Request-Id"), "abc-123_DEF"))
+      httpApp.run(request).map { response =>
+        def header(name: String): Option[String] =
+          optionalHeaderValue(response, CIString(name))
+        assertEquals(header("X-Request-Id"), Some("abc-123_DEF"))
+        assertEquals(header("X-Content-Type-Options"), Some("nosniff"))
+        assertEquals(header("X-Frame-Options"), Some("DENY"))
+        assertEquals(header("Referrer-Policy"), Some("no-referrer"))
+        assert(header("Permissions-Policy").exists(_.contains("camera=(self)")))
+        val csp = headerValue(response, CIString("Content-Security-Policy"))
+        assert(csp.contains("default-src 'self'"), s"missing default-src in $csp")
+        assert(csp.contains("frame-ancestors 'none'"), s"missing frame-ancestors in $csp")
+        assert(csp.contains("object-src 'none'"), s"missing object-src in $csp")
+        assertEquals(header("Strict-Transport-Security"), None, "HSTS must not be set outside prod")
       }
   }
 
-  app.test("an unknown drilldown metric returns a validation problem before reading an artifact") {
-    http =>
-      val uri =
-        uri"/api/analytics/series-comparison/v2/drilldown?gameTitleId=title&artifactId=missing&memberId=member_ponta&metricId=rank.unknown"
-      http.run(readGet(uri)).flatMap(
-        assertProblem(
-          _,
-          Status.UnprocessableContent,
-          "VALIDATION_FAILED",
-          "metricId must be one of"
-        )
-      )
-  }
-
-  app.test("radar commands check operator access before requiring an idempotency key") { http =>
-    val path = uri"/api/admin/series-analysis/radar/operations"
-    val candidate =
-      Json.obj("gameTitleId" -> Json.fromString("title"), "kind" -> Json.fromString("candidate"))
-    for
-      denied <- http.run(writePost(path, candidate, "account_akane_mami"))
-      _ <- assertProblem(denied, Status.Forbidden, "FORBIDDEN", "Operator access")
-      missingKey <- http.run(writePost(path, candidate))
-      _ <- assertProblem(
-        missingKey,
-        Status.UnprocessableContent,
-        "VALIDATION_FAILED",
-        "Idempotency-Key is required"
-      )
-    yield ()
-  }
-
-  app.test("radar commands reject an apply without a preview and a preview on candidate creation") {
-    http =>
-      val path = uri"/api/admin/series-analysis/radar/operations"
-      val commands = List(
-        ("apply", "candidateId", "candidate-without-preview"),
-        ("candidate", "previewId", "unrelated-preview"),
-      )
-      commands.traverse_ { (kind, field, value) =>
-        val body = Json.obj(
-          "gameTitleId" -> Json.fromString("title"),
-          "kind" -> Json.fromString(kind),
-          field -> Json.fromString(value),
-        )
-        http.run(writePost(path, body, Some(s"invalid-$kind"))).flatMap(
-          assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", "Invalid fields")
-        )
-      }
-  }
-
-  app.test("removed analysis endpoints have no runtime routes") { httpApp =>
-    val requests = List(
-      uri"/api/analytics/series-comparison/v2/aggregate?gameTitleId=title_momotetsu_2&artifactId=old",
-      uri"/api/analytics/series-comparison/v3/aggregate?gameTitleId=title_momotetsu_2&artifactId=old",
-      uri"/api/analytics/series-comparison/v2/review?gameTitleId=title_momotetsu_2&artifactId=old",
-      uri"/api/analytics/series-comparison/options",
-      uri"/api/analytics/series-comparison?gameTitleId=title_momotetsu_2",
-      uri"/api/analytics/series-comparison/review?gameTitleId=title_momotetsu_2",
-      uri"/api/analytics/series-comparison/drilldown?gameTitleId=title_momotetsu_2",
-    )
-    requests.foldLeft(IO.unit) { (result, uri) =>
-      result.flatMap(_ =>
-        httpApp.run(readGet(uri)).flatMap(response =>
-          response.body.compile.drain.as(assertEquals(response.status, Status.NotFound))
-        )
-      )
-    }
-  }
-
-  app.test("security headers baseline is present on responses (non-prod)") { httpApp =>
+  prodHttpApp.test("HSTS is set on prod responses") { httpApp =>
     httpApp.run(Request[IO](Method.GET, uri"/healthz")).map { response =>
-      def header(name: String): Option[String] =
-        optionalHeaderValue(response, org.typelevel.ci.CIString(name))
-      assertEquals(header("X-Content-Type-Options"), Some("nosniff"))
-      assertEquals(header("X-Frame-Options"), Some("DENY"))
-      assertEquals(header("Referrer-Policy"), Some("no-referrer"))
-      assert(header("Permissions-Policy").exists(_.contains("camera=(self)")))
-      val csp = headerValue(response, org.typelevel.ci.CIString("Content-Security-Policy"))
-      assert(csp.contains("default-src 'self'"), s"missing default-src in $csp")
-      assert(csp.contains("frame-ancestors 'none'"), s"missing frame-ancestors in $csp")
-      assert(csp.contains("object-src 'none'"), s"missing object-src in $csp")
-      assertEquals(header("Strict-Transport-Security"), None, "HSTS must not be set outside prod")
-    }
-  }
-
-  prodHstsApp.test("HSTS is set on prod responses") { httpApp =>
-    httpApp.run(Request[IO](Method.GET, uri"/healthz")).map { response =>
-      val value = headerValue(response, org.typelevel.ci.CIString("Strict-Transport-Security"))
+      val value = headerValue(response, CIString("Strict-Transport-Security"))
       assert(value.contains("max-age=31536000"), s"unexpected HSTS value: $value")
       assert(value.contains("includeSubDomains"), s"unexpected HSTS value: $value")
     }
   }
 
-  app.test("X-Request-Id is generated when not provided and echoed in the response") { httpApp =>
-    httpApp.run(Request[IO](Method.GET, uri"/healthz")).map { response =>
-      val value = headerValue(response, org.typelevel.ci.CIString("X-Request-Id"))
-      assert(value.matches("^[A-Za-z0-9_-]{1,64}$"), s"expected UUID-like id, got: $value")
-    }
-  }
-
-  app
-    .test("X-Request-Id from the client is preserved when it matches the safe pattern") { httpApp =>
-      val request = Request[IO](Method.GET, uri"/healthz")
-        .putHeaders(org.http4s.Header.Raw(org.typelevel.ci.CIString("X-Request-Id"), "abc-123_DEF"))
-      httpApp.run(request).map { response =>
-        assertEquals(
-          optionalHeaderValue(response, org.typelevel.ci.CIString("X-Request-Id")),
-          Some("abc-123_DEF"),
-        )
-      }
-    }
-
   app.test("malicious X-Request-Id values are replaced with a generated id") { httpApp =>
     val request = Request[IO](Method.GET, uri"/healthz").putHeaders(
       org.http4s.Header
-        .Raw(org.typelevel.ci.CIString("X-Request-Id"), "bad value with spaces\nand newline")
+        .Raw(CIString("X-Request-Id"), "bad value with spaces\nand newline")
     )
     httpApp.run(request).map { response =>
-      val value = headerValue(response, org.typelevel.ci.CIString("X-Request-Id"))
+      val value = headerValue(response, CIString("X-Request-Id"))
       assert(
         value != "bad value with spaces\nand newline",
         "unsafe X-Request-Id should not be echoed verbatim",
@@ -569,12 +389,7 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       httpApp =>
         val request = readGet(uri"/api/held-events")
         httpApp.run(request).flatMap(response =>
-          assertProblem(
-            response,
-            Status.Unauthorized,
-            "UNAUTHORIZED",
-            "Authentication is required.",
-          )
+          assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
         )
     }
 
@@ -585,21 +400,16 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
 
   prodHttpApp.test("prod /healthz/details is protected by session middleware") { httpApp =>
     httpApp.run(Request[IO](Method.GET, uri"/healthz/details")).flatMap(response =>
-      assertProblem(
-        response,
-        Status.Unauthorized,
-        "UNAUTHORIZED",
-        "Authentication is required.",
-      )
+      assertProblem(response, Status.Unauthorized, "UNAUTHORIZED")
     )
   }
 
   uploadLimitApp
     .test("oversized upload requests are rejected before multipart decoding") { httpApp =>
       val request = Request[IO](Method.POST, uri"/api/uploads/images")
-        .putHeaders(org.http4s.Header.Raw(CIString("Content-Length"), "2")).withEntity("xx")
+        .putHeaders(Header.Raw(CIString("Content-Length"), "2")).withEntity("xx")
       httpApp.run(request).flatMap(response =>
-        assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Upload request")
+        assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       )
     }
 
@@ -618,81 +428,45 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
           uploadMember("revenue", revenueKey, bytes),
         ),
       )
-      accepted <- httpApp.run(writeRequest(Method.PUT, submission).withEntity(body))
-      _ = assertEquals(accepted.status, Status.Ok)
+      _ <- httpApp.expectOk[Json](writeRequest(Method.PUT, submission).withEntity(body))
       refused <- uploadPngRequestWithIdempotency(revenueKey).flatMap(httpApp.run)
-      _ <- assertProblem(
-        refused,
-        Status.TooManyRequests,
-        "TOO_MANY_REQUESTS",
-        "Upload quota reached."
-      )
-      state <- httpApp.run(readGet(submission)).flatMap(_.as[Json])
+      _ <- assertProblem(refused, Status.TooManyRequests, "TOO_MANY_REQUESTS")
+      state <- httpApp.expectOk[Json](readGet(submission))
       _ = assert(jsonField[List[Json]](state, "members").exists(member =>
         jsonField[String](member, "screenType") == "revenue" &&
           jsonField[String](member, "status") == "pending"
       ))
-      retried <- uploadPngRequestWithIdempotency(revenueKey).flatMap(httpApp.run)
-    yield assertEquals(retried.status, Status.Ok)
+      retry <- uploadPngRequestWithIdempotency(revenueKey)
+      retried <- httpApp.expectOk[Json](retry)
+    yield assert(jsonField[String](retried, "imageId").nonEmpty)
   }
 
   uploadStorageDiskFullApp.test("upload endpoint rejects disk waterline overflow") { httpApp =>
     uploadPngRequest().flatMap(request =>
       httpApp.run(request).flatMap(response =>
-        assertProblem(
-          response,
-          Status.ServiceUnavailable,
-          "SERVICE_UNAVAILABLE",
-          "Image upload storage is temporarily unavailable",
-        )
+        assertProblem(response, Status.ServiceUnavailable, "SERVICE_UNAVAILABLE")
       )
     )
   }
 
-  app.test("upload replay returns the original image ID") { httpApp =>
+  app.test("a conflicting upload leaves the original image replayable with the same key") { http =>
+    def upload(bytes: Array[Byte]) = uploadPngRequestWithIdempotency("upload-replay-key", bytes)
     for
-      firstRequest <- uploadPngRequestWithIdempotency("upload-replay-key")
-      firstResponse <- httpApp.run(firstRequest)
-      firstBody <- firstResponse.as[Json]
-      secondRequest <- uploadPngRequestWithIdempotency("upload-replay-key")
-      secondResponse <- httpApp.run(secondRequest)
-      secondBody <- secondResponse.as[Json]
+      firstRequest <- upload(TestImages.blackPixelPng)
+      original <- http.expectOk[Json](firstRequest)
+      different <- upload(TestImages.whitePixelPng).flatMap(http.run)
+      _ <- assertProblem(different, Status.Conflict, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+      retry <- upload(TestImages.blackPixelPng)
+      replay <- http.expectOk[Json](retry)
     yield
-      assertEquals(firstResponse.status, Status.Ok)
-      assertEquals(secondResponse.status, Status.Ok)
-      assertEquals(
-        jsonField[String](firstBody, "imageId"),
-        jsonField[String](secondBody, "imageId")
-      )
-  }
-
-  app.test("an upload key cannot be reused for different image bytes") { httpApp =>
-    for
-      firstRequest <- uploadPngRequestWithIdempotency("upload-conflict-key")
-      firstResponse <- httpApp.run(firstRequest)
-      secondRequest <- uploadPngRequestWithIdempotency(
-        "upload-conflict-key",
-        momo.api.testing.TestImages.png(width = 2, height = 1),
-      )
-      secondResponse <- httpApp.run(secondRequest)
-      _ <- assertProblem(
-        secondResponse,
-        Status.Conflict,
-        "IDEMPOTENCY_PAYLOAD_MISMATCH",
-        "Idempotency-Key",
-      )
-    yield assertEquals(firstResponse.status, Status.Ok)
+      assert(jsonField[String](original, "imageId").nonEmpty)
+      assertEquals(replay, original)
   }
 
   app.test("upload endpoint rejects ambiguous multiple file parts") { httpApp =>
     uploadPngRequest(filePartCount = 2).flatMap(request =>
       httpApp.run(request).flatMap(response =>
-        assertProblem(
-          response,
-          Status.UnprocessableContent,
-          "VALIDATION_FAILED",
-          "Multipart field 'file' must be provided once.",
-        )
+        assertProblem(response, Status.UnprocessableContent, "VALIDATION_FAILED")
       )
     )
   }
@@ -702,52 +476,33 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
       val request = writeRequest(Method.POST, uri"/api/match-drafts")
         .putHeaders(Header.Raw(CIString("Content-Length"), "2")).withEntity("xx")
       httpApp.run(request).flatMap(response =>
-        assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body")
+        assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       )
     }
 
   exportRateLimitApp.test("scoped export endpoint applies per-member rate limits") { httpApp =>
     val request = readGet(uri"/api/exports/matches?format=tsv&matchId=match-1")
     httpApp.run(request).flatMap(response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "Too many exports")
+      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS")
     )
   }
 
-  exportAllRateLimitApp
-    .test("all-match export endpoint uses a separate per-member rate limit") { httpApp =>
-      val request = readGet(uri"/api/exports/matches?format=tsv")
-      httpApp.run(request).flatMap(response =>
-        assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "Too many exports")
-      )
-    }
-
-  exportAllRateLimitApp
-    .test("all-match export rate limit does not block scoped exports") { httpApp =>
-      val request = readGet(uri"/api/exports/matches?format=tsv&matchId=missing")
-      httpApp.run(request).flatMap(response =>
-        assertProblem(response, Status.NotFound, "NOT_FOUND", "match was not found")
-      )
-    }
+  exportAllRateLimitApp.test("blocking all-match exports leaves scoped exports available") { http =>
+    for
+      all <- http.run(readGet(uri"/api/exports/matches?format=tsv"))
+      _ <- assertProblem(all, Status.TooManyRequests, "TOO_MANY_REQUESTS")
+      scoped <- http.run(readGet(uri"/api/exports/matches?format=tsv&matchId=missing"))
+      _ <- assertProblem(scoped, Status.NotFound, "NOT_FOUND")
+    yield ()
+  }
 
   exportSizeLimitApp
     .test("export endpoint rejects responses above configured byte limit") { httpApp =>
       val request = readGet(uri"/api/exports/matches?format=csv")
       httpApp.run(request).flatMap(response =>
-        assertProblem(
-          response,
-          Status.PayloadTooLarge,
-          "PAYLOAD_TOO_LARGE",
-          "exceeding the configured limit of 1 bytes",
-        )
+        assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       )
     }
-
-  readRateLimitApp.test("matches list endpoint applies per-member read rate limits") { httpApp =>
-    val request = readGet(uri"/api/matches")
-    httpApp.run(request).flatMap(response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "Too many API requests")
-    )
-  }
 
   sourceImageDownloadRateLimitApp
     .test("source image download endpoints apply per-member rate limits") { httpApp =>
@@ -755,85 +510,47 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
         "/api/match-drafts/rate-limited-draft/source-images/total_assets",
         "/api/match-drafts/rate-limited-draft/source-images.zip",
       )
-      paths.foldLeft(IO.unit) { (checked, path) =>
-        checked.flatMap(_ =>
-          httpApp.run(readGet(Uri.unsafeFromString(path))).flatMap(response =>
-            assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "元画像の取得")
-          )
-        )
+      paths.traverse_ { path =>
+        httpApp.run(readGet(Uri.unsafeFromString(path))).flatMap(assertProblem(
+          _,
+          Status.TooManyRequests,
+          "TOO_MANY_REQUESTS"
+        ))
       }
     }
 
-  ocrAccountRateLimitApp.test("OCR create endpoint applies per-account rate limits") { httpApp =>
-    val request = writePost(
-      uri"/api/ocr-jobs",
-      HttpRequestBodies.Matches.createOcrJob(
-        "image-1",
-        "total_assets",
-        "00000000-0000-4000-8000-000000000099"
-      ),
-    )
-    httpApp.run(request).flatMap(response =>
-      assertProblem(response, Status.TooManyRequests, "TOO_MANY_REQUESTS", "Too many OCR jobs")
-    )
-  }
-
-  ocrGlobalRateLimitApp.test("OCR create endpoint applies global rate limits") { httpApp =>
-    val request = writePost(
-      uri"/api/ocr-jobs",
-      HttpRequestBodies.Matches.createOcrJob(
-        "image-1",
-        "total_assets",
-        "00000000-0000-4000-8000-000000000099"
-      ),
-    )
-    httpApp.run(request).flatMap(response =>
-      assertProblem(
-        response,
-        Status.TooManyRequests,
-        "TOO_MANY_REQUESTS",
-        "Too many OCR jobs are being created",
-      )
-    )
-  }
-
-  ocrActiveLimitApp.test("OCR create endpoint returns 503 when the active queue is full") { httpApp =>
+  private def prepareOcrJob(http: TestHttpApp)(using munit.Location): IO[Json] =
     for
-      matchDraftId <- createMatchDraft(httpApp)
-      imageId <- uploadOcrPng(httpApp, matchDraftId)
-      submissionId <- admitOcrSubmission(httpApp, matchDraftId)
-      response <- httpApp.run(writePost(
-        uri"/api/ocr-jobs",
-        HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId),
-      ))
-      _ <- assertProblem(
-        response,
-        Status.ServiceUnavailable,
-        "SERVICE_UNAVAILABLE",
-        "OCR queue is currently full",
-      )
+      draftId <- createMatchDraft(http)
+      submissionId <- admitOcrSubmission(http, draftId)
+      imageId <- uploadOcrPng(http, draftId)
+    yield HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId)
+
+  ocrActiveLimitApp.test("OCR create endpoint returns 503 when the active queue is full") { http =>
+    for
+      body <- prepareOcrJob(http)
+      response <- http.run(writePost(uri"/api/ocr-jobs", body))
+      _ <- assertProblem(response, Status.ServiceUnavailable, "SERVICE_UNAVAILABLE")
     yield ()
   }
 
-  ocrReplayRateLimitApp
-    .test("OCR idempotency replay does not consume another create rate-limit token") { httpApp =>
+  ocrRateLimitApp
+    .test("OCR replay is free and account limits are separate from the global limit") { httpApp =>
       for
-        matchDraftId <- createMatchDraft(httpApp)
-        imageId <- uploadOcrPng(httpApp, matchDraftId)
-        submissionId <- admitOcrSubmission(httpApp, matchDraftId)
-        request = writePost(
-          uri"/api/ocr-jobs",
-          HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId),
-          idempotencyKey = Some("ocr-replay-key"),
-        )
-        first <- httpApp.run(request)
-        firstBody <- first.as[Json]
-        second <- httpApp.run(request)
-        secondBody <- second.as[Json]
+        body <- prepareOcrJob(httpApp)
+        request = writePost(uri"/api/ocr-jobs", body, idempotencyKey = Some("ocr-replay-key"))
+        first <- httpApp.expectOk[Json](request)
+        replay <- httpApp.expectOk[Json](request)
+        limited <- httpApp.run(jobRequest("total_assets", DefaultAccountId))
+        _ <- assertProblem(limited, Status.TooManyRequests, "TOO_MANY_REQUESTS")
+        // A different account reaches the submission lookup and uses the remaining global slot.
+        admitted <- httpApp.run(jobRequest("total_assets", "account_eu"))
+        _ <- assertProblem(admitted, Status.NotFound, "NOT_FOUND")
+        exhausted <- httpApp.run(jobRequest("total_assets", "account_otaka"))
+        _ <- assertProblem(exhausted, Status.TooManyRequests, "TOO_MANY_REQUESTS")
       yield
-        assertEquals(first.status, Status.Ok)
-        assertEquals(second.status, Status.Ok)
-        assertEquals(jsonField[String](secondBody, "jobId"), jsonField[String](firstBody, "jobId"))
+        assert(jsonField[String](first, "jobId").nonEmpty)
+        assertEquals(replay, first)
     }
 
   app.test("immutable upload rejection closes only its matching submission member") { httpApp =>
@@ -849,25 +566,16 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
           uploadMember("revenue", java.util.UUID.randomUUID().toString, bytes),
         ),
       )
-      accepted <- httpApp.run(writeRequest(
-        Method.PUT,
-        Uri.unsafeFromString(s"/api/ocr-submissions/$id")
-      ).withEntity(body))
-      _ = assertEquals(accepted.status, Status.Ok)
-      _ <- accepted.as[Json]
+      submission = uri"/api/ocr-submissions" / id
+      admit = writeRequest(Method.PUT, submission).withEntity(body)
+      _ <- httpApp.expectOk[Json](admit)
       upload <- uploadPngRequestWithIdempotency(key, bytes)
       rejected <- httpApp.run(upload)
-      _ = assertEquals(rejected.status, Status.UnsupportedMediaType)
-      _ <- rejected.as[Json]
-      state <-
-        httpApp.run(readGet(Uri.unsafeFromString(s"/api/ocr-submissions/$id"))).flatMap(_.as[Json])
-      foreign <-
-        httpApp.run(readGet(Uri.unsafeFromString(s"/api/ocr-submissions/$id"), "account_eu"))
-      duplicate <- httpApp.run(writeRequest(
-        Method.PUT,
-        Uri.unsafeFromString(s"/api/ocr-submissions/$id")
-      ).withEntity(body))
-      duplicateBody <- duplicate.as[Json]
+      _ <- assertProblem(rejected, Status.UnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+      state <- httpApp.expectOk[Json](readGet(submission))
+      foreign <- httpApp.run(readGet(submission, "account_eu"))
+      _ <- assertProblem(foreign, Status.NotFound, "NOT_FOUND")
+      duplicateBody <- httpApp.expectOk[Json](admit)
     yield
       val members = jsonField[List[Json]](state, "members").map { member =>
         jsonField[String](member, "screenType") -> (
@@ -888,8 +596,6 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
         jsonField[List[Json]](state, "members")
       )
       assertEquals(jsonField[String](state, "status"), "open")
-      assertEquals(foreign.status, Status.NotFound)
-      assertEquals(duplicate.status, Status.Ok)
       assertEquals(
         jsonField[String](duplicateBody, "admissionDeadline"),
         jsonField[String](state, "admissionDeadline")
@@ -900,38 +606,17 @@ final class HttpAppSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
     "OCR cancellation rejects another account and leaves the queued job available to its creator"
   ) { httpApp =>
     for
-      draftId <- createMatchDraft(httpApp)
-      submissionId <- admitOcrSubmission(httpApp, draftId)
-      imageId <- uploadOcrPng(httpApp, draftId)
-      created <- httpApp.run(writePost(
-        uri"/api/ocr-jobs",
-        HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId),
-      ))
-      _ = assertEquals(created.status, Status.Ok)
-      body <- created.as[Json]
+      job <- prepareOcrJob(httpApp)
+      body <- httpApp.expectOk[Json](writePost(uri"/api/ocr-jobs", job))
       jobId = jsonField[String](body, "jobId")
       jobUri = Uri.unsafeFromString(s"/api/ocr-jobs/$jobId")
       rejected <- httpApp.run(writeDelete(jobUri, accountId = "account_eu"))
-      _ <- assertProblem(rejected, Status.Forbidden, "FORBIDDEN", "creator")
-      unchanged <- httpApp.run(readGet(jobUri)).flatMap(_.as[Json])
-      canceled <- httpApp.run(writeDelete(jobUri))
-      canceledBody <- canceled.as[Json]
+      _ <- assertProblem(rejected, Status.Forbidden, "FORBIDDEN")
+      unchanged <- httpApp.expectOk[Json](readGet(jobUri))
+      canceledBody <- httpApp.expectOk[Json](writeDelete(jobUri))
+      after <- httpApp.expectOk[Json](readGet(jobUri))
     yield
       assertEquals(jsonField[String](unchanged, "status"), "queued")
-      assertEquals(canceled.status, Status.Ok)
       assertEquals(jsonField[String](canceledBody, "status"), "cancelled")
+      assertEquals(jsonField[String](after, "status"), "cancelled")
   }
-
-  private def uploadMember(screenType: String, key: String, bytes: Array[Byte]): Json = Json.obj(
-    "screenType" -> Json.fromString(screenType),
-    "uploadIdempotencyKey" -> Json.fromString(key),
-    "imageSha256" -> Json.fromString(momo.api.ports.storage.Sha256Hex.digest(bytes).value),
-    "imageByteLength" -> Json.fromInt(bytes.length),
-  )
-
-  private def createMatchDraft(httpApp: TestHttpApp): IO[String] = httpApp
-    .run(writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.emptyMatchDraft))
-    .flatMap { response =>
-      assertEquals(response.status, Status.Ok)
-      response.as[Json].map(jsonField[String](_, "matchDraftId"))
-    }

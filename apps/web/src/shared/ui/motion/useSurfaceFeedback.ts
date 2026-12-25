@@ -23,7 +23,6 @@ export function useSurfaceFeedback<Element extends HTMLElement>(forwardedRef?: R
       const reducedMotion = element.ownerDocument.defaultView?.matchMedia?.(
         "(prefers-reduced-motion: reduce)",
       );
-      let animation: ReturnType<typeof animate> | undefined;
       let target = 0;
       const progress = motionValue(0);
       const stopPainting = styleEffect(element, { "--ui-hover": progress });
@@ -32,13 +31,11 @@ export function useSurfaceFeedback<Element extends HTMLElement>(forwardedRef?: R
       const update = (next: number, immediate = reducedMotion?.matches ?? false) => {
         if (target === next && !immediate) return;
         target = next;
-        animation?.stop();
         if (immediate) {
           progress.jump(next);
           element.style.setProperty("--ui-hover", String(next));
-          animation = undefined;
         } else {
-          animation = animate(progress, next, surfaceHoverTransition);
+          animate(progress, next, surfaceHoverTransition);
         }
       };
       const enter = (event: PointerEvent) => {
@@ -57,7 +54,6 @@ export function useSurfaceFeedback<Element extends HTMLElement>(forwardedRef?: R
         element.removeEventListener("pointerleave", leave);
         element.removeEventListener("pointercancel", leave);
         reducedMotion?.removeEventListener("change", preferenceChanged);
-        animation?.stop();
         stopPainting();
         progress.destroy();
         element.style.removeProperty("--ui-hover");

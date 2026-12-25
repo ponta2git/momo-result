@@ -93,6 +93,5 @@ it("does not restart an expired artifact read when status settles after its owne
   } finally {
     root.unmount();
     container.remove();
-    vi.unstubAllGlobals();
   }
 });

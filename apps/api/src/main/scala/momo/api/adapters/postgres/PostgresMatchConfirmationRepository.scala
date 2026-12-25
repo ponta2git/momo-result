@@ -7,10 +7,10 @@ import cats.effect.MonadCancelThrow
 import cats.syntax.applicative.*
 import cats.syntax.apply.*
 import cats.syntax.functor.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.util.fragments
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.util.fragments
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMatchWriteOps.insertMatchCascade

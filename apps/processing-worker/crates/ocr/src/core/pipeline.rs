@@ -11,7 +11,7 @@ use super::{
 use crate::{
     contract::{OcrHints, RequestedScreenType},
     result::{OcrAnalysis, OcrFailure},
-    source_image::{MAXIMUM_HEIGHT, MAXIMUM_WIDTH},
+    source_image::{MAXIMUM_BYTES, MAXIMUM_HEIGHT, MAXIMUM_WIDTH},
 };
 
 const MINIMUM_WIDTH: u32 = 640;
@@ -153,6 +153,9 @@ impl From<super::geometry::GeometryError> for CoreOcrError {
 
 /// Rejects unsupported dimensions from the header before allocating the decoded pixel buffer.
 fn decode_supported_image(bytes: &[u8]) -> Result<DynamicImage, CoreOcrError> {
+    if bytes.is_empty() || bytes.len() > MAXIMUM_BYTES {
+        return Err(CoreOcrError::Decode);
+    }
     let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_error| CoreOcrError::Decode)?
@@ -500,6 +503,24 @@ mod tests {
             ],
             "a malformed image must fail before any native dependency is touched"
         );
+    }
+
+    #[test]
+    fn oversized_encoded_image_fails_before_engine_initialization() {
+        let mut bytes = png_bytes();
+        bytes.resize(MAXIMUM_BYTES + 1, 0);
+        let mut recognizer = UnavailableRecognizer::default();
+        assert_eq!(
+            analyze(
+                &bytes,
+                RequestedScreenType::TotalAssets,
+                &OcrHints::default(),
+                &mut recognizer,
+                &mut |_| {},
+            ),
+            Err(OcrFailure::DecodeFailed)
+        );
+        assert_eq!(recognizer.initialize_calls, 0);
     }
 
     #[test]

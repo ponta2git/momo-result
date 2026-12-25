@@ -1,11 +1,11 @@
 package momo.api.adapters.postgres
 
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.Json
 import io.circe.parser.parse
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given

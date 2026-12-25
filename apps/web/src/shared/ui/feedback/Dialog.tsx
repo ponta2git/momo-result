@@ -1,6 +1,6 @@
 import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import { AnimatePresence, useReducedMotionConfig } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
@@ -91,7 +91,6 @@ export function Dialog({
   trigger,
 }: DialogProps) {
   const canDismiss = dismissible && !busy;
-  const reduceMotion = useReducedMotionConfig();
   const { actualOpen, setOpen } = useControllableDialogOpen(open, onOpenChange);
 
   return (
@@ -118,7 +117,6 @@ export function Dialog({
             headerStatus={headerStatus}
             key="dialog-layer"
             popupClassName={popupClassName}
-            reduceMotion={reduceMotion}
             surfaceClassName={surfaceClassName}
             title={title}
           >
@@ -183,7 +181,6 @@ export function AlertDialog({
     if (closeOnSuccess) controllableOpen.setOpen(false);
   }, [actualOpen, closeOnSuccess, confirmation.completed, controllableOpen]);
   const actualPending = pending || confirmation.pending;
-  const reduceMotion = useReducedMotionConfig();
   const handleConfirm = async () => {
     if (
       !actualOpen ||
@@ -245,7 +242,6 @@ export function AlertDialog({
             key="alert-dialog-layer"
             pending={actualPending}
             popupClassName={popupClassName}
-            reduceMotion={reduceMotion}
             surfaceClassName={surfaceClassName}
             title={title}
             tone={tone}

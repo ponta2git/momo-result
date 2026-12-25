@@ -1,9 +1,7 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw/http";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DraftsPage } from "@/features/matches/drafts/DraftsPage";
 import { completionCheckIntervalMs } from "@/shared/api/completionCheck";
@@ -11,17 +9,14 @@ import type { MatchSummaryResponse } from "@/shared/api/matches";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
 import { installMatchMediaController } from "@/test/doubles/dom";
-import type { MatchMediaController } from "@/test/doubles/dom";
+import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
+import { uuidV4 } from "@/test/uuid";
 
 setupMsw();
-
-function LocationProbe() {
-  const location = useLocation();
-  return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
 
 function draft(id: string, status: string, matchNoInEvent: number): MatchSummaryResponse {
   return {
@@ -53,26 +48,32 @@ let drafts: MatchSummaryResponse[];
 let listRequests: URLSearchParams[];
 
 function renderDrafts() {
-  render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <MemoryRouter initialEntries={["/drafts"]}>
-        <LocationProbe />
-        <Routes>
-          <Route path="/drafts" element={<DraftsPage />} />
-          <Route path="/review/:draftId" element={<p>review-page</p>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return renderWithRouter(createTestQueryClient(), "/drafts", [
+    { path: "/drafts", element: <DraftsPage /> },
+    { path: "/review/:draftId", element: <p>review-page</p> },
+  ]).router;
+}
+
+function draftList(items: MatchSummaryResponse[]) {
+  return HttpResponse.json({
+    items,
+    pagination: {
+      hasNextPage: false,
+      hasPreviousPage: false,
+      page: 1,
+      pageSize: 200,
+      totalItems: items.length,
+      totalPages: 1,
+    },
+  });
 }
 
 describe("DraftsPage", () => {
-  let matchMedia: MatchMediaController;
   let user: ReturnType<typeof userEvent.setup>;
 
   beforeEach(() => {
     setDevUser();
-    matchMedia = installMatchMediaController(true);
+    installMatchMediaController(true);
     user = userEvent.setup();
     drafts = [
       draft("draft-review", "needs_review", 3),
@@ -83,23 +84,9 @@ describe("DraftsPage", () => {
     server.use(
       http.get("/api/matches", ({ request }) => {
         listRequests.push(new URL(request.url).searchParams);
-        return HttpResponse.json({
-          items: drafts,
-          pagination: {
-            hasNextPage: false,
-            hasPreviousPage: false,
-            page: 1,
-            pageSize: 200,
-            totalItems: drafts.length,
-            totalPages: 1,
-          },
-        });
+        return draftList(drafts);
       }),
     );
-  });
-
-  afterEach(() => {
-    matchMedia.restore();
   });
 
   it("groups unconfirmed drafts by the next thing the reader can do", async () => {
@@ -128,47 +115,43 @@ describe("DraftsPage", () => {
         if (reads === 2) await recheck.promise;
         const items =
           reads < 3 ? drafts : drafts.map((item) => draftAfterRead(item, "draft-running"));
-        return HttpResponse.json({
-          items,
-          pagination: {
-            hasNextPage: false,
-            hasPreviousPage: false,
-            page: 1,
-            pageSize: 200,
-            totalItems: items.length,
-            totalPages: 1,
-          },
-        });
+        return draftList(items);
       }),
     );
     // Fake only the clock the completion check schedules on, and let real time drive the rest.
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      renderDrafts();
-
-      expect(await screen.findByRole("region", { name: "処理中 1件" })).toBeInTheDocument();
-      await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs));
-      await waitFor(() => expect(reads).toBe(2));
-      expect(screen.getByRole("button", { name: "最新情報に更新" })).toBeEnabled();
-      recheck.resolve();
-
-      await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs));
-      expect(await screen.findByRole("region", { name: "対応が必要 2件" })).toBeInTheDocument();
-      expect(screen.queryByRole("region", { name: /^処理中/u })).not.toBeInTheDocument();
-      await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs * 5));
-      expect(reads).toBe(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("checks the draft status before opening the review", async () => {
     renderDrafts();
 
-    await user.click(await screen.findByRole("button", { name: "確認事項を直す" }));
+    expect(await screen.findByRole("region", { name: "処理中 1件" })).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByRole("button", { name: "最新情報に更新" })).toBeEnabled();
+    recheck.resolve();
 
+    await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs));
+    expect(await screen.findByRole("region", { name: "対応が必要 2件" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^処理中/u })).not.toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(completionCheckIntervalMs * 5));
+    expect(reads).toBe(3);
+  });
+
+  it("waits for the selected draft's current status before opening its review", async () => {
+    const gate = createDeferred();
+    server.use(
+      http.get("/api/match-drafts/draft-review", async () => {
+        await gate.promise;
+        return HttpResponse.json(makeMatchDraftReviewResponse("draft-review").draft);
+      }),
+    );
+    const router = renderDrafts();
+    const review = await screen.findByRole("button", { name: "確認事項を直す" });
+    await user.click(review);
+
+    expect(review).toBeDisabled();
+    expect(router.state.location.pathname).toBe("/drafts");
+    gate.resolve();
     expect(await screen.findByText("review-page")).toBeInTheDocument();
-    expect(screen.getByLabelText("current location")).toHaveTextContent("/review/draft-review");
+    expect(router.state.location.pathname).toBe("/review/draft-review");
   });
 
   it("discards a draft after confirmation and drops it from the refetched groups", async () => {
@@ -193,7 +176,7 @@ describe("DraftsPage", () => {
     );
     expect(cancelRequests).toHaveLength(1);
     expect(new URL(cancelRequests[0]!.url).pathname).toBe("/api/match-drafts/draft-failed/cancel");
-    expect(cancelRequests[0]!.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(cancelRequests[0]!.headers.get("Idempotency-Key")).toMatch(uuidV4);
     expect(screen.getByText("確定前の下書き 2件")).toBeInTheDocument();
   });
 
@@ -239,17 +222,7 @@ describe("DraftsPage", () => {
         } else if (failRefresh) {
           return new HttpResponse(null, { status: 503 });
         }
-        return HttpResponse.json({
-          items,
-          pagination: {
-            hasNextPage: false,
-            hasPreviousPage: false,
-            page: 1,
-            pageSize: 200,
-            totalItems: items.length,
-            totalPages: 1,
-          },
-        });
+        return draftList(items);
       }),
       http.post("/api/match-drafts/:draftId/cancel", ({ params }) => {
         drafts = drafts.filter((item) => item.id !== params["draftId"]);

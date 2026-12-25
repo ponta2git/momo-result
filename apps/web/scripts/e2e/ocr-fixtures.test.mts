@@ -1,7 +1,30 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { dockerFailure } from "./ocr-fixtures.mts";
+import { dockerFailure, writeImages } from "./ocr-fixtures.mts";
+
+test("memory inputs are distinct and near the upload limit without enlarging normal fixtures", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "ocr-inputs-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const normal = await writeImages(directory);
+  const large = await writeImages(await mkdtemp(join(directory, "large-")), true);
+  const limit = 3 * 1024 * 1024;
+  assert.equal(new Set(Object.values(large).map((image) => image.sha256)).size, 3);
+  for (const image of Object.values(large)) {
+    assert.ok(image.size >= 1360 * 765 * 3 && image.size <= limit);
+    const png = await readFile(image.path);
+    assert.equal(png.length, image.size);
+    assert.equal(png.readUInt32BE(16), 1360);
+    assert.equal(png.readUInt32BE(20), 765);
+  }
+  assert.ok(normal.total_assets);
+  const png = await readFile(normal.total_assets.path);
+  assert.equal(png.readUInt32BE(16), 1920);
+  assert.equal(png.readUInt32BE(20), 1080);
+});
 
 test("Docker diagnostics distinguish bootstrap phases without carrying captured output", () => {
   const secret = "fixture-credential-must-not-appear";

@@ -1,21 +1,18 @@
-# syntax=docker/dockerfile:1.25.0@sha256:0adf442eae370b6087e08edc7c50b552d80ddf261576f4ebd6421006b2461f12
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
-ARG JAVA_JDK_IMAGE=eclipse-temurin:25-jdk-noble@sha256:5b14970485a676b41faa08f4a7bc8716cc20915daa1d581d7a75f37a8ebaf9a8
-ARG JAVA_JRE_IMAGE=eclipse-temurin:25-jre-noble@sha256:30772b161c319f9a10c82e30fd77b7b6702c6b051e44e0e9f3d7ab5dd389a5ab
-ARG GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+ARG JAVA_JDK_IMAGE=eclipse-temurin:25-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f
+ARG JAVA_JRE_IMAGE=eclipse-temurin:25-jre-noble@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd
+ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG HTTP4S_REPOSITORY=https://github.com/ponta2git/http4s.git
-ARG DEBIAN_RUNTIME_IMAGE=debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+ARG DIAGNOSTICS_IMAGE=gcr.io/distroless/cc-debian13:debug-nonroot@sha256:c366020d90478ea2a9deee4bc99aac7517a43728d717cf3b5e1c9b61a996b68f
+ARG SHELL_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # Compile portable JVM artifacts natively, including when building an amd64 runtime on ARM.
 FROM --platform=$BUILDPLATFORM ${JAVA_JDK_IMAGE} AS api-deps
-COPY deploy/java-blocked.certs /tmp/java-blocked.certs
-RUN grep -qx 'Algorithm=SHA-256' "${JAVA_HOME}/lib/security/blocked.certs" \
-  && printf '\n' >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && cat /tmp/java-blocked.certs >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && rm /tmp/java-blocked.certs
 WORKDIR /workspace/apps/api
 ENV SBT_OPTS="--enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow"
-ARG SBT_SHA256=351087fb5ad0d8b271f21b4c6f8e4912c8f6dbf81e1d06fe215bb165f14668b3
+ARG SBT_SHA256=92ecf411faa20f338d2a51008abf02af699f1f3d179ff834493f256c9b079e55
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
@@ -42,7 +39,6 @@ RUN --mount=type=cache,id=sbt-boot,target=/root/.sbt,sharing=locked \
   chmod 0755 /usr/local/bin/build-http4s-patch \
   && HTTP4S_REPOSITORY="${HTTP4S_REPOSITORY}" \
     HTTP4S_REF_FILE=/workspace/.http4s-ref \
-    HTTP4S_SCALA_VERSION=3.3.8 \
     HTTP4S_PATCH_OUTPUT_DIR=/opt/http4s-patch \
     /usr/local/bin/build-http4s-patch
 
@@ -90,52 +86,35 @@ RUN --mount=type=cache,id=go-build,target=/root/.cache/go-build,sharing=locked \
     -o /out/momo-runtime-tool ./cmd/momo-runtime-tool
 
 FROM ${JAVA_JRE_IMAGE} AS java-runtime
-COPY deploy/java-blocked.certs /tmp/java-blocked.certs
-RUN grep -qx 'Algorithm=SHA-256' "${JAVA_HOME}/lib/security/blocked.certs" \
-  && printf '\n' >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && cat /tmp/java-blocked.certs >> "${JAVA_HOME}/lib/security/blocked.certs" \
-  && rm /tmp/java-blocked.certs
 
-FROM ${DEBIAN_RUNTIME_IMAGE} AS runtime
+FROM ${DIAGNOSTICS_IMAGE} AS diagnostics
+FROM ${SHELL_IMAGE} AS runtime-files
+# Use dash for sh. Expose only the BusyBox command names needed for memory
+# checks and build provenance, without installing the debug filesystem.
+COPY --from=diagnostics /busybox/busybox /tools/usr/bin/cat
+RUN ln /tools/usr/bin/cat /tools/usr/bin/awk \
+  && install -m 0755 /usr/bin/dash /tools/usr/bin/sh \
+  && install -d -m 0700 /uploads
+
+FROM ${RUNTIME_IMAGE} AS runtime
 ENV APP_ENV=prod
 ENV HTTP_HOST=0.0.0.0
 ENV HTTP_PORT=8080
 ENV JAVA_HOME=/opt/java/openjdk
-ENV JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:TrimNativeHeapInterval=120000 -XX:MaxHeapFreeRatio=60 -XX:+UseCompactObjectHeaders -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Djava.security.egd=file:/dev/./urandom"
+ENV MALLOC_ARENA_MAX=2
+ENV JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:TrimNativeHeapInterval=120000 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=40 -XX:+UseCompactObjectHeaders -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Djava.security.egd=file:/dev/./urandom"
 ENV PATH="${JAVA_HOME}/bin:/opt/momo-result/bin:${PATH}"
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
-RUN apt-get -o Acquire::Retries=0 update \
-  && apt-get -o Acquire::Retries=0 install -y --no-install-recommends --only-upgrade apt libapt-pkg6.0 \
-    '?and(?installed,?source-package(^glibc$))' \
-    '?and(?installed,?source-package(^util-linux$))' \
-  && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    libpam-modules \
-    libpam-modules-bin \
-    libpam-runtime \
-    libpam0g \
-    libpcre2-8-0 \
-    libstdc++6 \
-    libzstd1 \
-    perl-base \
-    zlib1g \
-  && rm -rf /var/lib/apt/lists/* \
-  && groupadd --gid 10001 momo \
-  && useradd --uid 10001 --gid momo --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home momo \
-  && mkdir -p \
-    /opt/momo-result/bin \
-    /tmp/momo-result/uploads \
-  && chown -R momo:momo /opt/momo-result /tmp/momo-result
-
-COPY --from=api-builder --chown=momo:momo /workspace/apps/api/target/out/jvm/scala-*/momo-result-api/universal/stage /opt/momo-result/api
-COPY --chown=momo:momo contracts/runtime-db-contract.json /opt/momo-result/contracts/runtime-db-contract.json
-COPY --from=http4s-builder --chown=momo:momo /opt/http4s-patch /opt/momo-result/contracts/http4s-patch
-COPY --from=runtime-tool-builder --chown=momo:momo /out/momo-runtime-tool /opt/momo-result/bin/momo-runtime-tool
-RUN chmod 0755 /opt/momo-result/bin/momo-runtime-tool \
-  && /opt/java/openjdk/bin/java -XX:-PrintNMTStatistics -version
+COPY --from=runtime-files /tools/ /
+COPY --from=runtime-files --chown=65532:65532 --chmod=0700 /uploads/ /tmp/momo-result/uploads/
+COPY --from=api-builder --chown=0:0 /workspace/apps/api/target/out/jvm/scala-*/momo-result-api/universal/stage /opt/momo-result/api
+COPY --chown=0:0 contracts/runtime-db-contract.json /opt/momo-result/contracts/runtime-db-contract.json
+COPY --from=http4s-builder --chown=0:0 /opt/http4s-patch /opt/momo-result/contracts/http4s-patch
+COPY --from=runtime-tool-builder --chown=0:0 --chmod=0755 /out/momo-runtime-tool /opt/momo-result/bin/momo-runtime-tool
+USER 65532:65532
+RUN ["/opt/java/openjdk/bin/java", "-XX:-PrintNMTStatistics", "-version"]
 
 EXPOSE 8080
 WORKDIR /opt/momo-result/api
-USER momo
 # Fly release_command replaces CMD; leave ENTRYPOINT unset so probes can run alone.
 CMD ["/opt/java/openjdk/bin/java", "-cp", "/opt/momo-result/api/lib/*", "momo.api.Main"]

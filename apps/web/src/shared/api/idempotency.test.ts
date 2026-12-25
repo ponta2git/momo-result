@@ -4,106 +4,55 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createIdempotencyKey,
   createIdempotencyKeyStore,
-  idempotencyFingerprint,
   runIdempotentMutation,
 } from "@/shared/api/idempotency";
 
 describe("idempotency key store", () => {
-  it("reuses the same key for the same operation and JSON payload", () => {
+  it("identifies equivalent nested JSON without collapsing array positions", () => {
     const store = createIdempotencyKeyStore();
-    const first = store.begin("matchWorkspace.confirmMatch", { b: 2, a: 1 }).key;
-    const second = store.begin("matchWorkspace.confirmMatch", { a: 1, b: 2 }).key;
-
-    expect(second).toBe(first);
+    const keyFor = (payload: unknown) => store.begin("ocrCapture.createUploadJob", payload).key;
+    const first = keyFor({
+      hints: { slots: [undefined, { kind: "revenue", omitted: undefined }], aliases: ["ぽんた"] },
+      imageId: "image-1",
+    });
+    const slot = { kind: "revenue" };
+    expect(
+      keyFor({ imageId: "image-1", hints: { aliases: ["ぽんた"], slots: [null, slot] } }),
+    ).toBe(first);
+    expect(keyFor({ imageId: "image-1", hints: { aliases: ["ぽんた"], slots: [slot] } })).not.toBe(
+      first,
+    );
   });
 
-  it("issues a new key when the operation or payload changes", () => {
+  it("separates operations and payloads even while both are in flight", () => {
     const store = createIdempotencyKeyStore();
     const first = store.begin("matchWorkspace.confirmMatch", { a: 1 }).key;
-
     expect(store.begin("matchWorkspace.confirmMatch", { a: 2 }).key).not.toBe(first);
     expect(store.begin("matchWorkspace.updateMatch", { a: 1 }).key).not.toBe(first);
+    expect(store.begin("matchWorkspace.confirmMatch", { a: 1 }).key).toBe(first);
   });
 
-  it("builds stable fingerprints for nested payloads", () => {
-    expect(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        hints: { aliases: ["ぽんた"], omitted: undefined },
-        imageId: "image-1",
-      }),
-    ).toBe(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        imageId: "image-1",
-        hints: { aliases: ["ぽんた"] },
-      }),
-    );
-  });
-
-  it("normalizes undefined array entries without collapsing their positions", () => {
-    expect(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        slots: [undefined, { kind: "revenue", omitted: undefined }],
-      }),
-    ).toBe(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        slots: [null, { kind: "revenue" }],
-      }),
-    );
-    expect(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        slots: [undefined, { kind: "revenue" }],
-      }),
-    ).not.toBe(
-      idempotencyFingerprint("ocrCapture.createUploadJob", {
-        slots: [{ kind: "revenue" }],
-      }),
-    );
-  });
-
-  it("runs a mutation with one operation attempt and completes it after success", async () => {
-    const store = createIdempotencyKeyStore();
-    const payload = { heldAt: "2026-01-01T00:00:00.000Z" };
-    const first = await runIdempotentMutation(
-      store,
-      "heldEvents.createHeldEvent",
-      payload,
-      async (options) => options.idempotencyKey,
-    );
-    const second = await runIdempotentMutation(
-      store,
-      "heldEvents.createHeldEvent",
-      payload,
-      async (options) => options.idempotencyKey,
-    );
-
-    expect(second).not.toBe(first);
-  });
-
-  it("keeps the operation key active when a mutation fails before completion", async () => {
+  it("keeps the key for an explicit retry and retires it only after success", async () => {
     const store = createIdempotencyKeyStore();
     const payload = { matchDraftId: "draft-1", slotKind: "total_assets" };
-    const observedKeys: string[] = [];
-
-    await expect(
+    let lostKey: string | undefined;
+    const submit = () =>
       runIdempotentMutation(
         store,
         "ocrCapture.createUploadJob",
         payload,
         async ({ idempotencyKey }) => {
-          observedKeys.push(idempotencyKey);
-          throw new Error("job response was lost");
+          if (!lostKey) {
+            lostKey = idempotencyKey;
+            throw new Error("job response was lost");
+          }
+          return idempotencyKey;
         },
-      ),
-    ).rejects.toThrow("job response was lost");
+      );
 
-    const retriedKey = await runIdempotentMutation(
-      store,
-      "ocrCapture.createUploadJob",
-      payload,
-      async ({ idempotencyKey }) => idempotencyKey,
-    );
-
-    expect(retriedKey).toBe(observedKeys[0]);
+    await expect(submit()).rejects.toThrow("job response was lost");
+    await expect(submit()).resolves.toBe(lostKey);
+    await expect(submit()).resolves.not.toBe(lostKey);
   });
 
   it("resets an exact attempt, an operation, or the complete store", () => {

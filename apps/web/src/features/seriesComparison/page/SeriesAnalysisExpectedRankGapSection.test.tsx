@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { ExpectedRankGapSection } from "@/features/seriesComparison/page/SeriesAnalysisExpectedRankGapSection";
@@ -21,19 +21,8 @@ function renderSection(response = makeSeriesAnalysisAggregate()) {
       />
     );
   }
-  render(
-    <MemoryRouter>
-      <Harness />
-    </MemoryRouter>,
-  );
+  render(<Harness />, { wrapper: MemoryRouter });
   return { onDrilldown };
-}
-
-function rowNamed(table: HTMLElement, name: RegExp) {
-  const header = within(table).getByRole("rowheader", { name });
-  const row = header.closest('[role="row"]');
-  if (!(row instanceof HTMLElement)) throw new Error("row is missing");
-  return row;
 }
 
 describe("expected-rank gap section", () => {
@@ -42,35 +31,22 @@ describe("expected-rank gap section", () => {
     const { onDrilldown } = renderSection();
 
     const players = screen.getByRole("table", { name: "4人の見込みとの差" });
-    const ponta = rowNamed(players, /ぽんた/u);
-    expect(
-      within(ponta)
-        .getAllByRole("cell")
-        .map((cell) => cell.textContent),
-    ).toEqual(
-      expect.arrayContaining([
-        "12戦",
-        expect.stringContaining("2.50位"),
-        expect.stringContaining("2.65位"),
-        "−0.15位",
-        expect.stringMatching(/^見込みより下位、傾向あり/u),
-      ]),
-    );
+    const ponta = within(players).getByRole("row", { name: /ぽんた/u });
+    expect(ponta).toHaveTextContent("12戦");
+    expect(ponta).toHaveTextContent(/見込み\s*2\.50位.*実際\s*2\.65位/u);
+    expect(ponta).toHaveTextContent("−0.15位");
+    expect(ponta).toHaveTextContent("見込みより下位、傾向あり");
+
+    expect(screen.getAllByText("差がなくても偶然で動く範囲")).toHaveLength(1);
+    expect(screen.queryByText("場全体の値")).not.toBeInTheDocument();
+    const header = within(players).getByRole("columnheader", { name: "見込みとの差の図" });
+    expect(header).toHaveTextContent(/← 見込みより下位\s*見込みより上位 →/u);
 
     await user.click(within(ponta).getByRole("button", { name: "ぽんたの根拠の試合を見る" }));
     expect(onDrilldown).toHaveBeenCalledWith({
       memberId: "member_ponta",
       metricId: "expectedRankGap.evidence",
     });
-  });
-
-  it("keys the band once and names the axis sides instead of repeating directions", () => {
-    renderSection();
-    expect(screen.getAllByText("差がなくても偶然で動く範囲")).toHaveLength(1);
-    expect(screen.queryByText("場全体の値")).not.toBeInTheDocument();
-    const players = screen.getByRole("table", { name: "4人の見込みとの差" });
-    const header = within(players).getAllByRole("columnheader")[4];
-    expect(header).toHaveTextContent(/← 見込みより下位見込みより上位 →/u);
   });
 
   it("switches the record table to one player without moving the reading position", async () => {
@@ -82,18 +58,22 @@ describe("expected-rank gap section", () => {
     expect(
       within(overall).getByRole("button", { name: /背景: 物件収益のシェアに差は見られない/u }),
     ).toBeInTheDocument();
-    expect(rowNamed(overall, /カード売り場 0回/u)).toHaveTextContent(/20件.*42%/u);
+    expect(within(overall).getByRole("row", { name: /カード売り場 0回/u })).toHaveTextContent(
+      /20件.*42%/u,
+    );
 
     const subject = screen.getByRole("radio", { name: "ぽんた" });
     await user.click(subject);
 
     const mine = screen.getByRole("table", { name: "記録別の見込みとの差（ぽんた）" });
-    const shopNone = rowNamed(mine, /カード売り場 0回/u);
+    const shopNone = within(mine).getByRole("row", { name: /カード売り場 0回/u });
     expect(shopNone).toHaveTextContent(/6戦.*50%/u);
     expect(shopNone).toHaveTextContent("2.90位");
     expect(shopNone).toHaveTextContent(/見込みより下位、兆し/u);
     // A one- or two-result level keeps its values as a reference without a word.
-    expect(rowNamed(mine, /カード売り場 2回以上/u)).toHaveTextContent(/2戦.*参考値/u);
+    expect(within(mine).getByRole("row", { name: /カード売り場 2回以上/u })).toHaveTextContent(
+      /2戦.*参考値/u,
+    );
     expect(
       screen.getByText("場全体: 0回は見込みより下位、2回以上は上位の傾向"),
     ).toBeInTheDocument();

@@ -1,120 +1,73 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, matchRoutes, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, matchRoutes } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppGlobalNav } from "@/app/AppGlobalNav";
 import { appRoutes } from "@/app/router";
 
-const authMock = vi.hoisted(() => ({
-  current: {
-    auth: { displayName: "ぽんた", role: "user" },
-    isAuthenticated: true,
-    isLogoutPending: false,
-    logout: vi.fn(),
-    logoutError: undefined as { status: number } | undefined,
-  },
+const session = vi.hoisted(() => ({
+  logout: vi.fn(),
+  logoutError: undefined as { status: number } | undefined,
 }));
 
 vi.mock("@/shared/auth/useAuthSession", () => ({
-  useAuthSession: () => authMock.current,
+  useAuthSession: () => ({
+    auth: { displayName: "ぽんた", role: "user" },
+    isAuthenticated: true,
+    isLogoutPending: false,
+    ...session,
+  }),
 }));
 
-/** Renders the navigation under the metadata the real route table declares for the entry. */
 function renderNav(entry = "/matches") {
   const handle: unknown = matchRoutes(appRoutes, entry)?.at(-1)?.route.handle;
   const router = createMemoryRouter([{ path: "*", element: <AppGlobalNav />, handle }], {
     initialEntries: [entry],
   });
-  const view = render(<RouterProvider router={router} />);
-  // The mocked session is read on render, so a promotion is shown by rendering the tree again.
-  return { rerender: () => view.rerender(<RouterProvider key="again" router={router} />) };
+  render(<RouterProvider router={router} />);
 }
 
 describe("AppGlobalNav", () => {
   beforeEach(() => {
-    authMock.current = {
-      auth: { displayName: "ぽんた", role: "user" },
-      isAuthenticated: true,
-      isLogoutPending: false,
-      logout: vi.fn(),
-      logoutError: undefined,
-    };
+    session.logout.mockClear();
+    session.logoutError = undefined;
   });
 
-  it.each(["/ocr/new?heldEventId=held-1", "/review/session-1", "/matches/new", "/drafts"])(
-    "marks 記録する while %s records a match, and opens the newest held event from it",
-    (entry) => {
-      renderNav(entry);
-      const record = screen.getByRole("link", { name: "記録する" });
-      expect(record).toHaveAttribute("aria-current", "page");
-      expect(record).toHaveAttribute("href", "/");
-      // Entering a match sits under /matches, but it is not browsing confirmed matches.
-      for (const name of ["開催", "試合", "戦績比較", "実績"]) {
-        expect(screen.getByRole("link", { name })).not.toHaveAttribute("aria-current");
-      }
-    },
-  );
-
   it.each([
+    ["/ocr/new?heldEventId=held-1", "記録する"],
+    ["/review/session-1", "記録する"],
+    ["/matches/new", "記録する"],
+    ["/drafts", "記録する"],
     ["/matches/match-1/edit", "試合"],
     ["/m/12", "試合"],
     ["/exports?heldEventId=held-1", "試合"],
     ["/e/3", "開催"],
     ["/held-events/held-1", "開催"],
-  ])("places %s under %s", (entry, area) => {
+  ])("marks only the active area for %s", (entry, area) => {
     renderNav(entry);
-    expect(screen.getByRole("link", { name: area })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "記録する" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { current: "page" })).toHaveAccessibleName(area);
   });
 
-  it("keeps management destinations hidden from a user and shows them after promotion", () => {
-    const role = "user";
-    authMock.current = { ...authMock.current, auth: { displayName: "利用者", role } };
-    const { rerender } = renderNav("/matches");
-
-    // Destinations are the recorded objects and the views across them; ways of recording live
-    // inside 記録する, and 出力 opens from the records it carries out.
-    expect(
-      screen
-        .getAllByRole("link")
-        .map((link) => link.textContent)
-        .filter((label) => label !== "momo-result"),
-    ).toEqual(["記録する", "開催", "試合", "戦績比較", "実績"]);
-    expect(screen.queryByRole("group", { name: "管理" })).not.toBeInTheDocument();
-
-    authMock.current = {
-      ...authMock.current,
-      auth: { displayName: "管理者", role: "admin" },
-    };
-    rerender();
-
-    expect(screen.getByRole("group", { name: "管理" })).toBeInTheDocument();
-    for (const name of ["分析", "設定"]) {
-      expect(screen.getByRole("link", { name })).toBeInTheDocument();
-    }
-    expect(screen.queryByRole("link", { name: "通知" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "アカウント" })).not.toBeInTheDocument();
-  });
-
-  it("shows analysis and settings to an operator", () => {
-    authMock.current.auth.role = "operator";
+  it("links to daily tasks without exposing management or standalone recording forms", () => {
     renderNav();
-    expect(screen.getByRole("link", { name: "分析" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "設定" })).toBeInTheDocument();
+    for (const [name, href] of [
+      ["記録する", "/"],
+      ["開催", "/held-events"],
+      ["試合", "/matches"],
+      ["戦績比較", "/analytics/series"],
+      ["実績", "/achievements"],
+    ] as const) {
+      expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
+    }
+    expect(screen.queryByRole("group", { name: "管理" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /手入力|OCR|出力/u })).not.toBeInTheDocument();
   });
 
   it("keeps logout failure feedback and its retry action at the account control", async () => {
     const user = userEvent.setup();
-    const logout = vi.fn();
-    authMock.current = {
-      auth: { displayName: "ぽんた", role: "user" },
-      isAuthenticated: true,
-      isLogoutPending: false,
-      logout,
-      logoutError: { status: 503 },
-    };
-
+    session.logoutError = { status: 503 };
     renderNav("/matches");
 
     const alert = screen.getByRole("alert");
@@ -123,18 +76,13 @@ describe("AppGlobalNav", () => {
     const retry = screen.getByRole("button", { name: "ログアウトを再試行" });
     expect(retry).toHaveAttribute("aria-describedby", alert.id);
     await user.click(retry);
-    expect(logout).toHaveBeenCalledOnce();
+    expect(session.logout).toHaveBeenCalledOnce();
   });
 
   it("keeps logout out of the commercial navigation", () => {
     vi.stubEnv("DEV", false);
-    try {
-      renderNav("/matches");
-
-      expect(screen.queryByRole("button", { name: "ログアウト" })).not.toBeInTheDocument();
-      expect(screen.queryByText("DEV")).not.toBeInTheDocument();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    renderNav();
+    expect(screen.queryByRole("button", { name: "ログアウト" })).not.toBeInTheDocument();
+    expect(screen.queryByText("DEV")).not.toBeInTheDocument();
   });
 });

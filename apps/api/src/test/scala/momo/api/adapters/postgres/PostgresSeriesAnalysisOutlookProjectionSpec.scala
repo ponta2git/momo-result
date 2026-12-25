@@ -37,7 +37,6 @@ final class PostgresSeriesAnalysisOutlookProjectionSpec extends FunSuite with Js
           .copy(gameTitleId = GameTitleId.unsafeFromString("other-title"))
         assert(!SeriesAnalysisPayloadValidator.validate(
           payload,
-          bytes(payload),
           wrongTitle,
           None,
           SeriesAnalysisArtifactContract.ArtifactSchemaVersion
@@ -84,7 +83,6 @@ final class PostgresSeriesAnalysisOutlookProjectionSpec extends FunSuite with Js
       .copy(memberId = Some(MemberId.unsafeFromString("other-member")))
     assert(!SeriesAnalysisPayloadValidator.validate(
       payload,
-      bytes(payload),
       wrongMember,
       None,
       SeriesAnalysisArtifactContract.ArtifactSchemaVersion
@@ -139,7 +137,7 @@ final class PostgresSeriesAnalysisOutlookProjectionSpec extends FunSuite with Js
       "artifact-outlook",
       read.gameTitleId,
       1,
-      "series-analysis-v15",
+      "series-analysis-v16",
       SeriesAnalysisArtifactContract.ArtifactSchemaVersion,
       Some(SeriesAnalysisArtifactContract.ValidationContractId),
       Instant.parse("2026-01-01T00:00:00Z"),

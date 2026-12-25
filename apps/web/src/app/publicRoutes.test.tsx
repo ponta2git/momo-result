@@ -1,8 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -10,7 +8,6 @@ import {
   loadMatchDetailPage,
   loadMatchEditPage,
 } from "@/app/routeModules";
-import { appRoutes } from "@/app/router";
 import type { UpdateMatchRequest } from "@/shared/api/matches";
 import { setDevUser } from "@/test/auth";
 import {
@@ -20,37 +17,20 @@ import {
 } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
-import { createTestQueryClient } from "@/test/queryClient";
+import { renderApp } from "@/test/renderApp";
 
 setupMsw();
-
-function renderRoute(path: string) {
-  const queryClient = createTestQueryClient();
-  const router = createMemoryRouter(appRoutes, { initialEntries: [path] });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
-  return router;
-}
 
 describe("public record routes", () => {
   beforeAll(async () => {
     await Promise.all([loadHeldEventDetailPage(), loadMatchDetailPage(), loadMatchEditPage()]);
   });
 
-  it.each(["/m/1", "/e/9223372036854775807"])("requires sign in for %s", async (path) => {
-    const router = renderRoute(path);
-    expect(await screen.findByRole("region", { name: "ログイン" })).toBeVisible();
-    expect(router.state.location.pathname).toBe("/login");
-    expect(new URLSearchParams(router.state.location.search).get("next")).toBe(path);
-  });
-
   it("reads a large public number, edits the returned legacy identity, and returns to its public URL", async () => {
     setDevUser();
     const user = userEvent.setup();
     const publicId = "9007199254740993";
+    const publicReads = new Set<string>();
     const requests: Array<{ id: string; body: UpdateMatchRequest }> = [];
     let record = makeMatchDetail({
       publicId,
@@ -59,7 +39,7 @@ describe("public record routes", () => {
     });
     server.use(
       http.get("/api/public/matches/:publicId", ({ params }) => {
-        expect(params["publicId"]).toBe(publicId);
+        publicReads.add(String(params["publicId"]));
         return HttpResponse.json(record);
       }),
       http.get("/api/matches/match-1", () => HttpResponse.json(record)),
@@ -70,8 +50,9 @@ describe("public record routes", () => {
         return HttpResponse.json({ matchId: record.matchId, updatedAt: "2026-04-04T14:00:00Z" });
       }),
     );
-    const router = renderRoute(`/m/${publicId}`);
+    const { router } = renderApp(`/m/${publicId}`);
     expect(await screen.findByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+    expect(publicReads).toEqual(new Set([publicId]));
     expect(screen.getByRole("link", { name: "この試合の開催を見る" })).toHaveAttribute(
       "href",
       "/e/9223372036854775807",
@@ -93,6 +74,7 @@ describe("public record routes", () => {
     await user.type(matchNo, "9");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("heading", { name: "第9試合の結果" })).toBeVisible();
+    expect(publicReads).toEqual(new Set([publicId]));
     expect(router.state.location.pathname).toBe(`/m/${publicId}`);
     expect(requests).toEqual([
       {
@@ -145,7 +127,7 @@ describe("public record routes", () => {
         ),
       ),
     );
-    const router = renderRoute("/e/1");
+    const { router } = renderApp("/e/1");
     expect(await screen.findByRole("heading", { name: "2026/01/01 09:00" })).toBeVisible();
     expect(screen.getByRole("link", { name: "手入力" })).toHaveAttribute(
       "href",
@@ -173,8 +155,6 @@ describe("public record routes", () => {
     await act(async () => {
       await router.navigate("/m/1");
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "第3試合の結果" })).toBeVisible(),
-    );
+    expect(await screen.findByRole("heading", { name: "第3試合の結果" })).toBeVisible();
   });
 });

@@ -199,17 +199,30 @@ mod tests {
     }
 
     #[test]
-    fn timings_reject_negative_or_non_finite_values() {
+    fn timings_reject_negative_or_non_finite_values_in_every_field() {
+        for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for [decode, init, order, parse, total] in [
+                [invalid, 0.0, 0.0, 0.0, 0.0],
+                [0.0, invalid, 0.0, 0.0, 0.0],
+                [0.0, 0.0, invalid, 0.0, 0.0],
+                [0.0, 0.0, 0.0, invalid, 0.0],
+                [0.0, 0.0, 0.0, 0.0, invalid],
+            ] {
+                assert_eq!(
+                    OcrTimings::new(decode, init, order, parse, total),
+                    Err(InvalidOcrTimings),
+                    "{:?}",
+                    [decode, init, order, parse, total]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn timings_allow_rounding_error_but_reject_excessive_phase_totals() {
+        assert!(OcrTimings::new(0.1, 0.2, 0.0, 0.0, 0.3).is_ok());
         assert_eq!(
-            OcrTimings::new(-1.0, 0.0, 0.0, 0.0, 0.0),
-            Err(InvalidOcrTimings)
-        );
-        assert_eq!(
-            OcrTimings::new(0.0, 0.0, f64::NAN, 0.0, 0.0),
-            Err(InvalidOcrTimings)
-        );
-        assert_eq!(
-            OcrTimings::new(0.0, 0.0, 0.0, 0.0, f64::INFINITY),
+            OcrTimings::new(f64::MAX, f64::MAX, 0.0, 0.0, f64::MAX),
             Err(InvalidOcrTimings)
         );
         assert_eq!(

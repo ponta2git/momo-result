@@ -3,10 +3,8 @@ import type { ChildProcess } from "node:child_process";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 
-import { childEnvironment, findFreePort } from "../../web/scripts/e2e/runtime.mts";
-import { stopProcessGroup } from "../../web/scripts/process.mts";
+import { childEnvironment, findFreePort, stopProcessGroup, wrangler } from "./process.mts";
 
 /** Run the deployable bundle and its asset binding in workerd, without rebuilding it. */
 export async function startEdge({
@@ -50,7 +48,7 @@ export async function startEdge({
   const child = spawn(
     process.execPath,
     [
-      fileURLToPath(new URL("bin/wrangler.js", import.meta.resolve("wrangler/package.json"))),
+      wrangler(),
       "dev",
       "--config",
       localConfig,
@@ -70,11 +68,7 @@ export async function startEdge({
       detached: true,
       // Wrangler's binding summary and transport errors may contain credentials.
       stdio: "ignore",
-      env: childEnvironment({
-        CI: "true",
-        WRANGLER_SEND_METRICS: "false",
-        WRANGLER_WRITE_LOGS: "false",
-      }),
+      env: { ...childEnvironment(), CI: "true" },
     },
   );
   startup.defer(() => stopProcessGroup(child));

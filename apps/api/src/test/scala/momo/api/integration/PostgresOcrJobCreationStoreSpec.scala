@@ -1,21 +1,20 @@
 package momo.api.integration
-import java.sql.Connection
 import java.time.Instant
 
-import scala.concurrent.duration.*
-
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.circe.jsonb.implicits.*
-import doobie.postgres.implicits.*
 import io.circe.Json
 import org.postgresql.util.PSQLException
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.noop.NoOpFactory
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftsRepository,
+  PostgresOcrDrafts,
   PostgresOcrDraftsRepository,
   PostgresOcrJobCreationStore,
   PostgresOcrJobsRepository,
@@ -202,6 +201,21 @@ final class PostgresOcrJobCreationStoreSpec
         ))
       )
 
+  test("a source draft deleted during admission leaves the pending submission without OCR records"):
+    for
+      fixture <- pendingCreation
+      before <- fixture.readState
+      (deleted, result) <- commitWhileBlocked(
+        xa =>
+          sql"DELETE FROM match_drafts WHERE id = ${matchDraftId.value}".update.run.transact(xa),
+        repo.store(fixture.plan),
+      )
+      after <- fixture.readState
+    yield
+      assertEquals(deleted, 1)
+      assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
+      assertEquals(after, CreationState(None, None, None, before.submission))
+
   test("job creation rechecks the source draft creator while holding its write lock"):
     for
       _ <- prepareMatchDraft
@@ -209,67 +223,70 @@ final class PostgresOcrJobCreationStoreSpec
       _ <- sql"""UPDATE match_drafts SET created_by_account_id = 'account_eu'
         WHERE id = ${matchDraftId.value}""".update.run.transact(transactor)
       result <- repo.store(plan(activeJobLimit = 12))
-      counts <- sql"""
-        SELECT (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
-               (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
-               (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value} AND input_snapshot IS NOT NULL)
-      """.query[(Long, Long, Long)].unique.transact(transactor)
+      counts <- creationCounts
     yield
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
-      assertEquals(counts, (0L, 0L, 0L))
+      assertEquals(counts, (0L, 0L))
 
   test("active admission observes a creator that commits while it waits for the limit lock"):
     for
       _ <- prepareMatchDraft
       _ <- prepareSourceImage
-      locked <- Deferred[IO, Int]
-      release <- Deferred[IO, Unit]
-      competing <- holdOcrReferenceTransaction(
-        locked,
-        release,
-        Some(OcrJobId.unsafeFromString("competing-ocr-job")),
-      ).start
-      backend <- locked.get
-      creation <- repo.store(plan(activeJobLimit = 1)).start
-      _ <- awaitBackendBlockedBy(backend)
-      _ <- release.complete(())
-      _ <- competing.joinWithNever
-      result <- creation.joinWithNever
-      counts <- sql"""
-        SELECT (SELECT count(*) FROM ocr_jobs WHERE status IN ('queued', 'running')),
-               (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
-               (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value} AND input_snapshot IS NOT NULL)
-      """.query[(Long, Long, Long)].unique.transact(transactor)
+      (_, result) <- commitWhileBlocked(
+        xa =>
+          (activeAdmissionLock *> insertOcrReference("competing-ocr-job", "competing-draft"))
+            .transact(xa),
+        repo.store(plan(activeJobLimit = 1)),
+      )
+      active <- sql"SELECT id FROM ocr_jobs WHERE status IN ('queued', 'running')"
+        .query[String].to[List].transact(transactor)
+      counts <- creationCounts
     yield
-      assertActiveLimit(result, 1)
-      assertEquals(counts, (1L, 0L, 0L))
+      assertEquals(result, Left(OcrJobCreationRejection.ActiveJobLimitExceeded(1)))
+      assertEquals(active, List("competing-ocr-job"))
+      assertEquals(counts, (0L, 0L))
 
-  test(
-    "a duplicate job ID rolls back the inserted OCR draft and preserves the submission and slot"
-  ):
-    for
-      time <- IO.realTimeInstant
-      fixture <- freshCreationFixture(time.plusSeconds(3600))
-      _ <- sql"""INSERT INTO ocr_jobs (
+  test("a duplicate job ID rolls back the OCR draft and preserves the submission and slot"):
+    assertDuplicateRejected("ocr_jobs") { _ =>
+      sql"""INSERT INTO ocr_jobs (
         id, draft_id, image_id, image_path, source_image_id, requested_screen_type,
         status, attempt_count, finished_at, created_at, updated_at
       ) VALUES (
         ${jobId.value}, 'previous-draft', ${imageId.value}, ${imageObjectKey.value}, ${imageId.value},
         'total_assets', 'cancelled', 0, $now, $now, $now
-      )""".update.run.transact(transactor)
+      )""".update.run.transact(transactor).void
+    } *>
+      sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
+        .query[Option[Json]].unique.transact(transactor).map(snapshot =>
+          assertEquals(snapshot, None)
+        )
+
+  test("a duplicate OCR draft ID preserves the original draft and attaches no image or job"):
+    assertDuplicateRejected("ocr_drafts") { creation =>
+      PostgresOcrDrafts.alg.create(
+        creation.initialDraft.copy(jobId = OcrJobId.unsafeFromString("previous-job"))
+      ).transact(transactor)
+    }
+
+  private def pendingCreation: IO[CreationFixture] =
+    IO.realTimeInstant.flatMap(time => freshCreationFixture(time.plusSeconds(3600)))
+
+  private def assertDuplicateRejected(table: String)(
+      seedConflict: OcrJobCreationPlan => IO[Unit]
+  )(using munit.Location): IO[Unit] =
+    for
+      fixture <- pendingCreation
+      _ <- seedConflict(fixture.plan)
       before <- fixture.readState
-      result <- repo.store(fixture.plan).attempt
+      result <- repo.store(fixture.plan).attemptNarrow[PSQLException]
       after <- fixture.readState
-      snapshot <- sql"SELECT input_snapshot FROM ocr_jobs WHERE id = ${jobId.value}"
-        .query[Option[Json]].unique.transact(transactor)
     yield
       result match
-        case Left(error: PSQLException) =>
+        case Left(error) =>
           assertEquals(error.getSQLState, "23505")
-          assertEquals(error.getServerErrorMessage.getTable, "ocr_jobs")
-        case other => fail(s"expected an OCR job uniqueness violation, got $other")
+          assertEquals(error.getServerErrorMessage.getTable, table)
+        case Right(value) => fail(s"expected a uniqueness violation in $table, got $value")
       assertEquals(after, before)
-      assertEquals(snapshot, None)
 
   test("store rejects input metadata that disagrees with the locked source image"):
     val valid = plan(activeJobLimit = 12)
@@ -277,61 +294,36 @@ final class PostgresOcrJobCreationStoreSpec
 
     for
       result <- store(invalid)
-      counts <- sql"""
-        SELECT
-          (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value} AND input_snapshot IS NOT NULL)
-      """.query[(Long, Long, Long)].unique.transact(transactor)
+      counts <- creationCounts
     yield
       assertEquals(result, Left(OcrJobCreationRejection.InvalidPlan))
-      assertEquals(counts, (0L, 0L, 0L))
+      assertEquals(counts, (0L, 0L))
 
   test("store waits for a concurrent deletion transition and rejects its committed state"):
     for
       _ <- prepareMatchDraft
       _ <- prepareSourceImage
-      deletionLocked <- Deferred[IO, Int]
-      releaseDeletion <- Deferred[IO, Unit]
-      deletion <- holdDeletionTransition(deletionLocked, releaseDeletion).start
-      deletionBackend <- deletionLocked.get
-      resultReady <- Deferred[IO, OcrJobCreationStore.OcrJobCreationResult]
-      creation <- repo.store(plan(activeJobLimit = 12))
-        .flatTap(resultReady.complete).start
-      _ <- awaitBackendBlockedBy(deletionBackend)
-      beforeCommit <- resultReady.tryGet
-      _ <- releaseDeletion.complete(())
-      result <- creation.joinWithNever
-      _ <- deletion.joinWithNever
-      counts <- sql"""
-        SELECT
-          (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
-          (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value} AND input_snapshot IS NOT NULL)
-      """.query[(Long, Long, Long)].unique.transact(transactor)
+      deletingAt = now.plusSeconds(1)
+      (changed, result) <- commitWhileBlocked(
+        xa => sql"""UPDATE source_images
+          SET status = 'DELETE_PENDING', delete_pending_at = $deletingAt, updated_at = $deletingAt
+          WHERE id = ${imageId.value} AND status = 'AVAILABLE'""".update.run.transact(xa),
+        repo.store(plan(activeJobLimit = 12)),
+      )
+      counts <- creationCounts
     yield
-      assertEquals(beforeCommit, None)
-      assertSourceImageUnavailable(result, imageId)
-      assertEquals(counts, (0L, 0L, 0L))
+      assertEquals(changed, 1)
+      assertEquals(result, Left(OcrJobCreationRejection.SourceImageUnavailable(imageId)))
+      assertEquals(counts, (0L, 0L))
 
   test("orphan deletion waits for the source lock and observes the committed OCR reference"):
     for
       _ <- prepareSourceImage
-      sourceLocked <- Deferred[IO, Int]
-      releaseJob <- Deferred[IO, Unit]
-      jobTransaction <- holdOcrReferenceTransaction(sourceLocked, releaseJob, None).start
-      jobBackend <- sourceLocked.get
-      deletionReady <- Deferred[IO, SourceImageDeleteResult]
-      deletionFiber <- sourceImages.beginDeleteUnreferenced(imageId, now.plusSeconds(1))
-        .flatTap(deletionReady.complete).start
-      _ <- awaitBackendBlockedBy(jobBackend)
-      beforeCommit <- deletionReady.tryGet
-      _ <- releaseJob.complete(())
-      deletion <- deletionFiber.joinWithNever
-      _ <- jobTransaction.joinWithNever
-    yield
-      assertEquals(beforeCommit, None)
-      assertEquals(deletion, SourceImageDeleteResult.NotReady(SourceImageStatus.Available))
+      (_, deletion) <- commitWhileBlocked(
+        xa => insertOcrReference(jobId.value, draftId.value).transact(xa),
+        sourceImages.beginDeleteUnreferenced(imageId, now.plusSeconds(1)),
+      )
+    yield assertEquals(deletion, SourceImageDeleteResult.NotReady(SourceImageStatus.Available))
 
   test("after expiry and settlement only the originally registered image replays without quota"):
     for
@@ -347,13 +339,12 @@ final class PostgresOcrJobCreationStoreSpec
       _ <- sql"""UPDATE ocr_drafts
         SET payload_json = jsonb_build_object('text', repeat('x', 1048577))
         WHERE id = ${draftId.value}""".update.run.transact(transactor)
-      replay <- withDatabaseLock(
-        "SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"
-      ) { (_, _) =>
+      replay <- runBeforeCommit(
+        activeAdmissionLock,
         repo.store(plan(activeJobLimit = 0).copy(
           input = enqueueRequest.copy(hints = OcrJobHints.empty, requestId = Some("later-request"))
-        )).timeout(2.seconds)
-      }
+        )),
+      )
       wrongImage <- repo.store(plan(activeJobLimit = 0).copy(
         input = enqueueRequest.copy(imageId = ImageId.unsafeFromString("different-image"))
       ))
@@ -376,67 +367,39 @@ final class PostgresOcrJobCreationStoreSpec
     for
       _ <- prepareMatchDraft
       _ <- prepareSourceImage
-      result <- withDatabaseLock(
-        s"SELECT id FROM match_drafts WHERE id = '${matchDraftId.value}' FOR UPDATE"
-      ) { (connection, blocker) =>
-        repo.store(plan(activeJobLimit = 12)).background.use { creation =>
-          (for
-            _ <- awaitBackendBlockedBy(blocker)
-            gateAvailable <- sql"""SELECT pg_try_advisory_xact_lock(
-              hashtext('momo:ocr_jobs:active_limit')::bigint)"""
-              .query[Boolean].unique.transact(transactor)
-            _ = assert(gateAvailable, "a busy draft must not block unrelated OCR admission")
-            _ <- IO.blocking(connection.commit())
-            accepted <- creation.flatMap(_.embedNever)
-          yield accepted).guarantee(IO.blocking(connection.rollback()))
-        }
-      }
+      (_, result) <- commitWhileBlocked(
+        xa =>
+          sql"SELECT id FROM match_drafts WHERE id = ${matchDraftId.value} FOR UPDATE"
+            .query[String].unique.transact(xa),
+        repo.store(plan(activeJobLimit = 12)),
+        whileBlocked = sql"""SELECT pg_try_advisory_xact_lock(
+          hashtext('momo:ocr_jobs:active_limit')::bigint)"""
+          .query[Boolean].unique.transact(transactor)
+          .map(available =>
+            assert(available, "a busy draft must not block unrelated OCR admission")
+          ),
+      )
     yield assertEquals(result.map(_.created), Right(true))
 
   test("admission expires while waiting for the global gate without inserting a late job"):
     for
       _ <- prepareMatchDraft
       _ <- prepareSourceImage
-      result <- withDatabaseLock(
-        "SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"
-      ) { (connection, blocker) =>
-        for
-          deadline <- sql"""UPDATE ocr_submissions
-            SET admission_deadline = clock_timestamp() + interval '3 seconds'
-            WHERE id = '00000000-0000-4000-8000-000000000001'
-            RETURNING admission_deadline""".query[Instant].unique.transact(transactor)
-          rejected <- repo.store(plan(activeJobLimit = 12))
-            .background.use { creation =>
-              (for
-                _ <- awaitBackendBlockedBy(blocker)
-                stillOpen <- sql"SELECT clock_timestamp() < $deadline".query[Boolean].unique
-                  .transact(transactor)
-                _ = assert(stillOpen, "the creator must reach the gate before admission expires")
-                _ <- awaitDatabaseDeadline(deadline)
-                _ <- IO.blocking(connection.commit())
-                result <- creation.flatMap(_.embedNever)
-              yield result).guarantee(IO.blocking(connection.rollback()))
-            }
-        yield rejected
-      }
+      deadline <- sql"""UPDATE ocr_submissions
+        SET admission_deadline = clock_timestamp() + interval '3 seconds'
+        WHERE id = '00000000-0000-4000-8000-000000000001'
+        RETURNING admission_deadline""".query[Instant].unique.transact(transactor)
+      (_, result) <- commitWhileBlocked(
+        xa => activeAdmissionLock.transact(xa),
+        repo.store(plan(activeJobLimit = 12)),
+        whileBlocked = awaitDatabaseDeadline(deadline),
+      )
       counts <- sql"""SELECT (SELECT count(*) FROM ocr_jobs), (SELECT count(*) FROM ocr_drafts),
         (SELECT count(*) FROM ocr_submission_members WHERE status = 'pending')"""
         .query[(Long, Long, Long)].unique.transact(transactor)
     yield
       assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
       assertEquals(counts, (0L, 0L, 1L))
-
-  test("an expired pending member cannot register a late image job"):
-    for
-      _ <- prepareMatchDraft
-      _ <- prepareSourceImage
-      _ <- sql"""UPDATE ocr_submissions SET admission_deadline = created_at + interval '1 second'
-        WHERE id = '00000000-0000-4000-8000-000000000001'""".update.run.transact(transactor)
-      result <- repo.store(plan(activeJobLimit = 12))
-      count <- sql"SELECT count(*) FROM ocr_jobs".query[Long].unique.transact(transactor)
-    yield
-      assertEquals(result, Left(OcrJobCreationRejection.SubmissionRejected))
-      assertEquals(count, 0L)
 
   private def store(
       creationPlan: OcrJobCreationPlan
@@ -457,108 +420,30 @@ final class PostgresOcrJobCreationStoreSpec
       now = now,
     )
     sourceImages.reserveWithinQuota(reservation, SourceImageQuota(1000, Long.MaxValue)) *>
-      sourceImages.markAvailable(imageId, None, now).void
+      sourceImages.markAvailable(imageId, None, now).map(changed => assert(changed))
 
-  private def holdDeletionTransition(
-      locked: Deferred[IO, Int],
-      release: Deferred[IO, Unit],
-  ): IO[Unit] = Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use {
-    connection =>
-      val transition = IO.blocking {
-        connection.setAutoCommit(false)
-        val statement = connection.prepareStatement(
-          """UPDATE source_images
-            |SET status = 'DELETE_PENDING', delete_pending_at = ?, updated_at = ?
-            |WHERE id = ? AND status = 'AVAILABLE'""".stripMargin
-        )
-        try
-          statement.setTimestamp(1, java.sql.Timestamp.from(now.plusSeconds(1)))
-          statement.setTimestamp(2, java.sql.Timestamp.from(now.plusSeconds(1)))
-          statement.setString(3, imageId.value)
-          if statement.executeUpdate() != 1 then
-            fail("test deletion transition did not lock one image")
-        finally statement.close()
-      }
-      (transition *> backendPid(connection).flatMap(locked.complete) *> release.get *>
-        IO.blocking(connection.commit()))
-        .onError(_ => IO.blocking(connection.rollback()))
-  }
+  private def creationCounts: IO[(Long, Long)] = sql"""
+    SELECT (SELECT count(*) FROM ocr_jobs WHERE id = ${jobId.value}),
+           (SELECT count(*) FROM ocr_drafts WHERE id = ${draftId.value})
+  """.query[(Long, Long)].unique.transact(transactor)
 
-  private def holdOcrReferenceTransaction(
-      locked: Deferred[IO, Int],
-      release: Deferred[IO, Unit],
-      competingJobId: Option[OcrJobId],
-  ): IO[Unit] = Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use {
-    connection =>
-      val insertReference = IO.blocking {
-        connection.setAutoCommit(false)
-        competingJobId.foreach { _ =>
-          val admission = connection.createStatement()
-          try admission.execute(
-              "SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"
-            )
-          finally admission.close()
-        }
-        val lock = connection.prepareStatement(
-          "SELECT status FROM source_images WHERE id = ? FOR UPDATE"
-        )
-        try
-          lock.setString(1, imageId.value)
-          val rows = lock.executeQuery()
-          try
-            if !rows.next() || rows.getString(1) != SourceImageStatus.Available.wire then
-              fail("test source image was not AVAILABLE")
-          finally rows.close()
-        finally lock.close()
+  private def activeAdmissionLock: ConnectionIO[Unit] =
+    sql"SELECT pg_advisory_xact_lock(hashtext('momo:ocr_jobs:active_limit')::bigint)"
+      .query[Unit].unique
 
-        val insert = connection.prepareStatement(
-          """INSERT INTO ocr_jobs (
-            |  id, draft_id, image_id, source_image_id, input_snapshot,
-            |  requested_screen_type, status, attempt_count, created_at, updated_at
-            |) VALUES (?, ?, ?, ?, '{"schemaVersion":"2"}'::jsonb, 'total_assets', 'queued', 0, ?, ?)""".stripMargin
-        )
-        try
-          insert.setString(1, competingJobId.getOrElse(jobId).value)
-          insert.setString(2, competingJobId.fold(draftId.value)(id => s"${id.value}-draft"))
-          insert.setString(3, imageId.value)
-          insert.setString(4, imageId.value)
-          insert.setTimestamp(5, java.sql.Timestamp.from(now))
-          insert.setTimestamp(6, java.sql.Timestamp.from(now))
-          if insert.executeUpdate() != 1 then
-            fail("test OCR reference was not inserted")
-        finally insert.close()
-      }
-      (insertReference *> backendPid(connection).flatMap(locked.complete) *> release.get *>
-        IO.blocking(connection.commit()))
-        .onError(_ => IO.blocking(connection.rollback()))
-  }
-
-  private def backendPid(connection: Connection): IO[Int] = IO.blocking {
-    val statement = connection.createStatement()
-    try
-      val rows = statement.executeQuery("SELECT pg_backend_pid()")
-      try
-        if !rows.next() then fail("test backend PID was unavailable")
-        rows.getInt(1)
-      finally rows.close()
-    finally statement.close()
-  }
-
-  private def assertActiveLimit(
-      result: OcrJobCreationStore.OcrJobCreationResult,
-      limit: Int,
-  ): Unit = result match
-    case Left(OcrJobCreationRejection.ActiveJobLimitExceeded(actualLimit)) =>
-      assertEquals(actualLimit, limit)
-    case other => fail(s"expected active limit rejection, got $other")
-
-  private def assertSourceImageUnavailable(
-      result: OcrJobCreationStore.OcrJobCreationResult,
-      expectedImageId: ImageId,
-  ): Unit = result match
-    case Left(OcrJobCreationRejection.SourceImageUnavailable(actualImageId)) =>
-      assertEquals(actualImageId, expectedImageId)
-    case other => fail(s"expected source image rejection, got $other")
+  private def insertOcrReference(job: String, draft: String): ConnectionIO[Unit] =
+    for
+      _ <- sql"""SELECT id FROM source_images
+        WHERE id = ${imageId.value} AND status = 'AVAILABLE' FOR UPDATE"""
+        .query[String].unique
+      inserted <- sql"""INSERT INTO ocr_jobs (
+        id, draft_id, image_id, source_image_id, input_snapshot,
+        requested_screen_type, status, attempt_count, created_at, updated_at
+      ) VALUES (
+        $job, $draft, ${imageId.value}, ${imageId.value}, '{"schemaVersion":"2"}'::jsonb,
+        'total_assets', 'queued', 0, $now, $now
+      )""".update.run
+    yield assertEquals(inserted, 1)
 
   private def plan(activeJobLimit: Int): OcrJobCreationPlan = OcrJobCreationPlan(
     submission = OcrJobSubmissionBinding(
@@ -570,22 +455,3 @@ final class PostgresOcrJobCreationStoreSpec
     createdAt = now,
     activeJobLimit = activeJobLimit,
   )
-
-  private def withDatabaseLock[A](query: String)(run: (Connection, Int) => IO[A]): IO[A] =
-    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-      (IO.blocking {
-        connection.setAutoCommit(false)
-        val statement = connection.createStatement()
-        try statement.executeQuery(query).close()
-        finally statement.close()
-      } *> backendPid(connection).flatMap(pid => run(connection, pid)))
-        .guarantee(IO.blocking(connection.rollback()))
-    }
-
-  private def awaitDatabaseDeadline(deadline: Instant): IO[Unit] =
-    def poll: IO[Unit] = sql"SELECT clock_timestamp() >= $deadline".query[Boolean].unique
-      .transact(transactor).flatMap {
-        case true => IO.unit
-        case false => IO.cede *> IO.defer(poll)
-      }
-    poll.timeout(5.seconds)

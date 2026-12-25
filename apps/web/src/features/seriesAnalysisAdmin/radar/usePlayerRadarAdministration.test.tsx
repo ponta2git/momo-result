@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -16,6 +16,8 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import {
   makePlayerRadarOperation,
   makePlayerRadarPreview,
+  makePointRadarPreview,
+  makePointRadarState,
   makeReadyPlayerRadarState,
   pointAchievementCurveFixture,
 } from "@/test/msw/playerRadarFixtures";
@@ -56,32 +58,15 @@ async function renderAdministration() {
 
 describe("prepared radar edit disposal", () => {
   it("retains the achievement curve in an accepted edit of an initial generated candidate", async () => {
-    const state = makeReadyPlayerRadarState();
+    const state = makePointRadarState();
     state.currentBasis = null;
-    state.candidate!.achievementCurve = pointAchievementCurveFixture;
-    state.candidate!.result!.basis!.achievementCurve = pointAchievementCurveFixture;
     state.candidate!.latestPreview!.beforeBasisId = null;
-    const preview = makePlayerRadarPreview();
+    const preview = makePointRadarPreview();
     preview.beforeBasisId = null;
     preview.before = null;
     preview.beforeAchievements = null;
-    preview.afterAchievements!.achievementCurve = pointAchievementCurveFixture;
-    preview.afterAchievements!.summary.players.forEach((player, index) => {
-      player.score = [6, 4, 3, 1][index]!;
-    });
-    const curve = {
-      pointThresholds: [5, 10, 20, 30, 50, 75, 100, 150, 250] as [
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-      ],
-    };
+    const curve = structuredClone(pointAchievementCurveFixture);
+    curve.pointThresholds[8] = 250;
     const operation = {
       ...makePlayerRadarOperation("manual"),
       operationId: "achievement-manual-operation",
@@ -90,13 +75,13 @@ describe("prepared radar edit disposal", () => {
       previewId: "achievement-manual-preview",
       status: "succeeded" as const,
     };
+    const submissions: SeriesPlayerRadarCommand[] = [];
     server.use(
       http.get("/api/admin/series-analysis/radar", () => HttpResponse.json(state)),
       http.get("/api/admin/series-analysis/radar/preview", () => HttpResponse.json(preview)),
       http.post("/api/admin/series-analysis/radar/operations", async ({ request }) => {
         const command = (await request.json()) as SeriesPlayerRadarCommand;
-        expect(command.kind).toBe("manual");
-        expect(command.manualInput?.achievementCurve).toEqual(curve);
+        submissions.push(command);
         const candidate = state.candidate!;
         state.candidate = {
           ...candidate,
@@ -121,9 +106,6 @@ describe("prepared radar edit disposal", () => {
         preview.candidateBasisId = operation.basisId;
         preview.previewId = operation.previewId;
         preview.afterAchievements!.achievementCurve = curve;
-        preview.afterAchievements!.summary.players.forEach((player, index) => {
-          player.score = [6, 4, 3, 1][index]!;
-        });
         return HttpResponse.json(operation, { status: 202 });
       }),
     );
@@ -153,6 +135,9 @@ describe("prepared radar edit disposal", () => {
       ).toEqual(curve),
     );
     await waitFor(() => expect(result.current.editor.canApply).toBe(true));
+    expect(submissions).toMatchObject([
+      { kind: "manual", manualInput: { achievementCurve: curve } },
+    ]);
     expect(result.current.editor.confirmation.disabled).toBe(false);
     expect(result.current.editor.drafts?.achievement[8]).toBe("250");
   });
@@ -202,7 +187,9 @@ describe("prepared radar edit disposal", () => {
           originOperationId: prepared.operationId,
         },
       ]);
-      expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId);
+      await waitFor(() =>
+        expect(result.current.view?.candidate?.candidateId).toBe(fresh.candidate?.candidateId),
+      );
     },
   );
 

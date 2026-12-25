@@ -53,8 +53,6 @@ export function RadarThresholdEditorProvider({
     <EditingContext.Provider value={editor}>
       <ControlsContext.Provider value={controls}>
         <UnsavedChangesGuard
-          // Renew the router subscription when authorization Activity resumes.
-          key={administration.authorizationRevision}
           description="採点境界の変更はまだ適用されていません。このページに残れば編集を続けられます。"
           model={{
             dirty: editor.active,

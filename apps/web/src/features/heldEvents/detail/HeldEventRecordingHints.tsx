@@ -34,9 +34,8 @@ export function NewerHeldEventHint({ href }: { href: string }) {
 }
 
 /**
- * Creation for a night Summit did not prepare. The page keeps the creation itself mounted while
- * only the hint follows the offer: reconciling a created event refetches this hub, which can
- * withdraw the offer before the action reaches the new event.
+ * Keep the dialog mounted when the offer disappears. A refetch after creation can hide
+ * the offer before navigation to the new event finishes.
  */
 export function NewHeldEventOffer({
   creation,

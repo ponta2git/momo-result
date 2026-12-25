@@ -10,67 +10,26 @@ import org.http4s.{Header, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.auth.SessionCookieCodec
-import momo.api.bootstrap.HttpTestRuntime
-import momo.api.config.{AppConfig, AppEnv, AuthConfig, ResourceLimitsConfig}
-import momo.api.domain.ids.AccountId
+import momo.api.config.{AppEnv, ResourceLimitsConfig}
+import momo.api.http.HttpAssertions.{assertProblem, expectOk, expectStatus, jsonField}
 
 final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
   private def appWith(limits: ResourceLimitsConfig): Resource[IO, TestHttpApp] =
     configuredHttpAppResource("momo-api-attempt", _.copy(resourceLimits = limits))
 
-  private def status(app: TestHttpApp, request: Request[IO]): IO[Status] =
-    app.run(request).flatMap(response => response.body.compile.drain.as(response.status))
-
-  private final case class SessionApp(app: TestHttpApp, cookie: Header.Raw, csrf: Header.Raw)
-
-  private def sessionApp(limits: ResourceLimitsConfig): Resource[IO, SessionApp] =
-    tempDirectory("momo-api-session-attempt").flatMap { dir =>
-      val auth = AuthConfig.defaults(AppEnv.Prod)
-      HttpTestRuntime.wiredWithHandles[IO](AppConfig(
-        appEnv = AppEnv.Prod,
-        httpHost = "127.0.0.1",
-        httpPort = 0,
-        imageTmpDir = dir,
-        devMemberIds = List("member_ponta"),
-        auth = auth,
-        resourceLimits = limits,
-      )).evalMap { wired =>
-        for
-          account <- wired.handles.loginAccounts.find(AccountId.unsafeFromString(DefaultAccountId))
-            .flatMap(IO.fromOption(_)(new IllegalStateException("missing test account")))
-          created <- wired.handles.createSession(account)
-          tokens <- IO.fromOption(SessionCookieCodec.decode(created.cookieValue))(
-            new IllegalStateException("invalid test session")
-          )
-        yield SessionApp(
-          wired.runtime.app,
-          Header.Raw(CIString("Cookie"), s"${auth.sessionCookieName}=${created.cookieValue}"),
-          Header.Raw(CIString("X-CSRF-Token"), tokens.csrfToken),
-        )
-      }
-    }
+  private def sessionApp(limits: ResourceLimitsConfig) =
+    sessionAppResource(AppEnv.Prod, limits)
 
   test("authenticated reads share one admission across previously limited and unlimited routes") {
     appWith(ResourceLimitsConfig.defaults.copy(readApiRateLimitPerMinute = 2)).use { app =>
       for
-        first <- status(app, readGet(uri"/api/matches"))
-        second <- status(app, readGet(uri"/api/game-titles"))
-        blocked <- status(app, readGet(uri"/api/held-events"))
-        otherAccount <- status(app, readGet(uri"/api/game-titles", "account_otaka"))
-        mutation <- status(
-          app,
-          writePost(
-            uri"/api/held-events",
-            HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z")
-          )
-        )
-      yield
-        assertEquals(first, Status.Ok)
-        assertEquals(second, Status.Ok)
-        assertEquals(blocked, Status.TooManyRequests)
-        assertEquals(otherAccount, Status.Ok)
-        assertEquals(mutation, Status.Ok)
+        _ <- app.expectStatus(readGet(uri"/api/matches"), Status.Ok)
+        _ <- app.expectStatus(readGet(uri"/api/game-titles"), Status.Ok)
+        blocked <- app.run(readGet(uri"/api/held-events"))
+        _ <- assertProblem(blocked, Status.TooManyRequests, "TOO_MANY_REQUESTS")
+        _ <- app.expectStatus(readGet(uri"/api/game-titles", "account_otaka"), Status.Ok)
+        _ <- createEvent(app)
+      yield ()
     }
   }
 
@@ -99,9 +58,7 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
     )
     appWith(ResourceLimitsConfig.defaults.copy(readApiRateLimitPerMinute = 0)).use { app =>
       paths.traverse_(path =>
-        status(app, readGet(Uri.unsafeFromString(path))).map { result =>
-          assertEquals(result, Status.TooManyRequests, path)
-        }
+        app.expectStatus(readGet(Uri.unsafeFromString(path)), Status.TooManyRequests)
       )
     }
   }
@@ -117,9 +74,12 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
             Stream.emits("invalid JSON".getBytes).covary[IO]
           request = Request[IO](Method.POST, uri"/api/held-events")
             .withEntity(Json.obj()).withBodyStream(body)
-          unauthenticated <- status(fixture.app, request)
-          missingCsrf <- status(fixture.app, request.putHeaders(fixture.cookie))
-          blocked <- status(fixture.app, request.putHeaders(fixture.cookie, fixture.csrf))
+          _ <- fixture.app.expectStatus(request, Status.Unauthorized)
+          _ <- fixture.app.expectStatus(request.putHeaders(fixture.cookie), Status.Forbidden)
+          _ <- fixture.app.expectStatus(
+            request.putHeaders(fixture.cookie, fixture.csrf),
+            Status.TooManyRequests
+          )
           multipart = Request[IO](Method.POST, uri"/api/uploads/images")
             .putHeaders(
               fixture.cookie,
@@ -129,19 +89,13 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
             .withBodyStream(Stream.eval(pulled.update(_ + 1)).drain ++ Stream.emits(
               "--attempt-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.png\"\r\nContent-Type: image/png\r\n\r\nimage\r\n--attempt-boundary--\r\n".getBytes
             ).covary[IO])
-          blockedUpload <- status(fixture.app, multipart)
+          _ <- fixture.app.expectStatus(multipart, Status.TooManyRequests)
           pulls <- pulled.get
-          read <- status(
-            fixture.app,
-            Request[IO](Method.GET, uri"/api/game-titles").putHeaders(fixture.cookie)
+          _ <- fixture.app.expectStatus(
+            Request[IO](Method.GET, uri"/api/game-titles").putHeaders(fixture.cookie),
+            Status.Ok
           )
-        yield
-          assertEquals(unauthenticated, Status.Unauthorized)
-          assertEquals(missingCsrf, Status.Forbidden)
-          assertEquals(blocked, Status.TooManyRequests)
-          assertEquals(blockedUpload, Status.TooManyRequests)
-          assertEquals(pulls, 0)
-          assertEquals(read, Status.Ok)
+        yield assertEquals(pulls, 0)
     }
   }
 
@@ -149,11 +103,9 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
     appWith(ResourceLimitsConfig.defaults.copy(mutationAttemptRateLimitPerMinute = 1)).use { app =>
       val missingCsrf = readRequest(Method.POST, uri"/api/held-events").withEntity(Json.obj())
       for
-        first <- status(app, missingCsrf)
-        next <- status(app, writePost(uri"/api/held-events", Json.obj()))
-      yield
-        assertEquals(first, Status.Forbidden)
-        assertEquals(next, Status.TooManyRequests)
+        _ <- app.expectStatus(missingCsrf, Status.Forbidden)
+        _ <- app.expectStatus(writePost(uri"/api/held-events", Json.obj()), Status.TooManyRequests)
+      yield ()
     }
   }
 
@@ -165,19 +117,10 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
       val malformed = writeRequest(Method.POST, uri"/api/held-events").withEntity(Json.obj())
         .withBodyStream(Stream.emits("{".getBytes).covary[IO])
       for
-        invalid <- status(app, malformed)
-        valid <- status(
-          app,
-          writePost(
-            uri"/api/held-events",
-            HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z")
-          )
-        )
-        next <- status(app, malformed)
-      yield
-        assertEquals(invalid, Status.BadRequest)
-        assertEquals(valid, Status.Ok)
-        assertEquals(next, Status.TooManyRequests)
+        _ <- app.expectStatus(malformed, Status.BadRequest)
+        _ <- createEvent(app)
+        _ <- app.expectStatus(malformed, Status.TooManyRequests)
+      yield ()
     }
   }
 
@@ -186,33 +129,28 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
       mutationAttemptRateLimitPerMinute = 4,
       mutationRateLimitPerMinute = 1,
     )).use { app =>
+      val heldAt = "2024-01-01T00:00:00Z"
       val request = writePost(
         uri"/api/held-events",
-        HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z"),
+        HttpRequestBodies.Matches.createHeldEvent(heldAt),
         Some("attempt-replay")
       )
+      val body = HttpRequestBodies.Matches.createHeldEvent("2024-02-01T00:00:00Z")
       for
-        first <- app.run(request)
-        firstBody <- first.as[Json]
-        fresh <- status(
-          app,
-          writePost(
-            uri"/api/held-events",
-            HttpRequestBodies.Matches.createHeldEvent("2024-02-01T00:00:00Z"),
-            Some("attempt-new")
-          )
-        )
-        replay <- app.run(request)
-        replayBody <- replay.as[Json]
-        replayAgain <- status(app, request)
-        blockedReplay <- status(app, request)
+        first <- app.expectOk[Json](request)
+        _ <- List(Some("attempt-new"), None).traverse_ { key =>
+          app.run(writePost(uri"/api/held-events", body, key))
+            .flatMap(assertProblem(_, Status.TooManyRequests, "TOO_MANY_REQUESTS"))
+        }
+        replay <- app.expectOk[Json](request)
+        _ <- app.expectStatus(request, Status.TooManyRequests)
+        events <- app.expectOk[Json](readGet(uri"/api/held-events"))
       yield
-        assertEquals(first.status, Status.Ok)
-        assertEquals(fresh, Status.TooManyRequests)
-        assertEquals(replay.status, Status.Ok)
-        assertEquals(replayBody, firstBody)
-        assertEquals(replayAgain, Status.Ok)
-        assertEquals(blockedReplay, Status.TooManyRequests)
+        assertEquals(replay, first)
+        val saved = jsonField[List[Json]](events, "items").map { event =>
+          jsonField[String](event, "id") -> jsonField[String](event, "heldAt")
+        }
+        assertEquals(saved, List(jsonField[String](first, "id") -> heldAt))
     }
   }
 
@@ -225,32 +163,28 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
       authSessionRateLimitPerMinute = 2,
     )).use { fixture =>
       for
-        read <- status(
-          fixture.app,
-          Request[IO](Method.GET, uri"/api/game-titles").putHeaders(fixture.cookie)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.GET, uri"/api/game-titles").putHeaders(fixture.cookie),
+          Status.TooManyRequests
         )
-        me <-
-          status(fixture.app, Request[IO](Method.GET, uri"/api/auth/me").putHeaders(fixture.cookie))
-        missingCsrf <- status(
-          fixture.app,
-          Request[IO](Method.POST, uri"/api/auth/logout").putHeaders(fixture.cookie)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.GET, uri"/api/auth/me").putHeaders(fixture.cookie),
+          Status.Ok
         )
-        blocked <- status(
-          fixture.app,
-          Request[IO](Method.POST, uri"/api/auth/logout").putHeaders(fixture.cookie)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.POST, uri"/api/auth/logout").putHeaders(fixture.cookie),
+          Status.Forbidden
         )
-        publicHealth <- status(fixture.app, Request[IO](Method.GET, uri"/healthz"))
-        details <- status(
-          fixture.app,
-          Request[IO](Method.GET, uri"/healthz/details").putHeaders(fixture.cookie)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.POST, uri"/api/auth/logout").putHeaders(fixture.cookie),
+          Status.TooManyRequests
         )
-      yield
-        assertEquals(read, Status.TooManyRequests)
-        assertEquals(me, Status.Ok)
-        assertEquals(missingCsrf, Status.Forbidden)
-        assertEquals(blocked, Status.TooManyRequests)
-        assertEquals(publicHealth, Status.Ok)
-        assertEquals(details, Status.TooManyRequests)
+        _ <- fixture.app.expectStatus(Request[IO](Method.GET, uri"/healthz"), Status.Ok)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.GET, uri"/healthz/details").putHeaders(fixture.cookie),
+          Status.TooManyRequests
+        )
+      yield ()
     }
   }
 
@@ -261,16 +195,16 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
       authSessionRateLimitPerMinute = 1,
     )).use { fixture =>
       for
-        loggedOut <- status(
-          fixture.app,
+        _ <- fixture.app.expectStatus(
           Request[IO](Method.POST, uri"/api/auth/logout")
-            .putHeaders(fixture.cookie, fixture.csrf)
+            .putHeaders(fixture.cookie, fixture.csrf),
+          Status.NoContent
         )
-        me <-
-          status(fixture.app, Request[IO](Method.GET, uri"/api/auth/me").putHeaders(fixture.cookie))
-      yield
-        assertEquals(loggedOut, Status.NoContent)
-        assertEquals(me, Status.Unauthorized)
+        _ <- fixture.app.expectStatus(
+          Request[IO](Method.GET, uri"/api/auth/me").putHeaders(fixture.cookie),
+          Status.Unauthorized
+        )
+      yield ()
     }
   }
 
@@ -281,45 +215,36 @@ final class HttpAttemptAdmissionSpec extends MomoCatsEffectSuite with HttpAppTes
       val id = java.util.UUID.randomUUID().toString
       val uri = Uri.unsafeFromString(s"/api/ocr-submissions/$id")
       for
-        draft <-
-          app.run(writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.emptyMatchDraft))
-        draftBody <- draft.as[Json]
-        draftId = HttpAssertions.jsonField[String](draftBody, "matchDraftId")
+        draftId <- createMatchDraft(app)
         body = Json.obj(
           "matchDraftId" -> Json.fromString(draftId),
-          "members" -> Json.arr(Json.obj(
-            "screenType" -> Json.fromString("total_assets"),
-            "uploadIdempotencyKey" -> Json.fromString("submission-admission"),
-            "imageSha256" -> Json.fromString("b" * 64),
-            "imageByteLength" -> Json.fromInt(1),
+          "members" -> Json.arr(uploadMember(
+            "total_assets",
+            java.util.UUID.randomUUID().toString,
+            Array[Byte](1)
           )),
         )
         request = writeRequest(Method.PUT, uri).withEntity(body)
-        first <- app.run(request)
-        firstBody <- first.as[Json]
-        replay <- app.run(request)
-        replayBody <- replay.as[Json]
-        conflict <- status(
-          app,
+        first <- app.expectOk[Json](request)
+        replay <- app.expectOk[Json](request)
+        _ <- app.expectStatus(
           writeRequest(Method.PUT, uri).withEntity(
             body.deepMerge(Json.obj("matchDraftId" -> Json.fromString("different-draft")))
-          )
+          ),
+          Status.Conflict
         )
-        otherAccount <- status(app, writeRequest(Method.PUT, uri, "account_otaka").withEntity(body))
-        fresh <- status(
-          app,
+        _ <- app.expectStatus(
+          writeRequest(Method.PUT, uri, "account_otaka").withEntity(body),
+          Status.Conflict
+        )
+        _ <- app.expectStatus(
           writeRequest(
             Method.PUT,
             Uri.unsafeFromString(s"/api/ocr-submissions/${java.util.UUID.randomUUID()}")
           )
-            .withEntity(body)
+            .withEntity(body),
+          Status.TooManyRequests
         )
-      yield
-        assertEquals(first.status, Status.Ok)
-        assertEquals(replay.status, Status.Ok)
-        assertEquals(replayBody, firstBody)
-        assertEquals(conflict, Status.Conflict)
-        assertEquals(otherAccount, Status.Conflict)
-        assertEquals(fresh, Status.TooManyRequests)
+      yield assertEquals(replay, first)
     }
   }

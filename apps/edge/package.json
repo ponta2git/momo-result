@@ -5,16 +5,21 @@
   "scripts": {
     "build": "node scripts/build.mts",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
-    "format:check": "../web/node_modules/.bin/oxfmt --check .",
-    "format": "../web/node_modules/.bin/oxfmt --write .",
-    "lint": "../web/node_modules/.bin/oxlint .",
-    "typecheck": "tsc --pretty false && tsc --pretty false -p tsconfig.scripts.json",
-    "test": "node --test scripts/*.test.mts"
+    "format:check": "oxfmt --check .",
+    "format": "oxfmt --write .",
+    "lint": "oxlint .",
+    "types:generate": "mkdir -p .wrangler && WRANGLER_LOG=error CLOUDFLARE_INCLUDE_PROCESS_ENV=false wrangler types .wrangler/worker-configuration.d.ts --env-file scripts/typegen.env",
+    "typecheck": "pnpm types:generate && tsc --pretty false && tsc --pretty false -p scripts/tsconfig.json",
+    "test": "pnpm build && EDGE_TEST_DISTRIBUTION= node --test scripts/*.test.mts",
+    "test:distribution": "test -n \"$EDGE_TEST_DISTRIBUTION\" && node --test scripts/edge.test.mts"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
     "miniflare": "5.20261113.0-beta",
-    "typescript": "^6.0.3",
+    "oxfmt": "^0.67.0",
+    "oxlint": "^1.81.0",
+    "typescript": "^7.1.2",
     "wrangler": "4.162.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

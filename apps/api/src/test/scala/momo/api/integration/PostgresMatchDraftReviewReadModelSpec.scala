@@ -2,10 +2,10 @@ package momo.api.integration
 
 import java.time.Instant
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.PostgresMatchDraftReviewReadModel
 import momo.api.domain.ids.{ImageId, MatchDraftId}
@@ -55,19 +55,13 @@ final class PostgresMatchDraftReviewReadModelSpec extends IntegrationSuite:
   test("a concurrent replacement cannot mix the draft pointer with old OCR or image metadata"):
     for
       _ <- seed
-      changed <- Deferred[IO, Unit]
-      commit <- Deferred[IO, Unit]
-      writer <- Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-        IO.blocking(connection.setAutoCommit(false)) *>
-          Resource.fromAutoCloseable(IO.blocking(connection.prepareStatement(
-            "UPDATE match_drafts SET total_assets_draft_id = 'review-new', " +
-              "total_assets_image_id = 'review-image-new', updated_at = updated_at + interval '1 second' " +
-              "WHERE id = 'review-snapshot'"
-          ))).use(statement => IO.blocking(statement.executeUpdate()).void) *>
-          changed.complete(()) *> commit.get *> IO.blocking(connection.commit())
-      }.start
-      before <- (changed.get *> read).guarantee(commit.complete(()).void)
-      _ <- writer.joinWithNever
+      before <- runBeforeCommit(
+        sql"""UPDATE match_drafts
+          SET total_assets_draft_id = 'review-new', total_assets_image_id = 'review-image-new',
+              updated_at = updated_at + interval '1 second'
+          WHERE id = 'review-snapshot'""".update.run.void,
+        read,
+      )
       after <- read
     yield
       assertEquals(

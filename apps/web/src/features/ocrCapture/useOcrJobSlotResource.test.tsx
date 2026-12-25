@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,6 @@ import type { CaptureSlotState } from "@/features/ocrCapture/captureState";
 import { useOcrJobSlotResource } from "@/features/ocrCapture/useOcrJobSlotResource";
 import * as ocrDraftsApi from "@/shared/api/ocrDrafts";
 import type { OcrDraftResponse } from "@/shared/api/ocrDrafts";
-import type { NormalizedApiError } from "@/shared/api/problemDetails";
 import { ocrDraftKeys } from "@/shared/api/queryKeys";
 import { createDeferred } from "@/test/deferred";
 import { setupMsw } from "@/test/msw/lifecycle";
@@ -20,28 +19,18 @@ setupMsw();
 
 let queryClient: QueryClient;
 
-function renderResource({
-  onDraftLoadError = vi.fn(),
-  slot,
-}: {
-  onDraftLoadError?: (error: NormalizedApiError) => void;
-  slot: CaptureSlotState;
-}) {
+function renderResource() {
+  const onDraftLoadError = vi.fn();
   const view = renderHook(
-    ({ currentSlot }: { currentSlot: CaptureSlotState }) =>
-      useOcrJobSlotResource(currentSlot, onDraftLoadError),
+    (slot: CaptureSlotState) => useOcrJobSlotResource(slot, onDraftLoadError),
     {
-      initialProps: { currentSlot: slot },
+      initialProps: runningSlot,
       wrapper: ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
       ),
     },
   );
-  return {
-    ...view,
-    onDraftLoadError,
-    rerenderSlot: (nextSlot: CaptureSlotState) => view.rerender({ currentSlot: nextSlot }),
-  };
+  return { ...view, onDraftLoadError };
 }
 
 function runningJobResponse() {
@@ -53,15 +42,6 @@ function runningJobResponse() {
     requestedScreenType: "total_assets",
     status: "running",
     updatedAt: "2026-01-01T00:00:00.000Z",
-  };
-}
-
-function succeededJobResponse() {
-  return {
-    ...runningJobResponse(),
-    detectedScreenType: "total_assets",
-    draftId: "draft-1",
-    status: "succeeded",
   };
 }
 
@@ -85,6 +65,23 @@ const runningSlot: CaptureSlotState = {
   status: "running",
 };
 
+// Simulate a transport that can still resolve or reject after its signal is aborted.
+async function renderPendingDraft() {
+  const draftGate = createDeferred<OcrDraftResponse>();
+  let draftSignal: AbortSignal | undefined;
+  const read = vi
+    .spyOn(ocrDraftsApi, "getOcrDraft")
+    .mockImplementation((_draftId, options = {}) => {
+      draftSignal = options.signal;
+      return draftGate.promise;
+    });
+  const view = renderResource();
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await waitFor(() => expect(view.result.current.slot.status).toBe("succeeded"));
+  expect(view.result.current.draft).toBeUndefined();
+  return { view, draftSignal, draftGate };
+}
+
 describe("useOcrJobSlotResource", () => {
   beforeEach(() => {
     queryClient = createTestQueryClient();
@@ -100,7 +97,7 @@ describe("useOcrJobSlotResource", () => {
         return HttpResponse.json(runningJobResponse());
       }),
     );
-    const view = renderResource({ slot: runningSlot });
+    const view = renderResource();
 
     await waitFor(() => expect(statusRequestCount).toBe(1));
     await waitFor(() => expect(view.result.current.refreshing).toBe(false));
@@ -125,6 +122,7 @@ describe("useOcrJobSlotResource", () => {
     await waitFor(() => expect(statusRequestCount).toBe(2));
     expect(view.result.current.refreshing).toBe(true);
 
+    act(() => view.result.current.refresh());
     act(() => refreshGate.resolve());
     await waitFor(() => expect(view.result.current.refreshing).toBe(false));
     expect(statusRequestCount).toBe(2);
@@ -152,7 +150,7 @@ describe("useOcrJobSlotResource", () => {
         );
       }),
     );
-    const view = renderResource({ slot: runningSlot });
+    const view = renderResource();
 
     await waitFor(() =>
       expect(view.result.current.slot.transportError).toEqual(
@@ -176,15 +174,14 @@ describe("useOcrJobSlotResource", () => {
     let draftRequestCount = 0;
     const draft = ocrDraftResponse();
     server.use(
-      http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())),
       http.get("/api/ocr-drafts/:draftId", () => {
         draftRequestCount += 1;
         return HttpResponse.json(draft);
       }),
     );
 
-    const first = renderResource({ slot: runningSlot });
-    const second = renderResource({ slot: runningSlot });
+    const first = renderResource();
+    const second = renderResource();
 
     await waitFor(() => expect(first.result.current.draft).toEqual(draft));
     await waitFor(() => expect(second.result.current.draft).toEqual(draft));
@@ -213,7 +210,7 @@ describe("useOcrJobSlotResource", () => {
         return HttpResponse.json(ocrDraftResponse());
       }),
     );
-    const view = renderResource({ slot: runningSlot });
+    const view = renderResource();
 
     await waitFor(() => expect(view.result.current.slot.status).toBe("failed"));
     expect(view.result.current.slot.transportError).toEqual(
@@ -226,7 +223,7 @@ describe("useOcrJobSlotResource", () => {
     );
     expect(view.onDraftLoadError).toHaveBeenCalledTimes(1);
 
-    view.rerenderSlot({ ...runningSlot });
+    view.rerender({ ...runningSlot });
     expect(view.onDraftLoadError).toHaveBeenCalledTimes(1);
 
     act(() => view.result.current.refresh());
@@ -243,49 +240,17 @@ describe("useOcrJobSlotResource", () => {
     ["draft id", { draftId: "draft-other" }],
   ])("rejects a draft whose %s does not match the completed job", async (_label, identityPatch) => {
     server.use(
-      http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())),
       http.get("/api/ocr-drafts/:draftId", () =>
         HttpResponse.json({ ...ocrDraftResponse(), ...identityPatch }),
       ),
     );
-    const view = renderResource({ slot: runningSlot });
+    const view = renderResource();
 
     await waitFor(() => expect(view.result.current.slot.status).toBe("failed"));
     expect(view.result.current.slot.draftId).toBe("draft-1");
     expect(view.result.current.draft).toBeUndefined();
     expect(view.onDraftLoadError).toHaveBeenCalledWith(
       expect.objectContaining({ detail: "応答を受け取れませんでした。" }),
-    );
-  });
-
-  it("marks the slot failed when a completed job draft cannot be read", async () => {
-    server.use(
-      http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())),
-      http.get("/api/ocr-drafts/:draftId", () =>
-        HttpResponse.json(
-          {
-            code: "OCR_DRAFT_UNAVAILABLE",
-            detail: "draft row is not available",
-            status: 500,
-            title: "OCR Draft Unavailable",
-            type: "about:blank",
-          },
-          { status: 500 },
-        ),
-      ),
-    );
-    const view = renderResource({ slot: runningSlot });
-
-    await waitFor(() => expect(view.result.current.slot.status).toBe("failed"));
-    expect(view.result.current.slot.transportError).toEqual(
-      expect.objectContaining({
-        detail: "操作を完了できませんでした。",
-        title: "操作を完了できませんでした",
-      }),
-    );
-    expect(view.result.current.draft).toBeUndefined();
-    expect(view.onDraftLoadError).toHaveBeenCalledWith(
-      expect.objectContaining({ detail: "操作を完了できませんでした。" }),
     );
   });
 
@@ -296,44 +261,53 @@ describe("useOcrJobSlotResource", () => {
     server.use(
       http.get("/api/ocr-jobs/:jobId", () => {
         jobReads += 1;
-        return HttpResponse.json(succeededJobResponse());
       }),
       http.get("/api/ocr-drafts/:draftId", async () => {
         draftReads += 1;
-        if (draftReads === 1) return HttpResponse.error();
+        if (draftReads === 1) {
+          return HttpResponse.json(
+            {
+              code: "OCR_DRAFT_UNAVAILABLE",
+              detail: "draft row is not available",
+              status: 500,
+              title: "OCR Draft Unavailable",
+              type: "about:blank",
+            },
+            { status: 500 },
+          );
+        }
         await gate.promise;
         return HttpResponse.json(ocrDraftResponse());
       }),
     );
-    const view = renderResource({ slot: runningSlot });
+    const view = renderResource();
     await waitFor(() => expect(view.result.current.slot.status).toBe("failed"));
+    expect(view.result.current.draft).toBeUndefined();
+    expect(view.result.current.slot.transportError).toMatchObject({
+      detail: "操作を完了できませんでした。",
+      title: "操作を完了できませんでした",
+    });
+    expect(view.onDraftLoadError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ detail: "操作を完了できませんでした。" }),
+    );
+
     act(() => {
       view.result.current.refresh();
       view.result.current.refresh();
     });
     await waitFor(() => expect(draftReads).toBe(2));
     expect(view.result.current.refreshing).toBe(true);
-    expect(jobReads).toBe(1);
     act(() => gate.resolve());
     await waitFor(() => expect(view.result.current.draft?.draftId).toBe("draft-1"));
+    expect(jobReads).toBe(1);
+    expect(draftReads).toBe(2);
     expect(view.result.current.slot.status).toBe("succeeded");
     expect(view.result.current.refreshing).toBe(false);
     expect(view.result.current.slot.transportError).toBeUndefined();
   });
 
   it("keeps the job succeeded while its draft loads, then aborts cleanly on unmount", async () => {
-    const draftGate = createDeferred<OcrDraftResponse>();
-    let draftSignal: AbortSignal | undefined;
-    vi.spyOn(ocrDraftsApi, "getOcrDraft").mockImplementation((_draftId, options = {}) => {
-      draftSignal = options.signal;
-      return draftGate.promise;
-    });
-    server.use(http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())));
-    const view = renderResource({ slot: runningSlot });
-
-    await waitFor(() => expect(ocrDraftsApi.getOcrDraft).toHaveBeenCalled());
-    await waitFor(() => expect(view.result.current.slot.status).toBe("succeeded"));
-    expect(view.result.current.draft).toBeUndefined();
+    const { view, draftGate, draftSignal } = await renderPendingDraft();
 
     view.unmount();
     expect(draftSignal?.aborted).toBe(true);
@@ -346,19 +320,9 @@ describe("useOcrJobSlotResource", () => {
   });
 
   it("aborts and ignores a delayed draft after the slot is cleared", async () => {
-    const draftGate = createDeferred<OcrDraftResponse>();
-    let draftSignal: AbortSignal | undefined;
-    vi.spyOn(ocrDraftsApi, "getOcrDraft").mockImplementation((_draftId, options = {}) => {
-      draftSignal = options.signal;
-      return draftGate.promise;
-    });
-    server.use(http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())));
-    const view = renderResource({ slot: runningSlot });
+    const { view, draftGate, draftSignal } = await renderPendingDraft();
 
-    await waitFor(() => expect(ocrDraftsApi.getOcrDraft).toHaveBeenCalled());
-    await waitFor(() => expect(view.result.current.slot.status).toBe("succeeded"));
-
-    view.rerenderSlot({ kind: "total_assets", status: "empty" });
+    view.rerender({ kind: "total_assets", status: "empty" });
     expect(draftSignal?.aborted).toBe(true);
 
     await act(async () => {
@@ -371,17 +335,7 @@ describe("useOcrJobSlotResource", () => {
   });
 
   it("ignores a delayed draft failure after the slot image is replaced", async () => {
-    const draftGate = createDeferred<OcrDraftResponse>();
-    let draftSignal: AbortSignal | undefined;
-    vi.spyOn(ocrDraftsApi, "getOcrDraft").mockImplementation((_draftId, options = {}) => {
-      draftSignal = options.signal;
-      return draftGate.promise;
-    });
-    server.use(http.get("/api/ocr-jobs/:jobId", () => HttpResponse.json(succeededJobResponse())));
-    const view = renderResource({ slot: runningSlot });
-
-    await waitFor(() => expect(ocrDraftsApi.getOcrDraft).toHaveBeenCalled());
-    await waitFor(() => expect(view.result.current.slot.status).toBe("succeeded"));
+    const { view, draftGate, draftSignal } = await renderPendingDraft();
 
     const replacementSlot: CaptureSlotState = {
       file: new File(["replacement"], "replacement.png", { type: "image/png" }),
@@ -390,7 +344,7 @@ describe("useOcrJobSlotResource", () => {
       source: "upload",
       status: "selected",
     };
-    view.rerenderSlot(replacementSlot);
+    view.rerender(replacementSlot);
     expect(draftSignal?.aborted).toBe(true);
 
     await act(async () => {

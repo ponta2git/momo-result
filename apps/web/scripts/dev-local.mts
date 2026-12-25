@@ -168,7 +168,7 @@ async function run(): Promise<void> {
     await waitForPersistentApi(api, port, signal);
     signal.throwIfAborted();
     processes.push(
-      startProcess("pnpm", ["--filter", "web", "dev"], repoRoot, {
+      startProcess("pnpm", ["dev"], resolve(repoRoot, "apps/web"), {
         ...env,
         VITE_API_PROXY_TARGET: `http://127.0.0.1:${port}`,
       }),

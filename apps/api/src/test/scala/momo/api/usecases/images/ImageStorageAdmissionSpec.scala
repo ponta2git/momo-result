@@ -8,6 +8,7 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.domain.ids.AccountId
 import momo.api.errors.AppError
 import momo.api.ports.storage.{ImageDiskUsage, ImageStorageCapacityInspector}
+import momo.api.testing.AppErrorAssertions.assertAppError
 
 final class ImageStorageAdmissionSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]
@@ -23,25 +24,24 @@ final class ImageStorageAdmissionSpec extends MomoCatsEffectSuite:
       def diskUsage: IO[Option[ImageDiskUsage]] = disk
     ImageStorageAdmission.capacityOnly[IO](inspector, config).ensureCanAccept(accountId, incoming)
 
-  test("allows an upload at the disk usage limit and when storage has no local disk") {
-    for
-      atLimit <- check(IO.pure(Some(ImageDiskUsage(1000, 110))), 10)
-      remote <- check(IO.pure(None), 10)
-    yield
-      assertEquals(atLimit, Right(()))
-      assertEquals(remote, Right(()))
+  test("accepts both exact limits after reserving space for the upload"):
+    check(IO.pure(Some(ImageDiskUsage(100, 20))), 10).map(result => assertEquals(result, Right(())))
+
+  test("allows uploads when storage has no local disk"):
+    check(IO.pure(None), 10).map(result => assertEquals(result, Right(())))
+
+  List(
+    "below the free-space reserve while only 82% used" -> ImageDiskUsage(50, 19),
+    "90.1% used with sufficient free space" -> ImageDiskUsage(1000, 109),
+    "subtraction underflow" -> ImageDiskUsage(100, Long.MinValue),
+  ).foreach { (reason, disk) =>
+    test(s"rejects an upload on a disk with $reason"):
+      check(IO.pure(Some(disk)), 10).map(result =>
+        assertAppError(result, "SERVICE_UNAVAILABLE", "Image upload storage")
+      )
   }
 
-  test(
-    "returns service unavailable for insufficient free space, excessive usage and a failed probe"
-  ) {
-    val large = Long.MaxValue
-    for
-      lowFree <- check(IO.pure(Some(ImageDiskUsage(100, 15))), 10)
-      highUsage <- check(IO.pure(Some(ImageDiskUsage(1000, 105))), 10)
-      underflow <- check(IO.pure(Some(ImageDiskUsage(100, Long.MinValue))), large)
-      failed <- check(IO.raiseError(new IllegalStateException("probe unavailable")), 10)
-    yield List(lowFree, highUsage, underflow, failed).foreach(result =>
-      assertEquals(result.swap.toOption.map(_.code), Some("SERVICE_UNAVAILABLE"))
+  test("fails closed if the capacity probe fails"):
+    check(IO.raiseError(new IllegalStateException("probe unavailable")), 10).map(result =>
+      assertAppError(result, "SERVICE_UNAVAILABLE", "Image upload storage")
     )
-  }

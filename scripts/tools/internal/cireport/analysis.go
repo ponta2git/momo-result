@@ -176,8 +176,44 @@ func analysisReport(args []string, errOut io.Writer) int {
 	return 0
 }
 
+// A report can be useful for diagnostics even when it cannot authorize the
+// next transition. In particular, an accepted zero-target operation has not
+// yet passed the read-only integrity audit.
+func (r maintenanceReport) validState(applied bool) bool {
+	if r.Status == "attention_required" {
+		return true // Always stop and retain the reason for investigation.
+	}
+	if r.FailedCount.Sign() != 0 {
+		return false
+	}
+	change := r.Action != "none" && r.Action != "resume"
+	switch r.Status {
+	case "planned":
+		return !applied && change && r.Reason == "release_update_required" &&
+			r.PlanDigest != "" && r.CompletedCount.Sign() == 0
+	case "not_needed":
+		return r.Action == "none" && r.Reason == "already_current" && r.PlanDigest == "" &&
+			r.TargetCount.Sign() == 0 && r.CompletedCount.Sign() == 0
+	case "running", "complete":
+		progress := r.CompletedCount.Cmp(r.TargetCount)
+		if (r.Status == "running" && progress >= 0) || (r.Status == "complete" && progress != 0) {
+			return false
+		}
+		switch r.Reason {
+		case "operation_accepted":
+			return applied && change && r.PlanDigest != "" && r.CompletedCount.Sign() == 0
+		case "existing_operation":
+			return r.Action == "resume" && r.PlanDigest == ""
+		case "current_generation_operations":
+			return r.Action == "none" && r.PlanDigest == "" && r.TargetCount.Sign() > 0
+		}
+	}
+	return false
+}
+
 func analysisReportState(args []string, out, errOut io.Writer) int {
-	if len(args) != 1 || args[0] == "" {
+	applied := len(args) == 2 && args[1] == "--applied"
+	if (len(args) != 1 && !applied) || args[0] == "" {
 		return usage("analysis-report-state", errOut)
 	}
 	f, err := regularInput(args[0])
@@ -193,11 +229,8 @@ func analysisReportState(args []string, out, errOut io.Writer) int {
 	if err != nil {
 		return failure(errOut, "Analysis report is invalid or not unique.")
 	}
-	// Planned work is actionable only with the exact inspected plan. The
-	// report format permits empty digests for other states, but emitting a
-	// planned state without one would let the caller apply without its guard.
-	if r.Status == "planned" && r.PlanDigest == "" {
-		return failure(errOut, "Planned analysis requires a valid plan digest.")
+	if !r.validState(applied) {
+		return failure(errOut, "Analysis progress or operation state is inconsistent.")
 	}
 	if _, err := fmt.Fprintf(out, "%s\t%s\n", r.Status, r.PlanDigest); err != nil {
 		return failure(errOut, "Analysis report output is unavailable.")
@@ -207,16 +240,10 @@ func analysisReportState(args []string, out, errOut io.Writer) int {
 
 const followup = `### Release follow-up required
 
-The release has not been confirmed complete. Check the failed step and the analysis operation report, if present.
+失敗したステップと保守レポートを確認してください。進行中の処理は既存の操作から再開します。互換性や監査のエラー、失敗した対象があれば先に原因を解消してください。
 
-- ` + "`reader_or_worker_incompatible`" + `: finish the compatible deployment, then retry.
-- ` + "`plan_changed_run_check_again`" + `: run ` + "`Analysis production operation`" + ` with ` + "`check`" + `, then ` + "`auto`" + `.
-- ` + "`running`" + `: processing continues durably. Run ` + "`Analysis production operation`" + ` with ` + "`auto`" + ` to resume checking.
-- ` + "`attention_required`" + ` with failed targets or an integrity error: investigate the report before retrying; do not create a fresh campaign to hide a failure.
-- No report: complete or repair the failed deployment stage before analysis maintenance.
-
-Use ` + "`pnpm analysis:maintain check`" + ` to inspect or ` + "`pnpm analysis:maintain`" + ` to reconcile. Both dispatch the protected workflow on master.
-After manual recovery, rerun the original deploy run to verify the whole release and publish its release notes.
+- 配備後の自動保守で停止した場合は、元の配備実行で **Re-run failed jobs**（失敗したジョブのみ再実行）を選びます。配備済みの候補との一致を再確認し、保守の完了後に公開へ進みます。
+- 手動保守は独立した操作です。確認には ` + "`pnpm analysis:maintain check`" + `、適用・再開には ` + "`pnpm analysis:maintain`" + ` を使います。手動保守だけでリリースが公開されることはありません。
 `
 
 func analysisSummary(args []string, out, errOut io.Writer) int {
@@ -259,7 +286,7 @@ func analysisSummary(args []string, out, errOut io.Writer) int {
 		return failure(errOut, "Analysis summary output is unavailable.")
 	}
 	if result != "success" {
-		fmt.Fprintln(errOut, "::error::Release follow-up is required. See the job summary and operation evidence.")
+		fmt.Fprintln(errOut, "::error::Analysis maintenance requires attention. See the job summary and operation evidence.")
 	}
 	if reportInvalid {
 		return failure(errOut, "Analysis summary report is invalid.")

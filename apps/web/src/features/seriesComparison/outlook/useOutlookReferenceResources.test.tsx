@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -131,7 +131,7 @@ describe("useOutlookReferenceResources", () => {
       await result.current.window.retry();
     });
     await waitFor(() => expect(result.current.window.data).toEqual(available));
-    expect(result.current.window.data).toEqual(available);
+    expect(windowRequests).toBe(2);
     expect(result.current.window.hasError).toBe(false);
   });
 });

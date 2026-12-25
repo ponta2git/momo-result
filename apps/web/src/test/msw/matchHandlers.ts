@@ -1,22 +1,27 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
-import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories/matchDetail";
+import type { CreateMatchDraftRequest, MatchDraftResponse } from "@/shared/api/matchDrafts";
+import { compact } from "@/shared/lib/compact";
+import {
+  makeFourPlayerResults,
+  makeMatchDetail,
+  makeMatchIdentity,
+} from "@/test/factories/matchDetail";
 import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
+import { makeMatchListPage } from "@/test/factories/pagination";
 import { makeMatchDraftSourceImageResponses } from "@/test/factories/sourceImages";
 import { mswState, now } from "@/test/msw/fixtures";
+import type { MatchListEntry } from "@/test/msw/fixtures";
 
-function pagination(page: number, pageSize: number, totalItems: number) {
-  const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / pageSize);
+function withProjectedNames(item: MatchListEntry): MatchListEntry {
   return {
-    hasNextPage: totalPages > 0 && page < totalPages,
-    hasPreviousPage: page > 1 && totalPages > 0,
-    lastCursor: totalPages > 1 ? `mock-cursor-${totalPages}` : null,
-    nextCursor: page < totalPages ? `mock-cursor-${page + 1}` : null,
-    page,
-    pageSize,
-    previousCursor: page > 1 ? `mock-cursor-${page - 1}` : null,
-    totalItems,
-    totalPages,
+    ...item,
+    ...compact({
+      heldAt: item.heldEventId === "held-1" ? now : item.playedAt,
+      gameTitleName: mswState.gameTitles.find((title) => title.id === item.gameTitleId)?.name,
+      seasonName: mswState.seasonMasters.find((season) => season.id === item.seasonMasterId)?.name,
+      mapName: mswState.mapMasters.find((map) => map.id === item.mapMasterId)?.name,
+    }),
   };
 }
 
@@ -24,14 +29,15 @@ export const matchHandlers = [
   http.get("/api/match-drafts/:draftId/review", ({ params }) =>
     HttpResponse.json(makeMatchDraftReviewResponse(String(params["draftId"]))),
   ),
-  http.post("/api/match-drafts", async () =>
-    HttpResponse.json({
+  http.post("/api/match-drafts", async ({ request }) => {
+    const body = (await request.json()) as CreateMatchDraftRequest;
+    return HttpResponse.json<MatchDraftResponse>({
       createdAt: now,
       matchDraftId: "draft-created-1",
-      status: "ocr_running",
+      status: body.status ?? "draft_ready",
       updatedAt: now,
-    }),
-  ),
+    });
+  }),
   http.post("/api/match-drafts/:draftId/cancel", ({ params }) =>
     HttpResponse.json({
       matchDraftId: params["draftId"],
@@ -111,18 +117,8 @@ export const matchHandlers = [
       return true;
     });
 
-    const offset = (page - 1) * pageSize;
-    return HttpResponse.json({
-      items: items.slice(offset, offset + pageSize).map((item) => ({
-        ...item,
-        heldAt: item.heldEventId === "held-1" ? now : item.playedAt,
-        gameTitleName: mswState.gameTitles.find((title) => title.id === item.gameTitleId)?.name,
-        seasonName: mswState.seasonMasters.find((season) => season.id === item.seasonMasterId)
-          ?.name,
-        mapName: mswState.mapMasters.find((map) => map.id === item.mapMasterId)?.name,
-      })),
-      pagination: pagination(page, pageSize, items.length),
-    });
+    const result = makeMatchListPage(items, page, pageSize);
+    return HttpResponse.json({ ...result, items: result.items?.map(withProjectedNames) });
   }),
   http.get("/api/matches/summary", ({ request }) => {
     const url = new URL(request.url);
@@ -145,16 +141,7 @@ export const matchHandlers = [
     });
   }),
   http.get("/api/matches/:matchId/identity", ({ params }) =>
-    HttpResponse.json({
-      matchId: String(params["matchId"]),
-      gameTitleId: "gt_momotetsu_2",
-      mapMasterId: "map_east",
-      version: "0",
-      matchNoInEvent: 1,
-      playedAt: now,
-      gameTitleName: "桃太郎電鉄2",
-      seasonName: "今シーズン",
-    }),
+    HttpResponse.json(makeMatchIdentity({ matchId: String(params["matchId"]), playedAt: now })),
   ),
   http.get("/api/matches/:matchId", ({ params }) =>
     HttpResponse.json(

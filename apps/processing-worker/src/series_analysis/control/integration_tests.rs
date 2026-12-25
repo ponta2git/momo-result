@@ -620,8 +620,8 @@ async fn prepare_owned_attempt(client: &Client) -> SmokeResult {
                 FROM series_analysis_release_state
                 WHERE singleton_key = 'current'
                 ON CONFLICT DO NOTHING;
-                INSERT INTO held_events (id, legacy_id, session_id, held_date_iso, start_at)
-                VALUES (pg_temp.fixture_uuid('held_events', '{EVENT_ID}'), '{EVENT_ID}', NULL, CAST('2026-08-14' AS date),
+                INSERT INTO held_events (id, legacy_id, held_date_iso, start_at)
+                VALUES (pg_temp.fixture_uuid('held_events', '{EVENT_ID}'), '{EVENT_ID}', CAST('2026-08-14' AS date),
                         CAST('2026-08-14 00:00:00+00' AS timestamptz));
                 INSERT INTO season_masters (id, legacy_id, game_title_id, name, display_order)
                 VALUES (pg_temp.fixture_uuid('season_masters', '{SEASON_ID}'), '{SEASON_ID}',

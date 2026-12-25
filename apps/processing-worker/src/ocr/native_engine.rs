@@ -37,16 +37,14 @@ pub(crate) fn analyze_local_image_bytes(
 
 struct TesseractRecognizer {
     tessdata_path: Option<PathBuf>,
-    general: Option<Tesseract>,
-    incident_digits: Option<Tesseract>,
+    active: Option<(RecognitionLanguage, Tesseract)>,
 }
 
 impl TesseractRecognizer {
     const fn new(tessdata_path: Option<PathBuf>) -> Self {
         Self {
             tessdata_path,
-            general: None,
-            incident_digits: None,
+            active: None,
         }
     }
 
@@ -54,32 +52,21 @@ impl TesseractRecognizer {
         &mut self,
         language: RecognitionLanguage,
     ) -> Result<Tesseract, RecognitionError> {
-        let slot = match language {
-            RecognitionLanguage::General => &mut self.general,
-            RecognitionLanguage::IncidentDigits => &mut self.incident_digits,
-        };
-        if let Some(engine) = slot.take() {
+        // Names precede incident digits. Drop the bilingual model before loading the
+        // digit model so a single attempt never keeps two native engines alive.
+        if let Some((loaded, engine)) = self.active.take()
+            && loaded == language
+        {
             return Ok(engine);
         }
         initialize(self.tessdata_path.as_deref(), language)
-    }
-
-    fn put(&mut self, language: RecognitionLanguage, engine: Tesseract) {
-        match language {
-            RecognitionLanguage::General => self.general = Some(engine),
-            RecognitionLanguage::IncidentDigits => self.incident_digits = Some(engine),
-        }
     }
 }
 
 impl RecognitionPort for TesseractRecognizer {
     fn initialize(&mut self) -> Result<(), RecognitionError> {
-        if self.general.is_none() {
-            self.general = Some(initialize(
-                self.tessdata_path.as_deref(),
-                RecognitionLanguage::General,
-            )?);
-        }
+        let language = RecognitionLanguage::General;
+        self.active = Some((language, self.take_or_initialize(language)?));
         Ok(())
     }
 
@@ -89,8 +76,7 @@ impl RecognitionPort for TesseractRecognizer {
         language: RecognitionLanguage,
         segmentation: PageSegmentationMode,
     ) -> Result<RecognizedText, RecognitionError> {
-        // The native wrapper consumes its handle while setting an image. Keeping each engine in an
-        // Option makes that ownership transfer explicit and restores reusable state only on success.
+        // set_frame consumes the handle. Only cache it again after a successful read.
         let mut engine = self.take_or_initialize(language)?;
         engine.set_page_seg_mode(page_segmentation_mode(segmentation));
         let mut engine = engine
@@ -106,7 +92,7 @@ impl RecognitionPort for TesseractRecognizer {
             .map_err(recognition_failure)?;
         let text = engine.get_text().map_err(recognition_failure)?;
         let confidence = engine.mean_text_conf();
-        self.put(language, engine);
+        self.active = Some((language, engine));
         Ok(RecognizedText::new(
             &text,
             (confidence >= 0).then(|| f64::from(confidence) / 100.0),
@@ -122,7 +108,9 @@ fn initialize(
         RecognitionLanguage::General => "jpn+eng",
         RecognitionLanguage::IncidentDigits => "eng",
     };
-    let path = tessdata_path.and_then(std::path::Path::to_str);
+    let path = tessdata_path
+        .map(|path| path.to_str().ok_or(RecognitionError::EngineUnavailable))
+        .transpose()?;
     let engine = Tesseract::new_with_oem(path, Some(language_name), OcrEngineMode::LstmOnly)
         .map_err(initialization_failure_for_port)?;
     if matches!(language, RecognitionLanguage::IncidentDigits) {
@@ -230,6 +218,17 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_model_path_cannot_silently_select_the_default_models() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+        let path = Path::new(OsStr::from_bytes(&[0xff]));
+        assert!(matches!(
+            initialize(Some(path), RecognitionLanguage::General),
+            Err(RecognitionError::EngineUnavailable)
+        ));
+    }
 
     #[test]
     fn segmentation_modes_are_mapped_without_numeric_coercion() {

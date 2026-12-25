@@ -37,12 +37,63 @@ func TestAnalysisReportSanitizationAndState(t *testing.T) {
 func TestPlannedStateRequiresDigestBeforeApply(t *testing.T) {
 	dir := t.TempDir()
 	input, output := filepath.Join(dir, "input.json"), filepath.Join(dir, "output.json")
-	put(t, input, strings.Replace(maintenanceFixture, "attention_required", "planned", 1))
+	put(t, input, `{"schemaVersion":1,"status":"planned","action":"initial_backfill","reason":"release_update_required","planDigest":"","targetCount":1,"completedCount":0,"failedCount":0}`)
 	if code, _, _ := invoke("analysis-report", []string{input, output}, ""); code != 0 {
 		t.Fatal("The report shape itself allows empty digests.")
 	}
 	if code, stdout, _ := invoke("analysis-report-state", []string{output}, ""); code != 1 || stdout != "" {
 		t.Fatal("Planned work without a digest must not become an actionable state.")
+	}
+}
+
+func TestMaintenanceProgressControls(t *testing.T) {
+	plan := "sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, status, action, reason, digest string
+		target, done, failed                 int64
+		inspection, applied                  bool
+	}{
+		{"plan", "planned", "algorithm_update", "release_update_required", plan, 1, 0, 0, true, false},
+		{"empty plan", "planned", "initial_backfill", "release_update_required", plan, 0, 0, 0, true, false},
+		{"accepted", "running", "artifact_schema_update", "operation_accepted", plan, 1, 0, 0, false, true},
+		{"accepted empty", "complete", "validation_contract_update", "operation_accepted", plan, 0, 0, 0, false, true},
+		{"resuming", "running", "resume", "existing_operation", "", 2, 1, 0, true, true},
+		{"already running", "running", "none", "current_generation_operations", "", 1, 0, 0, true, true},
+		{"audited empty", "complete", "resume", "existing_operation", "", 0, 0, 0, true, true},
+		{"audited previous", "complete", "none", "current_generation_operations", "", 2, 2, 0, true, true},
+		{"already current", "not_needed", "none", "already_current", "", 0, 0, 0, true, true},
+		{"incomplete", "complete", "resume", "existing_operation", "", 9007199254740993, 9007199254740992, 0, false, false},
+		{"failed", "complete", "resume", "existing_operation", "", 1, 1, 1, false, false},
+		{"overcount", "complete", "resume", "existing_operation", "", 1, 2, 0, false, false},
+		{"failed audit", "complete", "resume", "release_integrity_audit_failed", "", 1, 1, 0, false, false},
+		{"nonempty skip", "not_needed", "none", "already_current", "", 1, 1, 0, false, false},
+		{"no work left", "running", "resume", "existing_operation", "", 1, 1, 0, false, false},
+		{"no plan to apply", "planned", "none", "already_current", plan, 0, 0, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "state.json")
+			value, err := json.Marshal(map[string]any{
+				"schemaVersion": 1, "status": tc.status, "reason": tc.reason, "action": tc.action,
+				"planDigest": tc.digest, "targetCount": tc.target, "completedCount": tc.done, "failedCount": tc.failed,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, file, string(value))
+			check := func(valid bool, args ...string) {
+				t.Helper()
+				code, stdout, _ := invoke("analysis-report-state", args, "")
+				if valid {
+					if code != 0 || stdout != tc.status+"\t"+tc.digest+"\n" {
+						t.Errorf("valid transition rejected: %v", args)
+					}
+				} else if code != 1 || stdout != "" {
+					t.Errorf("unexpected transition authorized: %v", args)
+				}
+			}
+			check(tc.inspection, file)
+			check(tc.applied, file, "--applied")
+		})
 	}
 }
 
@@ -193,7 +244,7 @@ func TestAnalysisSummary(t *testing.T) {
 	}
 	for _, result := range []string{"failure", "cancelled", "skipped"} {
 		code, out, stderr := invoke("analysis-summary", []string{path, result}, "")
-		if code != 0 || !strings.Contains(out, "Release follow-up required") || !strings.Contains(stderr, "::error::") {
+		if code != 0 || !strings.Contains(out, "Re-run failed jobs") || !strings.Contains(out, "手動保守だけでリリースが公開されることはありません") || !strings.Contains(stderr, "::error::") {
 			t.Fatalf("%d %s %s", code, out, stderr)
 		}
 	}

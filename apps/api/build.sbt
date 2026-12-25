@@ -42,8 +42,8 @@ def serviceTestSettings(tag: String): Seq[Def.Setting[?]] = Defaults.testSetting
   parallelExecution := true,
 )
 
-lazy val nettyVersion = "4.2.18.Final"
-lazy val http4sVersion = "0.23.38"
+lazy val nettyVersion = "4.2.22.Final"
+lazy val http4sVersion = "0.23.39"
 lazy val http4sPatchedVersion =
   settingKey[Either[String, String]]("Pinned http4s fork version, or why it is unavailable")
 lazy val http4sPatchCheck =
@@ -241,25 +241,25 @@ lazy val root = (project in file("."))
     coverageExcludedFiles := ".*/momo/api/adapters/postgres/.*",
     libraryDependencies ++= {
       val catsEffectVersion = "3.7.1"
-      val apiSpecVersion = "0.11.10"
-      val awsSdkVersion = "2.55.6"
-      val circeVersion = "0.14.16"
-      val cirisVersion = "3.15.1"
-      val doobieVersion = "1.0.0-RC12"
-      val ironVersion = "3.3.2"
-      val logbackVersion = "1.6.4"
+      val apiSpecVersion = "0.12.1"
+      val awsSdkVersion = "2.60.4"
+      val circeVersion = "0.14.17"
+      val cirisVersion = "3.15.2"
+      val doobieVersion = "1.0.0-RC14"
+      val ironVersion = "3.4.1"
+      val logbackVersion = "1.6.8"
       val logstashEncoderVersion = "9.0"
-      val jsonSchemaValidatorVersion = "3.0.7"
+      val jsonSchemaValidatorVersion = "3.0.9"
       val log4catsVersion = "2.8.0"
       val munitCatsEffectVersion = "2.2.1"
       val munitVersion = "1.3.6"
-      val tapirVersion = "1.13.31"
+      val tapirVersion = "1.14.3"
       val testcontainersVersion = "2.0.5"
 
       Seq(
         "org.typelevel" %% "cats-effect" % catsEffectVersion,
         ("software.amazon.awssdk" % "s3" % awsSdkVersion)
-          .exclude("software.amazon.awssdk", "netty-nio-client"),
+          .exclude("software.amazon.awssdk" % "netty-nio-client"),
         "software.amazon.awssdk" % "apache5-client" % awsSdkVersion,
         "is.cir" %% "ciris" % cirisVersion,
         "org.typelevel" %% "log4cats-slf4j" % log4catsVersion,
@@ -276,10 +276,10 @@ lazy val root = (project in file("."))
         "io.circe" %% "circe-parser" % circeVersion,
         "io.github.iltotore" %% "iron" % ironVersion,
         "io.github.iltotore" %% "iron-ciris" % ironVersion,
-        "org.tpolecat" %% "doobie-core" % doobieVersion,
-        "org.tpolecat" %% "doobie-postgres" % doobieVersion,
-        "org.tpolecat" %% "doobie-postgres-circe" % doobieVersion,
-        "org.tpolecat" %% "doobie-hikari" % doobieVersion,
+        "org.typelevel" %% "doobie-core" % doobieVersion,
+        "org.typelevel" %% "doobie-postgres" % doobieVersion,
+        "org.typelevel" %% "doobie-postgres-circe" % doobieVersion,
+        "org.typelevel" %% "doobie-hikari" % doobieVersion,
         "ch.qos.logback" % "logback-classic" % logbackVersion,
         "net.logstash.logback" % "logstash-logback-encoder" % logstashEncoderVersion,
         "com.networknt" % "json-schema-validator" % jsonSchemaValidatorVersion,
@@ -291,7 +291,7 @@ lazy val root = (project in file("."))
       ) ++ macOsNettyDnsResolver
     },
     dependencyOverrides ++= {
-      val jacksonVersion = "3.2.3"
+      val jacksonVersion = "3.3.1"
 
       Seq(
         "io.netty" % "netty-buffer" % nettyVersion,
@@ -302,9 +302,10 @@ lazy val root = (project in file("."))
         "io.netty" % "netty-resolver-dns" % nettyVersion,
         "io.netty" % "netty-transport" % nettyVersion,
         "io.netty" % "netty-transport-native-unix-common" % nettyVersion,
-        "org.postgresql" % "postgresql" % "42.7.13",
+        "org.postgresql" % "postgresql" % "42.7.15",
         "tools.jackson.core" % "jackson-core" % jacksonVersion,
         "tools.jackson.core" % "jackson-databind" % jacksonVersion,
+        "tools.jackson.dataformat" % "jackson-dataformat-yaml" % jacksonVersion,
       ) ++ http4sOverrides(http4sPatchedVersion.value.getOrElse(http4sVersion))
     },
     apiOpenApi := Def.uncached {

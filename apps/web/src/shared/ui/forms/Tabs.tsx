@@ -1,10 +1,10 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
-import { m, useReducedMotionConfig } from "motion/react";
+import { m } from "motion/react";
 import { createContext, useContext } from "react";
 import type { ComponentPropsWithoutRef, ComponentPropsWithRef, Ref } from "react";
 
 import { cn } from "@/shared/ui/cn";
-import { instantMotionTransition, politeMotionTransition } from "@/shared/ui/motion/transitions";
+import { useIndicatorMotionKey } from "@/shared/ui/motion/transitions";
 import { useSurfaceFeedback } from "@/shared/ui/motion/useSurfaceFeedback";
 
 export type TabsVariant = "filled" | "underline";
@@ -51,7 +51,7 @@ export function TabsPanel(props: Omit<BaseTabsPanelProps, "className" | "style">
 }
 
 function UnderlineSelectionIndicator() {
-  const reduceMotion = useReducedMotionConfig();
+  const indicatorKey = useIndicatorMotionKey();
 
   return (
     <BaseTabs.Indicator
@@ -64,6 +64,7 @@ function UnderlineSelectionIndicator() {
         return (
           <span {...props}>
             <m.span
+              key={indicatorKey}
               {...(target ? { animate: target } : {})}
               aria-hidden="true"
               className="absolute top-0 left-0 h-full bg-action"
@@ -72,7 +73,6 @@ function UnderlineSelectionIndicator() {
                 width: "var(--active-tab-width, 0px)",
                 x: "var(--active-tab-left, 0px)",
               }}
-              transition={reduceMotion ? instantMotionTransition : politeMotionTransition}
             />
           </span>
         );

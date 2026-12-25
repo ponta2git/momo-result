@@ -2,68 +2,60 @@ package momo.api.domain
 
 import munit.FunSuite
 
+import momo.api.domain.MatchValidationError.*
 import momo.api.domain.ids.MemberId
+import momo.api.testing.MatchFixtures
 
 final class FourPlayersSpec extends FunSuite:
-  private val allowed = Set(
-    MemberId.unsafeFromString("m1"),
-    MemberId.unsafeFromString("m2"),
-    MemberId.unsafeFromString("m3"),
-    MemberId.unsafeFromString("m4"),
-    MemberId.unsafeFromString("m5"),
-  )
+  private val allowed = MatchFixtures.allowedMembers(List("m1", "m2", "m3", "m4", "m5"))
 
-  private val zero = IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0)
-
-  private def player(id: String, playOrder: Int, rank: Int, incidents: IncidentCounts) =
+  private def player(id: String, order: Int, rank: Int): PlayerResult =
     PlayerResult.unsafeFromInts(
       MemberId.unsafeFromString(id),
-      playOrder,
+      order,
       rank,
-      totalAssetsManYen = 100,
-      revenueManYen = 50,
-      incidents = incidents,
+      100,
+      50,
+      IncidentCounts.unsafeFromInts(0, 0, 0, 0, 0, 0),
     )
 
-  private def player(id: String, playOrder: Int, rank: Int): PlayerResult =
-    player(id, playOrder, rank, zero)
+  private val players = List(
+    player("m1", 2, 4),
+    player("m2", 3, 1),
+    player("m3", 1, 3),
+    player("m4", 4, 2),
+  )
 
-  private val good =
-    List(player("m1", 1, 1), player("m2", 2, 2), player("m3", 3, 3), player("m4", 4, 4))
+  private def errors(input: List[PlayerResult])(using munit.Location): Set[MatchValidationError] =
+    FourPlayers.fromList(
+      input,
+      allowed
+    ).swap.getOrElse(fail("accepted an invalid lineup")).toNonEmptyList.toList.toSet
 
-  test("happy path: produces FourPlayers preserving input order"):
-    val result = FourPlayers.fromList(good, allowed)
-    val fp = result.toOption.getOrElse(fail(s"expected Right, got $result"))
-    assertEquals(fp.toList, good)
-    assertEquals(fp.byPlayOrder.map(_.memberId.value), List("m1", "m2", "m3", "m4"))
+  test("preserves input order and sorts by play order independently of rank"):
+    val lineup = FourPlayers.fromList(players, allowed).fold(err => fail(err.toString), identity)
+    assertEquals(lineup.toList, players)
+    assertEquals(lineup.byPlayOrder.map(_.memberId.value), List("m3", "m1", "m2", "m4"))
 
-  test("count mismatch is reported"):
-    val result = FourPlayers.fromList(good.take(3), allowed)
-    val errs = result.swap.toOption.get.toNonEmptyList.toList
-    assert(errs.exists {
-      case _: MatchValidationError.PlayerCountMismatch => true
-      case _ => false
-    })
+  test("requires exactly four players"):
+    assertEquals(errors(players.take(3)), Set[MatchValidationError](PlayerCountMismatch(3)))
 
-  test("non-allowed memberIds reported"):
-    val players =
-      List(player("intruder", 1, 1), player("m2", 2, 2), player("m3", 3, 3), player("m4", 4, 4))
-    val errs = FourPlayers.fromList(players, allowed).swap.toOption.get.toNonEmptyList.toList
-    assert(errs.exists {
-      case _: MatchValidationError.PlayerMemberIdsNotAllowed => true
-      case _ => false
-    })
+  test("rejects a player outside the allowed set"):
+    val unknown = players.updated(0, player("intruder", 2, 4))
+    assertEquals(
+      errors(unknown),
+      Set[MatchValidationError](
+        PlayerMemberIdsNotAllowed(unknown.map(_.memberId).toSet, allowed)
+      )
+    )
 
-  test("non-permutation playOrder and rank both reported"):
-    val players =
-      List(player("m1", 1, 1), player("m2", 2, 2), player("m3", 3, 3), player("m4", 3, 3))
-    val errs = FourPlayers.fromList(players, allowed).swap.toOption.get.toNonEmptyList.toList
-    assert(errs.contains(MatchValidationError.PlayOrdersNotPermutation))
-    assert(errs.contains(MatchValidationError.RanksNotPermutation))
+  test("rejects a repeated play order even when every rank is distinct"):
+    val duplicate = players.updated(3, player("m4", 3, 2))
+    assertEquals(errors(duplicate), Set[MatchValidationError](PlayOrdersNotPermutation))
 
-  test("multiple unrelated errors accumulate in a single chain"):
-    val players =
-      List(player("m1", 1, 1), player("m1", 2, 2), player("m3", 3, 3), player("m4", 4, 3))
-    val errs = FourPlayers.fromList(players, allowed).swap.toOption.get.toNonEmptyList.toList
-    assert(errs.contains(MatchValidationError.PlayerMemberIdsNotUnique))
-    assert(errs.contains(MatchValidationError.RanksNotPermutation))
+  test("reports both a duplicate member and a duplicate rank"):
+    val duplicate = players.updated(3, player("m1", 4, 3))
+    assertEquals(
+      errors(duplicate),
+      Set[MatchValidationError](PlayerMemberIdsNotUnique, RanksNotPermutation)
+    )

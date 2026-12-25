@@ -52,30 +52,6 @@
         "notNull": false
       },
       {
-        "table": "discord_notification_attendance",
-        "column": "aggregate_revision",
-        "dataType": "bigint",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "notification_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "ordinal",
-        "dataType": "smallint",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "session_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
         "table": "discord_notification_parts",
         "column": "attempt_count",
         "dataType": "integer",
@@ -366,24 +342,6 @@
       {
         "table": "game_titles",
         "column": "name",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "held_event_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "member_id",
         "dataType": "text",
         "notNull": true
       },
@@ -911,12 +869,6 @@
       },
       {
         "table": "members",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "members",
         "column": "display_name",
         "dataType": "charactervarying(32)",
         "notNull": true
@@ -924,12 +876,6 @@
       {
         "table": "members",
         "column": "id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "members",
-        "column": "user_id",
         "dataType": "text",
         "notNull": true
       },
@@ -1316,42 +1262,6 @@
         "column": "status",
         "dataType": "text",
         "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "answered_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "choice",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "member_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "session_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "source_interaction_id",
-        "dataType": "numeric(20,0)",
-        "notNull": false
       },
       {
         "table": "season_masters",
@@ -3232,102 +3142,6 @@
         "notNull": true
       },
       {
-        "table": "sessions",
-        "column": "ask_message_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "cancel_reason",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "candidate_date_iso",
-        "dataType": "date",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "channel_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "deadline_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "decided_start_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "postpone_count",
-        "dataType": "integer",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "postpone_message_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "reminder_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "reminder_sent_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "revision",
-        "dataType": "bigint",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "status",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "updated_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "week_key",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
         "table": "source_images",
         "column": "available_at",
         "dataType": "timestampwithtimezone",
@@ -3504,18 +3318,6 @@
         "nullsNotDistinct": false
       },
       {
-        "table": "discord_notification_attendance",
-        "columns": "notification_id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "session_id,aggregate_revision,ordinal",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
         "table": "discord_notification_parts",
         "columns": "notification_id,part_no",
         "primary": true,
@@ -3567,12 +3369,6 @@
         "table": "game_titles",
         "columns": "name",
         "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "held_event_id,member_id",
-        "primary": true,
         "nullsNotDistinct": false
       },
       {
@@ -3696,12 +3492,6 @@
         "nullsNotDistinct": false
       },
       {
-        "table": "members",
-        "columns": "user_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
         "table": "momo_login_accounts",
         "columns": "id",
         "primary": true,
@@ -3765,18 +3555,6 @@
         "table": "ocr_submissions",
         "columns": "id",
         "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "responses",
-        "columns": "id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "responses",
-        "columns": "session_id,member_id",
-        "primary": false,
         "nullsNotDistinct": false
       },
       {
@@ -3996,18 +3774,6 @@
         "nullsNotDistinct": false
       },
       {
-        "table": "sessions",
-        "columns": "id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "columns": "week_key,postpone_count",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
         "table": "source_images",
         "columns": "id",
         "primary": true,
@@ -4042,22 +3808,6 @@
         "onUpdate": "a"
       },
       {
-        "table": "discord_notification_attendance",
-        "columns": "session_id",
-        "targetTable": "sessions",
-        "targetColumns": "id",
-        "onDelete": "n",
-        "onUpdate": "a"
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "notification_id",
-        "targetTable": "discord_notifications",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
         "table": "discord_notification_parts",
         "columns": "notification_id",
         "targetTable": "discord_notifications",
@@ -4087,22 +3837,6 @@
         "targetTable": "discord_notifications",
         "targetColumns": "id",
         "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "held_event_id",
-        "targetTable": "held_events",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "member_id",
-        "targetTable": "members",
-        "targetColumns": "id",
-        "onDelete": "a",
         "onUpdate": "a"
       },
       {
@@ -4351,22 +4085,6 @@
         "targetTable": "momo_login_accounts",
         "targetColumns": "id",
         "onDelete": "r",
-        "onUpdate": "a"
-      },
-      {
-        "table": "responses",
-        "columns": "session_id",
-        "targetTable": "sessions",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "responses",
-        "columns": "member_id",
-        "targetTable": "members",
-        "targetColumns": "id",
-        "onDelete": "a",
         "onUpdate": "a"
       },
       {
@@ -4844,8 +4562,7 @@
           "id"
         ]
       }
-    ],
-    "partialUniqueIndexes": []
+    ]
   },
   "canonical": {
     "columns": [
@@ -5111,36 +4828,6 @@
         "table": "app_sessions",
         "column": "member_id",
         "dataType": "uuid",
-        "notNull": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "aggregate_revision",
-        "dataType": "bigint",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "notification_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "ordinal",
-        "dataType": "smallint",
-        "notNull": true
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "session_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "column": "week_key",
-        "dataType": "text",
         "notNull": false
       },
       {
@@ -5441,24 +5128,6 @@
         "table": "game_titles",
         "column": "name",
         "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "held_event_id",
-        "dataType": "uuid",
-        "notNull": true
-      },
-      {
-        "table": "held_event_participants",
-        "column": "member_id",
-        "dataType": "uuid",
         "notNull": true
       },
       {
@@ -6105,12 +5774,6 @@
       },
       {
         "table": "members",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "members",
         "column": "display_name",
         "dataType": "charactervarying(32)",
         "notNull": true
@@ -6124,12 +5787,6 @@
       {
         "table": "members",
         "column": "legacy_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "members",
-        "column": "user_id",
         "dataType": "text",
         "notNull": true
       },
@@ -6558,48 +6215,6 @@
         "column": "status",
         "dataType": "text",
         "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "answered_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "choice",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "id",
-        "dataType": "uuid",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "legacy_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "member_id",
-        "dataType": "uuid",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "session_id",
-        "dataType": "uuid",
-        "notNull": true
-      },
-      {
-        "table": "responses",
-        "column": "source_interaction_id",
-        "dataType": "numeric(20,0)",
-        "notNull": false
       },
       {
         "table": "season_masters",
@@ -8720,132 +8335,6 @@
         "notNull": true
       },
       {
-        "table": "sessions",
-        "column": "ask_message_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "cancel_reason",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "candidate_date_iso",
-        "dataType": "date",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "channel_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "deadline_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "decided_start_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "id",
-        "dataType": "uuid",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "legacy_id",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "occupies_date",
-        "dataType": "boolean",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "parent_session_id",
-        "dataType": "uuid",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "postpone_count",
-        "dataType": "integer",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "postpone_message_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "reminder_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "reminder_sent_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "request_id",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "sessions",
-        "column": "revision",
-        "dataType": "bigint",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "source",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "status",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "updated_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "sessions",
-        "column": "week_key",
-        "dataType": "text",
-        "notNull": true
-      },
-      {
         "table": "source_images",
         "column": "available_at",
         "dataType": "timestampwithtimezone",
@@ -8952,42 +8441,6 @@
         "column": "width",
         "dataType": "integer",
         "notNull": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "auto_session_id",
-        "dataType": "uuid",
-        "notNull": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "created_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "disabled_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "disabled_by",
-        "dataType": "text",
-        "notNull": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "updated_at",
-        "dataType": "timestampwithtimezone",
-        "notNull": true
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "column": "week_key",
-        "dataType": "text",
-        "notNull": true
       }
     ],
     "keys": [
@@ -9037,24 +8490,6 @@
         "table": "app_sessions",
         "columns": "id_hash",
         "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "notification_id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "session_id,aggregate_revision,ordinal",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "week_key,aggregate_revision,ordinal",
-        "primary": false,
         "nullsNotDistinct": false
       },
       {
@@ -9121,12 +8556,6 @@
         "table": "game_titles",
         "columns": "name",
         "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "held_event_id,member_id",
-        "primary": true,
         "nullsNotDistinct": false
       },
       {
@@ -9304,12 +8733,6 @@
         "nullsNotDistinct": false
       },
       {
-        "table": "members",
-        "columns": "user_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
         "table": "momo_login_accounts",
         "columns": "id",
         "primary": true,
@@ -9396,24 +8819,6 @@
       {
         "table": "ocr_submissions",
         "columns": "legacy_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "responses",
-        "columns": "id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "responses",
-        "columns": "legacy_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "responses",
-        "columns": "session_id,member_id",
         "primary": false,
         "nullsNotDistinct": false
       },
@@ -9754,30 +9159,6 @@
         "nullsNotDistinct": false
       },
       {
-        "table": "sessions",
-        "columns": "id",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "columns": "legacy_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "columns": "parent_session_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "columns": "request_id",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
         "table": "source_images",
         "columns": "id",
         "primary": true,
@@ -9798,18 +9179,6 @@
       {
         "table": "source_images",
         "columns": "object_key",
-        "primary": false,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "columns": "week_key",
-        "primary": true,
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "columns": "auto_session_id",
         "primary": false,
         "nullsNotDistinct": false
       }
@@ -9904,30 +9273,6 @@
         "onUpdate": "a"
       },
       {
-        "table": "discord_notification_attendance",
-        "columns": "session_id",
-        "targetTable": "sessions",
-        "targetColumns": "legacy_id",
-        "onDelete": "n",
-        "onUpdate": "a"
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "notification_id",
-        "targetTable": "discord_notifications",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "discord_notification_attendance",
-        "columns": "week_key",
-        "targetTable": "weekly_ask_schedules",
-        "targetColumns": "week_key",
-        "onDelete": "r",
-        "onUpdate": "a"
-      },
-      {
         "table": "discord_notification_parts",
         "columns": "notification_id",
         "targetTable": "discord_notifications",
@@ -9957,22 +9302,6 @@
         "targetTable": "discord_notifications",
         "targetColumns": "id",
         "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "held_event_id",
-        "targetTable": "held_events",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "held_event_participants",
-        "columns": "member_id",
-        "targetTable": "members",
-        "targetColumns": "id",
-        "onDelete": "a",
         "onUpdate": "a"
       },
       {
@@ -10245,22 +9574,6 @@
         "targetTable": "momo_login_accounts",
         "targetColumns": "id",
         "onDelete": "r",
-        "onUpdate": "a"
-      },
-      {
-        "table": "responses",
-        "columns": "session_id",
-        "targetTable": "sessions",
-        "targetColumns": "id",
-        "onDelete": "c",
-        "onUpdate": "a"
-      },
-      {
-        "table": "responses",
-        "columns": "member_id",
-        "targetTable": "members",
-        "targetColumns": "id",
-        "onDelete": "a",
         "onUpdate": "a"
       },
       {
@@ -10688,25 +10001,9 @@
         "onUpdate": "a"
       },
       {
-        "table": "sessions",
-        "columns": "parent_session_id",
-        "targetTable": "sessions",
-        "targetColumns": "id",
-        "onDelete": "r",
-        "onUpdate": "a"
-      },
-      {
         "table": "source_images",
         "columns": "owner_account_id",
         "targetTable": "momo_login_accounts",
-        "targetColumns": "id",
-        "onDelete": "r",
-        "onUpdate": "a"
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "columns": "auto_session_id",
-        "targetTable": "sessions",
         "targetColumns": "id",
         "onDelete": "r",
         "onUpdate": "a"
@@ -10717,11 +10014,6 @@
         "table": "app_sessions",
         "name": "app_sessions_member_legacy_null_check",
         "expression": "member_idISNULL=legacy_member_idISNULL"
-      },
-      {
-        "table": "discord_notification_attendance",
-        "name": "discord_attendance_owner_check",
-        "expression": "OR(session_idISNULL,week_keyISNULL)"
       },
       {
         "table": "match_drafts",
@@ -10772,36 +10064,6 @@
         "table": "series_radar_operations",
         "name": "series_radar_operations_job_legacy_null_check",
         "expression": "job_idISNULL=legacy_job_idISNULL"
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_source_check",
-        "expression": "source=ANYARRAY['manual','weekly_auto','postponed','legacy']"
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_origin_check",
-        "expression": "OR(source='legacy',AND(source=ANYARRAY['manual','weekly_auto'],postpone_count=0,parent_session_idISNULL),AND(source='postponed',postpone_count=1,parent_session_idISNOTNULL))"
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_date_occupancy_check",
-        "expression": "OR(occupies_date,AND(source='legacy',status='SKIPPED'))"
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_parent_not_self_check",
-        "expression": "OR(parent_session_idISNULL,parent_session_id<>id)"
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "name": "weekly_ask_schedules_outcome_check",
-        "expression": "OR(auto_session_idISNULL,disabled_atISNULL)"
-      },
-      {
-        "table": "weekly_ask_schedules",
-        "name": "weekly_ask_schedules_actor_check",
-        "expression": "OR(disabled_byISNULL,disabled_atISNOTNULL)"
       }
     ],
     "navigationIndexes": [
@@ -10900,35 +10162,6 @@
           "requested_at",
           "legacy_id"
         ]
-      }
-    ],
-    "partialUniqueIndexes": [
-      {
-        "table": "sessions",
-        "name": "sessions_candidate_date_unique",
-        "columns": [
-          "candidate_date_iso"
-        ],
-        "predicate": "occupies_date",
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_active_unique",
-        "columns": [
-          "true"
-        ],
-        "predicate": "status=ANYARRAY['ASKING','POSTPONE_VOTING','DECIDED','CANCELLED']",
-        "nullsNotDistinct": false
-      },
-      {
-        "table": "sessions",
-        "name": "sessions_weekly_auto_unique",
-        "columns": [
-          "week_key"
-        ],
-        "predicate": "source='weekly_auto'",
-        "nullsNotDistinct": false
       }
     ]
   }

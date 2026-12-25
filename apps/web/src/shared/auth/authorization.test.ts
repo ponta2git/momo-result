@@ -1,8 +1,7 @@
 import { waitFor } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { queryClient as appQueryClient } from "@/app/queryClient";
 import { cacheSavedAccount } from "@/features/masters/accounts/adminAccountCache";
 import { updateLoginAccount } from "@/shared/api/adminAccounts";
 import type { LoginAccountResponse } from "@/shared/api/adminAccounts";
@@ -70,20 +69,6 @@ function failure(status: 401 | 403 | 503) {
   };
 }
 
-function createProductionRetryClient() {
-  const client = createTestQueryClient();
-  const defaults = client.getDefaultOptions();
-  client.setDefaultOptions({
-    ...defaults,
-    queries: {
-      ...defaults.queries,
-      retry: appQueryClient.getDefaultOptions().queries?.retry ?? false,
-      retryDelay: 0,
-    },
-  });
-  return client;
-}
-
 describe("authorization", () => {
   beforeEach(() => {
     vi.stubEnv("DEV", false);
@@ -123,7 +108,7 @@ describe("authorization", () => {
     [403, 1],
     [503, 2],
   ] as const)("uses production retry policy for HTTP %s", async (status, expectedRequests) => {
-    const client = createProductionRetryClient();
+    const client = createTestQueryClient("production");
     const requests = { auth: 0, accounts: 0 };
     server.use(
       http.get("/api/auth/me", () => {
@@ -145,7 +130,7 @@ describe("authorization", () => {
   });
 
   it("removes only data for lost permissions while keeping public data and session CSRF", async () => {
-    const client = createProductionRetryClient();
+    const client = createTestQueryClient("production");
     let role: AuthMeResponse["role"] = "admin";
     server.use(http.get("/api/auth/me", () => HttpResponse.json(authResponse(role))));
     await client.fetchQuery(authQueryOptions());
@@ -196,7 +181,7 @@ describe("authorization", () => {
   });
 
   it("does not revive an old admin completion after an admin/operator/admin transition", async () => {
-    const client = createProductionRetryClient();
+    const client = createTestQueryClient("production");
     let role: AuthMeResponse["role"] = "admin";
     server.use(
       http.get("/api/auth/me", () => HttpResponse.json(authResponse(role))),
@@ -234,7 +219,7 @@ describe("authorization", () => {
   });
 
   it("reconciles a delayed self-demotion without overriding a newer auth response", async () => {
-    const client = createProductionRetryClient();
+    const client = createTestQueryClient("production");
     const updateStarted = createDeferred();
     const finishUpdate = createDeferred();
     let csrf = "csrf-original";
@@ -276,7 +261,7 @@ describe("authorization", () => {
   it.each([200, 403] as const)(
     "ignores an aborted auth body with status %s after a newer session response",
     async (status) => {
-      const client = createProductionRetryClient();
+      const client = createTestQueryClient("production");
       const oldBody = createDeferred<unknown>();
       const readingOldBody = createDeferred();
       const oldResponse = new Response(null, {

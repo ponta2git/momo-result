@@ -10,6 +10,16 @@ if (!migrations) throw new Error("Pass the pinned momo-db drizzle directory.");
 const output = fileURLToPath(
   new URL("../src/main/resources/momo/api/identity-schema-v1.json", import.meta.url),
 );
+// Attendance is managed separately. Keep the shared held_events row and its
+// ON DELETE SET NULL reference, which protects recorded matches during cleanup.
+const attendanceTables = new Set([
+  "sessions",
+  "responses",
+  "weekly_ask_schedules",
+  "held_event_participants",
+  "discord_notification_attendance",
+]);
+const memberColumns = new Set(["id", "legacy_id", "display_name"]);
 const navigation = new Set([
   "held_events_navigation_idx",
   "matches_navigation_idx",
@@ -23,20 +33,6 @@ const navigation = new Set([
   "series_analysis_jobs_claim_idx",
   "series_radar_operations_pending_idx",
 ]);
-const partialUnique = new Set([
-  "sessions_candidate_date_unique",
-  "sessions_active_unique",
-  "sessions_weekly_auto_unique",
-]);
-const attendanceChecks = new Set([
-  "sessions_source_check",
-  "sessions_origin_check",
-  "sessions_date_occupancy_check",
-  "sessions_parent_not_self_check",
-  "weekly_ask_schedules_outcome_check",
-  "weekly_ask_schedules_actor_check",
-  "discord_attendance_owner_check",
-]);
 const actions = {
   "no action": "a",
   restrict: "r",
@@ -45,46 +41,7 @@ const actions = {
   "set default": "d",
 };
 const withoutTable = (value) => value.replace(/"[^"]+"\./g, "");
-// Preserve AND/OR grouping while accepting PostgreSQL's redundant expression parentheses.
-const operators = ["OR", "AND"].map((operator) => [operator, new RegExp(`\\b${operator}\\b`, "g")]);
-const nesting = (value) => {
-  const depths = [0];
-  for (let index = 0; index < value.length; index++) {
-    const character = value[index];
-    depths.push(depths.at(-1) + (character === "(" ? 1 : character === ")" ? -1 : 0));
-  }
-  return depths;
-};
-function normalizeBoolean(value) {
-  const text = value.trim();
-  const depths = nesting(text);
-  if (text.startsWith("(") && text.endsWith(")") && depths.slice(1, -1).every((depth) => depth > 0))
-    return normalizeBoolean(text.slice(1, -1));
-  for (const [operator, pattern] of operators) {
-    const positions = [...text.matchAll(pattern)]
-      .map((match) => match.index)
-      .filter((index) => depths[index] === 0);
-    if (positions.length > 0) {
-      const starts = [0, ...positions.map((index) => index + operator.length)];
-      const ends = [...positions, text.length];
-      return `${operator}(${starts.map((start, index) => normalizeBoolean(text.slice(start, ends[index]))).join(",")})`;
-    }
-  }
-  return text.replace(/\bIN\s*\(([^()]+)\)/g, "= ANY (ARRAY[$1])").replace(/[\s()"]/g, "");
-}
-const normalizeCheck = (value) => {
-  const literals = [];
-  const masked = value.replace(/'(?:''|[^'])*'/g, (literal) => {
-    const token = `\uE000${literals.length}\uE001`;
-    literals.push([token, literal]);
-    return token;
-  });
-  const normalized = normalizeBoolean(withoutTable(masked).replace(/::text\b/g, ""));
-  return literals.reduce(
-    (text, [token, literal]) => text.replaceAll(token, () => literal),
-    normalized,
-  );
-};
+const normalizeCheck = (value) => withoutTable(value).replace(/[\s()"]/g, "");
 const normalizeIndex = (column) => {
   let value = withoutTable(column.expression).replaceAll('"', "").trim();
   if (!column.asc) value += " DESC";
@@ -99,14 +56,16 @@ function shape(snapshot) {
     foreignKeys: [],
     retainedChecks: [],
     navigationIndexes: [],
-    partialUniqueIndexes: [],
   };
   for (const table of Object.values(snapshot.tables).sort((a, b) =>
     a.name.localeCompare(b.name, "en"),
   )) {
+    if (attendanceTables.has(table.name)) continue;
+    const usesColumn = (name) => table.name !== "members" || memberColumns.has(name);
     for (const column of Object.values(table.columns).sort((a, b) =>
       a.name.localeCompare(b.name, "en"),
     )) {
+      if (!usesColumn(column.name)) continue;
       result.columns.push({
         table: table.name,
         column: column.name,
@@ -128,32 +87,27 @@ function shape(snapshot) {
         primary: true,
         nullsNotDistinct: false,
       });
-    for (const key of Object.values(table.uniqueConstraints))
+    for (const key of Object.values(table.uniqueConstraints)) {
+      if (!key.columns.every(usesColumn)) continue;
       result.keys.push({
         table: table.name,
         columns: key.columns.join(","),
         primary: false,
         nullsNotDistinct: key.nullsNotDistinct ?? false,
       });
+    }
     for (const index of Object.values(table.indexes)) {
-      if (index.isUnique && !index.where && index.columns.every((column) => !column.isExpression))
+      if (
+        index.isUnique &&
+        !index.where &&
+        index.columns.every((column) => !column.isExpression && usesColumn(column.expression))
+      )
         result.keys.push({
           table: table.name,
           columns: index.columns.map((column) => column.expression).join(","),
           primary: false,
           nullsNotDistinct: false,
         });
-      if (partialUnique.has(index.name)) {
-        if (!index.isUnique || !index.where)
-          throw new Error(`Expected a partial unique index: ${index.name}`);
-        result.partialUniqueIndexes.push({
-          table: table.name,
-          name: index.name,
-          columns: index.columns.map((column) => normalizeIndex(column).replace(/[()]/g, "")),
-          predicate: normalizeCheck(index.where),
-          nullsNotDistinct: false,
-        });
-      }
       if (navigation.has(index.name))
         result.navigationIndexes.push({
           table: table.name,
@@ -171,7 +125,7 @@ function shape(snapshot) {
         onUpdate: actions[key.onUpdate],
       });
     for (const check of Object.values(table.checkConstraints))
-      if (check.name.endsWith("_legacy_null_check") || attendanceChecks.has(check.name))
+      if (check.name.endsWith("_legacy_null_check"))
         result.retainedChecks.push({
           table: table.name,
           name: check.name,

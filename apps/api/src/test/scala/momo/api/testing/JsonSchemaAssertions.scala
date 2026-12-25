@@ -11,15 +11,18 @@ import munit.Assertions
 import momo.api.contracts.ocrworker.OcrJobInputSnapshot
 
 trait JsonSchemaAssertions extends Assertions:
-  protected def assertOcrJobInputSnapshotSchemaValid(payloadJson: Json): Unit =
+  protected def assertOcrJobInputSnapshotSchemaValid(payloadJson: Json)(using
+      munit.Location): Unit =
     assertJsonSchemaValid(ocrJobInputSchemaPath, payloadJson.noSpaces)
     payloadJson.hcursor.get[String](OcrJobInputSnapshot.HintsKey).toOption
       .foreach(hintsJson => assertJsonSchemaValid(ocrHintsSchemaPath, hintsJson))
 
-  protected def assertOcrJobInputSnapshotSchemaValid(payload: OcrJobInputSnapshot): Unit =
+  protected def assertOcrJobInputSnapshotSchemaValid(payload: OcrJobInputSnapshot)(using
+      munit.Location): Unit =
     assertOcrJobInputSnapshotSchemaValid(OcrJobInputSnapshot.toJson(payload))
 
-  protected def assertJsonSchemaValid(schemaPath: Path, inputJson: String): Unit =
+  protected def assertJsonSchemaValid(schemaPath: Path, inputJson: String)(using
+      munit.Location): Unit =
     val errors = jsonSchemaErrors(schemaPath, inputJson)
 
     assert(
@@ -27,19 +30,20 @@ trait JsonSchemaAssertions extends Assertions:
       s"JSON Schema validation failed for ${schemaPath.getFileName}: ${errors.mkString("; ")}",
     )
 
-  protected def assertJsonSchemaInvalid(schemaPath: Path, inputJson: String): Unit =
+  protected def assertJsonSchemaInvalid(schemaPath: Path, inputJson: String)(using
+      munit.Location): Unit =
     val errors = jsonSchemaErrors(schemaPath, inputJson)
 
     assert(
       errors.nonEmpty,
-      s"JSON Schema validation unexpectedly passed for ${schemaPath.getFileName}: $inputJson",
+      s"JSON Schema validation unexpectedly passed for ${schemaPath.getFileName}",
     )
 
   protected def assertInlineJsonSchemaValid(
       schemaName: String,
       schemaJson: String,
       inputJson: String,
-  ): Unit =
+  )(using munit.Location): Unit =
     val errors = jsonSchemaErrors(schemaJson, inputJson)
 
     assert(

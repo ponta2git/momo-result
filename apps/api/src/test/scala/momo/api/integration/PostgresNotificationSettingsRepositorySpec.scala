@@ -2,11 +2,11 @@ package momo.api.integration
 
 import java.time.Instant
 
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.IO
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.{
   PostgresNotificationSettings,
@@ -178,36 +178,16 @@ final class PostgresNotificationSettingsRepositorySpec extends IntegrationSuite:
 
   test("concurrent saves wait at the consumer gate and re-read the committed generations"):
     for
-      locked <- Deferred[IO, Int]
-      release <- Deferred[IO, Unit]
-      holder <- holdGateAndSave(locked, release).start
-      pid <- locked.get
-      waiter <- repo.update(request(true, false), now.plusSeconds(1)).start
-      visible <- (awaitBackendBlockedBy(pid) *> repo.get).guarantee(release.complete(()).void)
-      first <- holder.joinWithNever
-      second <- waiter.joinWithNever
+      (first, second) <- commitWhileBlocked(
+        xa => PostgresNotificationSettingsRepository[IO](xa).update(request(false, true), now),
+        repo.update(request(true, false), now.plusSeconds(1)),
+        whileBlocked = repo.get.map(visible => assertEquals(visible, NotificationSettings.initial)),
+      )
       saved <- repo.get
     yield
-      assertEquals(visible, NotificationSettings.initial)
-      assert(first.isRight)
+      assertEquals(first, Right(saved))
       assertEquals(second, Left(AppError.NotificationSettingsVersionConflict()))
       assertEquals((saved.ocrCompleted.enabled, saved.analysisCompleted.enabled), (false, true))
-
-  private def holdGateAndSave(
-      locked: Deferred[IO, Int],
-      release: Deferred[IO, Unit]
-  ): IO[Either[AppError, NotificationSettings]] =
-    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-      val xa = Transactor.fromConnection[IO](connection, None)
-      (for
-        _ <- IO.blocking(connection.setAutoCommit(false))
-        result <- xa.rawTrans.apply(PostgresNotificationSettings.update(request(false, true), now))
-        pid <- xa.rawTrans.apply(sql"SELECT pg_backend_pid()".query[Int].unique)
-        _ <- locked.complete(pid)
-        _ <- release.get
-        _ <- IO.blocking(connection.commit())
-      yield result).onError(_ => IO.blocking(connection.rollback()))
-    }
 
   private def updateTimes: IO[List[Instant]] =
     sql"SELECT updated_at FROM discord_notification_settings ORDER BY kind".query[

@@ -131,14 +131,16 @@ trait MemberAliasesRepository[F[_]]:
   def delete(id: MemberAliasId): F[Either[AppError, Unit]]
 
 trait MembersAlg[F0[_]]:
-  def list: F0[List[momo.api.domain.Member]]
-  def find(id: MemberId): F0[Option[momo.api.domain.Member]]
+  def list: F0[List[MemberId]]
+
+  /** Return the stored external ID even when the caller supplied a storage UUID. */
+  def find(id: MemberId): F0[Option[MemberId]]
 
 trait MembersRepository[F[_]] extends MembersAlg[F]
 
 object MembersRepository:
   def fromAlg[F0[_], F[_]](alg: MembersAlg[F0], liftK: F0 ~> F): MembersRepository[F] =
     new MembersRepository[F]:
-      def list: F[List[momo.api.domain.Member]] = liftK(alg.list)
-      def find(id: MemberId): F[Option[momo.api.domain.Member]] = liftK(alg.find(id))
+      def list: F[List[MemberId]] = liftK(alg.list)
+      def find(id: MemberId): F[Option[MemberId]] = liftK(alg.find(id))
 end MembersRepository

@@ -7,7 +7,7 @@
 ## 1. システム構成の前提
 
 - 利用者向け HTTP は React/Vite の SPA を配信する Web edge と API が担い、高負荷な OCR・戦績分析は公開 HTTP 入口を持たない独立した Rust 製 Processing Worker で非同期実行する（起床通知が欠落しても DB の永続ジョブから回復する。[システム境界](../architecture.md#システム境界) 参照）。
-- `summit` と共有する PostgreSQL スキーマは `momo-db` が所有し（[DB 利用規約](../implementation/database.md#所有権と-checkout-の特定)）、アップロード画像は非公開オブジェクトストレージに置いて DB には opaque キーと検証メタデータのみを保存する。
+- PostgreSQL スキーマは `momo-db` が所有し（[DB 利用規約](../implementation/database.md#所有権と-checkout-の特定)）、アップロード画像は非公開オブジェクトストレージに置いて DB には opaque キーと検証メタデータのみを保存する。
 
 ## 2. Web・API 通信と非同期処理の要件
 

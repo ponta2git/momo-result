@@ -2,8 +2,8 @@ package momo.api.integration
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.{PostgresLoginAccountsRepository, PostgresMeta}
 import momo.api.bootstrap.ApiApp

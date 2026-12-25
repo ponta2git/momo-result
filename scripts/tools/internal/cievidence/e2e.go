@@ -119,8 +119,8 @@ func createE2ECandidate(args []string, out io.Writer) error {
 	return encode(out, m)
 }
 
-// e2eArtifactSelection rejects incomplete producer outputs before download:
-// an empty artifact ID would make download-artifact select every artifact.
+// Recheck the individual reference alongside its downloaded payload. The
+// manifest has already matched the selection against the GitHub inventory.
 func e2eArtifactSelection(producerAttempt, artifactID, artifactDigest string) error {
 	if !positiveIDPattern.MatchString(producerAttempt) || !positiveIDPattern.MatchString(artifactID) {
 		return errors.New("Invalid E2E artifact identity.")

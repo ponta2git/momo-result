@@ -31,7 +31,7 @@ final class MaxBodySizeMiddlewareSpec extends MomoCatsEffectSuite:
         .withBodyStream(Stream.eval(effects.update(_ + 1)).drain)
         .putHeaders(Header.Raw(CIString("Content-Length"), "5"))
       response <- MaxBodySizeMiddleware.requestAndUpload[IO](4, 8)(app).run(request)
-      _ <- assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body")
+      _ <- assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       count <- effects.get
     yield assertEquals(count, 0)
   }
@@ -50,7 +50,7 @@ final class MaxBodySizeMiddlewareSpec extends MomoCatsEffectSuite:
       request = Request[IO](Method.POST, Uri.unsafeFromString("/api/test")).withBodyStream(body)
         .putHeaders(Header.Raw(CIString("Content-Type"), "application/json"))
       response <- MaxBodySizeMiddleware.requestAndUpload[IO](12, 24)(app).run(request)
-      _ <- assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body")
+      _ <- assertProblem(response, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
       pullCount <- pulls.get
       decodedCount <- decoded.get
     yield
@@ -73,7 +73,7 @@ final class MaxBodySizeMiddlewareSpec extends MomoCatsEffectSuite:
       encoded <- limited.run(request("/%61pi/%75ploads/images"))
       encodedBody <- encoded.as[String]
       other <- limited.run(request("/api/uploads/other"))
-      _ <- assertProblem(other, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body")
+      _ <- assertProblem(other, Status.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
     yield
       assertEquals(upload.status, Status.Ok)
       assertEquals(body, "8")

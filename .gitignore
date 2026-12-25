@@ -37,3 +37,5 @@ apps/web/ds-bundle/
 apps/web/.design-sync/.cache/
 apps/web/.design-sync/learnings/
 apps/web/.design-sync/node_modules
+
+/dist/

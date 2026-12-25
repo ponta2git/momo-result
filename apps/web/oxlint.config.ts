@@ -52,7 +52,13 @@ const invalidMotionPaths = [
   },
 ];
 
+const edgeBoundary = {
+  group: ["**/edge/**"],
+  message: "Keep Edge integration in the repository-level assembly and system tests.",
+};
+
 const baseImportPatterns = [
+  edgeBoundary,
   {
     group: ["../../*", "../../../*"],
     message: "Use the @/ alias instead of a deep relative import.",
@@ -185,7 +191,8 @@ function sharedRestrictedImports(
                         "react/**",
                         "react-dom",
                         "react-dom/**",
-                        "react-router-dom",
+                        "react-router",
+                        "react-router/**",
                         "@tanstack/**",
                         "@base-ui/**",
                         "motion",
@@ -280,8 +287,7 @@ export default defineConfig({
   ignorePatterns: [
     "dist/**",
     "coverage/**",
-    "src/shared/api/generated.ts",
-    "src/shared/api/generatedContracts/series-analysis-*-validators.generated.*",
+    "src/shared/api/generatedContracts/series-analysis-*-validators.generated.js",
   ],
   overrides: [
     {
@@ -363,6 +369,14 @@ export default defineConfig({
       rules: { "no-restricted-imports": sharedRestrictedImports(true, true, "ui") },
     },
     {
+      // openapi-typescript controls interface and array syntax. Keep all other checks enabled.
+      files: ["src/shared/api/generated.ts"],
+      rules: {
+        "typescript/consistent-type-definitions": "off",
+        "typescript/array-type": "off",
+      },
+    },
+    {
       files: ["src/**/*.d.ts"],
       rules: {
         "typescript/consistent-type-definitions": "off",
@@ -382,7 +396,7 @@ export default defineConfig({
       files: ["scripts/**", "vite.config.ts"],
       rules: {
         "no-console": "off",
-        "no-restricted-imports": "off",
+        "no-restricted-imports": ["error", { patterns: [edgeBoundary] }],
       },
     },
   ],

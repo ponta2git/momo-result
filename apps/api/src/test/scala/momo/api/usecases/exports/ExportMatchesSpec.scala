@@ -3,14 +3,13 @@ package momo.api.usecases.exports
 import java.time.Instant
 
 import cats.effect.IO
-import cats.syntax.all.*
 
 import momo.api.MomoCatsEffectSuite
 import momo.api.domain.ids.{HeldEventId, MatchId, SeasonMasterId}
 import momo.api.domain.{IncidentCounts, MatchExportFormat, MatchExportRow, MatchExportScope}
 import momo.api.repositories.MatchExportsRepository
 import momo.api.repositories.MatchExportsRepository.Selection
-import momo.api.testing.AppErrorAssertions.assertAppError
+import momo.api.testing.AppErrorAssertions.{assertAppError, assertRight}
 
 final class ExportMatchesSpec extends MomoCatsEffectSuite:
   private val limits = ExportMatches.Limits(maxRows = 4, maxBytes = 4096L)
@@ -46,18 +45,21 @@ final class ExportMatchesSpec extends MomoCatsEffectSuite:
     val id = MatchId.unsafeFromString("match-1")
     val usecase = withProjection(Selection(matchId = Some(id), limit = 2), matchRows, limits)
     usecase.run(MatchExportFormat.Tsv, MatchExportScope.Match(id)).map { result =>
-      val file = result.getOrElse(fail(s"expected export file, got $result"))
+      val file = assertRight(result)
       assertEquals(file.fileName, "momo-results-match-match-1.tsv")
       assertEquals(file.contentType, "text/tab-separated-values; charset=utf-8")
       val dataLines = file.body.linesIterator.drop(1).toList
-      assertEquals(dataLines.size, 4)
+      assertEquals(
+        dataLines.map(_.split("\t").lift(7)),
+        List("ponta", "akane-mami", "otaka", "eu").map(Some(_)),
+      )
       assertEquals(
         dataLines.head,
         "Spring\t2\tponta\tEast\t2026-05-07\t4\t1\tponta\t1\t100\t50\t0\t0\t0\t0\t0\t0",
       )
     }
 
-  test("selects the requested season or held event and names the download for that scope"):
+  private def exportScopes =
     val season = SeasonMasterId.unsafeFromString("spring")
     val event = HeldEventId.unsafeFromString("opening")
     List(
@@ -71,13 +73,16 @@ final class ExportMatchesSpec extends MomoCatsEffectSuite:
         Selection(heldEventId = Some(event), limit = 2),
         "momo-results-held-event-opening.csv"
       ),
-    ).traverse_ { (scope, selection, filename) =>
+    )
+
+  exportScopes.foreach { (scope, selection, filename) =>
+    test(s"selects $scope and names the export for that scope"):
       withProjection(selection, matchRows, limits).run(MatchExportFormat.Csv, scope).map { result =>
-        val file = result.getOrElse(fail(s"expected export file, got $result"))
+        val file = assertRight(result)
         assertEquals(file.fileName, filename)
         assertEquals(file.body.linesIterator.drop(1).size, 4)
       }
-    }
+  }
 
   test("rejects an export when rendered rows exceed the configured row limit"):
     val nextMatch = matchRows.map(_.copy(seasonNo = 3, gameTitleMatchNo = 5))
@@ -97,7 +102,7 @@ final class ExportMatchesSpec extends MomoCatsEffectSuite:
       expected: Selection,
       rows: List[MatchExportRow],
       exportLimits: ExportMatches.Limits,
-  ): ExportMatches[IO] =
+  )(using munit.Location): ExportMatches[IO] =
     val repository: MatchExportsRepository[IO] = selection =>
       IO {
         assertEquals(selection, expected)

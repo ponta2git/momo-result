@@ -1,5 +1,5 @@
 import { useCallback, useTransition } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import type { WorkspaceMode } from "@/features/matches/workspace/matchFormTypes";
 import type { WorkspaceNoticeTone } from "@/features/matches/workspace/matchWorkspacePanelViews";

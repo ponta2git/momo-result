@@ -8,14 +8,14 @@ import java.util.UUID
 
 import cats.effect.{IO, Ref, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.util.log.{LogEvent, LogHandler}
-import doobie.{ConnectionIO, Transactor}
 import io.circe.{parser, Json, Printer}
 import org.http4s.circe.*
 import org.http4s.{Header, Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.util.log.{LogEvent, LogHandler}
+import org.typelevel.doobie.{ConnectionIO, Transactor}
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.auth.SessionCookieCodec
@@ -24,13 +24,13 @@ import momo.api.config.{AppConfig, AppEnv, AuthConfig, SeriesAnalysisReadConfig}
 import momo.api.domain.*
 import momo.api.domain.ids.*
 import momo.api.errors.AppError
-import momo.api.http.HttpAssertions.jsonField
+import momo.api.http.HttpAssertions.{expectOk, expectResponse, jsonField}
 import momo.api.http.{HttpAppTestFixtures, HttpRequestBodies}
 import momo.api.integration.PublishedArtifactInsertContract
 import momo.api.repositories.*
-import momo.api.testing.{JsonSchemaAssertions, TestImages, TestTags}
+import momo.api.testing.SeriesAnalysisPublicationFixtures.radarDocument
+import momo.api.testing.{JsonSchemaAssertions, MatchFixtures, TestImages, TestTags}
 import momo.api.usecases.seriesanalysis.RequestSeriesPlayerRadarOperation
-import momo.api.usecases.testing.MatchFixtures
 
 final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertContract
     with HttpAppTestFixtures
@@ -47,11 +47,6 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
   private def fresh: String = UUID.randomUUID().toString
   private def canonical(entity: Entity, legacy: String): UUID =
     CanonicalIdentity.structured(entity, legacy).fold(error => fail(error.toString), identity)
-
-  private def radarDocument(value: Either[AppError, SeriesPlayerRadarDocument]): Json =
-    val document = value.fold(error => fail(error.toString), identity)
-    parser.parse(new String(document.payload, StandardCharsets.UTF_8))
-      .fold(error => fail(error.toString), identity)
 
   override protected def runtimeResource(config: AppConfig): Resource[IO, ApiApp.WiredRuntime[IO]] =
     ApiApp.wiredWithHandles[IO](config.copy(database = Some(dbFixture().databaseConfig)))
@@ -83,28 +78,30 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       VALUES ($heldId, $held, '2026-10-18', $now)
     """.update.run).transact(transactor).void
 
-  private def json(app: TestHttpApp, request: Request[IO]): IO[Json] = json(app, request, Status.Ok)
-  private def json(app: TestHttpApp, request: Request[IO], status: Status): IO[Json] =
-    app.run(request).flatMap(response =>
-      response.as[Json].map { body =>
-        assertEquals(response.status, status, body.noSpaces)
-        body
-      }
-    )
-  private def get(app: TestHttpApp, path: String): IO[Json] =
-    json(app, readGet(Uri.unsafeFromString(path)))
-  private def post(app: TestHttpApp, path: String, body: Json): IO[Json] =
+  private def get(app: TestHttpApp, path: String)(using munit.Location): IO[Json] =
+    app.expectOk[Json](readGet(Uri.unsafeFromString(path)))
+
+  private def post(app: TestHttpApp, path: String, body: Json)(using munit.Location): IO[Json] =
     post(app, path, body, fresh)
-  private def post(app: TestHttpApp, path: String, body: Json, key: String): IO[Json] =
-    json(app, writePost(Uri.unsafeFromString(path), body, Some(key)))
+
+  private def post(app: TestHttpApp, path: String, body: Json, key: String)(using
+      munit.Location): IO[Json] =
+    app.expectOk[Json](writePost(Uri.unsafeFromString(path), body, Some(key)))
 
   test("startup accepts the complete canonical schema and rejects partial or reordered contracts"):
     for
       shape <- PostgresIdentitySchema.inspect.transact(transactor)
     yield
       assertEquals(PostgresIdentitySchema.classify(shape), Right(identities))
-      assert(!shape.retainedChecks.exists(_.name == "sessions_status_check"))
-      assert(!shape.navigationIndexes.exists(_.name == "idx_sessions_status_deadline"))
+      val lostEventHistory = shape.copy(foreignKeys =
+        shape.foreignKeys.map(key =>
+          if key.table == "held_events" && key.columns == "session_id" then key.copy(onDelete = "c")
+          else key
+        )
+      )
+      val missingNullPair = shape.copy(retainedChecks =
+        shape.retainedChecks.filterNot(_.table == "app_sessions")
+      )
       val missingAlias = shape.copy(columns =
         shape.columns.filterNot(column =>
           column.table == "members" && column.column == "legacy_id"
@@ -133,7 +130,16 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
       )
       val wrongOrder =
         shape.copy(navigationIndexes = shape.navigationIndexes.filterNot(_.table == "matches"))
-      List(missingAlias, nullableAlias, missingAnchor, wrongReplayKey, wrongScope, wrongOrder)
+      List(
+        missingAlias,
+        nullableAlias,
+        missingAnchor,
+        wrongReplayKey,
+        wrongScope,
+        wrongOrder,
+        lostEventHistory,
+        missingNullPair
+      )
         .foreach(value => assert(PostgresIdentitySchema.classify(value).isLeft))
       val optional = shape.copy(
         columns = shape.columns.filterNot(_.table == "worker_execution_slots"),
@@ -141,74 +147,6 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         foreignKeys = shape.foreignKeys.filterNot(_.table == "worker_execution_slots")
       )
       assertEquals(PostgresIdentitySchema.classify(optional), Right(identities))
-
-  test("startup rejects incomplete attendance multiplicity and weekly ownership contracts"):
-    for
-      shape <- PostgresIdentitySchema.inspect.transact(transactor)
-    yield
-      val partialNames = Set(
-        "sessions_candidate_date_unique",
-        "sessions_active_unique",
-        "sessions_weekly_auto_unique",
-      )
-      val checks = Set(
-        "sessions_source_check",
-        "sessions_origin_check",
-        "sessions_date_occupancy_check",
-        "sessions_parent_not_self_check",
-        "weekly_ask_schedules_outcome_check",
-        "weekly_ask_schedules_actor_check",
-        "discord_attendance_owner_check",
-      )
-      partialNames.foreach { name =>
-        val missing = shape.copy(partialUniqueIndexes =
-          shape.partialUniqueIndexes.filterNot(_.name == name)
-        )
-        val wrongPredicate = shape.copy(partialUniqueIndexes =
-          shape.partialUniqueIndexes.map(index =>
-            if index.name == name then index.copy(predicate = "false") else index
-          )
-        )
-        val wrongExpression = shape.copy(partialUniqueIndexes =
-          shape.partialUniqueIndexes.map(index =>
-            if index.name == name then index.copy(columns = List("id")) else index
-          )
-        )
-        List(missing, wrongPredicate, wrongExpression).foreach(value =>
-          assert(PostgresIdentitySchema.classify(value).isLeft, name)
-        )
-      }
-      checks.foreach { name =>
-        val missing = shape.copy(retainedChecks = shape.retainedChecks.filterNot(_.name == name))
-        val weakened = shape.copy(retainedChecks =
-          shape.retainedChecks.map(check =>
-            if check.name == name then check.copy(expression = "true") else check
-          )
-        )
-        List(missing, weakened).foreach(value =>
-          assert(PostgresIdentitySchema.classify(value).isLeft, name)
-        )
-      }
-      val missingWeek = shape.copy(columns =
-        shape.columns.filterNot(_.table == "weekly_ask_schedules")
-      )
-      val missingParent = shape.copy(foreignKeys =
-        shape.foreignKeys.filterNot(key =>
-          key.table == "sessions" && key.columns == "parent_session_id"
-        )
-      )
-      val missingOwner = shape.copy(foreignKeys =
-        shape.foreignKeys.filterNot(key =>
-          key.table == "discord_notification_attendance" && key.columns == "week_key"
-        )
-      )
-      val retainedWeekLimit = shape.copy(keys =
-        PostgresIdentitySchema.Key("sessions", "week_key,postpone_count", false, false) ::
-          shape.keys
-      )
-      List(missingWeek, missingParent, missingOwner, retainedWeekLimit).foreach(value =>
-        assert(PostgresIdentitySchema.classify(value).isLeft)
-      )
 
   test("production sessions keep the legacy principal, roster and nullable member snapshot"):
     val auth = AuthConfig.defaults(AppEnv.Prod)
@@ -232,8 +170,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         _ = assertEquals(principal.playerMemberId.map(_.value), Some("member_ponta"))
         session <- wired.handles.createSession(principal)
         tokens = SessionCookieCodec.decode(session.cookieValue).getOrElse(fail("invalid session"))
-        me <- json(
-          wired.runtime.app,
+        me <- wired.runtime.app.expectOk[Json](
           Request[IO](Method.GET, Uri.unsafeFromString("/api/auth/me"))
             .putHeaders(Header.Raw(
               CIString("Cookie"),
@@ -250,7 +187,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           assertEquals(jsonField[String](me, "memberId"), "member_ponta")
           assertEquals(snapshot, Some("member_ponta"))
           assertEquals(
-            members.map(_.id.value).toSet,
+            members.map(_.value).toSet,
             Set("member_ponta", "member_akane_mami", "member_otaka", "member_eu")
           )
           assert(tokens.csrfToken.nonEmpty)
@@ -276,10 +213,10 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         first <- listed(id)
         patch = writeRequest(Method.PATCH, Uri.unsafeFromString(s"$path/$id"), Some(fresh))
           .withEntity(body("member_otaka"))
-        updated <- json(app, patch)
+        updated <- app.expectOk[Json](patch)
         second <- listed(id)
         replayedCreate <- post(app, path, original, createKey)
-        replayedUpdate <- json(app, patch)
+        replayedUpdate <- app.expectOk[Json](patch)
       yield
         assertEquals(jsonField[String](created, "memberId"), "member_ponta")
         assertEquals(jsonField[String](updated, "memberId"), "member_otaka")
@@ -312,8 +249,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           assertEquals(jsonField[String](created, "id"), newTitle)
           assertEquals(jsonField[String](created, "layoutFamily"), "world")
           assertEquals(jsonField[String](mapped, "gameTitleId"), title)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/game-titles"),
             HttpRequestBodies.Master.createGameTitle("new-slug", "Invalid", "world"),
@@ -321,8 +257,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           ),
           Status.UnprocessableContent
         )
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/match-drafts"),
             HttpRequestBodies.Matches.emptyMatchDraft.mapObject(_.add(
@@ -366,8 +301,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         _ = assertEquals(first, replay)
         matchId = jsonField[String](first, "matchId")
         _ = assertEquals(jsonField[String](first, "heldEventId"), held)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/matches"),
             body.mapObject(_.add("heldEventId", Json.fromString(held))),
@@ -391,8 +325,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           assertEquals(jsonField[String](public, "matchId"), matchId)
           assertEquals(jsonField[String](event, "id"), held)
           assertEquals(jsonField[List[Json]](listed, "items").size, 1)
-        changed <- json(
-          app,
+        changed <- app.expectOk[Json](
           writePost(
             Uri.unsafeFromString(s"/api/matches/$matchId"),
             body.mapObject(_.add("matchNoInEvent", Json.fromInt(2))
@@ -430,9 +363,6 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     now,
     now,
     MatchFixtures.DbMemberValues,
-    None,
-    None,
-    None,
   ).copy(createdByAccountId = account, createdByMemberId = None)
 
   test("confirming through either held-event ID enforces the same match number"):
@@ -651,14 +581,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           latest <- get(app, "/api/held-events/lookup/latest")
           firstPage <- get(app, "/api/matches?sort=held_asc&pageSize=1")
           cursor = jsonField[String](jsonField[Json](firstPage, "pagination"), "nextCursor")
-          nextPage <- json(
-            app,
+          nextPage <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/matches")
               .withQueryParam("sort", "held_asc").withQueryParam("pageSize", "1")
               .withQueryParam("cursor", cursor))
           )
-          searched <- json(
-            app,
+          searched <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/matches")
               .withQueryParam("kind", "match").withQueryParam("sort", "held_asc")
               .withQueryParam("mapMasterId", canonical(Entity.MapMasters, map).toString)
@@ -667,8 +595,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
               .withQueryParam("recordRange", "lte")
               .withQueryParam("from", "2026-10-18").withQueryParam("to", "2026-10-18"))
           )
-          heldSearch <- json(
-            app,
+          heldSearch <- app.expectOk[Json](
             readGet(Uri.unsafeFromString("/api/held-events")
               .withQueryParam("sort", "held_asc")
               .withQueryParam("gameTitleId", canonical(Entity.GameTitles, title).toString)
@@ -761,26 +688,12 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
                   "incidentLog" -> Json.Null
                 )
               ))
-          key = fresh
-          updated <- json(
-            app,
-            writePost(
-              Uri.unsafeFromString(s"/api/matches/$firstUuid"),
-              update,
-              Some(key)
-            ).withMethod(Method.PUT)
-          )
-          replay <- json(
-            app,
-            writePost(
-              Uri.unsafeFromString(s"/api/matches/$firstUuid"),
-              update,
-              Some(key)
-            ).withMethod(Method.PUT)
-          )
+          put = writePost(Uri.unsafeFromString(s"/api/matches/$firstUuid"), update, Some(fresh))
+            .withMethod(Method.PUT)
+          updated <- app.expectOk[Json](put)
+          replay <- app.expectOk[Json](put)
           refreshed <- get(app, s"/api/matches/$firstMatch")
-          equivalent <- json(
-            app,
+          equivalent <- app.expectOk[Json](
             writePost(
               Uri.unsafeFromString(s"/api/matches/$firstMatch"),
               update.mapObject(_.add("heldEventId", Json.fromString(firstEvent))
@@ -820,7 +733,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     )
     val legacyUuid = fresh.toUpperCase
     def seed(record: IdempotencyRecord): IO[Unit] =
-      import doobie.postgres.circe.jsonb.implicits.*
+      import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
       val headers =
         Json.obj(record.response.headers.toList.map((key, value) => key -> Json.fromString(value))*)
       val bytes = record.response.body.toArray
@@ -1193,7 +1106,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         created <- post(app, "/api/match-drafts", create)
         path = s"/api/match-drafts/${jsonField[String](created, "matchDraftId")}"
         before <- get(app, path)
-        _ <- json(app, writePatch(Uri.unsafeFromString(path), edit))
+        _ <- app.expectOk[Json](writePatch(Uri.unsafeFromString(path), edit))
         after <- get(app, path)
       yield
         refs.foreach { (field, _, id) =>
@@ -1205,7 +1118,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
     }
 
   test("a manual draft PATCH preserves retained OCR identities, source images and retention dates"):
-    import doobie.postgres.circe.jsonb.implicits.*
+    import org.typelevel.doobie.postgres.circe.jsonb.implicits.*
 
     val draftId = UUID.randomUUID()
     val alias = "existing-manual-draft"
@@ -1251,13 +1164,13 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           )
         """.update.run.transact(transactor)
         before <- preserved
-        edited <- json(app, patch)
+        edited <- app.expectOk[Json](patch)
         at = Instant.parse(jsonField[String](edited, "updatedAt"))
         saved <- sql"""
           SELECT match_no_in_event, owner_member_id, status
           FROM match_drafts WHERE id = $draftId AND updated_at = $at
         """.query[(Int, UUID, String)].unique.transact(transactor)
-        replay <- json(app, patch)
+        replay <- app.expectOk[Json](patch)
         after <- preserved
       yield
         assertEquals(
@@ -1303,7 +1216,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           )
           assertEquals(byUuid, statuses)
         upload <- uploadPngRequestWithIdempotency(uploadKey)
-        image <- json(app, upload)
+        image <- app.expectOk[Json](upload)
         imageId = jsonField[String](image, "imageId")
         opaqueImage = "historical-image-object"
         _ <-
@@ -1320,23 +1233,18 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
             "imageByteLength" -> Json.fromInt(TestImages.png1x1.length)
           ))
         )
-        _ <- json(
-          app,
+        _ <- app.expectOk[Json](
           writeRequest(
             Method.PUT,
             Uri.unsafeFromString(s"/api/ocr-submissions/$submissionId")
           ).withEntity(submission)
         )
         body = HttpRequestBodies.Matches.createOcrJob(imageId, "total_assets", submissionId)
-        accepted <- json(
-          app,
-          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh)),
-          Status.Ok
+        accepted <- app.expectOk[Json](
+          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh))
         )
-        replay <- json(
-          app,
-          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh)),
-          Status.Ok
+        replay <- app.expectOk[Json](
+          writePost(Uri.unsafeFromString("/api/ocr-jobs"), body, Some(fresh))
         )
         _ = assertEquals(replay, accepted)
         jobId = jsonField[String](accepted, "jobId")
@@ -1404,8 +1312,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
               3600
             )})""".update.run.transact(transactor)
         replay <- post(app, "/api/game-titles", body, key)
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(
             Uri.unsafeFromString("/api/game-titles"),
             body.mapObject(_.add("id", Json.fromString(fresh))),
@@ -1413,8 +1320,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
           ),
           Status.Conflict
         )
-        _ <- json(
-          app,
+        _ <- app.expectResponse[Json](
           writePost(Uri.unsafeFromString("/api/game-titles"), body, Some("new master key !")),
           Status.UnprocessableContent
         )
@@ -1459,7 +1365,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         validation_contract_id, source_input_checksum, root_checksum, status,
         aggregate_chunk_count, review_chunk_count, drilldown_chunk_count, match_context_chunk_count,
         outlook_summary_chunk_count, outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys)
-        VALUES ($artifactId, $title, 0, 'series-analysis-v15', 11, NULL,
+        VALUES ($artifactId, $title, 0, 'series-analysis-v16', 11, NULL,
           ${"sha256:" + "c" * 64}, ${"sha256:" + "d" * 64}, 'staging',
           1, 0, 0, 0, 1, 4, ${size + 10}, ${size + 10}, ARRAY['overall'])""".update.run *>
         sql"""INSERT INTO series_analysis_scope_aggregate_artifacts
@@ -1471,7 +1377,7 @@ final class CanonicalIdentityIntegrationSpec extends PublishedArtifactInsertCont
         sql"""INSERT INTO series_analysis_outlook_reference_artifacts
           (artifact_id, scope_key, scope_kind, member_id, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)
           SELECT $artifactId, 'overall', 'overall', legacy_id, $inventoryPayload, 2, 2, 1, 1, $inventoryHash FROM members""".update.run *>
-        sql"""UPDATE series_analysis_artifacts SET validation_contract_id = 'series-analysis-artifact-v11-full-validation-v2'
+        sql"""UPDATE series_analysis_artifacts SET validation_contract_id = 'series-analysis-artifact-v11-full-validation-v3'
           WHERE id = $artifactId AND status = 'staging'""".update.run *>
         sql"""UPDATE series_analysis_artifacts SET status = 'published', published_at = now()
           WHERE id = $artifactId AND status = 'staging'""".update.run *>

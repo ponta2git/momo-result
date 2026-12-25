@@ -212,6 +212,7 @@ impl From<CgroupError> for ProcessError {
 ///
 /// Returns an error when the command, cgroup, identity transition, or exec boundary is invalid.
 #[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "bootstrap checks the effective UID via geteuid")]
 pub(crate) fn bootstrap_and_exec(arguments: &[OsString]) -> Result<(), ProcessError> {
     use std::{os::unix::process::CommandExt, process::Command};
 
@@ -251,6 +252,7 @@ pub(crate) const fn bootstrap_and_exec(_arguments: &[OsString]) -> Result<(), Pr
 
 #[cfg(target_os = "linux")]
 #[must_use]
+#[expect(unsafe_code, reason = "libc reads saved IDs, groups and no_new_privs")]
 pub(crate) fn worker_identity_supported() -> bool {
     let mut real_user_id = 0;
     let mut effective_user_id = 0;
@@ -294,6 +296,7 @@ pub(crate) const fn worker_identity_supported() -> bool {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "Linux privilege changes require libc calls")]
 fn drop_worker_privileges() -> Result<(), ProcessError> {
     // SAFETY: setgroups receives a zero length and null pointer, which clears supplementary groups.
     if unsafe { libc::setgroups(0, std::ptr::null()) } != 0 {
@@ -400,6 +403,7 @@ pub(crate) async fn current_process_resident_bytes() -> Option<u64> {
 /// Returns an error when the platform cannot inspect capacity, the path is invalid, or the
 /// filesystem reports a value outside the supported `u64` range.
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "statvfs fills a caller-owned buffer")]
 pub(crate) fn available_filesystem_bytes(path: &Path) -> Result<u64, io::Error> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -472,6 +476,7 @@ pub(crate) fn spawn_parent_death_probe() -> Result<ParentDeathProbe, ProcessErro
 }
 
 #[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "pre_exec arms the parent death signal")]
 pub(crate) fn configure_parent_death_signal(command: &mut tokio::process::Command) {
     // SAFETY: getpid has no preconditions and does not dereference pointers.
     let expected_parent_pid = unsafe { libc::getpid() };
@@ -482,6 +487,7 @@ pub(crate) fn configure_parent_death_signal(command: &mut tokio::process::Comman
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "pre_exec clears FD_CLOEXEC in the child")]
 pub(crate) fn configure_inherited_liveness(command: &mut tokio::process::Command, descriptor: i32) {
     // SAFETY: fcntl(F_GETFD/F_SETFD) is async-signal-safe, uses an already-open descriptor, and
     // performs no allocation or lock acquisition between fork and exec.
@@ -495,6 +501,7 @@ pub(crate) fn configure_inherited_liveness(command: &mut tokio::process::Command
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "pre_exec reads descriptor flags via fcntl")]
 fn descriptor_flags(descriptor: i32) -> io::Result<i32> {
     // SAFETY: F_GETFD only reads flags from an already-open descriptor.
     let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
@@ -506,6 +513,7 @@ fn descriptor_flags(descriptor: i32) -> io::Result<i32> {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "pre_exec writes descriptor flags via fcntl")]
 fn set_descriptor_flags(descriptor: i32, flags: i32) -> io::Result<()> {
     // SAFETY: F_SETFD only updates flags on an already-open descriptor.
     if unsafe { libc::fcntl(descriptor, libc::F_SETFD, flags) } < 0 {
@@ -524,6 +532,7 @@ fn set_descriptor_flags(descriptor: i32, flags: i32) -> io::Result<()> {
 ///
 /// Returns an error when the inherited descriptor is invalid or the monitor cannot be started.
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "the monitor adopts an inherited raw FD")]
 pub(crate) fn start_parent_liveness_monitor(
     descriptor: i32,
     timeout: Duration,
@@ -576,6 +585,7 @@ fn monitor_parent_liveness(mut stream: std::os::unix::net::UnixStream) -> ! {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "immediate termination requires _exit")]
 fn exit_after_liveness_loss() -> ! {
     // SAFETY: _exit is async-signal-safe and intentionally skips process-wide destructors from the
     // monitor thread so a wedged calculation cannot delay termination.
@@ -583,6 +593,7 @@ fn exit_after_liveness_loss() -> ! {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(unsafe_code, reason = "prctl and getppid detect parent loss")]
 fn configure_parent_death_signal_before_exec(expected_parent_pid: libc::pid_t) -> io::Result<()> {
     // SAFETY: prctl/getppid operate on the current process without dereferencing pointers.
     if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
@@ -626,6 +637,7 @@ fn checked_process_id(process_id: u32) -> Result<libc::pid_t, io::Error> {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "kill targets a checked PID or process group")]
 fn signal_target(target: libc::pid_t, signal: i32) -> Result<(), io::Error> {
     // SAFETY: kill receives a checked nonzero process or process-group identifier and no pointers.
     let result = unsafe { libc::kill(target, signal) };
@@ -781,7 +793,7 @@ mod tests {
     use tokio::process::Command as TokioCommand;
 
     use super::{stop_remaining_process_group, terminate_process_group};
-    use crate::cgroup::{CGROUP_DIRECTORY_NAME, CgroupHierarchy, ChildCgroup};
+    use crate::cgroup::fixture::process_cgroup;
 
     #[test]
     fn process_group_can_be_stopped_after_its_leader_was_reaped() -> Result<(), Box<dyn Error>> {
@@ -825,22 +837,7 @@ mod tests {
     #[tokio::test]
     async fn cgroup_hard_stop_reaches_a_process_that_escaped_the_original_group_with_setsid()
     -> Result<(), Box<dyn Error>> {
-        let temporary = tempfile::tempdir()?;
-        let directory = temporary.path().join(CGROUP_DIRECTORY_NAME);
-        fs::create_dir(&directory)?;
-        fs::write(directory.join("cgroup.procs"), "")?;
-        fs::write(directory.join("cpu.cfs_quota_us"), "100000")?;
-        fs::write(directory.join("cpu.cfs_period_us"), "100000")?;
-        fs::write(directory.join("memory.limit_in_bytes"), "201326592\n")?;
-        fs::write(directory.join("memory.usage_in_bytes"), "4096\n")?;
-        fs::write(directory.join("memory.max_usage_in_bytes"), "8192\n")?;
-        fs::write(directory.join("memory.failcnt"), "0\n")?;
-        fs::write(
-            directory.join("memory.oom_control"),
-            "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n",
-        )?;
-        let cgroup =
-            ChildCgroup::open_fixture(CgroupHierarchy::V1, directory.clone(), 201_326_592)?;
+        let (_temporary, cgroup, directory) = process_cgroup()?;
 
         let mut leader = TokioCommand::new("/bin/sleep")
             .arg("30")
@@ -940,6 +937,7 @@ mod tests {
             .ok()
     }
 
+    #[expect(unsafe_code, reason = "the fixture must change sessions in pre_exec")]
     fn configure_setsid_escape(command: &mut TokioCommand, original_group: libc::pid_t) {
         // SAFETY: the closure calls only async-signal-safe process-group/session syscalls before
         // exec, using a checked positive group owned by another fixture child in the same session.
@@ -948,6 +946,7 @@ mod tests {
         }
     }
 
+    #[expect(unsafe_code, reason = "the escape fixture requires setpgid and setsid")]
     fn join_then_escape_process_group(original_group: libc::pid_t) -> io::Result<()> {
         // SAFETY: pid 0 targets the calling pre-exec child and the checked group belongs to a
         // sibling fixture process in the same session.

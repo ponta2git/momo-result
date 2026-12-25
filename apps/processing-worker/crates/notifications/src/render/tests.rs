@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use super::*;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-// Captured directly from Summit 3936302f's resultNotificationRenderers and notificationNonce.
+// Stored deliveries must reproduce the original part boundaries and nonces on retry.
+// Captured from the previous renderer in summit at 3936302f.
 const OCR: &str = include_str!("fixtures/ocr.json");
 const ANALYSIS: &str = include_str!("fixtures/analysis.json");
 const LEGACY: &str = include_str!("fixtures/legacy-analysis.json");

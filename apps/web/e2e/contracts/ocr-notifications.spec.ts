@@ -1,9 +1,9 @@
-import type { DiscordFailure } from "../../../../scripts/e2e/discord-recorder.mjs";
+import type { DiscordFailure } from "../../scripts/e2e/discord-control.mjs";
 import {
   discordAttempts,
   discordRetryAfterMs,
   scriptDiscordFailures,
-} from "../../../../scripts/e2e/discord-recorder.mjs";
+} from "../../scripts/e2e/discord-control.mjs";
 import { expect, expectOk, test } from "../system/support";
 import {
   createRead,

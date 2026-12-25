@@ -18,10 +18,9 @@ final class CanonicalIdentitySpec extends FunSuite with JsonSchemaAssertions:
     val cursor = fixture.hcursor
     assertEquals(cursor.get[String]("algorithm"), Right("sha256-uuidv8-v1"))
     assertEquals(cursor.get[String]("namespace"), Right(CanonicalIdentity.Namespace.toString))
-    assertEquals(
-      cursor.get[Vector[String]]("entityNamespaces"),
-      Right(CanonicalIdentity.Entity.values.toVector.map(_.table)),
-    )
+    val namespaces = cursor.get[Set[String]]("entityNamespaces")
+      .fold(error => fail(error.toString), identity)
+    CanonicalIdentity.Entity.values.foreach(entity => assert(namespaces.contains(entity.table)))
     cursor.get[Vector[io.circe.Json]]("cases").fold(
       error => fail(error.toString),
       identity

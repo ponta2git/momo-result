@@ -29,7 +29,6 @@ trait IdempotencyRepositoryContract:
   private val later = now.plusSeconds(60 * 60 * 24)
   private val account = AccountId.unsafeFromString("account_ponta")
   private val draftEndpoint = "POST /api/match-drafts"
-  private val ocrEndpoint = "POST /api/ocr-jobs"
   private val defaultHash = Vector(1.toByte, 2.toByte, 3.toByte)
   private val defaultResponse = IdempotencyResponse(
     status = 201,
@@ -38,27 +37,18 @@ trait IdempotencyRepositoryContract:
   )
   private val pendingResponse = IdempotencyResponse(0, Map.empty, Vector.empty)
 
-  private def record(
-      key: String,
-      endpoint: String,
-      hash: Vector[Byte],
-      expiresAt: Instant,
-      response: IdempotencyResponse,
-  ): IdempotencyRecord = IdempotencyRecord(
+  private def record(key: String, expiresAt: Instant): IdempotencyRecord = IdempotencyRecord(
     key = key,
     accountId = account,
-    endpoint = endpoint,
-    requestHash = hash,
-    response = response,
+    endpoint = draftEndpoint,
+    requestHash = defaultHash,
+    response = defaultResponse,
     createdAt = now,
     expiresAt = expiresAt,
   )
 
-  private def completedRecord(key: String): IdempotencyRecord =
-    record(key, draftEndpoint, defaultHash, later, defaultResponse)
-
-  private def pendingRecord(key: String): IdempotencyRecord = completedRecord(key)
-    .copy(response = pendingResponse)
+  private def pendingRecord(key: String): IdempotencyRecord =
+    record(key, later).copy(response = pendingResponse)
 
   private def store(
       repo: IdempotencyRepository[IO],
@@ -72,50 +62,28 @@ trait IdempotencyRepositoryContract:
     repo.complete(entry.key, entry.accountId, entry.endpoint, entry.requestHash, entry.response)
   }
 
-  test("lookup returns None when no record exists"):
-    freshRepo.flatMap(_.lookup("missing", account, draftEndpoint))
-      .map(got => assertEquals(got, None))
-
-  test("reserve + complete + lookup round-trips a stored entry, preserving headers and bytes"):
-    val entry = completedRecord("k-roundtrip")
-    for
-      repo <- freshRepo
-      _ <- store(repo, entry)
-      got <- repo.lookup(entry.key, entry.accountId, entry.endpoint)
-    yield assertEquals(got, Some(entry))
-
-  test("completed response with an empty body round-trips as an empty body"):
-    val entry = record(
-      "k-empty-body",
-      draftEndpoint,
-      defaultHash,
-      later,
-      IdempotencyResponse(204, Map("X-Test" -> "empty"), Vector.empty),
+  test("one key keeps independent responses for different endpoints, including an empty body"):
+    val draft = record("k-shared", later)
+    val ocr = draft.copy(
+      endpoint = "POST /api/ocr-jobs",
+      response = IdempotencyResponse(204, Map("X-Test" -> "empty"), Vector.empty),
     )
     for
       repo <- freshRepo
-      _ <- store(repo, entry)
-      got <- repo.lookup(entry.key, entry.accountId, entry.endpoint)
-    yield assertEquals(got.map(_.response), Some(entry.response))
-
-  test("the same key on a different endpoint is treated as a different record"):
-    val first = record("k-shared", draftEndpoint, defaultHash, later, defaultResponse)
-    val second = record("k-shared", ocrEndpoint, defaultHash, later, defaultResponse)
-    for
-      repo <- freshRepo
-      _ <- store(repo, first)
-      _ <- store(repo, second)
-      gotFirst <- repo.lookup(first.key, account, first.endpoint)
-      gotSecond <- repo.lookup(second.key, account, second.endpoint)
+      _ <- store(repo, draft)
+      before <- repo.lookup(ocr.key, account, ocr.endpoint)
+      _ <- store(repo, ocr)
+      first <- repo.lookup(draft.key, account, draft.endpoint)
+      second <- repo.lookup(ocr.key, account, ocr.endpoint)
     yield
-      assertEquals(gotFirst, Some(first))
-      assertEquals(gotSecond, Some(second))
+      assertEquals(before, None)
+      assertEquals(first, Some(draft))
+      assertEquals(second, Some(ocr))
 
   test("cleanup deletes records whose expiresAt is at or before now and leaves future records"):
-    val expired =
-      record("expired", draftEndpoint, defaultHash, now.minusSeconds(1), defaultResponse)
-    val boundary = record("boundary", draftEndpoint, defaultHash, now, defaultResponse)
-    val live = record("live", draftEndpoint, defaultHash, now.plusSeconds(60), defaultResponse)
+    val expired = record("expired", now.minusSeconds(1))
+    val boundary = record("boundary", now)
+    val live = record("live", now.plusSeconds(60))
     for
       repo <- freshRepo
       _ <- store(repo, expired)
@@ -173,7 +141,7 @@ trait IdempotencyRepositoryContract:
       assertEquals(replay, IdempotencyReservation.Replay(completed))
 
   test("reserveWithinAccountLimit does not count expired records"):
-    val expired = record("k-expired-limit", draftEndpoint, defaultHash, now, defaultResponse)
+    val expired = record("k-expired-limit", now)
     val fresh = pendingRecord("k-fresh-after-expired")
     for
       repo <- freshRepo

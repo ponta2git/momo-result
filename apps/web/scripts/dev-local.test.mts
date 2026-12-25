@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -61,13 +62,8 @@ test("readiness accepts persistent API and diagnoses disabled or unavailable DB"
     response.writeHead(status, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ database }));
   });
-  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  t.after(
-    () =>
-      new Promise<void>((resolveClose, rejectClose) =>
-        server.close((error) => (error ? rejectClose(error) : resolveClose())),
-      ),
-  );
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  t.after(() => server[Symbol.asyncDispose]());
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const signal = new AbortController().signal;
@@ -114,6 +110,7 @@ test(
     const directory = mkdtempSync(join(tmpdir(), "momo-dev-processes-"));
     const port = await findFreePort();
     const reached = join(directory, "web-reached-api");
+    const webDir = join(import.meta.dirname, "..");
     try {
       writeFileSync(
         join(directory, "sbt"),
@@ -127,6 +124,8 @@ require("node:http").createServer((_request, response) => {
       writeFileSync(
         join(directory, "pnpm"),
         `#!${process.execPath}
+if (process.cwd() !== ${JSON.stringify(webDir)}) process.exit(5);
+if (process.argv.slice(2).join(" ") !== "dev") process.exit(6);
 const expected = "http://127.0.0.1:" + process.env.HTTP_PORT;
 if (process.env.VITE_API_PROXY_TARGET !== expected) process.exit(7);
 fetch(process.env.VITE_API_PROXY_TARGET + "/healthz/details")

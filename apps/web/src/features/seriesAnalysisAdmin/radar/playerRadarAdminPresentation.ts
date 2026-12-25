@@ -412,7 +412,6 @@ export function radarDraftNoLongerOwned(
 export function buildRadarAdministrationView({
   gameTitleId,
   gameTitleName,
-  authorizationRevision,
   resource,
   basis,
   operation,
@@ -424,7 +423,6 @@ export function buildRadarAdministrationView({
 }: {
   gameTitleId: string;
   gameTitleName: string;
-  authorizationRevision: number;
   resource: RadarAdminResource;
   basis: ReturnType<typeof buildRadarBasisView>;
   operation: ReturnType<typeof radarOperationState>;
@@ -483,7 +481,6 @@ export function buildRadarAdministrationView({
 
   const view: PlayerRadarAdministrationView | null = state
     ? {
-        authorizationRevision,
         editing: {
           acceptedApply:
             accepted?.kind === "apply" &&

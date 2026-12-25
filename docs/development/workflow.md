@@ -12,6 +12,15 @@
 - **テスト環境の分離と初期化**: 結合テスト・E2E テストは日常開発用の DB やバケットと分離する。Web / runtime E2E の新規 DB 初期化は `web-e2e` プロファイルで現行の分析公開契約を投入する（マイグレーションのみのベースラインや本番の世代昇格手順とは区別する）。
 - **ローカル検証の自律実行**: 隔離と接続先を確認できるローカル検証は、失敗修正や影響範囲の再実行まで個別承認なしで進める。任意の外部ターゲットや本番プロバイダへ接続するコマンドはこの対象外とし、実行前に接続先と副作用を確認する。
 
+## Node.js の依存管理と配布物
+
+Node.js と pnpm は `mise.toml` で共通管理する。ルート・`apps/web`・`apps/edge` はそれぞれの `pnpm-workspace.yaml` と `pnpm-lock.yaml` で依存を管理する。pnpm の更新時は3つの `packageManager` とロックファイルを揃える。ルートの `pnpm run scripts:check` が指定版の一致と統合用スクリプトを検査する。
+
+- 全体を準備するにはルートで `pnpm run install:all` を実行する。単体作業では対象ディレクトリで `pnpm install --frozen-lockfile` を実行する。パッケージの追加・更新も対象ディレクトリで行う。
+- Web と Edge は互いの実装・設定・開発ツールを参照しない。`pnpm web:build` は Web の静的ファイルを、`pnpm edge:build` は Worker と配信設定を生成する。`pnpm edge:check` は Edge をビルドし、固定の静的ファイルで単体検査を行う。
+- Edge の型検査は `pnpm --dir apps/edge typecheck` で実行する。毎回 Wrangler がランタイムとバインディングの型を `.wrangler/` に生成し、Worker 本体と Node.js スクリプトを別々に検査する。初回や設定変更後にエディタ用の型だけを準備する場合は `pnpm --dir apps/edge types:generate` を使う。生成物はコミットや配布の対象外とする。
+- `pnpm build:all` は両方をビルドして `dist/web-edge` に統合する。ビルド済みの両成果物がある場合は `pnpm build:distribution` で組み立てのみ行える。いずれも開始時に前回の配布物を無効化し、入力の欠落やファイルの衝突があれば生成を中止する。`pnpm test:distribution` で統合した配布物を起動し、静的ファイルと API の転送を検証する。
+
 ## ローカル起動
 
 - **API + Web の起動**: ルートの `pnpm dev` で API と Web を起動する。依存 DB の起動とマイグレーション適用には対象 `momo-db` checkout（[DB 利用規約](../implementation/database.md#所有権と-checkout-の特定)）のスクリプトを使用する。
@@ -21,14 +30,14 @@
 
 ## E2E スイート
 
-全スイートで Node.js と Web 依存関係を必要とし、UI・システム・回復 E2E では Playwright ブラウザを使用する。システム・回復 E2E と通知契約テストは Docker、ホストの `jq`、依存導入・ビルド済みの `.momo-db-ref` 対応 `momo-db` checkout を使用する（CI では `_deps/momo-db`）。結果通知は Worker と実 DB を通し、Discord の投稿先だけをローカルのテスト用サーバーに置き換える。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
+全スイートで Node.js、Web の依存関係、Playwright ブラウザを使用する。システム・回復 E2E はルートと Edge の依存関係も必要とする。システム・回復 E2E では Docker、ホストの `jq` と `.momo-db-ref` に対応する `momo-db` のマイグレーションを使用する（CI では `_deps/momo-db/drizzle`）。結果通知は Worker と実 DB を通し、Discord の投稿先だけをローカルのテスト用サーバーに置き換える。システム E2E は毎回新規の隔離環境を構築し、終了・失敗・中断時に自身が作成した DB とランタイムのみを回収する。各スイートの保証範囲は [テスト実行設計](test-architecture.md#web-の実行境界) を参照する。
 
 | スイート | コマンド | 検証対象 | 事前指定する成果物・イメージ |
 | --- | --- | --- | --- |
 | UI E2E | `pnpm web:e2e:ui` | ビルド済み Web と制御した HTTP 応答によるブラウザ操作 | なし |
+| メモリ制限下の混合 E2E | `pnpm e2e --memory` | 専用の隔離環境で画像送受信・分析・出力の同時処理と再実行、Runtime のメモリ上限と上限到達の有無 | システム E2E と同じ |
 | システム E2E | `pnpm e2e` | 実 Runtime / Worker を通す保存・OCR・分析・通知・権限と記録操作の回復 | `MOMO_E2E_EDGE_DIR`（Web edge）、`MOMO_E2E_RUNTIME_IMAGE`（Runtime 本番イメージ）、`MOMO_E2E_WORKER_IMAGE`（Worker 本番イメージ）、`MOMO_E2E_SESSION_FIXTURE_DIR`（対応セッションフィクスチャ） |
 | 回復 E2E | `pnpm e2e:recovery` | 制御 Worker による OCR 回復と、ブラウザ非経由の通知結合契約 | `MOMO_E2E_EDGE_DIR`、`MOMO_E2E_RUNTIME_IMAGE`、`MOMO_E2E_CONTROLLED_WORKER_IMAGE`（Worker `e2e-test` ターゲット）、`MOMO_E2E_SESSION_FIXTURE_DIR` |
-| 通知契約 | `pnpm test:notification-contract` | 独立 DB で生成した上限サイズの分析通知と、Worker による Discord 投稿への分割・描画 | `MOMO_E2E_CONTROLLED_WORKER_IMAGE` |
 
 - **ローカル成果物の準備**: `pnpm e2e:prepare` が現在の作業ツリーから Web edge 成果物・各イメージ・セッションフィクスチャ（ルート `Dockerfile` の `e2e-session-fixture` ターゲット）を CI と同一ターゲットでビルドし、環境変数を `target/e2e/prepared.env` に出力する（BuildKit の内容キャッシュを利用し、コミット SHA での再利用やビルド未済時の sbt フォールバックは行わない）。ランナーは開始時に不変なイメージ ID とセッションフィクスチャの対応を検証し、不一致時は資源作成前に失敗する。
 - **Playwright MCP による手動実確認**: `pnpm e2e --hold`（制御 Worker は `pnpm e2e:recovery --hold`）で隔離環境を保持し、出力された接続先とセッションフィクスチャを用いて確認する（メタデータ・Cookie・CSRF・env ファイルはローカルに留め、確認完了後にランナーを中断して資源を回収する）。
@@ -73,7 +82,9 @@
 | 分析 algorithm version | Worker ゲート ＋ リリース DB / 制御プレーン互換性検証 |
 | Worker DB・プロセス・資源隔離 | Worker ゲート ＋ 対象の制御プレーン・スケジューリング・イメージ smoke |
 | ランタイム・配備設定 | `public:safety:check`、イメージビルド / スキャン ＋ 変更経路のランタイム・メモリ・停止・Playwright 検証 |
-| Node 開発・E2E ツール | Web の format、lint、typecheck、`scripts:check` ＋ 変更した起動・サービス境界の検証 |
+| Edge の実装・ビルド・テスト | `pnpm edge:check`。配信に影響する場合は実際の Web 出力で配布物を検証 |
+| Node 開発・E2E ツール | ルートは `pnpm run scripts:check`、Web は format、lint、typecheck、`scripts:check`。変更した起動・サービス境界も検証 |
+| Web・Edge の統合ビルド | `pnpm build:all` と `pnpm test:distribution`、統合済み候補のシステム・回復 E2E |
 | Go ランタイム・開発・運用ツール | 対象モジュールの `go test` / `go vet`（CI スクリプト変更時は対応する `test-*.sh` も実行） |
 | 文書・規約・skill のみ（docs only） | `git diff --check`、`pnpm public:safety:check` |
 

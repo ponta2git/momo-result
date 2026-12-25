@@ -99,15 +99,16 @@ export function prepareEnvelopeSchema(
   const result = mapSchemaChildren(schema, (child) =>
     isObject(child) ? prepareEnvelopeSchema(child, onReference) : child,
   );
-  if (typeof result.$ref === "string") {
-    const name = /^#\/components\/schemas\/([^/]+)$/u.exec(result.$ref)?.[1];
-    if (!name) throw new Error(`Unsupported OpenAPI schema reference: ${result.$ref}`);
+  const reference = result["$ref"];
+  if (typeof reference === "string") {
+    const name = /^#\/components\/schemas\/([^/]+)$/u.exec(reference)?.[1];
+    if (!name) throw new Error(`Unsupported OpenAPI schema reference: ${reference}`);
     onReference(name);
-    result.$ref = `#/$defs/${name}`;
+    result["$ref"] = `#/$defs/${name}`;
   }
-  delete result.format;
-  if (result.properties !== undefined && result.additionalProperties === undefined) {
-    result.additionalProperties = false;
+  delete result["format"];
+  if (result["properties"] !== undefined && result["additionalProperties"] === undefined) {
+    result["additionalProperties"] = false;
   }
   return result;
 }
@@ -115,8 +116,9 @@ export function prepareEnvelopeSchema(
 /** Give Ajv one standalone validation function per repeated shape in this compiler input. */
 export function shareValidatorSchemas(schema: SchemaObject | boolean): SchemaObject | boolean {
   if (!isObject(schema)) return schema;
-  if (schema.$defs !== undefined && !isObject(schema.$defs)) return schema;
-  const originalDefinitions = schema.$defs ?? {};
+  const definitions = schema["$defs"];
+  if (definitions !== undefined && !isObject(definitions)) return schema;
+  const originalDefinitions = definitions ?? {};
   let stable = true;
   const counts = new Map<string, number>();
   const keys = new WeakMap<SchemaObject, string>();
@@ -161,6 +163,6 @@ export function shareValidatorSchemas(schema: SchemaObject | boolean): SchemaObj
   }
   const result = mapSchemaChildren(schema, replace);
   if (names.size === 0) return schema;
-  const retained = isObject(result.$defs) ? result.$defs : {};
+  const retained = isObject(result["$defs"]) ? result["$defs"] : {};
   return { ...result, $defs: { ...retained, ...shared } };
 }

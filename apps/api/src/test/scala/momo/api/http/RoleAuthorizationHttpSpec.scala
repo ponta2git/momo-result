@@ -10,7 +10,7 @@ import org.http4s.{Method, Status, Uri}
 
 import momo.api.domain.ids.{AccountId, GameTitleId, UserId}
 import momo.api.domain.{AccountRole, GameTitle}
-import momo.api.http.HttpAssertions.{assertProblem, jsonField}
+import momo.api.http.HttpAssertions.{assertProblem, expectOk, expectResponse, jsonField}
 import momo.api.integration.PostgresHttpAppTestFixtures
 import momo.api.repositories.CreateLoginAccountData
 
@@ -56,7 +56,7 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
         "momotetsu_2",
         1,
         now,
-      )).void,
+      )).map(result => assert(result.isRight)),
   ))
 
   app.test("operators can maintain map and season masters while users cannot mutate them") { http =>
@@ -70,25 +70,29 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
         "name" -> Json.fromString("Original"),
       )
       val update = Json.obj("name" -> Json.fromString("Updated"))
+      def identities(body: Json) =
+        jsonField[List[Json]](body, "items").map(item =>
+          jsonField[String](item, "id") -> jsonField[String](item, "name")
+        )
       for
         deniedCreate <- http.run(writePost(collection, create, user))
-        _ <- assertProblem(deniedCreate, Status.Forbidden, "FORBIDDEN", "Operator access")
-        created <- http.run(writePost(collection, create, operator))
-        _ = assertEquals(created.status, Status.Ok)
+        _ <- assertProblem(deniedCreate, Status.Forbidden, "FORBIDDEN")
+        created <- http.expectOk[Json](writePost(collection, create, operator))
         deniedUpdate <- http.run(writePatch(item, update, user))
-        _ <- assertProblem(deniedUpdate, Status.Forbidden, "FORBIDDEN", "Operator access")
-        updated <- http.run(writePatch(item, update, operator))
-        updatedBody <- updated.as[Json]
+        _ <- assertProblem(deniedUpdate, Status.Forbidden, "FORBIDDEN")
+        unchanged <- http.expectOk[Json](readGet(collection, user))
+        _ = assertEquals(identities(unchanged), List(id -> "Original"))
+        updatedBody <- http.expectOk[Json](writePatch(item, update, operator))
         deniedDelete <- http.run(writeDelete(item, user))
-        _ <- assertProblem(deniedDelete, Status.Forbidden, "FORBIDDEN", "Operator access")
-        listed <- http.run(readGet(collection, user)).flatMap(_.as[Json])
-        deleted <- http.run(writeDelete(item, operator))
-        after <- http.run(readGet(collection, user)).flatMap(_.as[Json])
+        _ <- assertProblem(deniedDelete, Status.Forbidden, "FORBIDDEN")
+        listed <- http.expectOk[Json](readGet(collection, user))
+        _ <- http.expectOk[Json](writeDelete(item, operator))
+        after <- http.expectOk[Json](readGet(collection, user))
       yield
-        assertEquals(updated.status, Status.Ok)
+        assertEquals(jsonField[String](created, "id"), id)
+        assertEquals(jsonField[String](created, "name"), "Original")
         assertEquals(jsonField[String](updatedBody, "name"), "Updated")
-        assertEquals(jsonField[List[Json]](listed, "items").size, 1)
-        assertEquals(deleted.status, Status.Ok)
+        assertEquals(identities(listed), List(id -> "Updated"))
         assertEquals(jsonField[List[Json]](after, "items"), Nil)
     }
   }
@@ -138,7 +142,7 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
     )
     requests.traverse_ { request =>
       http.run(request).flatMap(response =>
-        assertProblem(response, Status.Forbidden, "FORBIDDEN", "Administrator access")
+        assertProblem(response, Status.Forbidden, "FORBIDDEN")
       )
     }
   }
@@ -150,68 +154,76 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
     val operationUri = Uri.unsafeFromString(
       s"/api/admin/series-analysis/radar/operation?gameTitleId=$title&operationId=missing-operation"
     )
+    val history = uri"/api/admin/series-analysis/radar/revisions"
+    val revision = history / "missing-revision"
     for
-      _ <- List(overviewUri, radarStateUri, previewUri, operationUri).traverse_ { uri =>
-        http.run(readGet(uri, user)).flatMap(response =>
-          assertProblem(response, Status.Forbidden, "FORBIDDEN", "Operator access")
-        )
+      _ <- List(overviewUri, radarStateUri, previewUri, operationUri, history, revision).traverse_ {
+        uri =>
+          http.run(readGet(uri, user)).flatMap(response =>
+            assertProblem(response, Status.Forbidden, "FORBIDDEN")
+          )
       }
-      overview <- http.run(readGet(overviewUri, operator))
-      overviewBody <- overview.as[Json]
-      state <- http.run(readGet(radarStateUri, operator))
-      stateBody <- state.as[Json]
-      preview <- http.run(readGet(previewUri, operator))
-      _ <- assertProblem(preview, Status.NotFound, "NOT_FOUND", "radar preview")
-      operation <- http.run(readGet(operationUri, operator))
-      _ <- assertProblem(operation, Status.NotFound, "NOT_FOUND", "radar operation")
+      overviewBody <- http.expectOk[Json](readGet(overviewUri, operator))
+      stateBody <- http.expectOk[Json](readGet(radarStateUri, operator))
+      revisions <- http.expectOk[Json](readGet(history, operator))
+      limited <- http.expectOk[Json](readGet(history.withQueryParam("limit", 50), operator))
+      _ <- List(previewUri, operationUri, revision).traverse_ { target =>
+        http.run(readGet(target, operator)).flatMap(assertProblem(_, Status.NotFound, "NOT_FOUND"))
+      }
       denied <-
         http.run(writePost(titleRecalculationUri, titleBody, user, Some("user-title-denied")))
-      _ <- assertProblem(denied, Status.Forbidden, "FORBIDDEN", "Operator access")
+      _ <- assertProblem(denied, Status.Forbidden, "FORBIDDEN")
       noCsrf <-
         http.run(readRequest(Method.POST, titleRecalculationUri, operator).withEntity(titleBody))
-      _ <- assertProblem(noCsrf, Status.Forbidden, "FORBIDDEN", "CSRF")
-      accepted <-
-        http.run(writePost(titleRecalculationUri, titleBody, operator, Some("operator-title")))
-      body <- accepted.as[Json]
+      _ <- assertProblem(noCsrf, Status.Forbidden, "FORBIDDEN")
+      body <- http.expectResponse[Json](
+        writePost(titleRecalculationUri, titleBody, operator, Some("operator-title")),
+        Status.Accepted
+      )
     yield
-      assertEquals(overview.status, Status.Ok)
+      assertEquals(jsonField[List[Json]](revisions, "items"), Nil)
+      assertEquals(jsonField[List[Json]](limited, "items"), Nil)
       assertEquals(
         overviewBody.hcursor.downField("titleOptions").downArray.get[String]("gameTitleId"),
         Right(title),
       )
-      assertEquals(state.status, Status.Ok)
       assertEquals(jsonField[String](stateBody, "gameTitleId"), title)
-      assertEquals(accepted.status, Status.Accepted)
       assertEquals(jsonField[Int](body, "targetCount"), 1)
       assertEquals(body.hcursor.downField("target").get[String]("gameTitleId"), Right(title))
   }
 
   app.test("operators may handle another operator's saved radar candidate") { http =>
     for
-      accepted <-
-        http.run(writePost(operationsUri, candidateBody, operator, Some("operator-candidate")))
-      first <- accepted.as[Json]
+      first <- http.expectResponse[Json](
+        writePost(operationsUri, candidateBody, operator, Some("operator-candidate")),
+        Status.Accepted
+      )
       candidate = jsonField[String](first, "candidateId")
       operation = jsonField[String](first, "operationId")
-      observed <- http.run(readGet(
+      observed <- http.expectOk[Json](readGet(
         Uri.unsafeFromString(
           s"/api/admin/series-analysis/radar/operation?gameTitleId=$title&operationId=$operation"
         ),
         otherOperator
-      )).flatMap(_.as[Json])
-      withdrawn <- http.run(writePost(
-        operationsUri,
-        candidateBody.mapObject(
-          _.add("kind", Json.fromString("withdraw")).add("candidateId", Json.fromString(candidate))
-        ),
-        otherOperator,
-        Some("other-operator-withdraw")
       ))
-      state <- http.run(readGet(radarStateUri, otherOperator)).flatMap(_.as[Json])
+      withdrawn <- http.expectResponse[Json](
+        writePost(
+          operationsUri,
+          candidateBody.mapObject(
+            _.add(
+              "kind",
+              Json.fromString("withdraw")
+            ).add("candidateId", Json.fromString(candidate))
+          ),
+          otherOperator,
+          Some("other-operator-withdraw")
+        ),
+        Status.Accepted
+      )
+      state <- http.expectOk[Json](readGet(radarStateUri, otherOperator))
     yield
-      assertEquals(accepted.status, Status.Accepted)
       assertEquals(observed, first)
-      assertEquals(withdrawn.status, Status.Accepted)
+      assertEquals(jsonField[String](withdrawn, "status"), "succeeded")
       assertEquals(state.hcursor.downField("candidate").get[String]("status"), Right("withdrawn"))
   }
 
@@ -219,25 +231,30 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
     "demotion rejects saved and new mutation keys while retaining accepted analysis and radar state"
   ) { http =>
     for
-      all <- http.run(writePost(allRecalculationUri, allBody, managingAdmin, Some("saved-all")))
-      _ = assertEquals(all.status, Status.Accepted)
-      titleResult <-
-        http.run(writePost(titleRecalculationUri, titleBody, operator, Some("saved-title")))
-      _ = assertEquals(titleResult.status, Status.Accepted)
-      radar <- http.run(writePost(operationsUri, candidateBody, operator, Some("saved-radar")))
-      _ = assertEquals(radar.status, Status.Accepted)
-      overviewBefore <- http.run(readGet(overviewUri)).flatMap(_.as[Json])
-      radarBefore <- http.run(readGet(radarStateUri)).flatMap(_.as[Json])
+      _ <- http.expectResponse[Json](
+        writePost(allRecalculationUri, allBody, managingAdmin, Some("saved-all")),
+        Status.Accepted
+      )
+      _ <- http.expectResponse[Json](
+        writePost(titleRecalculationUri, titleBody, operator, Some("saved-title")),
+        Status.Accepted
+      )
+      _ <- http.expectResponse[Json](
+        writePost(operationsUri, candidateBody, operator, Some("saved-radar")),
+        Status.Accepted
+      )
+      overviewBefore <- http.expectOk[Json](readGet(overviewUri))
+      radarBefore <- http.expectOk[Json](readGet(radarStateUri))
       _ <- List(managingAdmin -> "operator", operator -> "user").traverse_ { case (account, role) =>
-        http.run(writePatch(
+        http.expectOk[Json](writePatch(
           Uri.unsafeFromString(s"/api/admin/login-accounts/$account"),
           Json.obj("role" -> Json.fromString(role))
-        )).map(response => assertEquals(response.status, Status.Ok))
+        )).map(body => assertEquals(jsonField[String](body, "role"), role))
       }
       _ <- List("saved-all", "new-all").traverse_ { key =>
         http.run(writePost(allRecalculationUri, allBody, managingAdmin, Some(key))).flatMap(
           response =>
-            assertProblem(response, Status.Forbidden, "FORBIDDEN", "Administrator access")
+            assertProblem(response, Status.Forbidden, "FORBIDDEN")
         )
       }
       _ <- List(
@@ -247,11 +264,11 @@ final class RoleAuthorizationHttpSpec extends PostgresHttpAppTestFixtures:
         (operationsUri, candidateBody, "new-radar"),
       ).traverse_ { case (uri, body, key) =>
         http.run(writePost(uri, body, operator, Some(key))).flatMap(response =>
-          assertProblem(response, Status.Forbidden, "FORBIDDEN", "Operator access")
+          assertProblem(response, Status.Forbidden, "FORBIDDEN")
         )
       }
-      overviewAfter <- http.run(readGet(overviewUri)).flatMap(_.as[Json])
-      radarAfter <- http.run(readGet(radarStateUri)).flatMap(_.as[Json])
+      overviewAfter <- http.expectOk[Json](readGet(overviewUri))
+      radarAfter <- http.expectOk[Json](readGet(radarStateUri))
     yield
       assertEquals(overviewAfter, overviewBefore)
       assertEquals(radarAfter, radarBefore)

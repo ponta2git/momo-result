@@ -1,5 +1,11 @@
+#![expect(
+    clippy::expect_used,
+    reason = "a missing required field or resource invalidates the calculation fixture"
+)]
+
 use std::collections::BTreeSet;
 
+use proptest::{array::uniform4, prop_assert, prop_assert_eq, proptest};
 use serde_json::json;
 
 use super::{drilldown::event_rank_rows, *};
@@ -70,18 +76,32 @@ fn assets_histogram_for_rows(values: &[(i32, i32, i32)]) -> Value {
 }
 
 fn histogram_counts_for(histogram: &Value, member_id: &str) -> Vec<u64> {
-    histogram
-        .get("series")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|series| series.get("memberId").and_then(Value::as_str) == Some(member_id))
-        .and_then(|series| series.get("counts"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
+    let series = array(histogram, "/series")
+        .iter()
+        .find(|series| field(series, "/memberId") == member_id)
+        .expect("series for player");
+    let counts = array(series, "/counts");
+    assert_eq!(
+        counts.len(),
+        array(histogram, "/bins").len(),
+        "one count per bin"
+    );
+    counts
+        .iter()
+        .map(|count| count.as_u64().expect("unsigned count"))
         .collect()
+}
+
+fn assert_ordered_bins(bins: &[Value]) {
+    for [left, right] in bins.array_windows() {
+        let end = field(left, "/upperExclusive")
+            .as_i64()
+            .expect("upper bound");
+        let start = field(right, "/lowerInclusive")
+            .as_i64()
+            .expect("lower bound");
+        assert!(end <= start, "overlapping bins: {left}, {right}");
+    }
 }
 
 #[test]
@@ -94,36 +114,58 @@ fn recent_rank_window_keeps_the_latest_twenty_matches_in_order() {
     let grouped_rows = player_matches_by_member(&rows, &players);
 
     let recent = metrics::recent_ranks(&players, &grouped_rows);
-    let entry = recent.first();
-    assert!(entry.is_some(), "recent rank entry missing");
-    let Some(entry) = entry else {
-        return;
-    };
+    let entry = recent.first().expect("recent rank entry");
     assert_eq!(entry.get("windowSize").and_then(Value::as_u64), Some(20));
     assert_eq!(entry.get("targetCount").and_then(Value::as_u64), Some(20));
     assert_eq!(
         entry.get("usedFallback").and_then(Value::as_bool),
         Some(false)
     );
-    let recent_rows = entry.get("rows").and_then(Value::as_array);
-    assert!(recent_rows.is_some(), "recent rank rows missing");
-    let Some(recent_rows) = recent_rows else {
-        return;
-    };
-    let match_ids = recent_rows
+    let match_ids = array(entry, "/rows")
         .iter()
-        .filter_map(|value| value.get("matchId").and_then(Value::as_str))
+        .map(|value| field(value, "/matchId").as_str().expect("string match ID"))
         .collect::<Vec<_>>();
-    assert_eq!(match_ids.len(), 20);
-    assert_eq!(match_ids.first(), Some(&"match-5"));
-    assert_eq!(match_ids.last(), Some(&"match-24"));
+    let expected = (5..=24)
+        .map(|index| format!("match-{index}"))
+        .collect::<Vec<_>>();
+    assert_eq!(match_ids, expected);
 }
 
-fn overall_aggregate(resources: &[ComputedResource]) -> Option<&Value> {
-    resources.iter().find_map(|resource| {
-        (resource.scope == ScopeRef::Overall && resource.kind == ComputedResourceKind::Aggregate)
-            .then_some(&resource.payload)
-    })
+#[track_caller]
+#[expect(clippy::panic, reason = "report which required JSON field is missing")]
+fn field<'a>(value: &'a Value, pointer: &str) -> &'a Value {
+    value
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("missing field: {pointer}"))
+}
+
+#[track_caller]
+fn array<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
+    field(value, pointer)
+        .as_array()
+        .expect("expected JSON array")
+}
+
+#[track_caller]
+fn overall_aggregate(resources: &[ComputedResource]) -> &ComputedResource {
+    resources
+        .iter()
+        .find(|resource| {
+            resource.scope == ScopeRef::Overall && resource.kind == ComputedResourceKind::Aggregate
+        })
+        .expect("overall aggregate")
+}
+
+#[track_caller]
+fn match_context<'a>(
+    resources: &'a [ComputedResource],
+    scope: &ScopeRef,
+    match_id: &str,
+) -> &'a ComputedResource {
+    resources.iter().find(|resource| {
+        resource.scope == *scope
+            && matches!(&resource.kind, ComputedResourceKind::MatchContext { match_id: id } if id == match_id)
+    }).expect("match context in the selected scope")
 }
 
 fn overall_drilldown<'a>(
@@ -249,36 +291,12 @@ fn match_context_focus_is_complete_unique_and_within_the_aggregate() {
             .collect(),
     };
     let resources = compute_all(&input);
-    let aggregate = resources.iter().find(|resource| {
-        resource.scope == ScopeRef::Overall && resource.kind == ComputedResourceKind::Aggregate
-    });
-    assert!(aggregate.is_some(), "overall aggregate missing");
-    let Some(aggregate) = aggregate else {
-        return;
-    };
-    let context = resources.iter().find(|resource| {
-        resource.scope == ScopeRef::Overall
-            && resource.kind
-                == ComputedResourceKind::MatchContext {
-                    match_id: String::from("match-2"),
-                }
-    });
-    assert!(context.is_some(), "overall match context missing");
-    let Some(context) = context else {
-        return;
-    };
-    let aggregate_ids = item_ids(&aggregate.payload);
-    let focused = context
-        .payload
-        .pointer("/match/focusedItemIds")
-        .and_then(Value::as_array);
-    assert!(focused.is_some(), "focused item ids missing");
-    let Some(focused) = focused else {
-        return;
-    };
+    let aggregate_ids = item_ids(&overall_aggregate(&resources).payload);
+    let context = match_context(&resources, &ScopeRef::Overall, "match-2");
+    let focused = array(&context.payload, "/match/focusedItemIds");
     let focused_ids = focused
         .iter()
-        .filter_map(Value::as_str)
+        .map(|id| id.as_str().expect("string focus ID"))
         .collect::<BTreeSet<_>>();
 
     assert_eq!(
@@ -337,24 +355,25 @@ fn gap_feature_input(winner_gaps: &[i32]) -> AnalysisInput {
     }
 }
 
-fn gap_features(resources: &[ComputedResource], scope: &ScopeRef, match_id: &str) -> Vec<String> {
-    resources
+fn is_gap(code: &str) -> bool {
+    matches!(code, "close_finish" | "asset_blowout")
+}
+
+fn gap_features<'a>(
+    resources: &'a [ComputedResource],
+    scope: &ScopeRef,
+    match_id: &str,
+) -> Vec<&'a str> {
+    let context = match_context(resources, scope, match_id);
+    array(&context.payload, "/match/features")
         .iter()
-        .find(|resource| {
-            resource.scope == *scope
-                && matches!(&resource.kind, ComputedResourceKind::MatchContext { match_id: id } if id == match_id)
+        .map(|feature| {
+            field(feature, "/featureCode")
+                .as_str()
+                .expect("feature code")
         })
-        .and_then(|resource| resource.payload.pointer("/match/features"))
-        .and_then(Value::as_array)
-        .map(|features| {
-            features
-                .iter()
-                .filter_map(|feature| feature.get("featureCode").and_then(Value::as_str))
-                .filter(|code| matches!(*code, "close_finish" | "asset_blowout"))
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+        .filter(|code| is_gap(code))
+        .collect()
 }
 
 #[test]
@@ -381,31 +400,17 @@ fn match_context_gap_features_use_title_wide_quartiles_in_every_scope() {
         );
     }
 
-    let overall_flags = resources
+    let aggregate = overall_aggregate(&resources);
+    let overall_flags = array(&aggregate.payload, "/matchDigest/recent")
         .iter()
-        .find(|resource| {
-            resource.scope == ScopeRef::Overall && resource.kind == ComputedResourceKind::Aggregate
-        })
-        .and_then(|resource| resource.payload.pointer("/matchDigest/recent"))
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .map(|row| {
-                    row.get("flags")
-                        .and_then(Value::as_array)
-                        .map(|flags| {
-                            flags
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .filter(|code| matches!(*code, "close_finish" | "asset_blowout"))
-                                .map(String::from)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                })
+        .map(|row| {
+            array(row, "/flags")
+                .iter()
+                .map(|flag| flag.as_str().expect("string flag"))
+                .filter(|code| is_gap(code))
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
+        .collect::<Vec<_>>();
     let overall_features = (1..=4)
         .map(|index| gap_features(&resources, &ScopeRef::Overall, &format!("match-{index}")))
         .collect::<Vec<_>>();
@@ -435,27 +440,11 @@ fn match_context_players_are_presented_in_result_order() {
             .collect(),
     };
     let resources = compute_all(&input);
-    let context = resources.iter().find(|resource| {
-        resource.scope == ScopeRef::Overall
-            && matches!(resource.kind, ComputedResourceKind::MatchContext { .. })
-    });
-    assert!(context.is_some(), "overall match context missing");
-    let Some(context) = context else {
-        return;
-    };
-    let ranks = context
-        .payload
-        .pointer("/match/players")
-        .and_then(Value::as_array);
-    assert!(ranks.is_some(), "match context players missing");
-    let Some(ranks) = ranks else {
-        return;
-    };
-    let ranks = ranks
+    let context = match_context(&resources, &ScopeRef::Overall, "match-1");
+    let ranks = array(&context.payload, "/match/players")
         .iter()
-        .filter_map(|player| player.get("rank").and_then(Value::as_i64))
+        .map(|player| field(player, "/rank").as_i64().expect("integer rank"))
         .collect::<Vec<_>>();
-
     assert_eq!(ranks, vec![1, 2, 3, 4]);
 }
 
@@ -532,6 +521,29 @@ fn play_order_drilldown_compares_member_against_whole_scope_baseline() {
     );
 }
 
+proptest! {
+    #![proptest_config(crate::property_config())]
+
+    #[test]
+    fn asset_bins_count_each_player_once_in_the_advertised_interval(
+        values in uniform4(i32::MIN..=i32::MAX),
+    ) {
+        let histogram = assets_histogram(values);
+        let bins = array(&histogram, "/bins");
+        assert_ordered_bins(bins);
+        for (player, assets) in (1..=4).zip(values) {
+            let counts = histogram_counts_for(&histogram, &format!("member-{player}"));
+            prop_assert_eq!(counts.iter().sum::<u64>(), 1);
+            let bin = bins.iter().zip(counts).find(|(_, count)| *count == 1)
+                .map(|(bin, _)| bin).expect("one occupied bin");
+            let lower = field(bin, "/lowerInclusive").as_i64().expect("lower bound");
+            let upper = field(bin, "/upperExclusive");
+            prop_assert!(lower <= i64::from(assets));
+            prop_assert!(upper.is_null() || i64::from(assets) < upper.as_i64().expect("upper bound"));
+        }
+    }
+}
+
 #[test]
 fn asset_histogram_separates_mixed_values_within_the_seven_bin_contract() {
     let histogram = assets_histogram_for_rows(&[
@@ -544,11 +556,7 @@ fn asset_histogram_separates_mixed_values_within_the_seven_bin_contract() {
         (1, 4, -1),
         (2, 4, 100),
     ]);
-    let bins = histogram.get("bins").and_then(Value::as_array);
-    assert!(bins.is_some(), "asset histogram bins missing");
-    let Some(bins) = bins else {
-        return;
-    };
+    let bins = array(&histogram, "/bins");
     assert_eq!(bins.len(), 7);
     assert!(
         bins.iter().take(2).all(|bin| {
@@ -570,19 +578,7 @@ fn asset_histogram_separates_mixed_values_within_the_seven_bin_contract() {
         }),
         "the final five bins must stay on the positive side"
     );
-    for pair in bins.windows(2) {
-        let [left, right] = pair else {
-            continue;
-        };
-        let left_upper = left.get("upperExclusive").and_then(Value::as_i64);
-        let right_lower = right.get("lowerInclusive").and_then(Value::as_i64);
-        assert!(
-            left_upper
-                .zip(right_lower)
-                .is_some_and(|(upper, lower)| upper <= lower),
-            "asset histogram bins must be non-overlapping and ordered"
-        );
-    }
+    assert_ordered_bins(bins);
     for (player, expected_nonpositive_count) in (1..=4).zip([1_u64, 2, 0, 1]) {
         let counts = histogram_counts_for(&histogram, &format!("member-{player}"));
         assert_eq!(counts.iter().sum::<u64>(), 2);
@@ -594,11 +590,7 @@ fn asset_histogram_separates_mixed_values_within_the_seven_bin_contract() {
 #[test]
 fn asset_histogram_uses_up_to_six_bins_for_nonpositive_values_only() {
     let histogram = assets_histogram([-60, -40, -20, 0]);
-    let bins = histogram.get("bins").and_then(Value::as_array);
-    assert!(bins.is_some(), "asset histogram bins missing");
-    let Some(bins) = bins else {
-        return;
-    };
+    let bins = array(&histogram, "/bins");
     assert_eq!(bins.len(), 6);
     assert!(
         bins.iter().all(|bin| {
@@ -621,11 +613,7 @@ fn asset_histogram_uses_up_to_six_bins_for_nonpositive_values_only() {
 #[test]
 fn asset_histogram_uses_positive_bins_only_when_all_values_are_positive() {
     let histogram = assets_histogram([1, 10, 20, 30]);
-    let bins = histogram.get("bins").and_then(Value::as_array);
-    assert!(bins.is_some(), "asset histogram bins missing");
-    let Some(bins) = bins else {
-        return;
-    };
+    let bins = array(&histogram, "/bins");
     assert_eq!(bins.len(), 6);
     assert!(
         bins.iter().all(|bin| {
@@ -643,22 +631,7 @@ fn asset_histogram_uses_positive_bins_only_when_all_values_are_positive() {
 
 #[test]
 fn all_zero_asset_histogram_uses_one_meaningful_bin() {
-    let histogram = assets_histogram([0, 0, 0, 0]);
-    assert_eq!(
-        histogram.get("bins"),
-        Some(&json!([{
-            "index": 0,
-            "lowerInclusive": 0,
-            "upperExclusive": 1,
-            "label": "0〜0",
-        }]))
-    );
-    for player in 1..=4 {
-        assert_eq!(
-            histogram_counts_for(&histogram, &format!("member-{player}")),
-            vec![1]
-        );
-    }
+    assert_only_zero_bin(&assets_histogram([0; 4]));
 }
 
 #[test]
@@ -666,162 +639,118 @@ fn nonpositive_values_do_not_change_positive_asset_bin_boundaries() {
     let first = assets_histogram([-5, 0, 10, 100]);
     let second = assets_histogram([-500_000, -20_000, 10, 100]);
     let positive_bins = |histogram: &Value| {
-        histogram
-            .get("bins")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|bin| {
-                bin.get("lowerInclusive")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|lower| lower >= 1)
-            })
+        let bins = array(histogram, "/bins")
+            .iter()
+            .filter(|bin| field(bin, "/lowerInclusive").as_i64().expect("lower bound") >= 1)
             .cloned()
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        assert!(!bins.is_empty(), "fixture includes positive assets");
+        bins
     };
     assert_eq!(positive_bins(&first), positive_bins(&second));
 }
 
 #[test]
-fn revenue_histogram_isolates_zero_between_negative_and_positive_bins() {
-    let rows = (1..=4)
-        .map(|player| {
+fn asset_style_preserves_gaps_larger_than_i32() {
+    let player_matches = (1..=4)
+        .zip([i32::MAX, i32::MIN + 2, i32::MIN + 1, i32::MIN])
+        .map(|(player, assets)| {
+            let mut entry = row(1, player);
+            entry.total_assets_man_yen = assets;
+            entry
+        })
+        .collect();
+    let resources = compute_all(&AnalysisInput {
+        game_title_id: String::from("title-1"),
+        input_revision: 1,
+        player_matches,
+    });
+    let aggregate = overall_aggregate(&resources);
+    crate::payload::validate_computed(aggregate).expect("valid aggregate with full-range gaps");
+    let styles = field(&aggregate.payload, "/assetStyleProfiles");
+    assert_eq!(field(styles, "/blowoutWinThreshold"), 4_294_967_293_i64);
+    assert_eq!(field(styles, "/nearMissSecondThreshold"), 4_294_967_293_i64);
+    assert_eq!(field(styles, "/heavyLossThreshold"), 4_294_967_295_i64);
+    for (index, metric, gap) in [
+        (0, "winMedianMargin", 4_294_967_293.0),
+        (1, "secondMedianGap", 4_294_967_293.0),
+        (2, "lowerHalfMedianGap", 4_294_967_294.0),
+        (3, "lowerHalfMedianGap", 4_294_967_295.0),
+    ] {
+        assert_eq!(
+            field(styles, &format!("/entries/{index}/metrics/{metric}")),
+            gap
+        );
+    }
+}
+
+fn revenue_histogram(values: [i32; 4]) -> Value {
+    let player_matches = (1..=4)
+        .zip(values)
+        .map(|(player, revenue)| {
             let mut value = row(1, player);
-            value.revenue_man_yen = match player {
-                1 => -5,
-                2 => 0,
-                3 => 1,
-                _ => 5,
-            };
+            value.revenue_man_yen = revenue;
             value
         })
         .collect();
     let resources = compute_all(&AnalysisInput {
         game_title_id: String::from("title-1"),
         input_revision: 1,
-        player_matches: rows,
+        player_matches,
     });
-    let aggregate = overall_aggregate(&resources);
-    assert!(aggregate.is_some(), "overall aggregate missing");
-    let Some(aggregate) = aggregate else {
-        return;
-    };
-    let bins = aggregate
-        .pointer("/histograms/revenue/bins")
-        .and_then(Value::as_array);
-    assert!(bins.is_some(), "revenue histogram bins missing");
-    let Some(bins) = bins else {
-        return;
-    };
-    let zero_bins = bins
-        .iter()
-        .filter(|bin| {
-            bin.get("lowerInclusive").and_then(Value::as_i64) == Some(0)
-                && bin.get("upperExclusive").and_then(Value::as_i64) == Some(1)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        zero_bins.len(),
-        1,
-        "zero must have exactly one dedicated bin"
-    );
+    field(
+        &overall_aggregate(&resources).payload,
+        "/histograms/revenue",
+    )
+    .clone()
+}
+
+#[test]
+fn revenue_histogram_isolates_zero_between_negative_and_positive_bins() {
+    let histogram = revenue_histogram([-5, 0, 1, 5]);
+    let bins = array(&histogram, "/bins");
     assert!(bins.len() <= 8, "histogram must stay within the bin limit");
-    for pair in bins.windows(2) {
-        let [left, right] = pair else {
-            continue;
-        };
-        let left_upper = left.get("upperExclusive").and_then(Value::as_i64);
-        let right_lower = right.get("lowerInclusive").and_then(Value::as_i64);
-        assert!(
-            left_upper
-                .zip(right_lower)
-                .is_some_and(|(upper, lower)| upper <= lower),
-            "revenue histogram bins must be non-overlapping and ordered"
-        );
-    }
-    let zero_index = zero_bins
-        .first()
-        .and_then(|bin| bin.get("index"))
-        .and_then(Value::as_u64)
-        .and_then(|index| usize::try_from(index).ok());
-    assert!(zero_index.is_some(), "zero bin index missing");
-    let Some(zero_index) = zero_index else {
-        return;
-    };
-    let series = aggregate
-        .pointer("/histograms/revenue/series")
-        .and_then(Value::as_array);
-    assert!(series.is_some(), "revenue histogram series missing");
-    let Some(series) = series else {
-        return;
-    };
-    for player_series in series {
-        let member_id = player_series.get("memberId").and_then(Value::as_str);
-        let zero_count = player_series
-            .get("counts")
-            .and_then(Value::as_array)
-            .and_then(|counts| counts.get(zero_index))
-            .and_then(Value::as_u64);
-        let expected = u64::from(member_id == Some("member-2"));
+    assert_ordered_bins(bins);
+    let (zero_index, zero) = bins
+        .iter()
+        .enumerate()
+        .find(|(_, bin)| field(bin, "/lowerInclusive") == 0 && field(bin, "/upperExclusive") == 1)
+        .expect("a dedicated zero bin");
+    assert_eq!(field(zero, "/index"), zero_index);
+    assert_eq!(array(&histogram, "/series").len(), 4);
+    for player in 1..=4 {
+        let counts = histogram_counts_for(&histogram, &format!("member-{player}"));
+        assert_eq!(counts.iter().sum::<u64>(), 1);
         assert_eq!(
-            zero_count,
-            Some(expected),
-            "zero revenue must only count in the dedicated player bin"
+            counts.get(zero_index),
+            Some(&u64::from(player == 2)),
+            "only member-2 has zero revenue"
         );
     }
 }
 
 #[test]
 fn all_zero_revenue_produces_only_the_dedicated_bin() {
-    let rows = (1..=4)
-        .map(|player| {
-            let mut value = row(1, player);
-            value.revenue_man_yen = 0;
-            value
-        })
-        .collect();
-    let resources = compute_all(&AnalysisInput {
-        game_title_id: String::from("title-1"),
-        input_revision: 1,
-        player_matches: rows,
-    });
-    let aggregate = overall_aggregate(&resources);
-    assert!(aggregate.is_some(), "overall aggregate missing");
-    let Some(aggregate) = aggregate else {
-        return;
-    };
+    assert_only_zero_bin(&revenue_histogram([0; 4]));
+}
 
+fn assert_only_zero_bin(histogram: &Value) {
     assert_eq!(
-        aggregate.pointer("/histograms/revenue/bins"),
-        Some(&json!([{
+        field(histogram, "/bins"),
+        &json!([{
             "index": 0,
             "lowerInclusive": 0,
             "upperExclusive": 1,
             "label": "0〜0",
-        }])),
-        "all-zero revenue must not generate empty surrounding bins"
+        }])
     );
-    let counts = aggregate
-        .pointer("/histograms/revenue/series")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|series| series.get("counts"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        counts,
-        vec![&json!([1]), &json!([1]), &json!([1]), &json!([1])]
-    );
-}
-
-#[expect(
-    clippy::panic,
-    reason = "a missing field invalidates the hand-calculated fixture"
-)]
-fn owner_fixture_value<'a>(value: &'a Value, pointer: &str) -> &'a Value {
-    value
-        .pointer(pointer)
-        .unwrap_or_else(|| panic!("missing owner fixture field: {pointer}"))
+    assert_eq!(array(histogram, "/series").len(), 4);
+    for player in 1..=4 {
+        assert_eq!(
+            histogram_counts_for(histogram, &format!("member-{player}")),
+            [1]
+        );
+    }
 }
 
 fn owner_example_input() -> AnalysisInput {
@@ -849,25 +778,15 @@ fn owner_example_input() -> AnalysisInput {
 }
 
 #[test]
-#[expect(
-    clippy::panic,
-    reason = "missing computed fixtures must fail this hand-calculated example"
-)]
 fn owner_comparison_matches_the_hand_calculated_example_and_correction() {
     let mut input = owner_example_input();
-    let aggregate = |source: &AnalysisInput| {
-        compute_all(source)
-            .into_iter()
-            .find(|r| r.scope == ScopeRef::Overall && r.kind == ComputedResourceKind::Aggregate)
-    };
-    let Some(before) = aggregate(&input) else {
-        panic!("overall aggregate missing")
-    };
-    assert!(crate::payload::validate_computed(&before).is_ok());
-    let comparison = owner_fixture_value(&before.payload, "/ownerComparison");
-    assert_eq!(owner_fixture_value(comparison, "/recordedOwnerCount"), 2);
+    let initial = compute_all(&input);
+    let before = overall_aggregate(&initial);
+    crate::payload::validate_computed(before).expect("valid initial aggregate");
+    let comparison = field(&before.payload, "/ownerComparison");
+    assert_eq!(field(comparison, "/recordedOwnerCount"), 2);
     assert_eq!(
-        owner_fixture_value(comparison, "/owners"),
+        field(comparison, "/owners"),
         &json!([
             {"memberId":"member-1","targetCount":2,"qualityStatus":"reference"},
             {"memberId":"member-2","targetCount":1,"qualityStatus":"reference"},
@@ -880,35 +799,29 @@ fn owner_comparison_matches_the_hand_calculated_example_and_correction() {
         .enumerate()
     {
         assert_eq!(
-            owner_fixture_value(comparison, &format!("/rows/{index}/cells/0/rank/average")),
+            field(comparison, &format!("/rows/{index}/cells/0/rank/average")),
             a
         );
         assert_eq!(
-            owner_fixture_value(comparison, &format!("/rows/{index}/cells/1/rank/average")),
+            field(comparison, &format!("/rows/{index}/cells/1/rank/average")),
             b
         );
-        assert!(
-            owner_fixture_value(comparison, &format!("/rows/{index}/cells/2/rank/average"))
-                .is_null()
-        );
+        assert!(field(comparison, &format!("/rows/{index}/cells/2/rank/average")).is_null());
     }
-    let first = owner_fixture_value(comparison, "/rows/0/cells/0");
-    assert_eq!(owner_fixture_value(first, "/assets/average"), 100.0);
-    assert_eq!(owner_fixture_value(first, "/revenue/average"), 10.0);
+    let first = field(comparison, "/rows/0/cells/0");
+    assert_eq!(field(first, "/assets/average"), 100.0);
+    assert_eq!(field(first, "/revenue/average"), 10.0);
     assert_eq!(
-        owner_fixture_value(first, "/destination"),
+        field(first, "/destination"),
         &json!({"count":2,"average":1.0})
     );
     assert_eq!(
-        owner_fixture_value(first, "/ginji"),
+        field(first, "/ginji"),
         &json!({"count":3,"average":1.5,"encounterMatches":1,"encounterRate":0.5})
     );
+    assert_eq!(field(comparison, "/rows/0/cells/1/ginji/average"), 0.0);
     assert_eq!(
-        owner_fixture_value(comparison, "/rows/0/cells/1/ginji/average"),
-        0.0
-    );
-    assert_eq!(
-        owner_fixture_value(comparison, "/rows/0/cells/2/ginji/average"),
+        field(comparison, "/rows/0/cells/2/ginji/average"),
         &Value::Null
     );
     for value in &mut input.player_matches {
@@ -916,30 +829,32 @@ fn owner_comparison_matches_the_hand_calculated_example_and_correction() {
             value.owner_member_id = String::from("member-2");
         }
     }
-    let Some(after) = aggregate(&input) else {
-        panic!("corrected aggregate missing")
-    };
-    assert!(crate::payload::validate_computed(&after).is_ok());
+    let corrected = compute_all(&input);
+    let after = overall_aggregate(&corrected);
+    crate::payload::validate_computed(after).expect("valid corrected aggregate");
     assert_eq!(
-        owner_fixture_value(&after.payload, "/metricsByPlayer"),
-        owner_fixture_value(&before.payload, "/metricsByPlayer")
+        field(&after.payload, "/metricsByPlayer"),
+        field(&before.payload, "/metricsByPlayer")
     );
     assert_eq!(
-        owner_fixture_value(
+        field(
             &after.payload,
             "/ownerComparison/rows/0/cells/0/rank/average"
         ),
         1.0
     );
     assert_eq!(
-        owner_fixture_value(
+        field(
             &after.payload,
             "/ownerComparison/rows/0/cells/1/rank/average"
         ),
         3.5
     );
     input.player_matches.reverse();
-    assert_eq!(aggregate(&input).map(|r| r.payload), Some(after.payload));
+    assert_eq!(
+        overall_aggregate(&compute_all(&input)).payload,
+        after.payload
+    );
 }
 
 #[test]
@@ -966,25 +881,27 @@ fn owner_quality_uses_its_own_zero_one_two_three_match_denominator() {
             })
             .collect(),
     };
-    for resource in compute_all(&input)
-        .into_iter()
+    let resources = compute_all(&input);
+    let aggregates = resources
+        .iter()
         .filter(|r| r.kind == ComputedResourceKind::Aggregate)
-    {
-        assert!(crate::payload::validate_computed(&resource).is_ok());
-        assert_eq!(
-            owner_fixture_value(&resource.payload, "/ownerComparison/owners")
-                .as_array()
-                .map(|owners| owners
-                    .iter()
-                    .map(|v| owner_fixture_value(v, "/qualityStatus").as_str())
-                    .collect::<Vec<_>>()),
-            Some(vec![
-                Some("ok"),
-                Some("reference"),
-                Some("reference"),
-                Some("no_target")
-            ])
-        );
+        .collect::<Vec<_>>();
+    assert_eq!(
+        aggregates.len(),
+        4,
+        "overall, season, map, and season-map scopes"
+    );
+    for aggregate in aggregates {
+        crate::payload::validate_computed(aggregate).expect("valid owner aggregate");
+        let statuses = array(&aggregate.payload, "/ownerComparison/owners")
+            .iter()
+            .map(|owner| {
+                field(owner, "/qualityStatus")
+                    .as_str()
+                    .expect("quality status")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(statuses, ["ok", "reference", "reference", "no_target"]);
     }
 }
 
@@ -994,12 +911,9 @@ fn owner_quality_uses_its_own_zero_one_two_three_match_denominator() {
     reason = "a missing mutation target invalidates the semantic test fixture"
 )]
 fn owner_semantic_validator_rejects_inconsistent_counts_references_and_ratios() {
-    let Some(original) = compute_all(&owner_example_input())
-        .into_iter()
-        .find(|r| r.scope == ScopeRef::Overall && r.kind == ComputedResourceKind::Aggregate)
-    else {
-        panic!("overall aggregate missing")
-    };
+    let resources = compute_all(&owner_example_input());
+    let original = overall_aggregate(&resources);
+    crate::payload::validate_computed(original).expect("valid aggregate before mutation");
     for (path, value) in [
         ("/recordedOwnerCount", json!(1)),
         ("/owners/0/targetCount", json!(3)),

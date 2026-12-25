@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -23,16 +23,15 @@ describe("outlook artifact reads", () => {
     setDevUser();
     const summary = await makeSeriesAnalysisOutlookSummary({}, true);
     const examples = await makeSeriesAnalysisOutlookExamples();
+    let summaryParams: URLSearchParams | undefined;
+    let requestedMember: string | null | undefined;
     server.use(
       http.get("/api/analytics/series-comparison/v1/outlook-summary", ({ request }) => {
-        const query = new URL(request.url).searchParams;
-        expect(query.get("artifactId")).toBe(summary.artifact.artifactId);
-        expect(query.get("gameTitleId")).toBe(summary.artifact.gameTitleId);
-        expect(query.has("mapMasterId")).toBe(false);
+        summaryParams = new URL(request.url).searchParams;
         return HttpResponse.json(summary);
       }),
       http.get("/api/analytics/series-comparison/v1/outlook-examples", ({ request }) => {
-        expect(new URL(request.url).searchParams.get("memberId")).toBe(examples.memberId);
+        requestedMember = new URL(request.url).searchParams.get("memberId");
         return HttpResponse.json(examples);
       }),
     );
@@ -44,9 +43,13 @@ describe("outlook artifact reads", () => {
       qualityStatus: "no_target",
       players: [],
     });
+    expect(summaryParams?.get("artifactId")).toBe(query.artifactId);
+    expect(summaryParams?.get("gameTitleId")).toBe(query.gameTitleId);
+    expect(summaryParams?.has("mapMasterId")).toBe(false);
     await expect(
       getSeriesAnalysisOutlookExamples({ ...query, memberId: examples.memberId }),
     ).resolves.toEqual(examples);
+    expect(requestedMember).toBe(examples.memberId);
   });
 
   it("keeps different requested windows and normal insufficiency separate in the artifact cache", async () => {
@@ -68,20 +71,16 @@ describe("outlook artifact reads", () => {
     };
     const one = seriesAnalysisOutlookWindowQueryOptions({ ...query, windowSize: 1 });
     const thousand = seriesAnalysisOutlookWindowQueryOptions({ ...query, windowSize: 1000 });
-    try {
-      await expect(client.fetchQuery(one)).resolves.toMatchObject({
-        status: "available",
-        windowSize: 1,
-      });
-      await expect(client.fetchQuery(thousand)).resolves.toMatchObject({
-        status: "insufficient",
-        windowSize: 1000,
-        window: null,
-      });
-      expect(client.getQueryData(one.queryKey)).toEqual(first);
-    } finally {
-      client.clear();
-    }
+    await expect(client.fetchQuery(one)).resolves.toMatchObject({
+      status: "available",
+      windowSize: 1,
+    });
+    await expect(client.fetchQuery(thousand)).resolves.toMatchObject({
+      status: "insufficient",
+      windowSize: 1000,
+      window: null,
+    });
+    expect(client.getQueryData(one.queryKey)).toEqual(first);
   });
 
   it("rejects a response from an obsolete artifact generation before exposing it to consumers", async () => {

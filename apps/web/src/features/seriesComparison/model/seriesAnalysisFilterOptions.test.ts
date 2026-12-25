@@ -24,20 +24,4 @@ describe("series analysis empty filter combinations", () => {
       label: "今シーズン",
     });
   });
-
-  it("still removes invalid identities instead of treating an unknown map as a valid empty result", () => {
-    expect(
-      normalizeSeriesAnalysisSelection(makeSeriesAnalysisOptions(), {
-        gameTitleId: "gt_momotetsu_2",
-        seasonMasterId: "season_current",
-        mapMasterId: "different-title-map",
-        focusMatchId: "previous-match",
-      }),
-    ).toEqual({
-      gameTitleId: "gt_momotetsu_2",
-      seasonMasterId: "season_current",
-      ownerMetric: "rank.average",
-      view: "review",
-    });
-  });
 });

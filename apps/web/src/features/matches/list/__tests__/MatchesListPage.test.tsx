@@ -1,10 +1,8 @@
-import { QueryClientProvider } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw/http";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
 import { MatchesListPage } from "@/features/matches/list/MatchesListPage";
@@ -13,29 +11,16 @@ import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
 import { installMatchMediaController } from "@/test/doubles/dom";
 import type { MatchMediaController } from "@/test/doubles/dom";
-import { makeFourPlayerResults, makeHeldEventResponse, makeMatchDetail } from "@/test/factories";
+import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
 
 let user: ReturnType<typeof userEvent.setup>;
-
-function LocationProbe() {
-  const location = useLocation();
-  return <output aria-label="current location">{`${location.pathname}${location.search}`}</output>;
-}
-
-function GlobalNavigationButton({ destination = "/other" }: { destination?: string }) {
-  const navigate = useNavigate();
-  return (
-    <button data-testid="leave-list" type="button" onClick={() => navigate(destination)}>
-      leave list
-    </button>
-  );
-}
 
 function confirmedMatch(
   number: number,
@@ -95,24 +80,22 @@ function listResponse(
   };
 }
 
-function renderList(initialEntry = "/matches", extra: React.ReactNode = null) {
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <LocationProbe />
-        {extra}
-        <Routes>
-          <Route path="/matches" element={<MatchesListPage />} />
-          <Route path="/matches/:matchId" element={<MatchDetailPage />} />
-          <Route path="/other" element={<p>other-page</p>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+function renderList(initialEntry = "/matches") {
+  return renderWithRouter(queryClient, initialEntry, [
+    { path: "/matches", element: <MatchesListPage /> },
+    { path: "/matches/:matchId", element: <MatchDetailPage /> },
+    { path: "/other", element: <p>other-page</p> },
+  ]);
 }
 
-const location = () => screen.getByLabelText("current location");
 const listRegion = () => screen.getByRole("region", { name: "確定済みの試合" });
+
+async function expectPage(page: number) {
+  expect(
+    await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
+  ).toHaveAttribute("href", `/matches/match-${page}`);
+  expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
+}
 
 let queryClient: QueryClient;
 
@@ -125,11 +108,7 @@ describe("MatchesListPage", () => {
     setDevUser();
   });
 
-  afterEach(() => {
-    matchMedia.restore();
-  });
-
-  it("exposes the initial list loading state until the first result arrives", async () => {
+  it("offers the first record action only after the empty list arrives", async () => {
     const gate = createDeferred();
     server.use(
       http.get("/api/matches", async () => {
@@ -144,6 +123,10 @@ describe("MatchesListPage", () => {
     await act(async () => gate.resolve());
     expect(await screen.findByText("試合はまだありません")).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "試合一覧を読み込み中" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "記録する" })).toHaveAttribute("href", "/");
+    // Capture without a held event's context is not offered from the list.
+    expect(screen.queryByRole("link", { name: "OCR取り込み" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "手入力で作成" })).not.toBeInTheDocument();
   });
 
   it.each([true, false])(
@@ -179,8 +162,7 @@ describe("MatchesListPage", () => {
         sort: "held_desc",
         status: "confirmed",
       });
-      const mark = listRegion().querySelector("mark");
-      expect(mark).toHaveTextContent("ボンビー");
+      expect(within(listRegion()).getByText("ボンビー", { selector: "mark" })).toBeInTheDocument();
       expect(within(listRegion()).getByText(/終盤のキング/u)).toBeInTheDocument();
       expect(
         within(listRegion()).getByRole("link", { name: "第1試合をCSV/TSV出力" }),
@@ -219,8 +201,44 @@ describe("MatchesListPage", () => {
     expect(within(region).queryByText("40試合")).not.toBeInTheDocument();
   });
 
+  it("commits trimmed memo words on Enter and resets ongoing edits on browser back", async () => {
+    const { router } = renderList("/matches#results");
+    await user.click(await screen.findByRole("button", { name: "詳細条件" }));
+    const memo = screen.getByLabelText("メモに含む語句");
+    await user.type(memo, "  bonby ");
+    expect(router.state.location.search).toBe("");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(router.state.location).toMatchObject({ search: "?q=bonby", hash: "#results" }),
+    );
+    await user.clear(memo);
+    await user.type(memo, "追記");
+    expect(memo).toHaveValue("追記");
+    await act(() => router.navigate(-1));
+    expect(screen.getByLabelText("メモに含む語句")).toHaveValue("");
+  });
+
+  it("keeps a negative count editable and applies only a complete player condition", async () => {
+    const { router } = renderList();
+    await user.click(await screen.findByRole("button", { name: "詳細条件" }));
+    await selectOption(user, screen.getByLabelText("プレーヤー"), "member_ponta");
+    await selectOption(user, screen.getByLabelText("記録"), "suri_no_ginji");
+    const count = screen.getByLabelText("回数");
+    await user.type(count, "-1");
+    await user.tab();
+    expect(count).toHaveAccessibleDescription(/0以上の整数/u);
+    expect(router.state.location.search).toBe("");
+    await user.clear(count);
+    await user.type(count, "2{Enter}");
+    await waitFor(() =>
+      expect(router.state.location.search).toBe(
+        "?memberId=member_ponta&record=suri_no_ginji&recordValue=2",
+      ),
+    );
+  });
+
   it("removes one applied condition from the URL with its chip", async () => {
-    renderList(
+    const { router } = renderList(
       "/matches?gameTitleId=gt_momotetsu_2&q=bonby&memberId=member_ponta&record=destination&recordValue=2&sort=held_asc",
     );
 
@@ -230,8 +248,8 @@ describe("MatchesListPage", () => {
     await user.click(within(chips).getByRole("button", { name: "メモ「bonby」 を解除" }));
 
     await waitFor(() =>
-      expect(location()).toHaveTextContent(
-        "/matches?gameTitleId=gt_momotetsu_2&memberId=member_ponta&record=destination&recordValue=2&sort=held_asc",
+      expect(router.state.location.search).toBe(
+        "?gameTitleId=gt_momotetsu_2&memberId=member_ponta&record=destination&recordValue=2&sort=held_asc",
       ),
     );
     expect(
@@ -267,26 +285,16 @@ describe("MatchesListPage", () => {
     }
   });
 
-  it("sends a first record to a held event when there are no matches yet", async () => {
-    server.use(http.get("/api/matches", () => HttpResponse.json(listResponse([]))));
-    renderList();
-
-    expect(await screen.findByText("試合はまだありません")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "記録する" })).toHaveAttribute("href", "/");
-    // Capture without a held event's context is not offered from the list.
-    expect(screen.queryByRole("link", { name: "OCR取り込み" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "手入力で作成" })).not.toBeInTheDocument();
-  });
-
   it("clears conditions and paging from an empty search while keeping the sort", async () => {
     server.use(http.get("/api/matches", () => HttpResponse.json(listResponse([]))));
-    renderList("/matches?q=nothing&sort=held_asc&cursor=opaque-cursor");
+    const { router } = renderList("/matches?q=nothing&sort=held_asc&cursor=opaque-cursor#results");
 
     expect(await screen.findByText("条件に合う試合はありません")).toBeInTheDocument();
-    const empty = screen.getByText("条件に合う試合はありません").closest("div")!.parentElement!;
-    await user.click(within(empty).getByRole("button", { name: "条件をすべて解除" }));
+    await user.click(within(listRegion()).getByRole("button", { name: "条件をすべて解除" }));
 
-    await waitFor(() => expect(location()).toHaveTextContent(/^\/matches\?sort=held_asc$/u));
+    await waitFor(() =>
+      expect(router.state.location).toMatchObject({ search: "?sort=held_asc", hash: "#results" }),
+    );
   });
 
   it("commits detail navigation immediately while the detail payload is loading", async () => {
@@ -301,11 +309,11 @@ describe("MatchesListPage", () => {
         );
       }),
     );
-    renderList();
+    const { router } = renderList();
 
     await user.click(await screen.findByRole("link", { name: "第1試合・東日本編" }));
 
-    await waitFor(() => expect(location()).toHaveTextContent("/matches/match-1"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/matches/match-1"));
     expect(await screen.findByLabelText("試合詳細を読み込み中")).toHaveAttribute(
       "aria-busy",
       "true",
@@ -327,7 +335,7 @@ describe("MatchesListPage", () => {
           : HttpResponse.json(listResponse([]));
       }),
     );
-    renderList("/matches?cursor=stale-cursor");
+    const { router } = renderList("/matches?cursor=stale-cursor");
 
     expect(await screen.findByText("試合一覧を読み込めません")).toBeInTheDocument();
     expect(screen.queryByText("試合はまだありません")).not.toBeInTheDocument();
@@ -336,18 +344,7 @@ describe("MatchesListPage", () => {
     expect(await screen.findByText("試合はまだありません")).toBeInTheDocument();
     expect(attempts).toBe(2);
     expect(cursors).toEqual(["stale-cursor", null]);
-    expect(location()).not.toHaveTextContent("cursor=");
-  });
-
-  it("puts a held event chosen in the detail conditions into the URL", async () => {
-    renderList();
-
-    await screen.findByRole("link", { name: "第1試合・東日本編" });
-    await user.click(screen.getByRole("button", { name: "詳細条件" }));
-    await user.click(await screen.findByRole("button", { name: "開催を変更" }));
-    await user.click(await screen.findByRole("radio", { name: /2026\/01\/01/u }));
-
-    await waitFor(() => expect(location()).toHaveTextContent("heldEventId=held-1"));
+    expect(router.state.location.search).toBe("");
   });
 
   it("uses opaque cursor navigation and reuses the fresh first-page cache", async () => {
@@ -374,32 +371,26 @@ describe("MatchesListPage", () => {
         );
       }),
     );
-    renderList();
+    const { router } = renderList();
 
-    const expectPage = async (page: number) => {
-      expect(
-        await within(listRegion()).findByRole("link", { name: `第${page}試合・東日本編` }),
-      ).toHaveAttribute("href", `/matches/match-${page}`);
-      expect(within(listRegion()).getAllByRole("rowheader")).toHaveLength(1);
-    };
     await expectPage(1);
     expect(requestedCursors).toEqual([null]);
 
     await user.click(await screen.findByRole("button", { name: "次のページへ" }));
-    await waitFor(() => expect(location()).toHaveTextContent("cursor=next-token"));
+    await waitFor(() => expect(router.state.location.search).toBe("?cursor=next-token"));
     await expectPage(2);
 
     await user.click(screen.getByRole("button", { name: "最後のページへ" }));
-    await waitFor(() => expect(location()).toHaveTextContent("cursor=last-token"));
+    await waitFor(() => expect(router.state.location.search).toBe("?cursor=last-token"));
     await expectPage(3);
 
     await user.click(screen.getByRole("button", { name: "前のページへ" }));
-    await waitFor(() => expect(location()).toHaveTextContent("cursor=prev-token"));
+    await waitFor(() => expect(router.state.location.search).toBe("?cursor=prev-token"));
     await expectPage(2);
 
     const requestsBeforeFirstPage = requestedCursors.length;
     await user.click(screen.getByRole("button", { name: "先頭ページへ" }));
-    await waitFor(() => expect(location()).not.toHaveTextContent("cursor="));
+    await waitFor(() => expect(router.state.location.search).toBe(""));
     expect(requestedCursors).toHaveLength(requestsBeforeFirstPage);
     await expectPage(1);
   });
@@ -412,12 +403,12 @@ describe("MatchesListPage", () => {
     server.use(
       http.get("/api/matches", async ({ request }) => {
         const params = new URL(request.url).searchParams;
-        if (params.get("mapMasterId") && params.get("sort") === "held_asc") {
+        if (params.get("mapMasterId") === "map_east" && params.get("sort") === "held_asc") {
           latestRequested = true;
           await latestGate.promise;
           return HttpResponse.json(listResponse([confirmedMatch(3)]));
         }
-        if (params.get("mapMasterId")) {
+        if (params.get("mapMasterId") === "map_east") {
           mapRequested = true;
           await mapGate.promise;
           return HttpResponse.json(listResponse([confirmedMatch(2)]));
@@ -427,8 +418,7 @@ describe("MatchesListPage", () => {
     );
     renderList();
 
-    const firstRow = await screen.findByRole("link", { name: "第1試合・東日本編" });
-    expect(firstRow).toBeInTheDocument();
+    await screen.findByRole("link", { name: "第1試合・東日本編" });
     const mapFilter = screen.getByLabelText("マップ");
     await selectOption(user, mapFilter, "map_east");
     expect(mapFilter).toHaveFocus();
@@ -525,26 +515,26 @@ describe("MatchesListPage", () => {
         );
       }),
     );
-    renderList("/matches?cursor=opaque-cursor");
+    const { router } = renderList("/matches?cursor=opaque-cursor");
 
     await screen.findByRole("link", { name: "第1試合・東日本編" });
     expect(requestedCursors).toEqual(["opaque-cursor"]);
 
     await user.click(screen.getByRole("button", { name: "最新情報に更新" }));
     await waitFor(() => expect(requestedCursors).toEqual(["opaque-cursor", null]));
-    expect(location()).toHaveTextContent("/matches?cursor=opaque-cursor");
+    expect(router.state.location.search).toBe("?cursor=opaque-cursor");
 
     failedRefreshGate.resolve();
     expect(await screen.findByText("一覧を更新できませんでした")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "第1試合・東日本編" })).toBeInTheDocument();
-    expect(location()).toHaveTextContent("/matches?cursor=opaque-cursor");
+    expect(router.state.location.search).toBe("?cursor=opaque-cursor");
 
     await user.click(screen.getByRole("button", { name: "一覧を再読み込み" }));
     await waitFor(() => expect(requestedCursors).toEqual(["opaque-cursor", null, null]));
-    expect(location()).toHaveTextContent("/matches?cursor=opaque-cursor");
+    expect(router.state.location.search).toBe("?cursor=opaque-cursor");
 
     successfulRefreshGate.resolve();
-    await waitFor(() => expect(location()).toHaveTextContent(/^\/matches$/u));
+    await waitFor(() => expect(router.state.location.search).toBe(""));
     expect(await screen.findByRole("link", { name: "第2試合・東日本編" })).toBeInTheDocument();
     expect(screen.queryByText("一覧を更新できませんでした")).not.toBeInTheDocument();
   });
@@ -562,20 +552,20 @@ describe("MatchesListPage", () => {
         return HttpResponse.json(listResponse([confirmedMatch(1)]));
       }),
     );
-    renderList("/matches?cursor=opaque-cursor");
+    const { router } = renderList("/matches?cursor=opaque-cursor");
 
     await screen.findByRole("link", { name: "第1試合・東日本編" });
     await user.click(screen.getByRole("button", { name: "最新情報に更新" }));
     await waitFor(() => expect(cursorlessRefreshStarted).toBe(true));
 
     await selectOption(user, screen.getByLabelText("並び順"), "held_asc");
-    await waitFor(() => expect(location()).toHaveTextContent(/^\/matches\?sort=held_asc$/u));
+    await waitFor(() => expect(router.state.location.search).toBe("?sort=held_asc"));
 
     refreshGate.resolve();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "最新情報に更新" })).toBeEnabled(),
     );
-    expect(location()).toHaveTextContent(/^\/matches\?sort=held_asc$/u);
+    expect(router.state.location.search).toBe("?sort=held_asc");
     expect(screen.getByLabelText("並び順")).toHaveTextContent("開催が古い順");
   });
 
@@ -591,18 +581,18 @@ describe("MatchesListPage", () => {
         return HttpResponse.json(listResponse([confirmedMatch(1)]));
       }),
     );
-    renderList("/matches?cursor=opaque-cursor", <GlobalNavigationButton />);
+    const { router } = renderList("/matches?cursor=opaque-cursor");
 
     await screen.findByRole("link", { name: "第1試合・東日本編" });
     await user.click(screen.getByRole("button", { name: "最新情報に更新" }));
     await waitFor(() => expect(cursorlessRefreshStarted).toBe(true));
 
-    act(() => screen.getByTestId("leave-list").click());
+    await act(() => router.navigate("/other"));
     expect(await screen.findByText("other-page")).toBeInTheDocument();
 
     refreshGate.resolve();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(location()).toHaveTextContent(/^\/other$/u);
+    expect(router.state.location.pathname).toBe("/other");
   });
 
   it("retries failed condition directories independently from the match list", async () => {
@@ -648,31 +638,17 @@ describe("MatchesListPage", () => {
   });
 
   it("loads the desktop held-event directory on expansion and retries it independently", async () => {
-    let failPicker = true;
     let pickerAttempts = 0;
     server.use(
       http.get("/api/held-events", ({ request }) => {
         const params = new URL(request.url).searchParams;
         if (params.get("pageSize") !== "20") return;
         pickerAttempts += 1;
-        if (failPicker) {
-          return HttpResponse.json({ detail: "picker unavailable" }, { status: 500 });
-        }
-        return HttpResponse.json({
-          items: [makeHeldEventResponse()],
-          pagination: {
-            hasNextPage: false,
-            hasPreviousPage: false,
-            page: 1,
-            pageSize: 20,
-            totalItems: 1,
-            totalPages: 1,
-          },
-          totalMatchCount: 1,
-        });
+        // Let the shared directory handler serve a successful retry.
+        return pickerAttempts === 1 ? new HttpResponse(null, { status: 500 }) : undefined;
       }),
     );
-    renderList();
+    const { router } = renderList();
 
     await screen.findByRole("link", { name: "第1試合・東日本編" });
     expect(pickerAttempts).toBe(0);
@@ -680,18 +656,19 @@ describe("MatchesListPage", () => {
     expect(await screen.findByText("検索条件の候補を一部読み込めません")).toBeInTheDocument();
     expect(pickerAttempts).toBe(1);
 
-    failPicker = false;
     await user.click(screen.getByRole("button", { name: "候補を再読み込み" }));
     await waitFor(() =>
       expect(screen.queryByText("検索条件の候補を一部読み込めません")).not.toBeInTheDocument(),
     );
     expect(pickerAttempts).toBe(2);
+    await user.click(screen.getByRole("button", { name: "開催を変更" }));
+    await user.click(await screen.findByRole("radio", { name: /2026\/01\/01/u }));
+    await waitFor(() => expect(router.state.location.search).toBe("?heldEventId=held-1"));
   });
 
   describe("on a narrow screen", () => {
     beforeEach(() => {
-      matchMedia.restore();
-      matchMedia = installMatchMediaController(false);
+      matchMedia.setMatches(false);
     });
 
     it("loads only the list and draft count until filter options are shown", async () => {
@@ -760,10 +737,10 @@ describe("MatchesListPage", () => {
           );
         }),
       );
-      renderList("/matches?q=bonby");
+      const { router } = renderList("/matches?q=bonby");
 
       await screen.findByRole("link", { name: "第1試合・東日本編" });
-      expect(listRegion().querySelector("mark")).toHaveTextContent("bonby");
+      expect(within(listRegion()).getByText("bonby", { selector: "mark" })).toBeInTheDocument();
       // Without visible controls, every applied condition is listed as a chip.
       expect(
         within(screen.getByRole("list", { name: "適用中の条件" })).getByRole("button", {
@@ -779,13 +756,11 @@ describe("MatchesListPage", () => {
       await user.type(memo, "ginji");
       await selectOption(user, within(dialog).getByLabelText("並び順"), "held_asc");
       const requestsBeforeApply = requests.length;
-      expect(location()).toHaveTextContent(/^\/matches\?q=bonby$/u);
+      expect(router.state.location.search).toBe("?q=bonby");
 
       await user.click(within(dialog).getByRole("button", { name: "この条件で検索" }));
 
-      await waitFor(() =>
-        expect(location()).toHaveTextContent(/^\/matches\?q=ginji&sort=held_asc$/u),
-      );
+      await waitFor(() => expect(router.state.location.search).toBe("?q=ginji&sort=held_asc"));
       await waitFor(() =>
         expect(screen.queryByRole("dialog", { name: "検索条件" })).not.toBeInTheDocument(),
       );
@@ -795,10 +770,12 @@ describe("MatchesListPage", () => {
       await waitFor(() => expect(requests.at(-1)?.get("q")).toBe("ginji"));
       await waitFor(() => expect(requestedAppliedSearch).toBe(true));
       // Retained rows must not be highlighted as if they belonged to the newly selected search.
-      expect(listRegion().querySelector("mark")).toBeNull();
+      expect(
+        within(listRegion()).queryByText(/bonby|ginji/u, { selector: "mark" }),
+      ).not.toBeInTheDocument();
       appliedSearch.resolve();
       await screen.findByRole("link", { name: "第2試合・東日本編" });
-      expect(listRegion().querySelector("mark")).toHaveTextContent("ginji");
+      expect(within(listRegion()).getByText("ginji", { selector: "mark" })).toBeInTheDocument();
     });
   });
 });

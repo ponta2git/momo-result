@@ -6,9 +6,9 @@ import cats.data.EitherT
 import cats.effect.Async
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import doobie.*
-import doobie.implicits.*
 import io.circe.Json
+import org.typelevel.doobie.*
+import org.typelevel.doobie.implicits.*
 
 import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.domain.*

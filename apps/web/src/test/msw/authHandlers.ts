@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import type { components } from "@/shared/api/generated";
 import { mswState, now } from "@/test/msw/fixtures";
@@ -64,10 +64,24 @@ export const authHandlers = [
   http.patch("/api/admin/login-accounts/:accountId", async ({ params, request }) => {
     const accountId = String(params["accountId"]);
     const body = (await request.json()) as components["schemas"]["UpdateLoginAccountRequest"];
-    mswState.loginAccounts = mswState.loginAccounts.map((account) =>
+    const accounts = mswState.loginAccounts.map((account) =>
       account.accountId === accountId ? { ...account, ...body, updatedAt: now } : account,
     );
-    const updated = mswState.loginAccounts.find((account) => account.accountId === accountId);
+    const updated = accounts.find((account) => account.accountId === accountId);
+    if (!updated) return HttpResponse.json({ code: "NOT_FOUND" }, { status: 404 });
+    if (!accounts.some((account) => account.loginEnabled && account.role === "admin")) {
+      return HttpResponse.json(
+        {
+          code: "LAST_ENABLED_ADMIN_REQUIRED",
+          status: 409,
+          title: "Enabled Administrator Required",
+          detail: "ログイン可能な管理者を1人以上残してください。",
+          type: "about:blank",
+        },
+        { status: 409 },
+      );
+    }
+    mswState.loginAccounts = accounts;
     return HttpResponse.json(updated);
   }),
 ];

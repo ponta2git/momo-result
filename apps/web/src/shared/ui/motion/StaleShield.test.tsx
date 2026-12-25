@@ -39,10 +39,10 @@ describe("StaleShield", () => {
       </StaleShield>,
     );
 
-    const preservedContent = screen.getByText("表示中の結果").parentElement;
-    expect(preservedContent).toHaveAttribute("inert");
+    const result = screen.getByText("表示中の結果");
+    expect(result.closest("[inert]")).not.toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("比較条件を更新中");
-    expect(preservedContent).toHaveAttribute("aria-busy", "true");
+    expect(result.closest('[aria-busy="true"]')).not.toBeNull();
     expect(screen.getByRole("status").closest('[aria-busy="true"]')).toBeNull();
   });
 

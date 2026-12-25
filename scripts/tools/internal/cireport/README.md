@@ -1,6 +1,6 @@
 # CI reports
 
-`Run` exposes `coverage`, `runtime-logs`, `analysis-report`,
+`Run` exposes `coverage`, `junit`, `runtime-logs`, `analysis-report`,
 `analysis-report-state`, and `analysis-summary`. Each command's `--help`
 documents its arguments. Exit 2 means invalid arguments; exit 1 means invalid
 input or an I/O failure. Diagnostic commands do not decide whether CI should
@@ -16,6 +16,10 @@ included in stderr.
   only with `--allow-missing`; invalid reports always fail. Both conditions
   replace previous summaries with empty metrics. JSON must be one complete
   value; API XML must have one complete, unnamespaced `scoverage` root.
+- **junit** counts the reported test cases from sbt suites and Vitest suite
+  collections. Errors count as failures. Missing or malformed files prevent
+  partial totals. The command never copies names, logs, or failure messages.
+  CI uses the original test command's exit status for the required check.
 - **runtime-logs** reads one JSON value per line. Non-object/malformed lines
   become counts. Only identifiers matching `[A-Za-z0-9_.-]{1,80}` and aggregate
   counts are emitted; message fields are never copied. Results are sorted by
@@ -33,8 +37,10 @@ included in stderr.
   inputs/outputs and hardlinked aliases are rejected.
 - **analysis-report-state** validates the same single-document contract before
   emitting only status, a tab, planDigest, and a newline for Shell control flow.
-  A planned state additionally requires a nonempty digest, preserving the
-  inspected-plan guard before the caller can apply it.
+  Progress counts must agree with the state and a plan must have a digest.
+  Only an immediate apply response (`--applied`) may report acceptance.
+  The caller must confirm completion with a read-only report after applying,
+  including for an operation with zero targets.
 - **analysis-summary** revalidates reports before rendering Markdown. Missing
   reports are allowed; invalid reports fail without copying their values.
   A non-success operation emits follow-up text and a fixed CI error annotation,

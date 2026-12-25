@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import { achievementKeys } from "@/shared/api/achievementQueryOptions";
 import {
   evictDeletedMatchDetail,
   invalidateAfterDraftCancelled,
@@ -44,162 +45,111 @@ describe("shared query keys", () => {
     );
   });
 
-  it("invalidates mutable analysis state but preserves pinned artifacts after confirmation", async () => {
-    const queryClient = createTestQueryClient();
-    queryClient.setQueryData(matchKeys.list({ status: "confirmed" }), { items: [] });
-    queryClient.setQueryData(matchKeys.detail("unrelated-match"), { matchId: "unrelated-match" });
-    queryClient.setQueryData(matchKeys.draft.detail("draft-1"), { matchDraftId: "draft-1" });
-    queryClient.setQueryData(matchKeys.draft.sourceImages("draft-1"), { items: [] });
-    queryClient.setQueryData(ocrDraftKeys.bulk(["ocr-draft-1"]), { items: [] });
-    queryClient.setQueryData(ocrDraftKeys.detail("ocr-draft-1"), { draftId: "ocr-draft-1" });
-    queryClient.setQueryData(heldEventKeys.list({ page: 1, pageSize: 20 }), { items: [] });
-    queryClient.setQueryData(seriesAnalysisKeys.options(), { titles: [] });
-    queryClient.setQueryData(seriesAnalysisKeys.status("gt-1"), { gameTitleId: "gt-1" });
-    queryClient.setQueryData(seriesAnalysisKeys.adminOverview("gt-1"), { recentJobs: [] });
-    queryClient.setQueryData(seriesPlayerRadarKeys.state("gt-1"), {});
-    queryClient.setQueryData(seriesPlayerRadarKeys.scopeStatus({ gameTitleId: "gt-1" }), {});
-    queryClient.setQueryData(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }), {
-      artifact: { artifactId: "artifact-1" },
-    });
+  const mutableResults = [
+    matchKeys.list({ status: "confirmed" }),
+    matchKeys.summary({ status: "confirmed" }),
+    matchKeys.exports({ page: 1 }),
+    matchKeys.detail("match-2"),
+    heldEventKeys.list({ page: 1, pageSize: 20 }),
+    heldEventKeys.detail("held-1"),
+    seriesAnalysisKeys.options(),
+    seriesAnalysisKeys.status("gt-1"),
+    seriesAnalysisKeys.adminOverview("gt-1"),
+    seriesPlayerRadarKeys.state("gt-1"),
+    seriesPlayerRadarKeys.scopeStatus({ gameTitleId: "gt-1" }),
+    achievementKeys.publication("gt-1", "artifact-1"),
+  ];
+  const drafts = [
+    matchKeys.draft.detail("draft-1"),
+    matchKeys.draft.sourceImages("draft-1"),
+    ocrDraftKeys.bulk(["ocr-draft-1"]),
+    ocrDraftKeys.detail("ocr-draft-1"),
+  ];
+  const aggregate = seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" });
 
-    await invalidateAfterMatchConfirmed(queryClient);
+  it("invalidates drafts and mutable results on confirmation but keeps the published artifact", async () => {
+    const client = createTestQueryClient();
+    const invalidated = [...mutableResults, ...drafts];
+    for (const key of [...invalidated, aggregate]) client.setQueryData(key, { cached: true });
 
-    expect(queryClient.getQueryState(matchKeys.list({ status: "confirmed" }))?.isInvalidated).toBe(
-      true,
-    );
-    expect(queryClient.getQueryState(matchKeys.detail("unrelated-match"))?.isInvalidated).toBe(
-      true,
-    );
-    expect(queryClient.getQueryState(matchKeys.draft.detail("draft-1"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(matchKeys.draft.sourceImages("draft-1"))?.isInvalidated).toBe(
-      true,
-    );
-    expect(queryClient.getQueryState(ocrDraftKeys.bulk(["ocr-draft-1"]))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(ocrDraftKeys.detail("ocr-draft-1"))?.isInvalidated).toBe(true);
-    expect(
-      queryClient.getQueryState(heldEventKeys.list({ page: 1, pageSize: 20 }))?.isInvalidated,
-    ).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.options())?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(seriesPlayerRadarKeys.state("gt-1"))?.isInvalidated).toBe(
-      true,
-    );
-    expect(
-      queryClient.getQueryState(seriesPlayerRadarKeys.scopeStatus({ gameTitleId: "gt-1" }))
-        ?.isInvalidated,
-    ).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.status("gt-1"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.adminOverview("gt-1"))?.isInvalidated).toBe(
-      true,
-    );
-    expect(
-      queryClient.getQueryState(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }))
-        ?.isInvalidated,
-    ).toBe(false);
+    await invalidateAfterMatchConfirmed(client);
+
+    for (const key of invalidated) {
+      expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(true);
+    }
+    expect(client.getQueryState(aggregate)?.isInvalidated).toBe(false);
   });
 
-  it("invalidates match detail and mutable analysis state after match update", async () => {
-    const queryClient = createTestQueryClient();
-    queryClient.setQueryData(matchKeys.detail("match-1"), { matchId: "match-1" });
-    queryClient.setQueryData(matchKeys.detail("match-2"), { matchId: "match-2" });
-    queryClient.setQueryData(matchKeys.summary({ status: "confirmed" }), { total: 2 });
-    queryClient.setQueryData(seriesAnalysisKeys.status("gt-1"), { gameTitleId: "gt-1" });
-    queryClient.setQueryData(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }), {
-      artifact: { artifactId: "artifact-1" },
-    });
-
-    await invalidateAfterMatchUpdated(queryClient, "match-1");
-
-    expect(queryClient.getQueryState(matchKeys.detail("match-1"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(matchKeys.detail("match-2"))?.isInvalidated).toBe(true);
-    expect(
-      queryClient.getQueryState(matchKeys.summary({ status: "confirmed" }))?.isInvalidated,
-    ).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.status("gt-1"))?.isInvalidated).toBe(true);
-    expect(
-      queryClient.getQueryState(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }))
-        ?.isInvalidated,
-    ).toBe(false);
-  });
-
-  it.each(["updated", "deleted"] as const)(
-    "clears only the %s match's live contexts while retaining calculated artifacts",
-    async (mutation) => {
-      const queryClient = createTestQueryClient();
+  it.each([
+    { change: "update", invalidate: invalidateAfterMatchUpdated },
+    { change: "delete", invalidate: invalidateAfterMatchDeleted },
+  ])(
+    "invalidates changed results and resets only the affected live contexts on $change",
+    async ({ change, invalidate }) => {
+      const client = createTestQueryClient();
       const params = { artifactId: "artifact-1", gameTitleId: "gt-1", matchId: "match-1" };
-      const contextKeys = [
+      const affected = [
         seriesAnalysisKeys.matchContext(params),
         seriesAnalysisKeys.matchContext({ ...params, seasonMasterId: "season-1" }),
       ];
-      const otherContextKey = seriesAnalysisKeys.matchContext({ ...params, matchId: "match-2" });
-      const aggregateKey = seriesAnalysisKeys.aggregate(params);
-      for (const key of [...contextKeys, otherContextKey, aggregateKey]) {
-        queryClient.setQueryData(key, { inclusion: { status: "included" } });
+      const unaffected = seriesAnalysisKeys.matchContext({ ...params, matchId: "match-2" });
+      const detail = matchKeys.detail("match-1");
+      const cached = { cached: true };
+      for (const key of [...mutableResults, ...affected, unaffected, detail, aggregate]) {
+        client.setQueryData(key, cached);
       }
 
-      if (mutation === "updated") await invalidateAfterMatchUpdated(queryClient, "match-1");
-      else await invalidateAfterMatchDeleted(queryClient, "match-1");
+      await invalidate(client, "match-1");
 
-      for (const key of contextKeys) expect(queryClient.getQueryData(key)).toBeUndefined();
-      expect(queryClient.getQueryData(otherContextKey)).toBeDefined();
-      expect(queryClient.getQueryData(aggregateKey)).toBeDefined();
-      expect(queryClient.getQueryState(aggregateKey)?.isInvalidated).toBe(false);
+      for (const key of mutableResults) {
+        expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(true);
+      }
+      // A delete keeps the current view stable until navigation; an edit refreshes it in place.
+      expect(client.getQueryState(detail)?.isInvalidated).toBe(change === "update");
+      for (const key of affected) expect(client.getQueryData(key)).toBeUndefined();
+      for (const key of [unaffected, aggregate]) {
+        expect(client.getQueryData(key)).toEqual(cached);
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+      }
     },
   );
 
-  it("keeps detail stable during delete invalidation, then evicts only the deleted match", async () => {
-    const queryClient = createTestQueryClient();
-    queryClient.setQueryData(matchKeys.detail("match-1"), { matchId: "match-1" });
-    queryClient.setQueryData(matchKeys.detail("match-2"), { matchId: "match-2" });
-    queryClient.setQueryData(matchKeys.identityRead("match-1"), {
-      kind: "found",
-      value: { matchId: "match-1" },
-    });
-    queryClient.setQueryData(matchKeys.identityRead("match-2"), {
-      kind: "found",
-      value: { matchId: "match-2" },
-    });
-    queryClient.setQueryData(matchKeys.list({ status: "confirmed" }), { items: [] });
+  it("evicts detail and identity only for the deleted match after navigation", () => {
+    const client = createTestQueryClient();
+    for (const id of ["match-1", "match-2"]) {
+      client.setQueryData(matchKeys.detail(id), { matchId: id });
+      client.setQueryData(matchKeys.identityRead(id), { kind: "found", value: { matchId: id } });
+    }
 
-    await invalidateAfterMatchDeleted(queryClient, "match-1");
+    evictDeletedMatchDetail(client, "match-1");
 
-    expect(queryClient.getQueryState(matchKeys.detail("match-1"))?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryState(matchKeys.detail("match-2"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(matchKeys.list({ status: "confirmed" }))?.isInvalidated).toBe(
-      true,
-    );
-
-    evictDeletedMatchDetail(queryClient, "match-1");
-
-    expect(queryClient.getQueryState(matchKeys.detail("match-1"))).toBeUndefined();
-    expect(queryClient.getQueryState(matchKeys.detail("match-2"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryData(matchKeys.identityRead("match-1"))).toBeUndefined();
-    expect(queryClient.getQueryData(matchKeys.identityRead("match-2"))).toEqual({
-      kind: "found",
-      value: { matchId: "match-2" },
-    });
+    for (const key of [matchKeys.detail, matchKeys.identityRead]) {
+      expect(client.getQueryState(key("match-1"))).toBeUndefined();
+      expect(client.getQueryState(key("match-2"))).toBeDefined();
+    }
   });
 
-  it("does not invalidate analysis when OCR drafts start or are cancelled", async () => {
-    const queryClient = createTestQueryClient();
-    queryClient.setQueryData(heldEventKeys.detail("held-1"), { id: "held-1" });
-    queryClient.setQueryData(seriesAnalysisKeys.status("gt-1"), { gameTitleId: "gt-1" });
-    queryClient.setQueryData(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }), {
-      artifact: { artifactId: "artifact-1" },
-    });
+  it.each([
+    { action: "start", invalidate: invalidateAfterOcrSubmissionStarted },
+    { action: "cancel", invalidate: invalidateAfterDraftCancelled },
+  ])(
+    "updates the event and drafts without invalidating analysis on OCR $action",
+    async ({ invalidate }) => {
+      const client = createTestQueryClient();
+      const invalidated = [heldEventKeys.detail("held-1"), ...drafts];
+      const retained = [seriesAnalysisKeys.status("gt-1"), aggregate];
+      for (const key of [...invalidated, ...retained]) client.setQueryData(key, { cached: true });
 
-    await invalidateAfterOcrSubmissionStarted(queryClient);
-    expect(queryClient.getQueryState(heldEventKeys.detail("held-1"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.status("gt-1"))?.isInvalidated).toBe(false);
-    expect(
-      queryClient.getQueryState(seriesAnalysisKeys.aggregate({ artifactId: "artifact-1" }))
-        ?.isInvalidated,
-    ).toBe(false);
+      await invalidate(client);
 
-    queryClient.setQueryData(heldEventKeys.detail("held-1"), { id: "held-1" });
-    await invalidateAfterDraftCancelled(queryClient);
-    expect(queryClient.getQueryState(heldEventKeys.detail("held-1"))?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(seriesAnalysisKeys.status("gt-1"))?.isInvalidated).toBe(false);
-  });
+      for (const key of invalidated) {
+        expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(true);
+      }
+      for (const key of retained) {
+        expect(client.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(false);
+      }
+    },
+  );
 
   it("preserves OCR draft id boundaries in bulk keys", () => {
     expect(ocrDraftKeys.bulk(["draft-a,b", "draft-c"])).not.toEqual(

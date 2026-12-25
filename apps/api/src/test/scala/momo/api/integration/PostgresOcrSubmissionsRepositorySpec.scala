@@ -1,15 +1,13 @@
 package momo.api.integration
 
-import java.sql.Connection
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
-import scala.concurrent.duration.*
-
-import cats.effect.{Deferred, IO, Resource}
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.Transactor
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{
   PostgresMatchDraftCancellationRepository,
@@ -278,34 +276,32 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       _ <- seedDraft
       _ <- seedFailedImage
       // The FK lock pauses the real admission after it has locked its source image, before commit.
-      result <-
-        withRowLock("SELECT id FROM momo_login_accounts WHERE id = 'account_ponta' FOR UPDATE") {
-          (connection, blocker) =>
-            repository.put(proposed).background.use { admission =>
-              for
-                _ <- awaitBackendBlockedBy(blocker)
-                admissionPid <- sql"""SELECT pid FROM pg_stat_activity
-                WHERE $blocker = ANY(pg_blocking_pids(pid))""".query[Int].unique.transact(
-                  transactor
-                )
-                result <-
-                  images.claimFailedPurge(image, Instant.now(), Instant.now(), Instant.now())
-                    .background.use { purge =>
-                      (for
-                        _ <- awaitBlockedBy(connection, admissionPid)
-                        _ <- IO.blocking(connection.commit())
-                        accepted <- admission.flatMap(_.embedNever)
-                        claimed <- purge.flatMap(_.embedNever)
-                      yield (accepted, claimed)).guarantee(IO.blocking(connection.rollback()))
-                    }
-              yield result
+      (accepted, claimed) <-
+        Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
+          val xa = Transactor.fromConnection[IO](connection, None)
+          val rollback = IO.blocking(connection.rollback())
+          for
+            _ <- IO.blocking(connection.setAutoCommit(false))
+            blocker <- xa.rawTrans.apply(sql"""SELECT pg_backend_pid() FROM momo_login_accounts
+              WHERE id = ${owner.value} FOR UPDATE""".query[Int].unique)
+            result <- repository.put(proposed).background.use { admission =>
+              awaitBackendBlockedBy(blocker).flatMap { admissionPid =>
+                val now = Instant.now()
+                images.claimFailedPurge(image, now, now, now).background.use { purge =>
+                  // All three connections are busy. Observe on the blocker's connection.
+                  (awaitBackendBlockedBy(admissionPid, xa) *> IO.blocking(connection.commit()))
+                    .guarantee(rollback) *>
+                    (admission.flatMap(_.embedNever), purge.flatMap(_.embedNever)).tupled
+                }
+              }.guarantee(rollback)
             }
+          yield result
         }
       saved <- repository.find(proposed.id, owner)
       retry <- images.retryFailed(image, Instant.now())
     yield
-      assert(result._1.isRight)
-      assertEquals(result._2, None)
+      assert(accepted.isRight)
+      assertEquals(claimed, None)
       assertEquals(saved.map(_.members.head.outcome), Some(OcrSubmissionMember.Outcome.Pending))
       assert(retry, "accepted admission must retain the ability to retry its failed upload")
   }
@@ -324,26 +320,17 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
       _ <- seedDraft
       _ <- seedImage
       _ <- seedImage(laterImage, laterKey)
-      accepted <-
-        withRowLock(s"SELECT id FROM source_images WHERE id = '${image.value}' FOR UPDATE") {
-          (connection, blocker) =>
-            repository.put(proposed).background.use { admission =>
-              (for
-                _ <- awaitBackendBlockedBy(blocker)
-                // Cleanup takes the same ID order. Keeping the later image unlocked while waiting
-                // for the first prevents a cycle with that cleanup's next image lock.
-                probe <- sql"""SELECT id FROM source_images
-                WHERE id = ${laterImage.value} FOR UPDATE NOWAIT"""
-                  .query[String].unique.transact(transactor)
-                _ = assertEquals(probe, laterImage.value)
-                _ <- IO.blocking(connection.commit())
-                result <- admission.flatMap(_.embedNever)
-              yield result).guarantee(IO.blocking(connection.rollback()))
-            }
-        }
-    yield
-      assert(accepted.isRight)
-      assertEquals(accepted.toOption.map(_.members.size), Some(3))
+      (_, accepted) <- commitWhileBlocked(
+        xa =>
+          sql"SELECT id FROM source_images WHERE id = ${image.value} FOR UPDATE"
+            .query[String].unique.transact(xa),
+        repository.put(proposed),
+        // Holding the later image while waiting for the first would deadlock cleanup.
+        whileBlocked = sql"""SELECT id FROM source_images WHERE id = ${laterImage.value}
+          FOR UPDATE NOWAIT""".query[String].unique.transact(transactor)
+          .map(id => assertEquals(id, laterImage.value)),
+      )
+    yield assertEquals(accepted.map(_.members.size), Right(3))
   }
 
   test("GET waits for a terminal writer and returns one consistent header and member state") {
@@ -351,46 +338,20 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
     for
       _ <- seedDraft
       _ <- repository.put(proposed)
-      locked <- Deferred[IO, Either[Throwable, Int]]
-      release <- Deferred[IO, Unit]
-      result <-
-        Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-          val writer =
-            (IO.blocking {
-              connection.setAutoCommit(false)
-              val statement = connection.createStatement()
-              try
-                statement.executeQuery(
-                  s"SELECT id FROM ocr_submissions WHERE id = '${proposed.id}' FOR UPDATE"
-                ).close()
-                statement.executeUpdate(
-                  s"UPDATE ocr_submission_members SET status = 'failed', failure_code = 'admission_timeout' WHERE submission_id = '${proposed.id}'"
-                )
-                statement.executeUpdate(
-                  s"UPDATE ocr_submissions SET status = 'settled', finished_at = GREATEST(created_at, clock_timestamp()) WHERE id = '${proposed.id}'"
-                )
-                val rows = statement.executeQuery("SELECT pg_backend_pid()")
-                try
-                  assert(rows.next())
-                  rows.getInt(1)
-                finally rows.close()
-              finally statement.close()
-            }.flatMap(pid => locked.complete(Right(pid))) *> release.get *>
-              IO.blocking(connection.commit()))
-              .onError { case error => locked.complete(Left(error)).void }
-              .guarantee(IO.blocking(connection.rollback()))
-          writer.background.use { completed =>
-            for
-              pid <- locked.get.rethrow
-              response <- repository.find(proposed.id, owner).background.use { reading =>
-                (awaitBackendBlockedBy(pid) *> release.complete(()) *>
-                  reading.flatMap(_.embedNever))
-                  .guarantee(release.complete(()).void)
-              }
-              _ <- completed.flatMap(_.embedNever)
-            yield response
-          }
-        }
+      (_, result) <- commitWhileBlocked(
+        xa =>
+          (for
+            _ <- sql"SELECT id FROM ocr_submissions WHERE id = ${proposed.id} FOR UPDATE"
+              .query[String].unique
+            _ <- sql"""UPDATE ocr_submission_members
+            SET status = 'failed', failure_code = 'admission_timeout'
+            WHERE submission_id = ${proposed.id}""".update.run
+            _ <- sql"""UPDATE ocr_submissions
+            SET status = 'settled', finished_at = GREATEST(created_at, clock_timestamp())
+            WHERE id = ${proposed.id}""".update.run
+          yield ()).transact(xa),
+        repository.find(proposed.id, owner),
+      )
     yield
       assertEquals(result.map(_.status), Some("settled"))
       assertEquals(
@@ -425,41 +386,3 @@ final class PostgresOcrSubmissionsRepositorySpec extends IntegrationSuite:
     UPDATE source_images SET status = 'FAILED', failure_code = 'OBJECT_MISSING',
       updated_at = clock_timestamp() - interval '1 day' WHERE id = ${image.value}
   """.update.run.transact(transactor).void
-
-  private def withRowLock[A](query: String)(run: (Connection, Int) => IO[A]): IO[A] =
-    Resource.fromAutoCloseable(IO.blocking(dataSource.getConnection)).use { connection =>
-      IO.blocking {
-        connection.setAutoCommit(false)
-        val statement = connection.createStatement()
-        try
-          statement.executeQuery(query).close()
-          val rows = statement.executeQuery("SELECT pg_backend_pid()")
-          try
-            assert(rows.next())
-            rows.getInt(1)
-          finally rows.close()
-        finally statement.close()
-      }.flatMap(pid => run(connection, pid))
-        .guarantee(IO.blocking(connection.rollback()))
-    }
-
-  // This scenario occupies all three pool connections. Observe the lock on the existing blocker
-  // connection instead of making the observation itself wait for a fourth connection.
-  private def awaitBlockedBy(connection: Connection, blockerPid: Int): IO[Unit] =
-    def poll: IO[Unit] = IO.blocking {
-      val statement = connection.prepareStatement(
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))"
-      )
-      try
-        statement.setInt(1, blockerPid)
-        val rows = statement.executeQuery()
-        try
-          assert(rows.next())
-          rows.getBoolean(1)
-        finally rows.close()
-      finally statement.close()
-    }.flatMap {
-      case true => IO.unit
-      case false => IO.cede *> IO.defer(poll)
-    }
-    poll.timeout(5.seconds)

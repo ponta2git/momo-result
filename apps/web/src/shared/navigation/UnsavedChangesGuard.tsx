@@ -1,6 +1,15 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
-import { UNSAFE_DataRouterContext, useBlocker } from "react-router-dom";
-import type { Location } from "react-router-dom";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { ReactNode } from "react";
+import { useBlocker } from "react-router";
+import type { Location } from "react-router";
 
 import type { UnsavedChangesGuardModel } from "@/shared/navigation/unsavedChangesModel";
 import { Button } from "@/shared/ui/actions/Button";
@@ -17,6 +26,57 @@ type UnsavedChangesGuardProps = {
   description?: string;
   pendingDescription?: string;
 };
+
+const GuardRegistration = createContext<
+  ((guard: UnsavedChangesGuardProps | undefined) => void) | null
+>(null);
+
+// Activity disconnects effects while an editor is hidden. Keep a single router subscription
+// outside it, and never run a hidden editor's discard operation during a permission check.
+export function RetainedNavigationGuard({
+  paused,
+  children,
+}: {
+  paused: boolean;
+  children: ReactNode;
+}) {
+  const [guard, register] = useState<UnsavedChangesGuardProps>();
+  const [retained, setRetained] = useState<"pending" | "dirty">();
+  const protection = guard?.pending ? "pending" : guard?.model.dirty ? "dirty" : undefined;
+  if (!paused && protection !== retained) setRetained(protection);
+
+  return (
+    <GuardRegistration value={register}>
+      {paused
+        ? retained && (
+            <UnsavedChangesRouterGuard
+              // Leaving unmounts the hidden editor. Do not send a protected write on discard.
+              model={{
+                dirty: retained === "dirty",
+                isNavigationAllowed: () => false,
+                onDiscard: () => {},
+              }}
+              pending={retained === "pending"}
+              description="このページを離れると未保存の入力は失われます。編集を続けるには、このページに残って権限を再確認してください。"
+              pendingDescription="入力内容を保護しています。権限の確認が完了するまで、このページでお待ちください。"
+            />
+          )
+        : guard && <UnsavedChangesRouterGuard {...guard} />}
+      {children}
+    </GuardRegistration>
+  );
+}
+
+export function UnsavedChangesGuard(props: UnsavedChangesGuardProps) {
+  const register = useContext(GuardRegistration);
+  useLayoutEffect(() => {
+    if (!register) return;
+    register(props);
+    return () => register(undefined);
+  }, [props, register]);
+
+  return register ? null : <UnsavedChangesRouterGuard {...props} />;
+}
 
 function UnsavedChangesRouterGuard({
   preservesInput,
@@ -36,6 +96,20 @@ function UnsavedChangesRouterGuard({
     },
     [],
   );
+  useEffect(() => {
+    if (!pending && !dirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (isNavigationAllowed()) {
+        return;
+      }
+      if (!pending && saveBeforeLeave?.()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [dirty, isNavigationAllowed, pending, saveBeforeLeave]);
+
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     const shouldBlock =
       (pending || dirty) &&
@@ -79,7 +153,8 @@ function UnsavedChangesRouterGuard({
     const attempt = Symbol("discard");
     discardAttempt.current = attempt;
     try {
-      await onDiscard();
+      const discarded = onDiscard();
+      if (discarded) await discarded;
       if (discardAttempt.current !== attempt) return;
       blocker.proceed();
     } finally {
@@ -114,25 +189,4 @@ function UnsavedChangesRouterGuard({
       onOpenChange={handleOpenChange}
     />
   );
-}
-
-export function UnsavedChangesGuard(props: UnsavedChangesGuardProps) {
-  const dataRouter = useContext(UNSAFE_DataRouterContext);
-  const { dirty, isNavigationAllowed, saveBeforeLeave } = props.model;
-  const { pending } = props;
-
-  useEffect(() => {
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (isNavigationAllowed() || (!pending && !dirty)) {
-        return;
-      }
-      if (!pending && saveBeforeLeave?.()) return;
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [dirty, isNavigationAllowed, pending, saveBeforeLeave]);
-
-  return dataRouter ? <UnsavedChangesRouterGuard {...props} /> : null;
 }

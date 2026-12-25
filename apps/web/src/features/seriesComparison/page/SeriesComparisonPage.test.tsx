@@ -1,8 +1,6 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { SeriesComparisonPage } from "@/features/seriesComparison/page/SeriesComparisonPage";
@@ -26,13 +24,14 @@ import {
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 import { selectOption } from "@/test/selectOption";
 
 setupMsw();
 beforeAll(() => decodeSeriesAnalysisArtifact("aggregateV5", makeSeriesAnalysisAggregate()));
 
 describe("SeriesComparisonPage", () => {
-  it("changes owner metrics without making the focused control inert or refetching analysis", async () => {
+  it("keeps owner metrics usable across changes and clears only the selected match", async () => {
     const user = userEvent.setup();
     let aggregateReads = 0;
     let contextReads = 0;
@@ -66,22 +65,21 @@ describe("SeriesComparisonPage", () => {
       ),
       import("@/features/seriesComparison/page/SeriesAnalysisContextView"),
     ]);
-    const router = createMemoryRouter(
-      [{ path: "/analytics/series", element: <SeriesComparisonPage /> }],
-      {
-        initialEntries: [
-          "/analytics/series?gameTitleId=gt_momotetsu_2&view=context&focusMatchId=match-12",
-        ],
-      },
+    const { router } = renderWithRouter(
+      queryClient,
+      "/analytics/series?gameTitleId=gt_momotetsu_2&view=context&focusMatchId=match-12",
+      [{ path: "/analytics/series", Component: SeriesComparisonPage }],
     );
-    await act(async () => {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
-    });
-    const select = screen.getByRole("combobox", { name: "オーナー比較の指標" });
+    const selected = within(await screen.findByRole("region", { name: "選択中の試合" }));
+    expect(selected.getByRole("link", { name: "第12戦の試合結果を見る" })).toHaveAttribute(
+      "href",
+      "/matches/match-12",
+    );
+    const ledger = selected.getByRole("list", { name: "選択中の試合の順位と成績" });
+    expect(within(ledger).getAllByRole("listitem")).toHaveLength(4);
+    expect(selected.getByText("上位が接戦")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const select = await screen.findByRole("combobox", { name: "オーナー比較の指標" });
     expect(select.closest("[inert]")).toBeNull();
     expect(
       screen.getByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
@@ -114,24 +112,36 @@ describe("SeriesComparisonPage", () => {
         expect(
           screen.getByRole("columnheader", { name: /あかねまみ.*この試合のオーナー/u }),
         ).toHaveAttribute("data-highlighted", "true");
-        expect(new URLSearchParams(router.state.location.search).get("ownerMetric")).toBe(metric);
-        expect(new URLSearchParams(router.state.location.search).get("focusMatchId")).toBe(
-          "match-12",
+        expect(Object.fromEntries(new URLSearchParams(router.state.location.search))).toMatchObject(
+          {
+            ownerMetric: metric,
+            focusMatchId: "match-12",
+          },
         );
         expect(router.state.location.hash).toBe("#metric-owner");
       }
-      expect(aggregateReads).toBe(1);
-      expect(contextReads).toBe(1);
     } finally {
       observer.disconnect();
     }
+
+    await user.click(selected.getByRole("button", { name: "この試合の選択を解除" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "選択中の試合" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText("この試合のオーナー")).not.toBeInTheDocument();
+    const search = new URLSearchParams(router.state.location.search);
+    expect(search.has("focusMatchId")).toBe(false);
+    expect(search.get("ownerMetric")).toBe("assets.average");
+    expect(screen.getByRole("table", { name: "オーナー別の平均総資産" })).toBeInTheDocument();
+    expect(aggregateReads).toBe(1);
+    expect(contextReads).toBe(1);
   });
 
   it("keeps navigation usable while replacement results are pending", async () => {
     const user = userEvent.setup();
     const aggregate = makeSeriesAnalysisAggregate();
     const refresh = createDeferred();
-    let requests = 0;
+    const requests: Array<string | null> = [];
     let statusRequests = 0;
     const nextArtifact = { ...analysisArtifact, artifactId: "artifact-next", inputRevision: "13" };
     server.use(
@@ -143,28 +153,24 @@ describe("SeriesComparisonPage", () => {
           }),
         );
       }),
-      http.get("/api/analytics/series-comparison/v5/aggregate", async () => {
-        requests += 1;
-        if (requests > 1) await refresh.promise;
-        return HttpResponse.json(
-          requests === 1 ? aggregate : { ...aggregate, artifact: nextArtifact },
-        );
+      http.get("/api/analytics/series-comparison/v5/aggregate", async ({ request }) => {
+        const id = new URL(request.url).searchParams.get("artifactId");
+        requests.push(id);
+        if (id !== nextArtifact.artifactId) return;
+        await refresh.promise;
+        return HttpResponse.json({ ...aggregate, artifact: nextArtifact });
       }),
     );
-    await act(async () => {
-      render(
-        <QueryClientProvider client={createTestQueryClient()}>
-          <MemoryRouter
-            initialEntries={["/analytics/series?gameTitleId=gt_momotetsu_2&view=overview"]}
-          >
-            <SeriesComparisonPage />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    });
+    renderWithRouter(
+      createTestQueryClient(),
+      "/analytics/series?gameTitleId=gt_momotetsu_2&view=overview",
+      [{ path: "/analytics/series", Component: SeriesComparisonPage }],
+    );
     const heading = await screen.findByRole("heading", { name: "順位と基礎比較" });
     await user.click(await screen.findByRole("button", { name: "表示を更新" }));
-    await waitFor(() => expect(requests).toBe(2));
+    await waitFor(() =>
+      expect(requests).toEqual([analysisArtifact.artifactId, nextArtifact.artifactId]),
+    );
     await waitFor(() => expect(heading.closest("[inert]")).not.toBeNull());
 
     const flowTab = screen.getByRole("tab", { name: "推移" });

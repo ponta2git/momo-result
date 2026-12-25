@@ -5,36 +5,16 @@ import java.time.Instant
 import munit.FunSuite
 
 import momo.api.domain.ids.*
+import momo.api.testing.MatchFixtures
 
 final class MatchDraftLifecycleSpec extends FunSuite:
   private val createdAt = Instant.parse("2026-05-04T10:00:00Z")
 
-  private def newEditing(status: MatchDraftStatus): MatchDraft.Editable = MatchDraft.editable(
-    common = MatchDraftCommon(
-      id = MatchDraftId.unsafeFromString("d1"),
-      createdByAccountId = AccountId.unsafeFromString("account_m1"),
-      createdByMemberId = Some(MemberId.unsafeFromString("m1")),
-      heldEventId = None,
-      matchNoInEvent = None,
-      gameTitleId = None,
-      layoutFamily = None,
-      seasonMasterId = None,
-      ownerMemberId = None,
-      mapMasterId = None,
-      playedAt = None,
-      totalAssetsImageId = None,
-      revenueImageId = None,
-      incidentLogImageId = None,
-      totalAssetsDraftId = None,
-      revenueDraftId = None,
-      incidentLogDraftId = None,
-      sourceImagesRetainedUntil = None,
-      sourceImagesDeletedAt = None,
-      createdAt = createdAt,
-      updatedAt = createdAt,
-    ),
-    status = status,
-  ).getOrElse(fail(s"invalid editable status=${status.wire}"))
+  private val common = MatchFixtures.draftCommon(
+    MatchDraftId.unsafeFromString("d1"),
+    AccountId.unsafeFromString("account_m1"),
+    createdAt,
+  )
 
   test("smart factory rejects status=Confirmed without confirmedMatchId"):
     val result = MatchDraft.fromInputs(
@@ -69,7 +49,7 @@ final class MatchDraftLifecycleSpec extends FunSuite:
     val assets = Some(OcrDraftId.unsafeFromString("ocr-total-assets"))
     val revenue = Some(OcrDraftId.unsafeFromString("ocr-revenue"))
     val incident = Some(OcrDraftId.unsafeFromString("ocr-incident-log"))
-    val draft = newEditing(MatchDraftStatus.DraftReady).withCommon(_.copy(
+    val draft = MatchDraft.DraftReady(common.copy(
       totalAssetsDraftId = assets,
       revenueDraftId = revenue,
       incidentLogDraftId = incident,
@@ -90,10 +70,10 @@ final class MatchDraftLifecycleSpec extends FunSuite:
     }
 
   test("confirmation rejects running and terminal drafts even with matching references"):
-    val running = newEditing(MatchDraftStatus.OcrRunning)
+    val running = MatchDraft.OcrRunning(common)
     val confirmed =
-      MatchDraft.Confirmed(running.common, MatchId.unsafeFromString("match-confirmed"))
-    val cancelled = MatchDraft.Cancelled(running.common)
+      MatchDraft.Confirmed(common, MatchId.unsafeFromString("match-confirmed"))
+    val cancelled = MatchDraft.Cancelled(common)
     List(running, confirmed, cancelled).foreach { draft =>
       assertEquals(
         MatchDraftConfirmability.validate(draft, None, None, None),
@@ -106,7 +86,7 @@ final class MatchDraftLifecycleSpec extends FunSuite:
     val revenueImage = ImageId.unsafeFromString("image-revenue")
     val totalDraft = OcrDraftId.unsafeFromString("draft-total")
     val incidentDraft = OcrDraftId.unsafeFromString("draft-incident")
-    val draft = newEditing(MatchDraftStatus.DraftReady).withCommon(_.copy(
+    val draft = MatchDraft.DraftReady(common.copy(
       totalAssetsImageId = Some(totalImage),
       revenueImageId = Some(revenueImage),
       totalAssetsDraftId = Some(totalDraft),

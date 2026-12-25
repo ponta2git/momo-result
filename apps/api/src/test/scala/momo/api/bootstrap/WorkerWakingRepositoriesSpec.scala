@@ -12,8 +12,8 @@ import momo.api.domain.{OcrJobInput, *}
 import momo.api.errors.AppError
 import momo.api.repositories.*
 import momo.api.repositories.OcrJobCreationStore.OcrJobCreationRejection
+import momo.api.testing.MatchFixtures
 import momo.api.usecases.queue.WorkerWakeSink
-import momo.api.usecases.testing.MatchFixtures
 
 final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
   private given LoggerFactory[IO] = NoOpFactory[IO]
@@ -132,16 +132,15 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
   test("an ambiguous durable operation invalidates the cursor and returns the original failure"):
     for
       sink <- RecordingSink.create
-      closed <- Ref.of[IO, Int](0)
-      repository = WorkerWakingRepositories.matches(
-        failingMatchesRepository,
-        sink,
-        closed.update(_ + 1),
-      )
+      failure = new IllegalStateException("transaction rolled back")
+      delegate = new StubMatchesRepository:
+        override def update(id: MatchId, change: MatchUpdate, updatedAt: Instant) =
+          IO.raiseError[Either[AppError, MatchRecord]](failure)
+      repository = WorkerWakingRepositories.matches(delegate, sink, IO.unit)
       result <- repository.update(matchRecord.id, MatchFixtures.update(matchRecord), now).attempt
       effects <- sink.effects
     yield
-      assert(result.isLeft)
+      assertEquals(result, Left(failure))
       assertEquals(effects, List("uncertain"))
 
   test("cancellation of an in-flight transaction requests recovery"):
@@ -152,8 +151,8 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
         override def update(id: MatchId, change: MatchUpdate, updatedAt: Instant) =
           started.complete(()).void *> IO.never[Either[AppError, MatchRecord]]
       repository = WorkerWakingRepositories.matches(delegate, sink, IO.unit)
-      fiber <- repository.update(matchRecord.id, MatchFixtures.update(matchRecord), now).start
-      _ <- started.get *> fiber.cancel
+      _ <- repository.update(matchRecord.id, MatchFixtures.update(matchRecord), now)
+        .background.use(_ => started.get)
       effects <- sink.effects
     yield assertEquals(effects, List("uncertain"))
 
@@ -193,14 +192,6 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
       ): IO[Either[AppError, MatchRecord]] = updateResult.get
       override def delete(id: MatchId, actor: Option[AccountId]): IO[Boolean] =
         deleteResult.get
-
-  private def failingMatchesRepository: MatchesRepository[IO] = new StubMatchesRepository:
-    override def update(
-        id: MatchId,
-        change: MatchUpdate,
-        updatedAt: Instant,
-    ): IO[Either[AppError, MatchRecord]] =
-      IO.raiseError(new IllegalStateException("transaction rolled back"))
 
   private abstract class StubMatchesRepository extends MatchesRepository[IO]:
     override def update(
@@ -275,9 +266,6 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     playedAt = now,
     createdAt = now,
     memberValues = List("member-1", "member-2", "member-3", "member-4"),
-    totalAssetsDraftId = None,
-    revenueDraftId = None,
-    incidentLogDraftId = None,
   )
 
   private def ocrPlan =

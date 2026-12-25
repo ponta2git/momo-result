@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { describe, expect, it } from "vitest";
+
 import { decodeSeriesAnalysisArtifact } from "@/shared/api/seriesAnalysisArtifactDecoder";
 import {
   makeOwnerComparisonAggregate,
@@ -18,7 +20,7 @@ import matchContextFixture from "../../../../../docs/schemas/fixtures/series-ana
 import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v4.json";
 
 const artifact = {
-  algorithmVersion: "series-analysis-v15",
+  algorithmVersion: "series-analysis-v16",
   artifactId: "artifact-1",
   artifactSchemaVersion: 11,
   gameTitleId: "title-1",
@@ -45,7 +47,7 @@ function hydrateMembers(value: unknown): unknown {
 }
 
 function artifactResponse(fixture: unknown): Record<string, unknown> {
-  const hydrated = hydrateMembers(structuredClone(fixture));
+  const hydrated = hydrateMembers(fixture);
   if (!isObject(hydrated) || !isObject(hydrated["scope"])) {
     throw new Error("Invalid series analysis test fixture.");
   }
@@ -70,14 +72,9 @@ function includedMatchContextResponse(): Record<string, unknown> {
 /** The API adds the saved note (or null) to every evidence row after payload validation. */
 function evidenceWithNotes() {
   const stored = structuredClone(evidenceDrilldownFixture);
-  return {
-    ...stored,
-    payload: {
-      ...stored.payload,
-      above: stored.payload.above.map((row) => ({ ...row, note: null })),
-      below: stored.payload.below.map((row) => ({ ...row, note: "メモ" })),
-    },
-  };
+  for (const row of stored.payload.above) Object.assign(row, { note: null });
+  for (const row of stored.payload.below) Object.assign(row, { note: "メモ" });
+  return stored;
 }
 
 describe("series analysis artifact response decoder", () => {
@@ -85,24 +82,27 @@ describe("series analysis artifact response decoder", () => {
     ["aggregateV5", aggregateFixture],
     ["reviewV3", reviewFixture],
     ["drilldown", drilldownFixture],
-    ["drilldown", evidenceWithNotes()],
     ["matchContext", includedMatchContextResponse()],
+  ] as const)("%s accepts only the current artifact generation", async (kind, fixture) => {
+    const response = artifactResponse(fixture);
+    await expect(decodeSeriesAnalysisArtifact(kind, response)).resolves.toBe(response);
+    for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99]) {
+      await expect(
+        decodeSeriesAnalysisArtifact(kind, {
+          ...response,
+          artifact: { ...artifact, artifactSchemaVersion },
+        }),
+      ).rejects.toThrow(`Invalid series analysis ${kind} response.`);
+    }
+  });
+
+  it.each([
+    ["drilldown", evidenceWithNotes()],
     ["matchContext", makeSeriesAnalysisExcludedMatchContext("not_in_scope")],
-  ] as const)(
-    "%s accepts only the current artifact generation (case %#)",
-    async (kind, fixture) => {
-      const response = artifactResponse(fixture);
-      await expect(decodeSeriesAnalysisArtifact(kind, response)).resolves.toBe(response);
-      for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 99]) {
-        await expect(
-          decodeSeriesAnalysisArtifact(kind, {
-            ...response,
-            artifact: { ...artifact, artifactSchemaVersion },
-          }),
-        ).rejects.toThrow(`Invalid series analysis ${kind} response.`);
-      }
-    },
-  );
+  ] as const)("%s accepts hydrated note or exclusion data", async (kind, fixture) => {
+    const response = artifactResponse(fixture);
+    await expect(decodeSeriesAnalysisArtifact(kind, response)).resolves.toBe(response);
+  });
 
   it.each([
     ["aggregateV5", aggregateFixture, [3, 4, 5, 6]],
@@ -117,6 +117,21 @@ describe("series analysis artifact response decoder", () => {
         }),
       ).rejects.toThrow(`Invalid series analysis ${kind} response.`);
     }
+  });
+
+  it("accepts the full signed asset gap range and rejects impossible gaps", async () => {
+    const response = artifactResponse(aggregateFixture);
+    const profiles = response["assetStyleProfiles"];
+    if (!isObject(profiles)) throw new Error("Missing asset style profiles.");
+    profiles["blowoutWinThreshold"] = 4_294_967_295;
+    profiles["nearMissSecondThreshold"] = -4_294_967_295;
+    profiles["heavyLossThreshold"] = 2_200_000_000;
+    await expect(decodeSeriesAnalysisArtifact("aggregateV5", response)).resolves.toBe(response);
+
+    profiles["heavyLossThreshold"] = 4_294_967_296;
+    await expect(decodeSeriesAnalysisArtifact("aggregateV5", response)).rejects.toThrow(
+      "Invalid series analysis aggregateV5 response.",
+    );
   });
 
   it("requires owner comparison data in an aggregate", async () => {

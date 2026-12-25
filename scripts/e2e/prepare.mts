@@ -13,8 +13,8 @@ import {
 import { settle } from "../../apps/web/scripts/e2e/settle.mts";
 import { writeSessionFixtureManifest } from "./session-fixture.mts";
 
-// Builds the inputs of `pnpm e2e`, `pnpm e2e:recovery`, and the notification
-// contract from the working tree with the same Dockerfile targets as CI.
+// Builds the inputs of `pnpm e2e` and `pnpm e2e:recovery` from the working
+// tree with the same Dockerfile targets as CI.
 // BuildKit reuses layers by content, so local edits are always rebuilt;
 // nothing is selected by commit SHA.
 const execute = promisify(execFile);
@@ -86,10 +86,10 @@ export async function prepareE2eInputs(repoRoot: string, signal: AbortSignal) {
         await buildImage(images.MOMO_E2E_WORKER_IMAGE),
         await buildImage(images.MOMO_E2E_CONTROLLED_WORKER_IMAGE),
       ] as const)(),
-    runCommand("pnpm", ["edge:build"], {
+    runCommand("pnpm", ["build:all"], {
       cwd: repoRoot,
       env,
-      label: "Edge artifact build",
+      label: "Web and Edge artifact build",
       signal,
     }),
   ]);
@@ -101,7 +101,7 @@ export async function prepareE2eInputs(repoRoot: string, signal: AbortSignal) {
       MOMO_E2E_WORKER_IMAGE: workerId,
       MOMO_E2E_CONTROLLED_WORKER_IMAGE: controlledWorkerId,
       MOMO_E2E_SESSION_FIXTURE_DIR: fixture,
-      MOMO_E2E_EDGE_DIR: join(repoRoot, "apps/edge/dist"),
+      MOMO_E2E_EDGE_DIR: join(repoRoot, "dist/web-edge"),
     })
       .map(([name, value]) => `export ${name}=${shellQuote(value)}\n`)
       .join(""),

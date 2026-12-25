@@ -20,7 +20,12 @@ jobs:
     outputs:
       api: ${{ steps.changes.outputs.api }}
       web: ${{ steps.changes.outputs.web }}
+      web_checks: ${{ steps.changes.outputs.web_checks }}
+      web_ui: ${{ steps.changes.outputs.web_ui }}
+      root_checks: ${{ steps.changes.outputs.root_checks }}
+      edge_checks: ${{ steps.changes.outputs.edge_checks }}
       analysis: ${{ steps.changes.outputs.analysis }}
+      analysis_release: ${{ steps.changes.outputs.analysis_release }}
       analysis_image: ${{ steps.changes.outputs.analysis_image }}
       runtime: ${{ steps.changes.outputs.runtime }}
       system_e2e: ${{ steps.changes.outputs.system_e2e }}
@@ -36,17 +41,12 @@ jobs:
           # The PR merge commit's parents contain both endpoint trees for diff.
           fetch-depth: 2
           persist-credentials: false
-      - name: Check changed-file whitespace
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: git diff --check "${BASE_SHA}" "${HEAD_SHA}" --
-      - name: Classify changed paths
+      - name: Check whitespace and classify the tested merge
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+        run: scripts/ci/classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}" "${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
 
   branch-policy:
     name: Pull request branch policy
@@ -98,48 +98,49 @@ jobs:
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.web == 'true'
     uses: ./.github/workflows/web.yml
     with:
+      check_web: ${{ needs.classify.outputs.web_checks == 'true' }}
+      check_ui: ${{ needs.classify.outputs.web_ui == 'true' }}
+      check_scripts: ${{ needs.classify.outputs.root_checks == 'true' }}
+      check_edge: ${{ needs.classify.outputs.edge_checks == 'true' }}
       package_edge: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
-  analysis:
-    name: Analysis worker
+  worker-quality:
+    name: Worker quality
     needs: classify
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.analysis == 'true'
+    uses: ./.github/workflows/worker-quality.yml
+    with:
+      test_release: ${{ needs.classify.outputs.analysis_release == 'true' }}
+
+  worker:
+    name: Worker images
+    needs: classify
+    if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.analysis_image == 'true'
     uses: ./.github/workflows/processing-worker.yml
     with:
-      verify_image: ${{ needs.classify.outputs.analysis_image == 'true' }}
       package_image: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
   runtime:
     name: Runtime smoke
     needs: classify
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.runtime == 'true'
-    uses: ./.github/workflows/deploy.yml
+    uses: ./.github/workflows/runtime.yml
     with:
       package_image: ${{ needs.classify.outputs.system_e2e == 'true' }}
 
   system-e2e:
     name: System E2E
-    needs: [classify, runtime, analysis, web]
+    needs: [classify, runtime, worker, web]
     if: github.event.pull_request.base.ref != 'master' && needs.classify.outputs.system_e2e == 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/system-e2e.yml
     with:
-      edge_artifact_id: ${{ needs.web.outputs.edge_artifact_id }}
-      edge_artifact_digest: ${{ needs.web.outputs.edge_artifact_digest }}
-      edge_run_attempt: ${{ needs.web.outputs.edge_run_attempt }}
-      runtime_artifact_id: ${{ needs.runtime.outputs.artifact_id }}
-      runtime_artifact_digest: ${{ needs.runtime.outputs.artifact_digest }}
-      runtime_artifact_name: ${{ needs.runtime.outputs.artifact_name }}
-      runtime_image_ref: ${{ needs.runtime.outputs.image_ref }}
-      runtime_run_attempt: ${{ needs.runtime.outputs.run_attempt }}
-      worker_metadata_id: ${{ needs.analysis.outputs.metadata_artifact_id }}
-      worker_metadata_digest: ${{ needs.analysis.outputs.metadata_artifact_digest }}
-      worker_metadata_name: ${{ needs.analysis.outputs.metadata_artifact_name }}
-      worker_run_attempt: ${{ needs.analysis.outputs.producer_run_attempt }}
-      controlled_worker_artifact_id: ${{ needs.analysis.outputs.controlled_worker_artifact_id }}
-      controlled_worker_artifact_digest: ${{ needs.analysis.outputs.controlled_worker_artifact_digest }}
-      controlled_worker_run_attempt: ${{ needs.analysis.outputs.controlled_worker_run_attempt }}
-      session_fixture_artifact_id: ${{ needs.runtime.outputs.session_fixture_artifact_id }}
-      session_fixture_artifact_digest: ${{ needs.runtime.outputs.session_fixture_artifact_digest }}
+      producers: >-
+        {"runtime":${{ toJSON(needs.runtime.outputs) }},
+         "worker":${{ toJSON(needs.worker.outputs) }},
+         "web":${{ toJSON(needs.web.outputs) }}}
 
   pr-ready:
     name: pr-ready
@@ -151,11 +152,15 @@ jobs:
       - workflow-lint
       - api
       - web
-      - analysis
+      - worker-quality
+      - worker
       - runtime
       - system-e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,19 +168,30 @@ jobs:
       - name: Confirm required PR gates
         env:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_SELECTION: ${{ toJSON(needs.classify.outputs) }}
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           BRANCH_POLICY_RESULT: ${{ needs.branch-policy.result }}
           PUBLIC_SAFETY_RESULT: ${{ needs.public-safety.result }}
-          WORKFLOW_LINT_EXPECTED: ${{ needs.classify.outputs.workflow }}
+          PUBLIC_SAFETY_CHECKS: ${{ needs.public-safety.outputs.checks }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
-          API_EXPECTED: ${{ needs.classify.outputs.api }}
+          WORKFLOW_LINT_CHECKS: ${{ needs.workflow-lint.outputs.checks }}
           API_RESULT: ${{ needs.api.result }}
-          WEB_EXPECTED: ${{ needs.classify.outputs.web }}
+          API_CHECKS: ${{ needs.api.outputs.checks }}
           WEB_RESULT: ${{ needs.web.result }}
-          ANALYSIS_EXPECTED: ${{ needs.classify.outputs.analysis }}
-          ANALYSIS_RESULT: ${{ needs.analysis.result }}
-          RUNTIME_EXPECTED: ${{ needs.classify.outputs.runtime }}
+          WEB_CHECKS: ${{ needs.web.outputs.checks }}
+          WORKER_QUALITY_RESULT: ${{ needs.worker-quality.result }}
+          WORKER_QUALITY_CHECKS: ${{ needs.worker-quality.outputs.checks }}
+          WORKER_RESULT: ${{ needs.worker.result }}
+          WORKER_CHECKS: ${{ needs.worker.outputs.checks }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
-          SYSTEM_E2E_EXPECTED: ${{ needs.classify.outputs.system_e2e }}
+          RUNTIME_CHECKS: ${{ needs.runtime.outputs.checks }}
           SYSTEM_E2E_RESULT: ${{ needs.system-e2e.result }}
-        run: scripts/ci/check-pr-ready.sh
+          SYSTEM_E2E_CHECKS: ${{ needs.system-e2e.outputs.checks }}
+        run: scripts/ci/check-workflow-gates.sh pr
+      - name: Summarize PR jobs
+        if: "!cancelled()"
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/summarize-pr-jobs.sh

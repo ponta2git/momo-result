@@ -10,7 +10,7 @@ const (
 	runtimeRepository  = "registry.fly.io/momo-result"
 	analysisRepository = "registry.fly.io/momo-result-analysis"
 	http4sRepository   = "https://github.com/ponta2git/http4s.git"
-	http4sScalaVersion = "3.3.8"
+	http4sScalaVersion = "3.3.9"
 )
 
 // runIdentity names the producing run, not the current workflow's retry attempt.
@@ -22,6 +22,13 @@ type runIdentity struct {
 
 func (i runIdentity) valid() bool {
 	return positiveIDPattern.MatchString(i.RunID) && positiveIDPattern.MatchString(i.RunAttempt) && commitPattern.MatchString(i.Commit)
+}
+
+// Decimal attempt numbers are positive and never have leading zeroes. Compare
+// without a machine-width conversion or floating point rounding.
+func (i runIdentity) includes(attempt string) bool {
+	return positiveIDPattern.MatchString(attempt) &&
+		(len(attempt) < len(i.RunAttempt) || (len(attempt) == len(i.RunAttempt) && attempt <= i.RunAttempt))
 }
 
 func (i runIdentity) imageRef(repository string) string {
@@ -225,30 +232,4 @@ func outputFields(value object, pairs ...string) string {
 		fmt.Fprintf(&result, "%s=%s\n", pairs[index], value.text(pairs[index+1]))
 	}
 	return result.String()
-}
-
-func runtimeReleaseSelection(args []string) (string, error) {
-	source := runIdentity{args[0], args[2], args[1]}
-	if !source.valid() || !positiveIDPattern.MatchString(args[4]) {
-		return "", errors.New("Invalid runtime release candidate identity.")
-	}
-	if args[3] != source.artifact("runtime-image") {
-		return "", errors.New("Runtime artifact name does not match the producer candidate identity.")
-	}
-	if args[6] != source.imageRef(runtimeRepository) {
-		return "", errors.New("Runtime image reference does not match the producer candidate identity.")
-	}
-	if _, err := normalizeArtifactDigest(args[5]); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("artifact_id=%s\nartifact_name=%s\ncandidate_run_attempt=%s\nimage_ref=%s\n", args[4], args[3], args[2], args[6]), nil
-}
-
-func analysisReleaseSelection(args []string) error {
-	if !positiveIDPattern.MatchString(args[0]) || !positiveIDPattern.MatchString(args[1]) || !positiveIDPattern.MatchString(args[3]) ||
-		args[2] != "analysis-candidate-metadata-"+args[0]+"-"+args[1] {
-		return errors.New("Worker metadata does not match the selected producer identity.")
-	}
-	_, err := normalizeArtifactDigest(args[4])
-	return err
 }

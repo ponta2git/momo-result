@@ -2,6 +2,10 @@ name: public-safety
 
 on:
   workflow_call:
+    outputs:
+      checks:
+        value: >-
+          public-safety=${{ jobs.public-safety.outputs.checked || 'skipped' }}
 
 permissions:
   contents: read
@@ -10,6 +14,8 @@ jobs:
   public-safety:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

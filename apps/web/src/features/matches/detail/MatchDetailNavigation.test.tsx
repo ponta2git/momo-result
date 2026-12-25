@@ -1,9 +1,7 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw/http";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MatchDetailPage } from "@/features/matches/detail/MatchDetailPage";
 import { invalidateAfterMatchUpdated } from "@/shared/api/cacheInvalidation";
@@ -16,6 +14,7 @@ import { makeFourPlayerResults, makeMatchDetail } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
@@ -100,18 +99,14 @@ function installDetails(records: MatchDetailResponse[]) {
 
 function renderJourney(firstId = "journey-a") {
   const queryClient = createTestQueryClient();
-  const router = createMemoryRouter(
+  const { router } = renderWithRouter(
+    queryClient,
+    [origin, detailHref(firstId)],
     [
       { path: "/matches/:matchId", element: <MatchDetailPage /> },
       { path: "/matches", element: <p>元の試合一覧</p> },
       { path: "/held-events/:heldEventId", element: <p>所属開催</p> },
     ],
-    { initialEntries: [origin, detailHref(firstId)], initialIndex: 1 },
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
   );
   return { queryClient, router };
 }
@@ -119,7 +114,7 @@ function renderJourney(firstId = "journey-a") {
 function nextMatch() {
   return screen.getByRole("link", { name: /^後の試合/u });
 }
-function currentHref(router: ReturnType<typeof createMemoryRouter>) {
+function currentHref(router: ReturnType<typeof renderJourney>["router"]) {
   const { pathname, search, hash } = router.state.location;
   return `${pathname}${search}${hash}`;
 }
@@ -162,7 +157,9 @@ describe("MatchDetail adjacent navigation", () => {
       screen.getByRole("link", { name: "前後の戦績を見る" }).getAttribute("href") ?? "",
       "https://momo-result.local",
     );
-    expect(Object.fromEntries(comparison.searchParams)).toMatchObject({
+    expect(comparison.pathname).toBe("/analytics/series");
+    expect(Object.fromEntries(comparison.searchParams)).toEqual({
+      view: "flow",
       gameTitleId: "game-b",
       seasonMasterId: "season-b",
       mapMasterId: "map-b",
@@ -211,6 +208,7 @@ describe("MatchDetail adjacent navigation", () => {
     const discard = await screen.findByRole("alertdialog", {
       name: "未保存の変更を破棄しますか？",
     });
+    expect(discard).not.toHaveTextContent("OCR");
     await user.click(within(discard).getByRole("button", { name: "キャンセル" }));
     expect(input).toHaveValue("まだ保存していない本文");
     await user.click(screen.getByRole("button", { name: "保存" }));
@@ -252,6 +250,7 @@ describe("MatchDetail adjacent navigation", () => {
     await screen.findByText("開催Aのメモ");
     await user.click(screen.getByRole("button", { name: "削除" }));
     const dialog = await screen.findByRole("alertdialog", { name: "試合を削除しますか？" });
+    expect(deleteRequests).toBe(0);
     expect(screen.queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
 
@@ -335,6 +334,7 @@ describe("MatchDetail adjacent navigation", () => {
     const { a, b } = makeJourney();
     const records = installDetails([a, b]);
     const { queryClient } = renderJourney();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
     await screen.findByText("開催Aのメモ");
     await editNote(user);
     records.delete(a.matchId);
@@ -342,14 +342,23 @@ describe("MatchDetail adjacent navigation", () => {
       await queryClient.invalidateQueries({ queryKey: matchKeys.detail(a.matchId), exact: true });
     });
     await screen.findByRole("heading", { name: "試合が見つかりません" });
-    expect(screen.getByRole("textbox", { name: "退避した未保存の試合メモ" })).toHaveValue(
-      "まだ保存していない本文",
-    );
+    const recovery = screen.getByRole("textbox", { name: "退避した未保存の試合メモ" });
+    expect(recovery).toHaveValue("まだ保存していない本文");
+    expect(recovery).toHaveAttribute("readonly");
+    expect(screen.queryByText("開催Aのメモ")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "メモをコピー" }));
+    await screen.findByText("未保存のメモをコピーしました。");
+    expect(writeText).toHaveBeenCalledWith("まだ保存していない本文");
     expect(screen.queryByRole("heading", { name: "順位・総資産" })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "前後の試合" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "試合一覧へ" }));
     const dialog = await screen.findByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "破棄して移動" }));
+    await user.click(within(dialog).getByRole("button", { name: "キャンセル" }));
+    expect(recovery).toHaveValue("まだ保存していない本文");
+    await user.click(screen.getByRole("button", { name: "未保存のメモを破棄" }));
+    expect(recovery).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "試合一覧へ" }));
     expect(await screen.findByText("元の試合一覧")).toBeInTheDocument();
   });
 

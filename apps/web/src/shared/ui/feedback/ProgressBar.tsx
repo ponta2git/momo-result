@@ -1,7 +1,7 @@
 import { Progress as BaseProgress } from "@base-ui/react/progress";
-import { m, useReducedMotionConfig } from "motion/react";
+import { m } from "motion/react";
 
-import { instantMotionTransition, politeMotionTransition } from "@/shared/ui/motion/transitions";
+import { useIndicatorMotionKey } from "@/shared/ui/motion/transitions";
 
 type ProgressBarProps = {
   "aria-label": string;
@@ -24,7 +24,7 @@ export function ProgressBar({
   max,
   value,
 }: ProgressBarProps) {
-  const reduceMotion = useReducedMotionConfig();
+  const indicatorKey = useIndicatorMotionKey();
   const progress = normalizedProgress(value, max);
 
   return (
@@ -36,11 +36,11 @@ export function ProgressBar({
       value={progress.value}
     >
       <m.div
+        key={indicatorKey}
         animate={{ scaleX: progress.ratio }}
         className="h-full w-full origin-left bg-action"
         data-progress-indicator=""
         initial={false}
-        transition={reduceMotion ? instantMotionTransition : politeMotionTransition}
       />
     </BaseProgress.Root>
   );

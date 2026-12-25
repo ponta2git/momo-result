@@ -3,11 +3,11 @@ package momo.api.adapters.postgres
 import cats.MonadThrow
 import cats.effect.MonadCancelThrow
 import cats.syntax.all.*
-import doobie.*
-import doobie.enumerated.SqlState
-import doobie.implicits.*
-import doobie.postgres.implicits.*
-import doobie.postgres.sqlstate
+import org.typelevel.doobie.*
+import org.typelevel.doobie.enumerated.SqlState
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.postgres.sqlstate
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given

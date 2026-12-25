@@ -14,14 +14,14 @@ test("keeps the mobile search draft through layout changes and applies it only o
     seasonMasterId,
   });
   const requests: URLSearchParams[] = [];
-  await page.route(/\/api\/matches(?:\?.*)?$/u, async (route) => {
-    requests.push(new URL(route.request().url()).searchParams);
-    await route.fallback();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/matches") requests.push(url.searchParams);
   });
   await page.setViewportSize({ height: 844, width: 320 });
   await page.goto(`/matches?${initialSearch.toString()}`);
   const list = page.getByRole("region", { exact: true, name: "確定済みの試合" });
-  await expect(list).toContainText("2試合");
+  await expect(list.getByText("2試合", { exact: true })).toBeVisible();
   const initialRequests = requests.length;
 
   const searchTrigger = page.getByRole("button", { name: /^検索条件/u });
@@ -45,10 +45,8 @@ test("keeps the mobile search draft through layout changes and applies it only o
   await dialog.getByRole("button", { name: "この条件で検索" }).click();
 
   await expect(dialog).not.toBeVisible();
-  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("ボンビー");
-  // "1試合" also matches the retained "第1試合" row; wait for the deferred list request itself.
-  await expect.poll(() => requests.at(-1)?.get("q")).toBe("ボンビー");
-  await expect(list).toContainText("1試合");
+  await expect(page).toHaveURL((url) => url.searchParams.get("q") === "ボンビー");
+  await expect(list.getByText("1試合", { exact: true })).toBeVisible();
   expect(Object.fromEntries(requests.at(-1) ?? [])).toMatchObject({
     ...Object.fromEntries(initialSearch),
     kind: "match",
@@ -62,11 +60,11 @@ test("keeps the mobile search draft through layout changes and applies it only o
   await expect(page).toHaveURL("/exports?matchId=match-1");
   await expect(page.getByRole("region", { name: "出力条件" })).toBeVisible();
   await page.goBack();
-  await expect(list).toContainText("1試合");
+  await expect(list.getByText("1試合", { exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("q")).toBe("ボンビー");
 
   await page.getByRole("button", { name: "メモ「ボンビー」 を解除" }).click();
-  await expect(list).toContainText("2試合");
+  await expect(list.getByText("2試合", { exact: true })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("q")).toBeNull();
   expect(new URL(page.url()).searchParams.get("heldEventId")).toBe(heldEventId);
 });
@@ -76,22 +74,20 @@ test("waits for the member aliases and assigns OCR results after a failed read i
 }) => {
   await installUiAuth(page);
   const review = makeMatchDraftReviewResponse("alias-review");
-  const payload = {
-    ...draftPayload,
-    players: draftPayload.players.map((player, index) => ({
+  const players = [];
+  for (const [index, player] of draftPayload.players.entries()) {
+    const name = index === 0 ? "青チーム社長" : null;
+    players.push({
       ...player,
       member_id: null,
-      raw_player_name: { ...player.raw_player_name, value: index === 0 ? "青チーム社長" : null },
-    })),
-  };
+      raw_player_name: { ...player.raw_player_name, raw_text: name, value: name },
+    });
+  }
+  const payload = { ...draftPayload, players };
+  review.sourceImages = [];
+  for (const draft of review.ocrDrafts ?? []) draft.payloadJson = payload;
   await page.route("**/api/match-drafts/alias-review/review", (route) =>
-    route.fulfill({
-      json: {
-        ...review,
-        sourceImages: [],
-        ocrDrafts: review.ocrDrafts?.map((draft) => ({ ...draft, payloadJson: payload })),
-      },
-    }),
+    route.fulfill({ json: review }),
   );
   let recovered = false;
   await page.route("**/api/member-aliases", (route) =>

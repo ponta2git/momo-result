@@ -2,72 +2,32 @@
 import { describe, expect, it } from "vitest";
 
 import { createEmptyMatchForm } from "@/features/matches/workspace/matchFormTypes";
-import { createSampleDraft } from "@/features/matches/workspace/review/sampleDrafts";
 import {
   dedupeWorkspaceErrors,
   draftIdsFromDetail,
   draftsByKind,
   prefillFromDraftSummary,
 } from "@/features/matches/workspace/workspaceDerivations";
-import type { MatchDraftDetailResponse } from "@/shared/api/matchDrafts";
+import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview";
 
-describe("draftsByKind", () => {
-  it("looks up drafts by id and groups them by slot kind", () => {
-    const ta = createSampleDraft("total_assets");
-    const rev = createSampleDraft("revenue");
-    const inc = createSampleDraft("incident_log");
-
-    const result = draftsByKind(
-      { total_assets: ta.draftId, revenue: rev.draftId, incident_log: inc.draftId },
-      [ta, rev, inc],
-    );
-
-    expect(result.total_assets).toBe(ta);
-    expect(result.revenue).toBe(rev);
-    expect(result.incident_log).toBe(inc);
-  });
-
-  it("yields undefined for slots whose ids do not appear in the draft list", () => {
-    const ta = createSampleDraft("total_assets");
-
-    const result = draftsByKind({ total_assets: ta.draftId, revenue: "missing-id" }, [ta]);
-
-    expect(result.total_assets).toBe(ta);
-    expect(result.revenue).toBeUndefined();
-    expect(result.incident_log).toBeUndefined();
-  });
-});
-
-function detail(overrides: Partial<MatchDraftDetailResponse> = {}): MatchDraftDetailResponse {
-  return {
-    matchDraftId: "match-draft-1",
-    status: "needs_review",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    ...overrides,
-  };
-}
-
-describe("draftIdsFromDetail", () => {
-  it("maps draft id fields to their slot kinds", () => {
-    expect(
-      draftIdsFromDetail(
-        detail({
-          totalAssetsDraftId: "ta-1",
-          revenueDraftId: "rev-1",
-          incidentLogDraftId: "inc-1",
-        }),
-      ),
-    ).toEqual({
-      total_assets: "ta-1",
-      revenue: "rev-1",
-      incident_log: "inc-1",
+describe("review draft selection", () => {
+  it("assigns OCR readings by the active draft IDs, regardless of response order", () => {
+    const { draft, ocrDrafts } = makeMatchDraftReviewResponse("review");
+    const readings = draftsByKind(draftIdsFromDetail(draft), ocrDrafts?.toReversed());
+    expect(readings).toMatchObject({
+      total_assets: { draftId: "review-total" },
+      revenue: { draftId: "review-revenue" },
+      incident_log: { draftId: "review-incident" },
     });
   });
 
-  it("omits slot keys whose ids are absent", () => {
-    expect(draftIdsFromDetail(detail({ totalAssetsDraftId: "ta-1" }))).toEqual({
-      total_assets: "ta-1",
+  it("does not borrow older readings for a replaced or missing slot", () => {
+    const { draft, ocrDrafts } = makeMatchDraftReviewResponse("review");
+    draft.revenueDraftId = "replacement";
+    delete draft.incidentLogDraftId;
+    const readings = draftsByKind(draftIdsFromDetail(draft), ocrDrafts);
+    expect(readings).toEqual({
+      total_assets: expect.objectContaining({ draftId: "review-total" }),
     });
   });
 });
@@ -83,28 +43,30 @@ describe("dedupeWorkspaceErrors", () => {
     };
     const distinct = { ...duplicate, detail: "別の取得処理に失敗しました。" };
 
-    expect(dedupeWorkspaceErrors([duplicate, duplicate, distinct])).toEqual([duplicate, distinct]);
+    expect(dedupeWorkspaceErrors([duplicate, { ...duplicate }, distinct])).toEqual([
+      duplicate,
+      distinct,
+    ]);
   });
 });
 
 describe("prefillFromDraftSummary", () => {
-  const base = createEmptyMatchForm("2026-01-01T09:00");
-
-  it("overrides only the fields the summary supplies", () => {
-    const result = prefillFromDraftSummary(base, {
-      status: "needs_review",
+  it("preserves the manual defaults for values missing from the draft", () => {
+    const base = {
+      ...createEmptyMatchForm("2026-01-01T09:00"),
+      ownerMemberId: "member_eu",
+      mapMasterId: "west",
+      seasonMasterId: "current",
+    };
+    const setup = {
       gameTitleId: "gt_world",
       heldEventId: "held-99",
       matchNoInEvent: 5,
       playedAt: "2026-09-09T20:00",
+    };
+    expect(prefillFromDraftSummary(base, { status: "needs_review", ...setup })).toEqual({
+      ...base,
+      ...setup,
     });
-
-    expect(result.gameTitleId).toBe("gt_world");
-    expect(result.heldEventId).toBe("held-99");
-    expect(result.matchNoInEvent).toBe(5);
-    expect(result.playedAt).toBe("2026-09-09T20:00");
-    expect(result.mapMasterId).toBe(base.mapMasterId);
-    expect(result.seasonMasterId).toBe(base.seasonMasterId);
-    expect(result.ownerMemberId).toBe(base.ownerMemberId);
   });
 });

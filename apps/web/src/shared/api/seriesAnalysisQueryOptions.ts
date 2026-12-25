@@ -16,6 +16,7 @@ import type {
   SeriesAnalysisDrilldownQuery,
   SeriesAnalysisMatchContextQuery,
   SeriesAnalysisQuery,
+  SeriesAnalysisReviewQuery,
   SeriesAnalysisOutlookSummaryQuery,
   SeriesAnalysisOutlookWindowQuery,
   SeriesAnalysisOutlookExamplesQuery,
@@ -107,7 +108,7 @@ export function seriesAnalysisAggregateQueryOptions(query: SeriesAnalysisQuery |
 }
 
 export function seriesAnalysisReviewQueryOptions(
-  query: SeriesAnalysisQuery | undefined,
+  query: SeriesAnalysisReviewQuery | undefined,
   enabled = true,
 ) {
   return queryOptions({

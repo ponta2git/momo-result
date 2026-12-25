@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import type { components } from "@/shared/api/generated";
 import { incidentMastersSeed, mswState, now } from "@/test/msw/fixtures";

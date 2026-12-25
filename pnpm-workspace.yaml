@@ -1,3 +1,7 @@
-packages:
-  - "apps/web"
-  - "apps/edge"
+# Root commands also dispatch to standalone projects without a root install.
+verifyDepsBeforeRun: false
+
+allowBuilds:
+  cpu-features: false
+  protobufjs: false
+  ssh2: false

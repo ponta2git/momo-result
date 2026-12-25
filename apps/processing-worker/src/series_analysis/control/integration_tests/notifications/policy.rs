@@ -435,9 +435,9 @@ async fn real_postgres_notification_baseline_advances_only_with_success() -> Smo
     let added = next_revision(&harness.client, &first, "after-off").await?;
     harness.publish(&added, &["match_mutation"]).await?;
     harness.expect_matches(&added, &[SECOND_MATCH]).await?;
-    // The local receiver always returns 503. Success still consumes this input baseline.
+    // Publication advances the baseline even when the queued notification is never persisted.
     edit_match(&harness.client, MATCH_ID).await?;
-    let changed = next_revision(&harness.client, &added, "after-send-failure").await?;
+    let changed = next_revision(&harness.client, &added, "after-handoff").await?;
     harness.publish(&changed, &["match_mutation"]).await?;
     harness.expect_matches(&changed, &[MATCH_ID]).await?;
 

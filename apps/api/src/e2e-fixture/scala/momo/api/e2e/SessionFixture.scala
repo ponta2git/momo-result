@@ -7,8 +7,8 @@ import java.util.UUID
 import cats.effect.std.SecureRandom
 import cats.effect.{IO, IOApp}
 import cats.syntax.all.*
-import doobie.implicits.*
 import io.circe.Json
+import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.{
   PostgresAppSessionsRepository,

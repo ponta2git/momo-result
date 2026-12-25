@@ -1,14 +1,15 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { AchievementRadarSection } from "@/features/seriesComparison/page/AchievementRadarSection";
 import { achievementKeys } from "@/shared/api/achievementQueryOptions";
 import type { AchievementResource } from "@/shared/api/achievements";
 import { playerRadarAggregateDisplay } from "@/shared/seriesAnalysis/playerRadarDisplay";
+import type { PlayerRadarDisplay } from "@/shared/seriesAnalysis/playerRadarPresentation";
 import { makeAchievedResource } from "@/test/msw/achievementFixtures";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { makeSeriesAnalysisAggregate } from "@/test/msw/seriesAnalysisFixtures";
@@ -37,12 +38,34 @@ const scoringCases: Array<{
   },
 ];
 
+function renderRadar(resource: AchievementResource, radar: PlayerRadarDisplay) {
+  const client = createTestQueryClient();
+  const { gameTitleId, artifact } = resource;
+  client.setQueryData(achievementKeys.publication(gameTitleId, artifact.artifactId), resource);
+  const section = (artifactId: string, current: PlayerRadarDisplay, mapMasterId?: string) => (
+    <AchievementRadarSection
+      gameTitleId={gameTitleId}
+      artifactId={artifactId}
+      radar={current}
+      mapMasterId={mapMasterId}
+    />
+  );
+  const { rerender } = render(section(artifact.artifactId, radar), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{children}</MemoryRouter>
+      </QueryClientProvider>
+    ),
+  });
+  return (artifactId: string, current: PlayerRadarDisplay, mapMasterId?: string) =>
+    rerender(section(artifactId, current, mapMasterId));
+}
+
 describe("AchievementRadarSection", () => {
   it.each(scoringCases)(
     "uses the published $label without a six-axis basis",
     async ({ curve, score, explanation }) => {
       const user = userEvent.setup();
-      const client = createTestQueryClient();
       const resource = makeAchievedResource();
       resource.achievementCurve = curve;
       resource.summaries.forEach((summary) => {
@@ -51,10 +74,6 @@ describe("AchievementRadarSection", () => {
         ponta.earnedPoints = 22;
         ponta.score = score;
       });
-      client.setQueryData(
-        achievementKeys.publication(resource.gameTitleId, resource.artifact.artifactId),
-        resource,
-      );
       const radar = playerRadarAggregateDisplay(makeSeriesAnalysisAggregate());
       radar.basis = null;
       radar.players.forEach((player) => {
@@ -63,17 +82,7 @@ describe("AchievementRadarSection", () => {
           axis.scoreUnavailableReasons = ["basis_unavailable"];
         });
       });
-      render(
-        <QueryClientProvider client={client}>
-          <MemoryRouter>
-            <AchievementRadarSection
-              gameTitleId={resource.gameTitleId}
-              artifactId={resource.artifact.artifactId}
-              radar={radar}
-            />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      renderRadar(resource, radar);
       expect(screen.getByRole("img", { name: "ぽんたの7軸レーダー" })).toHaveAccessibleDescription(
         expect.stringContaining(`実績達成：${score}点`),
       );
@@ -84,30 +93,19 @@ describe("AchievementRadarSection", () => {
 
   it("keeps a complete seven-axis snapshot after a new achievement resource fails instead of combining revisions", async () => {
     const user = userEvent.setup();
-    const client = createTestQueryClient();
-    const resource = makeAchievedResource();
-    client.setQueryData(
-      achievementKeys.publication(resource.gameTitleId, resource.artifact.artifactId),
-      resource,
-    );
-    const original = playerRadarAggregateDisplay(makeSeriesAnalysisAggregate());
-    const radar = {
-      ...original,
-      players: original.players.map((player) => ({
-        ...player,
-        axes: player.axes.map((axis) => ({ ...axis, score: 7 })),
-      })),
-    };
-    const next = {
-      ...radar,
-      players: radar.players.map((player) => ({
-        ...player,
-        axes: player.axes.map((axis) => ({ ...axis, score: 2 })),
-      })),
-    };
+    const radar = playerRadarAggregateDisplay(makeSeriesAnalysisAggregate());
+    const next = structuredClone(radar);
+    for (const player of radar.players) {
+      for (const axis of player.axes) axis.score = 7;
+    }
+    for (const player of next.players) {
+      for (const axis of player.axes) axis.score = 2;
+    }
+    const requests: Array<string | null> = [];
     server.use(
-      http.get("/api/achievements", () =>
-        HttpResponse.json(
+      http.get("/api/achievements", ({ request }) => {
+        requests.push(new URL(request.url).searchParams.get("artifactId"));
+        return HttpResponse.json(
           {
             type: "about:blank",
             title: "Unavailable",
@@ -116,36 +114,29 @@ describe("AchievementRadarSection", () => {
             detail: "unavailable",
           },
           { status: 503 },
-        ),
-      ),
+        );
+      }),
     );
-    const view = (artifactId: string, current: typeof radar) => (
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <AchievementRadarSection
-            gameTitleId={resource.gameTitleId}
-            artifactId={artifactId}
-            radar={current}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
-    const { rerender } = render(view(resource.artifact.artifactId, radar));
+    const change = renderRadar(makeAchievedResource(), radar);
     expect(screen.getByRole("img", { name: "ぽんたの7軸レーダー" })).toHaveAccessibleDescription(
       /平均順位：7点.*実績達成：10点/u,
     );
-    rerender(view("artifact-next", next));
+    change("artifact-next", next);
     expect(await screen.findByText("実績達成の数値を取得できません")).toBeVisible();
     expect(screen.getByRole("img", { name: "ぽんたの7軸レーダー" })).toHaveAccessibleDescription(
       /平均順位：7点.*実績達成：10点/u,
     );
-    expect(
-      screen.getByRole("img", { name: "ぽんたの7軸レーダー" }),
-    ).not.toHaveAccessibleDescription(/平均順位：2点/u);
+    expect(requests).toEqual(["artifact-next"]);
     await user.click(screen.getByRole("button", { name: "プレーヤーレーダーの数値を表で見る" }));
     expect(screen.getByRole("link", { name: "実績リストを開く" })).toHaveAttribute(
       "href",
       "/achievements?gameTitleId=gt_momotetsu_2",
+    );
+
+    change("artifact-next", next, "map_east");
+    expect(screen.queryByRole("img", { name: "ぽんたの7軸レーダー" })).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "ぽんたの6軸レーダー" })).toHaveAccessibleDescription(
+      /平均順位：2点/u,
     );
   });
 });

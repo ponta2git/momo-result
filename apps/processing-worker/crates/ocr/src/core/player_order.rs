@@ -1,4 +1,4 @@
-use image::DynamicImage;
+use image::{DynamicImage, RgbImage};
 use serde::Serialize;
 
 use super::{
@@ -6,8 +6,7 @@ use super::{
     geometry::GeometryError,
     preprocess::prepare_slot_name_variants,
     recognition::{
-        PageSegmentationMode, RecognitionError, RecognitionLanguage, recognize_color,
-        recognize_gray,
+        PageSegmentationMode, RecognitionError, RecognitionFrame, RecognitionLanguage, rgb_pixels,
     },
     scale_profile_rect,
 };
@@ -59,9 +58,14 @@ pub(super) fn detect(
         };
         let rect = scale_profile_rect(profile, image.width(), image.height())?;
         let slot_image = crop(image, rect)?;
-        let (detected_color, color_confidence) = dominant_color(&slot_image);
-        let (raw_player_name, name_confidence) =
-            recognize_slot_name(&slot_image, aliases, recognition)?;
+        let rgb = rgb_pixels(&slot_image);
+        let (detected_color, color_confidence) = dominant_color(&rgb);
+        let (raw_player_name, name_confidence) = recognize_slot_name(
+            &slot_image,
+            RecognitionFrame::rgb(&rgb)?,
+            aliases,
+            recognition,
+        )?;
         let play_order =
             u8::try_from(index.saturating_add(1)).map_err(|_error| PlayerOrderError::Geometry)?;
         let expected_color = EXPECTED_COLORS
@@ -100,20 +104,25 @@ pub(super) fn detect(
 
 fn recognize_slot_name(
     image: &DynamicImage,
+    color: RecognitionFrame<'_>,
     aliases: &AliasResolver,
     recognition: &mut dyn RecognitionPort,
 ) -> Result<(Option<String>, Option<f64>), RecognitionError> {
-    let raw_candidates = recognize_raw_name(image, aliases, recognition)?;
-    if let Some(candidate) = raw_candidates
-        .iter()
-        .filter(|candidate| candidate.name.contains("社長") && candidate.score >= 0.8)
-        .max_by(|left, right| left.score.total_cmp(&right.score))
-    {
-        return Ok((Some(candidate.name.clone()), candidate.confidence));
-    }
-    let mut candidates = raw_candidates;
-    for variant in prepare_slot_name_variants(image) {
-        candidates.extend(recognize_name_variant(&variant, aliases, recognition)?);
+    let mut candidates = Vec::new();
+    append_names(color, aliases, recognition, &mut candidates)?;
+    let reliable =
+        |candidate: &NameCandidate| candidate.name.contains("社長") && candidate.score >= 0.8;
+    if candidates.iter().any(reliable) {
+        candidates.retain(reliable);
+    } else {
+        for variant in prepare_slot_name_variants(image) {
+            append_names(
+                RecognitionFrame::gray(&variant)?,
+                aliases,
+                recognition,
+                &mut candidates,
+            )?;
+        }
     }
     Ok(candidates
         .into_iter()
@@ -123,71 +132,34 @@ fn recognize_slot_name(
         }))
 }
 
-fn recognize_raw_name(
-    image: &DynamicImage,
+fn append_names(
+    frame: RecognitionFrame<'_>,
     aliases: &AliasResolver,
     recognition: &mut dyn RecognitionPort,
-) -> Result<Vec<NameCandidate>, RecognitionError> {
-    let mut candidates = Vec::new();
-    for segmentation in [
-        PageSegmentationMode::SingleBlock,
-        PageSegmentationMode::SingleWord,
-    ] {
-        let recognized = recognize_color(
-            recognition,
-            image,
-            RecognitionLanguage::General,
-            segmentation,
-        )?;
-        append_name_candidate(&mut candidates, aliases, &recognized);
-    }
-    Ok(candidates)
-}
-
-fn recognize_name_variant(
-    image: &image::GrayImage,
-    aliases: &AliasResolver,
-    recognition: &mut dyn RecognitionPort,
-) -> Result<Vec<NameCandidate>, RecognitionError> {
-    let mut candidates = Vec::new();
-    for segmentation in [
-        PageSegmentationMode::SingleBlock,
-        PageSegmentationMode::SingleWord,
-    ] {
-        let recognized = recognize_gray(
-            recognition,
-            image,
-            RecognitionLanguage::General,
-            segmentation,
-        )?;
-        append_name_candidate(&mut candidates, aliases, &recognized);
-    }
-    Ok(candidates)
-}
-
-fn append_name_candidate(
     candidates: &mut Vec<NameCandidate>,
-    aliases: &AliasResolver,
-    recognized: &super::RecognizedText,
-) {
-    let identity = aliases.extract(&recognized.text);
-    if let Some(name) = identity.display_name {
-        let mut score = recognized.confidence.unwrap_or(0.0);
-        if name.contains("社長") {
-            score += 0.1;
+) -> Result<(), RecognitionError> {
+    for mode in [
+        PageSegmentationMode::SingleBlock,
+        PageSegmentationMode::SingleWord,
+    ] {
+        let recognized = recognition.recognize(frame, RecognitionLanguage::General, mode)?;
+        if let Some(name) = aliases.extract(&recognized.text).display_name {
+            let score = recognized.confidence.unwrap_or(0.0)
+                + if name.contains("社長") { 0.1 } else { 0.0 };
+            candidates.push(NameCandidate {
+                name,
+                confidence: recognized.confidence,
+                score,
+            });
         }
-        candidates.push(NameCandidate {
-            name,
-            confidence: recognized.confidence,
-            score,
-        });
     }
+    Ok(())
 }
 
-fn dominant_color(image: &DynamicImage) -> (Option<&'static str>, f64) {
+fn dominant_color(image: &RgbImage) -> (Option<&'static str>, f64) {
     let mut saturated = 0_u32;
     let mut counts = [0_u32; 4];
-    for pixel in image.to_rgb8().pixels() {
+    for pixel in image.pixels() {
         let [red, green, blue] = pixel.0;
         let (hue, saturation, value) = rgb_to_hsv(red, green, blue);
         if saturation < 0.45 || value < 0.25 {

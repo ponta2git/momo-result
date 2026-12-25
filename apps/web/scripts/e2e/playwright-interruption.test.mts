@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -7,8 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
+import { isRunning, requireProcessInspection } from "../test/processFixtures.mts";
 import { childEnvironment, runPlaywrightCommand, stopProcessGroup } from "./runtime.mts";
 
 const require = createRequire(import.meta.url);
@@ -20,6 +19,7 @@ test(
   "Playwright interruption runs teardown and stops its detached webServer",
   { skip: process.platform === "win32", timeout: 45_000 },
   async () => {
+    await requireProcessInspection();
     const directory = await mkdtemp(join(tmpdir(), "momo-playwright-interruption-"));
     const serverPidFile = join(directory, "server.pid");
     const startedFile = join(directory, "test-started");
@@ -148,15 +148,5 @@ async function readPid(path: string) {
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     return undefined;
-  }
-}
-
-async function isRunning(pid: number | undefined) {
-  try {
-    const { stdout } = await promisify(execFile)("ps", ["-p", String(pid), "-o", "stat="]);
-    return stdout.trim() !== "" && !stdout.trim().startsWith("Z");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === 1) return false;
-    throw error;
   }
 }

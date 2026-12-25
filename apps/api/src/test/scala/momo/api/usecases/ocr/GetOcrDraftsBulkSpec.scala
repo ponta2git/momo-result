@@ -5,10 +5,11 @@ import java.time.Instant
 import cats.effect.IO
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.adapters.inmemory.InMemoryOcrDraftsRepository
 import momo.api.domain.ids.*
 import momo.api.domain.{OcrDraft, ScreenType}
 import momo.api.errors.AppError
+import momo.api.repositories.OcrDraftsRepository
+import momo.api.testing.AppErrorAssertions.assertValidationFailed
 
 final class GetOcrDraftsBulkSpec extends MomoCatsEffectSuite:
   private val timestamp = Instant.parse("2026-04-29T11:40:16Z")
@@ -26,34 +27,31 @@ final class GetOcrDraftsBulkSpec extends MomoCatsEffectSuite:
     updatedAt = timestamp,
   )
 
-  test("returns drafts in requested order") {
-    for
-      repo <- InMemoryOcrDraftsRepository.create[IO]
-      _ <- repo.create(draft("draft-1", "job-1"))
-      _ <- repo.create(draft("draft-2", "job-2"))
-      result <- GetOcrDraftsBulk[IO](repo)
-        .run(List(OcrDraftId.unsafeFromString("draft-2"), OcrDraftId.unsafeFromString("draft-1")))
-    yield assertEquals(result.map(_.map(_.id.value)), Right(List("draft-2", "draft-1")))
-  }
+  private def service(rows: List[OcrDraft]) = GetOcrDraftsBulk[IO](new OcrDraftsRepository[IO]:
+    def find(id: OcrDraftId): IO[Option[OcrDraft]] =
+      IO.raiseError(new AssertionError("bulk reads must not issue per-draft lookups"))
+    def findMany(ids: List[OcrDraftId]): IO[Map[OcrDraftId, OcrDraft]] =
+      IO {
+        assert(rows.nonEmpty, "an oversized request reached storage")
+        rows.filter(row => ids.contains(row.id)).map(row => row.id -> row).toMap
+      })
 
-  test("rejects too many ids before repository lookups") {
-    val ids = (1 to (OcrDraft.MaxBulkIds + 1)).toList
-      .map(index => OcrDraftId.unsafeFromString(s"draft-$index"))
-    for
-      repo <- InMemoryOcrDraftsRepository.create[IO]
-      result <- GetOcrDraftsBulk[IO](repo).run(ids)
-    yield assertEquals(
-      result,
-      Left(AppError.ValidationFailed(s"ids query must contain at most ${OcrDraft.MaxBulkIds
-          .toString} ids.")),
+  test("returns the full allowed batch in request order") {
+    val rows = List.tabulate(OcrDraft.MaxBulkIds)(i => draft(s"draft-$i", s"job-$i"))
+    service(rows).run(rows.reverse.map(_.id)).map(result =>
+      assertEquals(result, Right(rows.reverse))
     )
   }
 
-  test("returns not found when any requested draft is missing") {
-    for
-      repo <- InMemoryOcrDraftsRepository.create[IO]
-      _ <- repo.create(draft("draft-1", "job-1"))
-      result <- GetOcrDraftsBulk[IO](repo)
-        .run(List(OcrDraftId.unsafeFromString("draft-1"), OcrDraftId.unsafeFromString("missing")))
-    yield assertEquals(result, Left(AppError.NotFound("ocr draft", "missing")))
+  test("rejects the first excess ID before querying storage") {
+    val ids = List.tabulate(OcrDraft.MaxBulkIds + 1)(i => OcrDraftId.unsafeFromString(s"draft-$i"))
+    service(Nil).run(ids).map(result => assertValidationFailed(result, "at most 20"))
+  }
+
+  test("fails the whole batch with only the missing IDs in request order") {
+    val found = draft("found", "job")
+    val ids = List("missing-z", "found", "missing-a").map(OcrDraftId.unsafeFromString)
+    service(List(found)).run(ids).map(result =>
+      assertEquals(result, Left(AppError.NotFound("ocr draft", "missing-z,missing-a")))
+    )
   }

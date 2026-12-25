@@ -29,6 +29,8 @@ func Run(command string, args []string, in io.Reader, out, errOut io.Writer, rep
 	switch command {
 	case "coverage":
 		return coverage(args, out, errOut, repoRoot)
+	case "junit":
+		return junit(args, out, errOut)
 	case "runtime-logs":
 		if len(args) != 0 {
 			return usage(command, errOut)
@@ -52,6 +54,8 @@ func help(command string) string {
 	switch command {
 	case "coverage":
 		return "coverage <web|api> [--root directory] --out directory [--allow-missing]\nWrites raw-summary.json and summary.md. Invalid reports fail and replace previous summaries; --allow-missing allows only absent reports."
+	case "junit":
+		return "junit <report.xml>...\nPrints only aggregate counts for sbt and Vitest JUnit reports. Test failures are counted, not used as the command exit status."
 	case "runtime-logs":
 		return "runtime-logs\nReads JSON log lines on stdin; writes only allowlisted identifiers and counts. Malformed/non-object lines are counted without copying content."
 	case "analysis-report":
@@ -59,9 +63,9 @@ func help(command string) string {
 	case "analysis-summary":
 		return "analysis-summary <report-json> <success|failure|cancelled|skipped>\nWrites Markdown from validated maintenance fields. Missing reports are allowed; unsuccessful operations print follow-up instructions and a fixed CI error annotation without changing the operation result."
 	case "analysis-report-state":
-		return "analysis-report-state <report-json>\nValidates one maintenance report and writes status, a tab, planDigest, and a newline. Planned work requires a nonempty digest. No other input fields are emitted."
+		return "analysis-report-state <report-json> [--applied]\nValidates progress and writes status, a tab, planDigest, and a newline. Planned work requires a nonempty digest. Use --applied only for the immediate apply response. Confirm completion with a subsequent read-only report."
 	default:
-		return "Commands: coverage, runtime-logs, analysis-report, analysis-report-state, analysis-summary"
+		return "Commands: coverage, junit, runtime-logs, analysis-report, analysis-report-state, analysis-summary"
 	}
 }
 

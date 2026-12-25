@@ -2,13 +2,15 @@ import { QueryClientProvider, useSuspenseQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppShell } from "@/app/AppShell";
 import { showToast } from "@/shared/ui/feedback/Toast";
 import { createDeferred } from "@/test/deferred";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 vi.mock("@/app/AppGlobalNav", () => ({
   AppGlobalNav: () => <nav aria-label="グローバルナビゲーション" />,
@@ -34,25 +36,16 @@ describe("AppShell", () => {
       });
       return <button type="button">{data}</button>;
     }
-    const router = createMemoryRouter(
-      [
-        {
-          element: <AppShell />,
-          children: [
-            { element: <h1>保存元のページ</h1>, index: true },
-            { element: <PendingRoute />, path: "next" },
-          ],
-          path: "/",
-        },
-      ],
-      { initialEntries: ["/"] },
-    );
-
-    render(
-      <QueryClientProvider client={createTestQueryClient()}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(createTestQueryClient(), "/", [
+      {
+        element: <AppShell />,
+        children: [
+          { element: <h1>保存元のページ</h1>, index: true },
+          { element: <PendingRoute />, path: "next" },
+        ],
+        path: "/",
+      },
+    ]);
 
     expect(await screen.findByRole("heading", { name: "保存元のページ" })).toBeVisible();
     act(() => {
@@ -77,14 +70,14 @@ describe("AppShell", () => {
   it("resets a cached query error before rendering a newly selected route", async () => {
     const queryClient = createTestQueryClient();
     const queryKey = ["app-shell", "route-recovery"] as const;
-    await queryClient
-      .fetchQuery({
+    await expect(
+      queryClient.fetchQuery({
         queryKey,
         queryFn: async () => {
           throw new Error("cached route error");
         },
-      })
-      .catch(() => undefined);
+      }),
+    ).rejects.toThrow("cached route error");
     let recoveryAttempts = 0;
 
     function RecoveredRoute() {
@@ -98,25 +91,16 @@ describe("AppShell", () => {
       return <h1>{query.data}</h1>;
     }
 
-    const router = createMemoryRouter(
-      [
-        {
-          element: <AppShell />,
-          children: [
-            { element: <h1>移動前のルート</h1>, index: true },
-            { element: <RecoveredRoute />, path: "recovered" },
-          ],
-          path: "/",
-        },
-      ],
-      { initialEntries: ["/"] },
-    );
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(queryClient, "/", [
+      {
+        element: <AppShell />,
+        children: [
+          { element: <h1>移動前のルート</h1>, index: true },
+          { element: <RecoveredRoute />, path: "recovered" },
+        ],
+        path: "/",
+      },
+    ]);
 
     expect(await screen.findByRole("heading", { name: "移動前のルート" })).toBeVisible();
     await act(async () => {
@@ -131,22 +115,9 @@ describe("AppShell", () => {
   it("preserves route-local state across a same-path search change", async () => {
     const user = userEvent.setup();
 
-    const router = createMemoryRouter(
-      [
-        {
-          element: <AppShell />,
-          children: [{ element: <StatefulRoute />, index: true }],
-          path: "/",
-        },
-      ],
-      { initialEntries: ["/?view=first"] },
-    );
-
-    render(
-      <QueryClientProvider client={createTestQueryClient()}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const { router } = renderWithRouter(createTestQueryClient(), "/?view=first", [
+      { path: "/", element: <AppShell />, children: [{ element: <StatefulRoute />, index: true }] },
+    ]);
 
     await user.click(await screen.findByRole("button", { name: "操作回数 0" }));
     expect(screen.getByRole("button", { name: "操作回数 1" })).toBeInTheDocument();
@@ -161,7 +132,6 @@ describe("AppShell", () => {
 
   it("resets the query and route error boundary together on retry", async () => {
     const user = userEvent.setup();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const queryClient = createTestQueryClient();
     const queryKey = ["app-shell", "retry-recovery"] as const;
     let attempts = 0;
@@ -191,19 +161,16 @@ describe("AppShell", () => {
       { initialEntries: ["/"] },
     );
 
-    try {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+      { onCaughtError: () => undefined },
+    );
 
-      await user.click(await screen.findByRole("button", { name: "もう一度読み込む" }));
+    await user.click(await screen.findByRole("button", { name: "もう一度読み込む" }));
 
-      expect(await screen.findByRole("heading", { name: "再試行で復旧" })).toBeVisible();
-      expect(attempts).toBe(2);
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(await screen.findByRole("heading", { name: "再試行で復旧" })).toBeVisible();
+    expect(attempts).toBe(2);
   });
 });

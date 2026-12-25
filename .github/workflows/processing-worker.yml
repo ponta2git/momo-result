@@ -1,4 +1,4 @@
-name: Processing worker
+name: Worker images
 
 on:
   workflow_call:
@@ -8,12 +8,11 @@ on:
         required: false
         default: false
         type: boolean
-      verify_image:
-        description: Build and exercise the production worker image
-        required: false
-        default: true
-        type: boolean
     outputs:
+      checks:
+        value: >-
+          runtime-image=${{ jobs.runtime-image.outputs.checked || 'skipped' }}
+          controlled-worker=${{ jobs.controlled-worker.outputs.checked || 'skipped' }}
       metadata_artifact_digest:
         description: Digest of the producer-attempt candidate metadata artifact
         value: ${{ jobs.runtime-image.outputs.metadata_artifact_digest }}
@@ -40,120 +39,12 @@ permissions:
   contents: read
 
 jobs:
-  analysis-worker:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_DB: momo_result
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - "5432:5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d momo_result"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/momo_result
-    defaults:
-      run:
-        working-directory: apps/processing-worker
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read pinned momo-db revision
-        id: momo-db
-        working-directory: ${{ github.workspace }}
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: |
-            drizzle
-            docs/examples
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        run: |
-          rustup self update
-          rustup show active-toolchain
-
-      - name: Install native OCR build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ca-certificates \
-            clang \
-            libclang-dev \
-            libleptonica-dev \
-            libtesseract-dev \
-            pkg-config \
-            tesseract-ocr-eng \
-            tesseract-ocr-jpn
-
-      # Runner images ship several LLVM releases. bindgen loads the newest libclang but takes
-      # header search paths from the clang on PATH; the two releases' builtin stdatomic.h then
-      # chain through include_next under one include guard, leaving atomic_int undefined for
-      # leptonica's environ.h. Use the libclang that shares the PATH clang's resource directory.
-      - name: Use the libclang that matches clang
-        run: |
-          libclang_dir="$(dirname "$(dirname "$(clang -print-resource-dir)")")"
-          ls "${libclang_dir}"/libclang*.so* > /dev/null
-          echo "LIBCLANG_PATH=${libclang_dir}" >> "${GITHUB_ENV}"
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: apps/processing-worker
-
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Lint check
-        run: cargo clippy --locked --workspace --all-targets
-
-      - name: Test
-        run: cargo test --locked --workspace
-
-      - name: Apply momo-db migrations
-        env:
-          MOMO_DB_BOOTSTRAP_IS_FRESH: "true"
-        run: ../../scripts/ci/apply-momo-db-migrations.sh
-
-      - name: Rust Analysis PostgreSQL control-plane smoke
-        env:
-          ANALYSIS_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          PROCESSING_SCHEDULER_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true"
-        run: ../../scripts/ci/analysis-rust-control-plane-smoke.sh
-
-      - name: Rust OCR PostgreSQL control-plane smoke
-        env:
-          OCR_CONTROL_SMOKE_DATABASE_URL: ${{ env.DATABASE_URL }}
-          ANALYSIS_SMOKE_SERVICES_ARE_ISOLATED: "true"
-        run: ../../scripts/ci/ocr-rust-control-plane-smoke.sh
-
   runtime-image:
     name: Build, scan, and package processing image
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: inputs.verify_image || inputs.package_image
     outputs:
+      checked: ${{ job.status }}
       metadata_artifact_digest: ${{ steps.metadata-upload.outputs.artifact-digest }}
       metadata_artifact_id: ${{ steps.metadata-upload.outputs.artifact-id }}
       metadata_artifact_name: ${{ steps.candidate.outputs.metadata_artifact_name }}
@@ -185,27 +76,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           check-latest: true
 
-      - name: Read pinned momo-db revision
-        id: runtime-momo-db
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.runtime-momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: drizzle
-          persist-credentials: false
+      - uses: ./.github/actions/checkout-momo-db
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -216,8 +92,7 @@ jobs:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
           DOCKER_BUILD_SUMMARY: "false"
         with:
-          cache-from: type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-analysis-v1,ignore-error=true
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-worker-v2' || '' }}
           context: .
           file: apps/processing-worker/Dockerfile
           load: true
@@ -253,7 +128,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: ${{ env.ANALYSIS_IMAGE_REF }}
-          version: v0.73.0
+          version: v0.77.0
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           format: table
@@ -330,6 +205,7 @@ jobs:
     timeout-minutes: 30
     if: inputs.package_image
     outputs:
+      checked: ${{ job.status }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       run_attempt: ${{ steps.candidate.outputs.run_attempt }}
@@ -355,10 +231,7 @@ jobs:
           target: e2e-test
           load: true
           tags: ${{ env.IMAGE_REF }}
-          cache-from: |
-            type=gha,scope=momo-result-ocr-e2e-v1
-            type=gha,scope=momo-result-analysis-v1
-          cache-to: type=gha,mode=max,scope=momo-result-ocr-e2e-v1,ignore-error=true
+          cache-from: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'type=gha,scope=momo-controlled-v2' || '' }}
         timeout-minutes: 20
 
       - name: Save controlled worker

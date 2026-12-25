@@ -38,10 +38,10 @@ function firstDiagnostic(errors: ErrorObject[] | null | undefined) {
 test("reuses validation code while preserving named references, literals and the first diagnostic", () => {
   const compact = shareValidatorSchemas(schema);
   assert.ok(typeof compact === "object");
-  const properties = compact.properties as Record<string, { $ref?: string }>;
-  assert.ok(properties.left?.$ref);
-  assert.deepEqual(properties.left, properties.right);
-  assert.deepEqual(properties.literal, schema.properties.literal);
+  const properties = compact["properties"] as Record<string, { $ref?: string }>;
+  assert.ok(properties["left"]?.$ref);
+  assert.deepEqual(properties["left"], properties["right"]);
+  assert.deepEqual(properties["literal"], schema.properties.literal);
 
   const compiler = new Ajv2020({ inlineRefs: false });
   const original = compiler.compile(schema);
@@ -84,10 +84,10 @@ test("shares repeated shapes containing literal references or properties named a
   };
   const result = shareValidatorSchemas({ $defs: { First: value }, properties: { second: value } });
   assert.ok(typeof result === "object");
-  const definitions = result.$defs as Record<string, { $ref?: string }>;
-  const properties = result.properties as Record<string, { $ref?: string }>;
-  assert.ok(definitions.First?.$ref);
-  assert.deepEqual(properties.second, definitions.First);
+  const definitions = result["$defs"] as Record<string, { $ref?: string }>;
+  const properties = result["properties"] as Record<string, { $ref?: string }>;
+  assert.ok(definitions["First"]?.$ref);
+  assert.deepEqual(properties["second"], definitions["First"]);
 });
 
 test("keeps inherited types for compound schemas and property names", () => {

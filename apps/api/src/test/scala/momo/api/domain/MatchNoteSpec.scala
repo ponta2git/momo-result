@@ -10,7 +10,7 @@ final class MatchNoteSpec extends FunSuite:
 
   test("rejects more than 150 Unicode code points"):
     val result = MatchNoteBody.fromRequiredString("🍑" * 151)
-    assert(result.isLeft)
+    assert(result.left.exists(_.contains("150")), "expected the note length limit")
 
   test("treats Unicode space-only input as absence"):
     assertEquals(MatchNoteBody.fromString("\u00a0\u3000\n"), Right(None))

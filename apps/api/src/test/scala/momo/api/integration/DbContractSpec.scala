@@ -1,7 +1,11 @@
 package momo.api.integration
 
+import java.sql.SQLException
+
+import cats.effect.IO
 import cats.syntax.all.*
-import doobie.implicits.*
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.implicits.*
 
 /**
  * Cross-consumer DB behavior not owned by one API repository.
@@ -13,7 +17,7 @@ import doobie.implicits.*
 final class DbContractSpec extends PublishedArtifactInsertContract:
 
   test("members table is seeded with the four application players"):
-    sql"SELECT id FROM members ORDER BY id".query[String].to[Set].transact(transactor).map { ids =>
+    sql"SELECT id FROM members".query[String].to[Set].transact(transactor).map { ids =>
       assertEquals(
         ids,
         Set("member_ponta", "member_akane_mami", "member_otaka", "member_eu"),
@@ -272,26 +276,50 @@ final class DbContractSpec extends PublishedArtifactInsertContract:
       WHERE artifact_id = $artifactId AND scope_key = 'overall'
     """.update.run
 
+    val staging = "must begin as unattested staging rows"
+    val sealedHeader = "attested staging series analysis artifact headers"
+    val publishedHeader = "published series analysis artifact headers are immutable"
+    val payload = "attested series analysis artifact payloads are immutable"
+
     for
       setupResult <- setup.transact(transactor)
-      directPublishedResult <- insertAlreadyPublished.transact(transactor).attempt
-      directSealedResult <- insertAlreadySealed.transact(transactor).attempt
+      _ = assertEquals(setupResult, (1, 1, 1))
+      _ <- assertRejected(insertAlreadyPublished, "P0001", staging)
+      _ <- assertRejected(insertAlreadySealed, "P0001", staging)
       sealProbeCount <- insertSealProbes.transact(transactor)
-      combinedSealResult <- sealWithHeaderMutation.transact(transactor).attempt
-      wrongSchemaResult <- sealWrongSchema.transact(transactor).attempt
-      sealedHeaderResult <- mutateSealedHeader.transact(transactor).attempt
-      unsealResult <- unsealArtifact.transact(transactor).attempt
-      combinedPublishResult <- combineMutationWithPublication.transact(transactor).attempt
-      sealedPayloadResult <- mutateSealedPayload.transact(transactor).attempt
+      _ = assertEquals(sealProbeCount, 2)
+      _ <- assertRejected(sealWithHeaderMutation, "P0001", "must be an exact seal-only transition")
+      _ <- assertRejected(
+        sealWrongSchema,
+        "23514",
+        "series_analysis_artifacts_validation_schema_check"
+      )
+      _ <- assertRejected(mutateSealedHeader, "P0001", sealedHeader)
+      _ <- assertRejected(unsealArtifact, "P0001", sealedHeader)
+      _ <- assertRejected(combineMutationWithPublication, "P0001", sealedHeader)
+      _ <- assertRejected(mutateSealedPayload, "P0001", payload)
       published <- publishStaging.transact(transactor)
-      headerResult <- mutateHeader.transact(transactor).attempt
-      attestationResult <- mutateAttestation.transact(transactor).attempt
-      childUpdateResult <- mutateChild.transact(transactor).attempt
-      childDeleteResult <- deleteChild.transact(transactor).attempt
+      _ = assertEquals(published, (1, 1, 1))
+      _ <- assertRejected(mutateHeader, "P0001", publishedHeader)
+      _ <- assertRejected(mutateAttestation, "P0001", publishedHeader)
+      _ <- assertRejected(mutateChild, "P0001", payload)
+      _ <- assertRejected(deleteChild, "P0001", payload)
       _ <- assertPublishedChunkInsertsRejected(artifactId)
-      unattestedPointerResult <- pointUnattested.transact(transactor).attempt
-      unattestedPreviousResult <- pointUnattestedPrevious.transact(transactor).attempt
-      referencedDeleteResult <- deleteReferencedParent.transact(transactor).attempt
+      _ <- assertRejected(
+        pointUnattested,
+        "P0001",
+        "not an attested published desired-version artifact"
+      )
+      _ <- assertRejected(
+        pointUnattestedPrevious,
+        "P0001",
+        "previous series analysis artifact is not an attested publication"
+      )
+      _ <- assertRejected(
+        deleteReferencedParent,
+        "23001",
+        "series_analysis_title_states_current_artifact_fk"
+      )
       cleared <- sql"""
         UPDATE series_analysis_title_states
         SET current_artifact_id = NULL
@@ -310,26 +338,6 @@ final class DbContractSpec extends PublishedArtifactInsertContract:
         WHERE artifact_id = $artifactId
       """.query[Long].unique.transact(transactor)
     yield
-      assertEquals(setupResult, (1, 1, 1))
-      assertUnattestedStagingInsertRequired(directPublishedResult)
-      assertUnattestedStagingInsertRequired(directSealedResult)
-      assertEquals(sealProbeCount, 2)
-      assertExactSealRejected(combinedSealResult)
-      assert(wrongSchemaResult.left.exists(
-        _.getMessage.contains("series_analysis_artifacts_validation_schema_check")
-      ))
-      assertSealedHeaderMutationRejected(sealedHeaderResult)
-      assertSealedHeaderMutationRejected(unsealResult)
-      assertSealedHeaderMutationRejected(combinedPublishResult)
-      assertAttestedPayloadMutationRejected(sealedPayloadResult)
-      assertEquals(published, (1, 1, 1))
-      assertPublishedMutationRejected(headerResult, "headers")
-      assertPublishedMutationRejected(attestationResult, "headers")
-      assertPublishedMutationRejected(childUpdateResult, "payloads")
-      assertPublishedMutationRejected(childDeleteResult, "payloads")
-      assertAttestationPointerRejected(unattestedPointerResult)
-      assertPreviousAttestationPointerRejected(unattestedPreviousResult)
-      assertReferencedParentDeleteRejected(referencedDeleteResult)
       assertEquals(cleared, 1)
       assertEquals(deleted, 4)
       assertEquals(remainingChildren, 0L)
@@ -374,74 +382,19 @@ final class DbContractSpec extends PublishedArtifactInsertContract:
     """.update.run
 
     (insertSource *> insertV1 *> insertV2).transact(transactor) *>
-      insertInvalidV2.transact(transactor).attempt.map(result => assert(result.isLeft))
+      assertRejected(insertInvalidV2, "23514", "ocr_jobs_input_snapshot_check")
 
-  private def assertPublishedMutationRejected(
-      result: Either[Throwable, Int],
-      boundary: String,
-  ): Unit = result match
-    case Left(error) =>
-      val expected =
-        if boundary == "headers" then "published series analysis artifact headers are immutable"
-        else "attested series analysis artifact payloads are immutable"
-      assert(error.getMessage.contains(expected), error.getMessage)
-    case Right(updated) => fail(s"published artifact mutation unexpectedly changed $updated rows")
-
-  private def assertSealedHeaderMutationRejected(result: Either[Throwable, Int]): Unit =
-    result match
-      case Left(error) => assert(
-          error.getMessage.contains("attested staging series analysis artifact headers"),
-          error.getMessage,
-        )
-      case Right(updated) => fail(s"attested staging header unexpectedly changed $updated rows")
-
-  private def assertUnattestedStagingInsertRequired(result: Either[Throwable, Int]): Unit =
-    result match
-      case Left(error) => assert(
-          error.getMessage.contains("must begin as unattested staging rows"),
-          error.getMessage,
-        )
-      case Right(inserted) => fail(s"invalid artifact header unexpectedly inserted $inserted rows")
-
-  private def assertExactSealRejected(result: Either[Throwable, Int]): Unit = result match
-    case Left(error) => assert(
-        error.getMessage.contains("must be an exact seal-only transition"),
-        error.getMessage,
-      )
-    case Right(updated) => fail(s"invalid artifact attestation unexpectedly changed $updated rows")
-
-  private def assertAttestedPayloadMutationRejected(result: Either[Throwable, Int]): Unit =
-    result match
-      case Left(error) => assert(
-          error.getMessage.contains("attested series analysis artifact payloads are immutable"),
-          error.getMessage,
-        )
-      case Right(updated) => fail(s"attested staging payload unexpectedly changed $updated rows")
-
-  private def assertAttestationPointerRejected(result: Either[Throwable, Int]): Unit = result match
-    case Left(error) => assert(
-        error.getMessage.contains("not an attested published desired-version artifact"),
-        error.getMessage,
-      )
-    case Right(updated) => fail(s"unattested artifact pointer unexpectedly changed $updated rows")
-
-  private def assertPreviousAttestationPointerRejected(result: Either[Throwable, Int]): Unit =
-    result match
-      case Left(error) => assert(
-          error.getMessage.contains(
-            "previous series analysis artifact is not an attested publication"
-          ),
-          error.getMessage,
-        )
-      case Right(updated) =>
-        fail(s"unattested previous artifact pointer unexpectedly changed $updated rows")
-
-  private def assertReferencedParentDeleteRejected(result: Either[Throwable, Int]): Unit =
-    result match
-      case Left(error) => assert(
-          error.getMessage.contains("series_analysis_title_states_current_artifact_fk"),
-          error.getMessage,
-        )
-      case Right(updated) => fail(s"referenced artifact unexpectedly deleted $updated rows")
+  /** Each failed statement owns its transaction so the next probe starts outside the rollback. */
+  private def assertRejected(
+      write: ConnectionIO[Int],
+      state: String,
+      expected: String,
+  )(using munit.Location): IO[Unit] =
+    write.transact(transactor).attemptNarrow[SQLException].map {
+      case Left(error) =>
+        assertEquals(error.getSQLState, state, expected)
+        assert(error.getMessage.contains(expected), s"Expected database guard '$expected'")
+      case Right(rows) => fail(s"Expected '$expected' to reject the write, changed $rows rows")
+    }
 
 end DbContractSpec

@@ -7,7 +7,7 @@ import cats.effect.{Async, Clock, Ref}
 import cats.syntax.all.*
 
 import momo.api.domain.ids.*
-import momo.api.domain.{GameTitle, IncidentMaster, MapMaster, Member, MemberAlias, SeasonMaster}
+import momo.api.domain.{GameTitle, IncidentMaster, MapMaster, MemberAlias, SeasonMaster}
 
 private final case class ReferenceCacheEntry[A](loadedAt: FiniteDuration, value: A)
 private final case class ReferenceCacheState[A](
@@ -82,8 +82,8 @@ object CachedReferenceRepositories:
       ttl: FiniteDuration,
   ): F[MembersRepository[F]] = ReferenceCache.create(ttl, delegate.list).map { cache =>
     new MembersRepository[F]:
-      def list: F[List[Member]] = cache.get
-      def find(id: MemberId): F[Option[Member]] = delegate.find(id)
+      def list: F[List[MemberId]] = cache.get
+      def find(id: MemberId): F[Option[MemberId]] = delegate.find(id)
   }
 
   def gameTitles[F[_]: Async](

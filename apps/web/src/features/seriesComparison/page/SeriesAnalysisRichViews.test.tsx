@@ -1,20 +1,16 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextView } from "@/features/seriesComparison/page/SeriesAnalysisContextView";
 import { DriversView } from "@/features/seriesComparison/page/SeriesAnalysisDriversView";
 import { FlowView } from "@/features/seriesComparison/page/SeriesAnalysisFlowView";
 import { OverviewView } from "@/features/seriesComparison/page/SeriesAnalysisOverviewView";
-import { SeriesAnalysisSelectedMatch } from "@/features/seriesComparison/page/SeriesAnalysisSelectedMatch";
 import { achievementKeys } from "@/shared/api/achievementQueryOptions";
 import { makeAchievementResource } from "@/test/msw/achievementFixtures";
-import {
-  makeSeriesAnalysisAggregate,
-  makeSeriesAnalysisMatchContext,
-} from "@/test/msw/seriesAnalysisFixtures";
+import { makeSeriesAnalysisAggregate } from "@/test/msw/seriesAnalysisFixtures";
 import { createTestQueryClient } from "@/test/queryClient";
 
 describe("rich series analysis views", () => {
@@ -64,7 +60,10 @@ describe("rich series analysis views", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "ぽんたの資産傾向の詳しい根拠" }));
     expect(screen.getByText(/大勝 8億円.*惜しい2位 2億円.*大敗 12億円/u)).toBeInTheDocument();
-    expect(screen.getByText("0回は見込みより下位、2回以上は上位の傾向")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "目的地と順位の詳細" }));
+    const rankDetails = screen.getByLabelText("ぽんたの目的地と順位の詳細");
+    expect(rankDetails).toHaveTextContent(/目的地順位と最終順位の差\s*0\.2位/u);
+    expect(rankDetails).toHaveTextContent(/目的地への依存度\s*到着上位の試合が0\.3位上/u);
     expect(screen.getByText("4億5000万円")).toBeInTheDocument();
     expect(screen.getByText("-5万円〜-3万円")).toBeInTheDocument();
     expect(screen.getByText("-2万円〜0円")).toBeInTheDocument();
@@ -75,13 +74,14 @@ describe("rich series analysis views", () => {
       screen.getByRole("button", { name: "物件収益比率と総資産の散布図の数値を表で見る" }),
     );
     const scatterValues = screen.getByRole("table", { name: "物件収益比率と総資産の散布図の数値" });
-    expect(within(scatterValues).getByRole("cell", { name: "12%" })).toBeInTheDocument();
-    expect(within(scatterValues).getByRole("cell", { name: "21億円" })).toBeInTheDocument();
+    const result = within(scatterValues).getByRole("row", { name: /ぽんた.*第12戦/u });
+    expect(within(result).getByRole("cell", { name: "12%" })).toBeInTheDocument();
+    expect(within(result).getByRole("cell", { name: "21億円" })).toBeInTheDocument();
     expect(
-      within(scatterValues).getByRole("link", {
+      within(result).getByRole("link", {
         name: "ぽんた、第12戦、1位の試合結果を見る",
       }),
-    ).toHaveAttribute("href", expect.stringContaining("/matches/match-12"));
+    ).toHaveAttribute("href", "/matches/match-12");
   });
 
   it("labels strengths and risks without relying on color", () => {
@@ -174,31 +174,25 @@ describe("rich series analysis views", () => {
     );
 
     const recentRankStrip = screen.getByRole("table", { name: "直近の試合順位" });
-    const recentRankPlayerRow = within(recentRankStrip).getAllByRole("row")[1];
-    if (!recentRankPlayerRow) throw new Error("recent rank player row is required");
+    const recentRankPlayerRow = within(recentRankStrip).getByRole("row", { name: /ぽんた/u });
     const recentRankLinks = within(recentRankPlayerRow).getAllByRole("link");
-    expect(recentRankLinks[0]).toHaveAttribute("href", expect.stringContaining("/matches/match-1"));
-    expect(recentRankLinks.at(-1)).toHaveAttribute(
-      "href",
-      expect.stringContaining("/matches/match-20"),
+    expect(recentRankLinks.map((link) => link.getAttribute("href"))).toEqual(
+      Array.from({ length: 20 }, (_, index) => "/matches/match-" + (index + 1)),
     );
-    const matchDigestHeading = screen.getByRole("heading", {
-      level: 2,
-      name: `直近${response.matchDigest.shownCount}戦と荒れ方`,
-    });
-    expect(matchDigestHeading).toBeInTheDocument();
-    const matchDigestSection = matchDigestHeading.closest("section");
-    expect(matchDigestSection).not.toBeNull();
+    const digest = screen.getByRole("region", { name: "直近2戦と荒れ方" });
     expect(
-      within(matchDigestSection!)
+      within(digest)
         .getAllByRole("link", { name: /試合結果を見る/u })
-        .map((link) => link.textContent?.trim()),
-    ).toEqual(["第12戦", "第11戦"]);
+        .map((link) => [link.textContent?.trim(), link.getAttribute("href")]),
+    ).toEqual([
+      ["第12戦", "/matches/match-12"],
+      ["第11戦", "/matches/match-11"],
+    ]);
     expect(screen.getByRole("heading", { level: 3, name: "直近20戦" })).toBeInTheDocument();
     const selectedRankLink = screen.getByRole("link", {
       name: /ぽんた、第12戦、4位、この試合。試合結果を見る/u,
     });
-    expect(selectedRankLink).toHaveAttribute("href", expect.stringContaining("/matches/match-12"));
+    expect(selectedRankLink).toHaveAttribute("href", "/matches/match-12");
     expect(within(selectedRankLink).getByText("4")).toBeInTheDocument();
     expect(
       screen.getAllByRole("link", {
@@ -239,29 +233,5 @@ describe("rich series analysis views", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "直近20戦" })).not.toBeInTheDocument();
     expect(screen.getByText("直近順位の対象試合はありません。")).toBeInTheDocument();
-  });
-
-  it("keeps the selected match inline with its ledger and an explicit clear action", async () => {
-    const user = userEvent.setup();
-    const onClear = vi.fn();
-    render(
-      <MemoryRouter initialEntries={["/analytics/series?view=flow"]}>
-        <SeriesAnalysisSelectedMatch context={makeSeriesAnalysisMatchContext()} onClear={onClear} />
-      </MemoryRouter>,
-    );
-
-    const selectedMatch = screen.getByRole("region", { name: "選択中の試合" });
-    expect(within(selectedMatch).getByRole("heading", { name: /第12戦/u })).toBeInTheDocument();
-    expect(
-      within(selectedMatch).getByRole("link", { name: "第12戦の試合結果を見る" }),
-    ).toHaveAttribute("href", expect.stringContaining("/matches/match-12"));
-    expect(
-      within(selectedMatch).getByRole("list", { name: "選択中の試合の順位と成績" }),
-    ).toBeInTheDocument();
-    expect(within(selectedMatch).getByText("上位が接戦")).toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    await user.click(within(selectedMatch).getByRole("button", { name: "この試合の選択を解除" }));
-    expect(onClear).toHaveBeenCalledOnce();
   });
 });

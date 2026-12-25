@@ -9,11 +9,13 @@ test("moves skip-link focus into the ready page and resumes keyboard navigation 
   await expect(page.getByRole("heading", { name: "ログインと権限" })).toBeVisible();
 
   const skip = page.getByRole("link", { name: "メインコンテンツへスキップ" });
+  const initialUrl = page.url();
   await page.keyboard.press("Tab");
   await expect(skip).toBeFocused();
   await page.keyboard.press("Enter");
   const main = page.getByRole("main");
   await expect(main).toBeFocused();
+  await expect(page).toHaveURL(initialUrl);
   await page.keyboard.press("Tab");
   expect(await main.evaluate((element) => element.contains(document.activeElement))).toBe(true);
 });

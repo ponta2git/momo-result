@@ -1,93 +1,48 @@
 package momo.api.usecases.common
 
-import java.time.Instant
-
 import cats.effect.IO
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.adapters.inmemory.{
-  InMemoryGameTitlesRepository,
-  InMemoryHeldEventsRepository,
-  InMemoryMapMastersRepository,
-  InMemorySeasonMastersRepository
-}
-import momo.api.domain.ids.*
-import momo.api.domain.{GameTitle, HeldEvent, MapMaster, SeasonMaster}
+import momo.api.domain.ids.SeasonMasterId
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.assertValidationFailed
+import momo.api.usecases.common.MatchReferenceValidation.Input
+import momo.api.usecases.testing.MatchReferences
+import momo.api.usecases.testing.MatchReferences.*
 
 final class MatchReferenceValidationSpec extends MomoCatsEffectSuite:
-  private val now = Instant.parse("2026-08-28T00:00:00Z")
-  private val heldEventId = HeldEventId.unsafeFromString("held-reference-validation")
-  private val titleId = GameTitleId.unsafeFromString("title-reference-a")
-  private val otherTitleId = GameTitleId.unsafeFromString("title-reference-b")
-  private val mapId = MapMasterId.unsafeFromString("map-reference-a")
-  private val otherSeasonId = SeasonMasterId.unsafeFromString("season-reference-b")
+  private def validation(refs: MatchReferences) = MatchReferenceValidation[IO](
+    refs.heldEvents,
+    refs.gameTitles,
+    refs.mapMasters,
+    refs.seasonMasters,
+  )
 
-  test("required references report a season-to-title mismatch after the map passes"):
+  test("required references reject a season from a different title even when the map matches"):
     for
-      fixture <- Fixture.create
-      _ <- fixture.seed
-      result <- fixture.validation
-        .validateRequired(heldEventId, titleId, mapId, otherSeasonId).value
-    yield assertEquals(
-      result,
-      Left(AppError.ValidationFailed(
-        "seasonMasterId season-reference-b does not belong to gameTitleId title-reference-a."
-      )),
-    )
+      refs <- seeded
+      result <- validation(refs).validateRequired(heldEventId, titleId, mapId, otherSeasonId).value
+    yield assertValidationFailed(result, "seasonMasterId")
 
-  test("optional references validate a season's existence without inventing a title relation"):
+  test("a title-less draft can reference a season only if it exists"):
+    val missing = SeasonMasterId.unsafeFromString("season-missing")
     for
-      fixture <- Fixture.create
-      _ <- fixture.seed
-      result <- fixture.validation.validateOptional(MatchReferenceValidation.Input(
-        heldEventId = None,
-        gameTitleId = None,
-        mapMasterId = None,
-        seasonMasterId = Some(otherSeasonId),
-      )).value
-    yield assertEquals(result, Right(()))
+      refs <- seeded
+      check = validation(refs)
+      existing <- check.validateOptional(Input(None, None, None, Some(seasonId))).value
+      absent <- check.validateOptional(Input(None, None, None, Some(missing))).value
+    yield
+      assertEquals(existing, Right(()))
+      assertEquals(absent, Left(AppError.NotFound("season master", missing.value)))
 
   test("reference failures retain held-event-first ordering"):
     for
-      fixture <- Fixture.create
-      result <- fixture.validation.validateOptional(MatchReferenceValidation.Input(
-        heldEventId = Some(heldEventId),
-        gameTitleId = Some(titleId),
-        mapMasterId = Some(mapId),
-        seasonMasterId = Some(otherSeasonId),
-      )).value
+      refs <- empty
+      result <- validation(refs)
+        .validateOptional(Input(
+          Some(heldEventId),
+          Some(titleId),
+          Some(mapId),
+          Some(seasonId)
+        )).value
     yield assertEquals(result, Left(AppError.NotFound("held event", heldEventId.value)))
-
-  private final case class Fixture(
-      heldEvents: InMemoryHeldEventsRepository[IO],
-      gameTitles: InMemoryGameTitlesRepository[IO],
-      mapMasters: InMemoryMapMastersRepository[IO],
-      seasonMasters: InMemorySeasonMastersRepository[IO],
-  ):
-    val validation = MatchReferenceValidation[IO](
-      heldEvents,
-      gameTitles,
-      mapMasters,
-      seasonMasters,
-    )
-
-    def seed: IO[Unit] =
-      for
-        _ <- heldEvents.create(HeldEvent(heldEventId, now))
-        _ <- gameTitles.createWithNextDisplayOrder(GameTitle(titleId, "A", "a", 0, now))
-        _ <- gameTitles.createWithNextDisplayOrder(GameTitle(otherTitleId, "B", "b", 0, now))
-        _ <- mapMasters.createWithNextDisplayOrder(MapMaster(mapId, titleId, "Map A", 0, now))
-        _ <- seasonMasters
-          .createWithNextDisplayOrder(SeasonMaster(otherSeasonId, otherTitleId, "Season B", 0, now))
-      yield ()
-
-  private object Fixture:
-    def create: IO[Fixture] =
-      for
-        heldEvents <- InMemoryHeldEventsRepository.create[IO]
-        gameTitles <- InMemoryGameTitlesRepository.create[IO]
-        mapMasters <- InMemoryMapMastersRepository.create[IO]
-        seasonMasters <- InMemorySeasonMastersRepository.create[IO]
-      yield Fixture(heldEvents, gameTitles, mapMasters, seasonMasters)
-end MatchReferenceValidationSpec

@@ -1,67 +1,46 @@
 package momo.api.adapters.postgres
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.security.MessageDigest
-import java.time.Instant
 
 import cats.effect.std.{CountDownLatch, Semaphore}
+import cats.effect.testkit.TestControl
 import cats.effect.{Deferred, IO}
 import cats.syntax.all.*
-import io.circe.Json
-import io.circe.parser.parse
 import munit.CatsEffectSuite
 
 import momo.api.config.SeriesAnalysisReadConfig
-import momo.api.domain.ids.GameTitleId
-import momo.api.domain.{
-  SeriesAnalysisChunk,
-  SeriesAnalysisChunkKind,
-  SeriesAnalysisChunkRequest,
-  SeriesAnalysisScope
-}
+import momo.api.domain.SeriesAnalysisChunk
 import momo.api.errors.AppError
-import momo.api.testing.JsonSchemaAssertions
 
-final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with JsonSchemaAssertions:
-  private val gameTitleId = GameTitleId.unsafeFromString("title-read-bound")
-  private val scope = SeriesAnalysisScope.Overall
-  private val request = SeriesAnalysisChunkRequest(
-    SeriesAnalysisChunkKind.Aggregate,
-    gameTitleId,
-    "artifact-read-bound",
-    scope,
-  )
-
+final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite
+    with SeriesAnalysisChunkFixtures:
   test("timed out reads return a retryable error and release the decode permit"):
-    val config = SeriesAnalysisReadConfig.defaults.copy(
-      readTimeout = scala.concurrent.duration.DurationInt(1).millis
-    )
-    for
-      semaphore <- Semaphore[IO](1)
-      timedOut <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
-        IO.never[Either[AppError, SeriesAnalysisChunk]]
-      )
-      permitAfterTimeout <- semaphore.tryAcquire
-      _ <- semaphore.release.whenA(permitAfterTimeout)
-    yield
-      assertEquals(
-        timedOut,
-        Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)),
-      )
-      assertEquals(permitAfterTimeout, true)
+    TestControl.executeEmbed {
+      val config = SeriesAnalysisReadConfig.defaults
+      for
+        semaphore <- Semaphore[IO](1)
+        started <- IO.monotonic
+        timedOut <- PostgresSeriesAnalysisRepository.boundedRead(semaphore, config)(
+          IO.never[Either[AppError, SeriesAnalysisChunk]]
+        )
+        elapsed <- IO.monotonic.map(_ - started)
+        available <- semaphore.available
+      yield
+        assertEquals(elapsed, config.readTimeout)
+        assertEquals(timedOut, Left(AppError.AnalysisReadBusy(config.busyRetryAfterSeconds)))
+        assertEquals(available, 1L)
+    }
 
   test("cancelling an admitted read releases its permit for the next request"):
     for
       semaphore <- Semaphore[IO](1)
       started <- Deferred[IO, Unit]
-      fiber <- PostgresSeriesAnalysisRepository.boundedRead(
+      read = PostgresSeriesAnalysisRepository.boundedRead(
         semaphore,
         SeriesAnalysisReadConfig.defaults
       )(started.complete(()).void *>
-        IO.never[Either[AppError, SeriesAnalysisChunk]]).start
-      _ <- started.get
-      _ <- fiber.cancel
+        IO.never[Either[AppError, SeriesAnalysisChunk]])
+      _ <- read.background.use(_ => started.get)
       available <- semaphore.available
     yield assertEquals(available, 1L)
 
@@ -110,15 +89,11 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
       }
 
   private def exactBoundedFixture(): (Array[Byte], SeriesAnalysisReadConfig, Int) =
-    val payload = Files.readAllBytes(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
-    )
-    val parsed = parse(new String(payload, StandardCharsets.UTF_8))
-      .fold(error => fail(s"invalid owner aggregate fixture: $error"), identity)
-    val nestingDepth = jsonDepth(parsed)
+    val payload = aggregateFixture.getBytes(StandardCharsets.UTF_8)
+    val depth = nestingDepth(aggregateFixture)
     val defaults = SeriesAnalysisReadConfig.defaults
     val decoded = PostgresSeriesAnalysisChunkCodec
-      .decode(stored(payload, nestingDepth), request, defaults, None)
+      .decode(stored(payload, depth), request, defaults, None)
       .fold(error => fail(s"invalid owner aggregate fixture: $error"), identity)
     val rendered = PostgresSeriesAnalysisChunkCodec
       .hydrateAndRender(
@@ -135,35 +110,5 @@ final class PostgresSeriesAnalysisReadBoundSpec extends CatsEffectSuite with Jso
       maxResponseBytes = rendered.payload.length.toLong,
       maxJsonNodes = decoded.nodeCount,
     )
-    (payload, exactConfig, nestingDepth)
-
-  private def jsonDepth(value: Json): Int = value.arrayOrObject(
-    1,
-    values => 1 + values.map(jsonDepth).maxOption.getOrElse(0),
-    fields => 1 + fields.values.map(jsonDepth).maxOption.getOrElse(0),
-  )
-
-  private def stored(
-      payload: Array[Byte],
-      nestingDepth: Int,
-  ): SeriesAnalysisStoredChunk = SeriesAnalysisStoredChunk(
-    artifactId = request.artifactId,
-    artifactGameTitleId = gameTitleId,
-    inputRevision = 0,
-    algorithmVersion = "series-analysis-v1",
-    artifactSchemaVersion = 11,
-    validationContractId = Some("series-analysis-artifact-v11-full-validation-v2"),
-    publishedAt = Instant.parse("2026-08-09T00:00:00Z"),
-    scopeKind = Some(scope.kind),
-    payload = Some(payload),
-    encodedBytes = Some(payload.length),
-    decodedBytes = Some(payload.length),
-    itemCount = Some(0),
-    nestingDepth = Some(nestingDepth),
-    checksum = Some(sha256(payload)),
-  )
-
-  private def sha256(bytes: Array[Byte]): String =
-    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-    s"sha256:${digest.map(value => f"${value & 0xff}%02x").mkString}"
+    (payload, exactConfig, depth)
 end PostgresSeriesAnalysisReadBoundSpec

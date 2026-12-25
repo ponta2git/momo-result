@@ -132,11 +132,11 @@ async fn maximum_snapshot(harness: &mut Harness) -> SmokeResult {
         .try_get(0)?;
     assert!(
         body.len() <= 512 * 1024 && jsonb_bytes <= 256 * 1024,
-        "the complete producer envelope must fit HTTP and canonical JSONB admission"
+        "the complete envelope must fit the serialized JSON and PostgreSQL JSONB limits"
     );
     assert!(
         usize::try_from(jsonb_bytes)? > body.len(),
-        "the consumer byte oracle includes JSONB formatting, not only compact serialization"
+        "the fixture must exercise the extra bytes in the JSONB representation"
     );
     let rendered = momo_notifications::render::plan(
         &payload,

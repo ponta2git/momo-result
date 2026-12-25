@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import type { HeldEventListItemResponse } from "@/shared/api/heldEvents";
 import {
@@ -7,19 +7,8 @@ import {
   makeHeldEventRecordContext,
   makeHeldEventResponse,
 } from "@/test/factories/heldEvents";
+import { makeHeldEventListPage } from "@/test/factories/pagination";
 import { now } from "@/test/msw/fixtures";
-
-function pagination(page: number, pageSize: number, totalItems: number) {
-  const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / pageSize);
-  return {
-    hasNextPage: totalPages > 0 && page < totalPages,
-    hasPreviousPage: page > 1 && totalPages > 0,
-    page,
-    pageSize,
-    totalItems,
-    totalPages,
-  };
-}
 
 /** Search conditions are evaluated over confirmed matches; the default fixture event has none. */
 const confirmedMatchConditions = [
@@ -60,13 +49,7 @@ export const heldEventHandlers = [
     const all = [makeHeldEventListItem({ heldAt: now })];
     const ordered = url.searchParams.get("sort") === "held_asc" ? all.toReversed() : all;
     const items = ordered.filter((item) => matchesListConditions(item, url.searchParams));
-    const offset = (page - 1) * pageSize;
-    return HttpResponse.json({
-      items: items.slice(offset, offset + pageSize),
-      latestHeldEventId: all[0]?.id,
-      pagination: pagination(page, pageSize, items.length),
-      totalMatchCount: items.reduce((sum, item) => sum + item.matchCount, 0),
-    });
+    return HttpResponse.json(makeHeldEventListPage(items, page, pageSize, all[0]?.id));
   }),
   http.post("/api/held-events", async () =>
     HttpResponse.json(makeHeldEventResponse({ heldAt: now, id: "held-created" })),

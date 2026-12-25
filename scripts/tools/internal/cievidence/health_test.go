@@ -118,7 +118,7 @@ func TestWorkerReadinessProviderWireAndLastOccurrence(t *testing.T) {
 	}
 }
 
-func TestArchiveSelectionDigestAndImageCommands(t *testing.T) {
+func TestArchiveDigestAndImageCommands(t *testing.T) {
 	for _, digest := range []string{fixtureSHA, "sha256:" + fixtureSHA} {
 		code, out, stderr := run(t, "artifact-digest", []string{digest}, "")
 		if code != 0 || out != "sha256:"+fixtureSHA+"\n" || stderr != "" {
@@ -127,25 +127,6 @@ func TestArchiveSelectionDigestAndImageCommands(t *testing.T) {
 	}
 	for _, digest := range []string{strings.ToUpper(fixtureSHA), fixtureSHA + "\n", "sha512:" + fixtureSHA, "sha256-" + fixtureSHA, fixtureSHA[:63]} {
 		rejected(t, "artifact-digest", []string{digest}, "")
-	}
-	args := []string{"123456", fixtureCommit, "2", "runtime-image-123456-2", "789012", fixtureSHA, "registry.fly.io/momo-result:" + fixtureCommit + "-123456-2"}
-	code, out, stderr := run(t, "runtime-release-selection", args, "")
-	if code != 0 || out != "artifact_id=789012\nartifact_name=runtime-image-123456-2\ncandidate_run_attempt=2\nimage_ref="+args[6]+"\n" || stderr != "" {
-		t.Fatalf("%d %q %q", code, out, stderr)
-	}
-	for index := range args {
-		bad := append([]string{}, args...)
-		bad[index] = "private-input-marker"
-		rejected(t, "runtime-release-selection", bad, "")
-	}
-	workerArgs := []string{"123456", "2", "analysis-candidate-metadata-123456-2", "789012", fixtureSHA}
-	if code, out, stderr := run(t, "analysis-release-selection", workerArgs, ""); code != 0 || out != "" || stderr != "" {
-		t.Fatalf("%d %q %q", code, out, stderr)
-	}
-	for index := range workerArgs {
-		bad := append([]string{}, workerArgs...)
-		bad[index] = "private-input-marker"
-		rejected(t, "analysis-release-selection", bad, "")
 	}
 	dir, _ := archiveFixture(t, false)
 	archiveArgs := []string{dir, "registry.fly.io/momo-result-analysis:" + fixtureCommit + "-123456-2", fixtureTarSHA}
@@ -196,7 +177,7 @@ func TestCommandUsageAndHelp(t *testing.T) {
 		}
 		code, out, _ = run(t, command, nil, "")
 		expectedCode := 2
-		if command == "analysis-machine-identity" || command == "canonical-json" || command == "public-edge-evidence" {
+		if strings.HasPrefix(usages[command], "< ") {
 			expectedCode = 1
 		}
 		if code != expectedCode || out != "" {

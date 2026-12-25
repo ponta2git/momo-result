@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo } from "react";
 import type { ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router";
 
 import { OcrSectionHeading } from "@/features/ocrCapture/OcrSectionHeading";
 import { OcrSetupPanel } from "@/features/ocrCapture/setup/OcrSetupPanel";

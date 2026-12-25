@@ -8,6 +8,13 @@ on:
         required: false
         default: false
         type: boolean
+    outputs:
+      checks:
+        value: >-
+          http4s-patch=${{ jobs.http4s-patch.outputs.checked || 'skipped' }}
+          quality=${{ jobs.quality.outputs.checked || 'skipped' }}
+          test=${{ jobs.test.outputs.checked || 'skipped' }}
+          external-services=${{ jobs.external-services.outputs.checked || 'skipped' }}
 
 permissions:
   contents: read
@@ -18,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
+      checked: ${{ job.status }}
       version: ${{ steps.patch.outputs.version }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -25,27 +33,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: ./.github/actions/setup-api
         with:
-          distribution: temurin
-          java-version: "25"
-          check-latest: true
-          cache: sbt
-          # The fork uses its own sbt version and dependencies.
-          cache-dependency-path: |
-            .http4s-ref
-            scripts/ci/build-http4s-patch.sh
-      - name: Update Java certificate blocklist
-        run: bash scripts/ci/update-java-trust.sh deploy/java-blocked.certs
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
+          project: http4s
 
       - name: Build fixed http4s fork artifacts
         id: patch
         run: |
           HTTP4S_REPOSITORY=https://github.com/ponta2git/http4s.git \
-            HTTP4S_SCALA_VERSION=3.3.8 \
             HTTP4S_RUN_TESTS=${{ inputs.test_http4s_patch && '1' || '0' }} \
             HTTP4S_PATCH_OUTPUT_DIR="${RUNNER_TEMP}/http4s-patch" \
             scripts/ci/build-http4s-patch.sh
@@ -58,26 +53,23 @@ jobs:
         run: |
           package_root="${RUNNER_TEMP}/http4s-local"
           mkdir -p "${package_root}/org.http4s"
-          for module in core server ember-core ember-server; do
+          cp "${RUNNER_TEMP}"/http4s-patch/{source-sha,version}.txt "${package_root}/"
+          read -r -a modules < "${RUNNER_TEMP}/http4s-patch/modules.txt"
+          for module in "${modules[@]}"; do
             module_name="http4s-${module}_3"
             source_root="${HOME}/.ivy2/local/org.http4s/${module_name}/${PATCH_VERSION}"
-            [[ -f "${source_root}/ivys/ivy.xml" ]]
-            [[ -f "${source_root}/jars/${module_name}.jar" ]]
+            [[ -s "${source_root}/ivys/ivy.xml" && -s "${source_root}/jars/${module_name}.jar" ]] ||
+              { echo "Incomplete ${module_name} patch publication." >&2; exit 1; }
             mkdir -p "${package_root}/org.http4s/${module_name}"
-            cp -a "${source_root}" "${package_root}/org.http4s/${module_name}/"
+            cp -R "${source_root}" "${package_root}/org.http4s/${module_name}/"
           done
-          tar -C "${package_root}" -czf "${RUNNER_TEMP}/http4s-patch.tar.gz" .
-
-      - name: Resolve artifact identity
-        id: artifact
-        run: printf 'name=api-http4s-patch-%s-%s\n' "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload fixed http4s fork artifacts
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ steps.artifact.outputs.name }}
-          path: ${{ runner.temp }}/http4s-patch.tar.gz
+          name: api-http4s-patch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/http4s-local/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -87,44 +79,20 @@ jobs:
     needs: http4s-patch
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      MOMO_HTTP4S_PATCHED_VERSION: ${{ needs.http4s-patch.outputs.version }}
     defaults:
       run:
         working-directory: apps/api
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          check-latest: true
-          cache: sbt
-          cache-dependency-path: &api-sbt-dependencies |
-            .http4s-ref
-            apps/api/build.sbt
-            apps/api/project/**
-      - name: Update Java certificate blocklist
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/ci/update-java-trust.sh deploy/java-blocked.certs
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
-
-      - name: Download fixed http4s fork artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.http4s-patch.outputs.artifact_id }}
-          path: ${{ runner.temp }}/http4s-patch-artifact
-
-      - name: Install fixed http4s fork artifacts
-        run: |
-          mkdir -p "${HOME}/.ivy2/local"
-          tar -C "${HOME}/.ivy2/local" -xzf \
-            "${RUNNER_TEMP}/http4s-patch-artifact/http4s-patch.tar.gz"
+      - uses: ./.github/actions/setup-api
+        with: &http4s-patch
+          patch-artifact-id: ${{ needs.http4s-patch.outputs.artifact_id }}
+          patch-version: ${{ needs.http4s-patch.outputs.version }}
 
       - name: API quality gate
         timeout-minutes: 10
@@ -135,41 +103,18 @@ jobs:
     needs: http4s-patch
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      MOMO_HTTP4S_PATCHED_VERSION: ${{ needs.http4s-patch.outputs.version }}
     defaults:
       run:
         working-directory: apps/api
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          check-latest: true
-          cache: sbt
-          cache-dependency-path: *api-sbt-dependencies
-      - name: Update Java certificate blocklist
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/ci/update-java-trust.sh deploy/java-blocked.certs
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
-
-      - name: Download fixed http4s fork artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.http4s-patch.outputs.artifact_id }}
-          path: ${{ runner.temp }}/http4s-patch-artifact
-
-      - name: Install fixed http4s fork artifacts
-        run: |
-          mkdir -p "${HOME}/.ivy2/local"
-          tar -C "${HOME}/.ivy2/local" -xzf \
-            "${RUNNER_TEMP}/http4s-patch-artifact/http4s-patch.tar.gz"
+      - uses: ./.github/actions/setup-api
+        with: *http4s-patch
 
       - name: Test
         if: ${{ github.event_name != 'pull_request' }}
@@ -177,103 +122,54 @@ jobs:
         run: sbt --server --batch testFull
 
       - name: Test with coverage instrumentation
+        id: tests
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 10
         run: sbt --server --batch apiCoverageTest
 
       - name: Generate coverage report
+        id: coverage
         if: ${{ github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 2
         run: sbt --server --batch coverageReport
 
-      - name: Build structured CI tool
-        if: always() && github.event_name == 'pull_request'
+      - name: Report test and coverage diagnostics
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
-        uses: ./.github/actions/setup-ci-tool
-
-      - name: Summarize coverage
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          bash ../../scripts/ci/ci-tool.sh coverage api \
-            --root ../.. \
-            --out ../../coverage-summary/api \
-            --allow-missing
-          cat ../../coverage-summary/api/summary.md >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Upload coverage report
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: ./.github/actions/report-tests
         with:
-          name: api-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
+          app: api
+          tests: ${{ steps.tests.outcome }}
+          generation: ${{ steps.coverage.outcome }}
+          coverage-paths: |
             apps/api/target/out/jvm/scala-*/momo-result-api/scoverage-report/
             apps/api/target/out/jvm/scala-*/momo-result-api/coverage-report/
-            coverage-summary/api/
-          if-no-files-found: ignore
-          retention-days: 30
 
   external-services:
     name: PostgreSQL
     needs: http4s-patch
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      MOMO_HTTP4S_PATCHED_VERSION: ${{ needs.http4s-patch.outputs.version }}
     defaults:
       run:
         working-directory: apps/api
+    outputs:
+      checked: ${{ job.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Read pinned momo-db revision
-        id: momo-db
-        working-directory: ${{ github.workspace }}
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+      - uses: ./.github/actions/checkout-momo-db
 
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: drizzle
-          persist-credentials: false
+      - uses: ./.github/actions/setup-api
+        with: *http4s-patch
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          distribution: temurin
-          java-version: "25"
+          node-version: 26
           check-latest: true
-          cache: sbt
-          cache-dependency-path: *api-sbt-dependencies
-      - name: Update Java certificate blocklist
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/ci/update-java-trust.sh deploy/java-blocked.certs
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@20cf087132cf939c160f0e53f87ba33634003e3e # v1.5.16
-
-      - name: Download fixed http4s fork artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.http4s-patch.outputs.artifact_id }}
-          path: ${{ runner.temp }}/http4s-patch-artifact
-
-      - name: Install fixed http4s fork artifacts
-        run: |
-          mkdir -p "${HOME}/.ivy2/local"
-          tar -C "${HOME}/.ivy2/local" -xzf \
-            "${RUNNER_TEMP}/http4s-patch-artifact/http4s-patch.tar.gz"
 
       - name: External-service quality gates
         timeout-minutes: 15

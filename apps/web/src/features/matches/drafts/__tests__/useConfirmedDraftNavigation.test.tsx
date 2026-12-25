@@ -1,8 +1,7 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
-import { createMemoryRouter, RouterProvider, useNavigate } from "react-router-dom";
+import { http, HttpResponse } from "msw/http";
+import { useNavigate } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useConfirmedDraftNavigation } from "@/features/matches/drafts/useConfirmedDraftNavigation";
@@ -12,6 +11,7 @@ import { makeMatchDraftReviewResponse } from "@/test/factories/matchDraftReview"
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
+import { renderWithRouter } from "@/test/router";
 
 setupMsw();
 
@@ -53,23 +53,15 @@ function NavigationHarness({ onRun }: { onRun: (completion: Promise<void>) => vo
 function renderNavigation() {
   const queryClient = createTestQueryClient();
   const completions: Array<Promise<void>> = [];
-  const router = createMemoryRouter(
-    [
-      {
-        path: "/matches",
-        element: <NavigationHarness onRun={(completion) => completions.push(completion)} />,
-      },
-      { path: "/review/:draftId", element: <p>review</p> },
-      { path: "/matches/:matchId", element: <p>result</p> },
-      { path: "/other", element: <p>other</p> },
-    ],
-    { initialEntries: ["/matches"] },
-  );
-  render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const { router } = renderWithRouter(queryClient, "/matches", [
+    {
+      path: "/matches",
+      element: <NavigationHarness onRun={(completion) => completions.push(completion)} />,
+    },
+    { path: "/review/:draftId", element: <p>review</p> },
+    { path: "/matches/:matchId", element: <p>result</p> },
+    { path: "/other", element: <p>other</p> },
+  ]);
   return { completions, router };
 }
 

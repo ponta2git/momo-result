@@ -12,7 +12,7 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v15",
+  algorithmVersion: "series-analysis-v16",
   artifactId: "artifact-current",
   artifactSchemaVersion: 11,
   gameTitleId: "gt_momotetsu_2",
@@ -101,6 +101,15 @@ const quality = { noTargetCount: 0, okCount: 8, referenceCount: 0 };
 export function makeSeriesAnalysisAggregate(
   artifact: SeriesComparisonAggregate["artifact"] = analysisArtifact,
 ): SeriesComparisonAggregate {
+  const radar = makePlayerRadarEvaluation();
+  for (const entry of radar.players) {
+    Object.assign(entry, { displayName: memberDisplayName(entry.memberId) });
+    for (const axis of entry.axes) {
+      axis.score = null;
+      axis.sampleQuality = "reference";
+      axis.scoreUnavailableReasons = ["basis_unavailable"];
+    }
+  }
   return hydrateMemberDisplayNames<SeriesComparisonAggregate>({
     artifact,
     ownerComparison: {
@@ -433,25 +442,15 @@ export function makeSeriesAnalysisAggregate(
       basis: null,
       monitoring: null,
       evaluation: {
-        ...makePlayerRadarEvaluation(),
+        ...radar,
         basisChecksum: null,
         sample: {
-          ...makePlayerRadarEvaluation().sample,
+          ...radar.sample,
           matchCount: 12,
           heldEventCount: 3,
           quality: "reference",
           mapCounts: [{ mapMasterId: "map_east", matchCount: 12, displayName: "東日本編" }],
         },
-        players: makePlayerRadarEvaluation().players.map((entry) => ({
-          ...entry,
-          displayName: memberDisplayName(entry.memberId),
-          axes: entry.axes.map((axis) => ({
-            ...axis,
-            score: null,
-            sampleQuality: "reference",
-            scoreUnavailableReasons: ["basis_unavailable"],
-          })),
-        })),
       },
     },
     rankAnalysis: {
@@ -966,7 +965,7 @@ export function makeSeriesAnalysisAdminOverview(): SeriesAnalysisAdminOverview {
     },
     recentJobs: [
       {
-        algorithmVersion: "series-analysis-v15",
+        algorithmVersion: "series-analysis-v16",
         attemptCount: 1,
         coalescedTriggers: [],
         elapsedMilliseconds: 1234,
@@ -1269,8 +1268,9 @@ export function makeOwnerComparisonAggregate(): SeriesComparisonAggregate {
         targetCount: index === 0 ? 2 : index === 1 ? 1 : 0,
         qualityStatus: index < 2 ? "reference" : "no_target",
       })),
-      rows: members.map((member, index) => ({
-        ...member,
+      rows: members.map(({ memberId, displayName }, index) => ({
+        memberId,
+        displayName,
         cells: members.map((owner, ownerIndex) => {
           const observed =
             ownerIndex === 0

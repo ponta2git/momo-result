@@ -185,20 +185,19 @@ const matchListSeed: readonly MatchListEntry[] = [
   },
 ];
 
-export const mswState = {
-  gameTitles: structuredClone(gameTitlesSeed) as GameTitleRecord[],
-  loginAccounts: structuredClone(loginAccountsSeed) as LoginAccountRecord[],
-  mapMasters: structuredClone(mapMastersSeed) as MapMasterRecord[],
-  matchList: structuredClone(matchListSeed) as MatchListEntry[],
-  memberAliases: structuredClone(memberAliasesSeed) as MemberAliasRecord[],
-  seasonMasters: structuredClone(seasonMastersSeed) as SeasonMasterRecord[],
-};
+function createMswState() {
+  return {
+    gameTitles: structuredClone(gameTitlesSeed) as GameTitleRecord[],
+    loginAccounts: structuredClone(loginAccountsSeed) as LoginAccountRecord[],
+    mapMasters: structuredClone(mapMastersSeed) as MapMasterRecord[],
+    matchList: structuredClone(matchListSeed) as MatchListEntry[],
+    memberAliases: structuredClone(memberAliasesSeed) as MemberAliasRecord[],
+    seasonMasters: structuredClone(seasonMastersSeed) as SeasonMasterRecord[],
+  };
+}
+
+export const mswState = createMswState();
 
 export function resetMswStores(): void {
-  mswState.gameTitles = structuredClone(gameTitlesSeed) as GameTitleRecord[];
-  mswState.mapMasters = structuredClone(mapMastersSeed) as MapMasterRecord[];
-  mswState.seasonMasters = structuredClone(seasonMastersSeed) as SeasonMasterRecord[];
-  mswState.memberAliases = structuredClone(memberAliasesSeed) as MemberAliasRecord[];
-  mswState.loginAccounts = structuredClone(loginAccountsSeed) as LoginAccountRecord[];
-  mswState.matchList = structuredClone(matchListSeed) as MatchListEntry[];
+  Object.assign(mswState, createMswState());
 }

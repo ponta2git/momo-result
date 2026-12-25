@@ -5,11 +5,11 @@ import scala.util.control.NonFatal
 import cats.effect.{Async, MonadCancelThrow, Resource}
 import cats.syntax.all.*
 import com.zaxxer.hikari.HikariConfig
-import doobie.ConnectionIO
-import doobie.hikari.HikariTransactor
-import doobie.implicits.*
-import doobie.util.transactor.Transactor
 import org.postgresql.ds.PGSimpleDataSource
+import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.hikari.HikariTransactor
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.util.transactor.Transactor
 
 import momo.api.config.DatabaseConfig
 

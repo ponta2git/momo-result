@@ -1,560 +1,220 @@
 name: deploy
 
 on:
-  workflow_call:
-    inputs:
-      package_image:
-        description: Package the verified candidate for the system E2E consumer
-        required: false
-        default: false
-        type: boolean
-    outputs:
-      artifact_id:
-        value: ${{ jobs.runtime-image.outputs.artifact_id }}
-      artifact_digest:
-        value: ${{ jobs.runtime-image.outputs.artifact_digest }}
-      artifact_name:
-        value: ${{ jobs.runtime-image.outputs.artifact_name }}
-      image_ref:
-        value: ${{ jobs.runtime-image.outputs.image_ref }}
-      run_attempt:
-        value: ${{ jobs.runtime-image.outputs.run_attempt }}
-      session_fixture_artifact_digest:
-        description: Digest of the System E2E session fixture built with the runtime candidate
-        value: ${{ jobs.runtime-image.outputs.session_fixture_artifact_digest }}
-      session_fixture_artifact_id:
-        description: ID of the System E2E session fixture built with the runtime candidate
-        value: ${{ jobs.runtime-image.outputs.session_fixture_artifact_id }}
   push:
-    branches:
-      - master
+    branches: [master]
 
 permissions:
   contents: read
 
-env:
-  CI_DUMMY_ORIGIN_LOCK_TOKEN: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-  IMAGE_ARTIFACT_NAME: runtime-image-${{ github.run_id }}-${{ github.run_attempt }}
-  IMAGE_REF: registry.fly.io/momo-result:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+# Keep deployment, maintenance and publication together across job boundaries.
+# Manual production operations share the same lock.
+concurrency:
+  group: fly-deploy-production
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   scope:
-    name: Classify runtime release
+    name: Select patch-specific tests
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
-      runtime: ${{ steps.changes.outputs.runtime }}
       http4s_patch: ${{ steps.changes.outputs.http4s_patch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name != 'pull_request'
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Classify release scope
-        id: changes
+      - id: changes
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            # The PR orchestrator invokes this workflow only after classifying
-            # the change as runtime-relevant.
-            result=$'api=false\nweb=false\nanalysis=false\nanalysis_image=false\nruntime=true\nhttp4s_patch=false'
-          elif [[ "${BASE_SHA}" =~ ^0+$ ]]; then
-            result=$'api=true\nweb=true\nanalysis=true\nanalysis_image=true\nruntime=true\nhttp4s_patch=true'
+          if [[ "${BEFORE}" =~ ^0+$ ]]; then
+            echo 'http4s_patch=true' >> "${GITHUB_OUTPUT}"
           else
-            result="$(scripts/ci/classify-git-range.sh "${BASE_SHA}" "${HEAD_SHA}")"
-            # Every master push is a runtime release boundary. Path
-            # classification still selects the additional patch-specific gate.
-            result="${result//runtime=false/runtime=true}"
+            scripts/ci/classify-git-range.sh "${BEFORE}" "${GITHUB_SHA}" |
+              grep -Ex 'http4s_patch=(true|false)' >> "${GITHUB_OUTPUT}"
           fi
-          printf '%s\n' "${result}" >> "${GITHUB_OUTPUT}"
 
   public-safety:
-    needs: scope
-    if: github.event_name != 'pull_request' && needs.scope.outputs.runtime == 'true'
     uses: ./.github/workflows/public-safety.yml
 
   workflow-lint:
-    needs: scope
-    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/workflow-lint.yml
 
   api:
     needs: scope
-    if: github.event_name != 'pull_request' && needs.scope.outputs.runtime == 'true'
     uses: ./.github/workflows/api.yml
     with:
       test_http4s_patch: ${{ needs.scope.outputs.http4s_patch == 'true' }}
 
   web:
-    needs: scope
-    if: github.event_name != 'pull_request' && needs.scope.outputs.runtime == 'true'
     uses: ./.github/workflows/web.yml
     with:
       package_edge: true
 
-  analysis-candidate:
-    if: github.event_name != 'pull_request'
+  worker-quality:
+    uses: ./.github/workflows/worker-quality.yml
+
+  worker:
     uses: ./.github/workflows/processing-worker.yml
     with:
       package_image: true
 
-  dockerfile-lint:
-    name: Lint Dockerfiles
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pinned Trivy
-        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
-        with:
-          version: v0.73.0
-
-      - name: Report and gate Dockerfile findings
-        run: scripts/ci/dockerfile-lint.sh
-
-  runtime-image:
-    name: Build, scan, smoke, and package runtime image
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    needs: scope
-    if: needs.scope.outputs.runtime == 'true'
-    outputs:
-      artifact_digest: ${{ steps.image-upload.outputs.artifact-digest }}
-      artifact_id: ${{ steps.image-upload.outputs.artifact-id }}
-      artifact_name: ${{ steps.candidate.outputs.artifact_name }}
-      image_ref: ${{ steps.candidate.outputs.image_ref }}
-      run_attempt: ${{ steps.candidate.outputs.run_attempt }}
-      session_fixture_artifact_digest: ${{ steps.fixture-upload.outputs.artifact-digest }}
-      session_fixture_artifact_id: ${{ steps.fixture-upload.outputs.artifact-id }}
-
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_DB: momo_result
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - "5432:5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d momo_result"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/momo_result
-      DEV_MEMBER_IDS: member_ponta,member_akane_mami,member_otaka,member_eu
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read pinned momo-db revision
-        id: momo-db
-        run: |
-          ref="$(tr -d '\r\n' < .momo-db-ref)"
-          [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid .momo-db-ref." >&2; exit 1; }
-          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
-
-      - name: Checkout momo-db migrations
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ github.repository_owner }}/momo-db
-          ref: ${{ steps.momo-db.outputs.ref }}
-          path: _deps/momo-db
-          token: ${{ github.token }}
-          sparse-checkout: drizzle
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          check-latest: true
-
-      - name: Apply momo-db migrations
-        env:
-          MOMO_DB_BOOTSTRAP_IS_FRESH: "true"
-          MOMO_DB_BOOTSTRAP_PROFILE: web-e2e
-        run: scripts/ci/apply-momo-db-migrations.sh
-        timeout-minutes: 5
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build runtime image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          cache-from: type=gha,scope=momo-result-runtime-v1
-          cache-to: type=gha,mode=max,scope=momo-result-runtime-v1,ignore-error=true
-          context: .
-          load: true
-          tags: ${{ env.IMAGE_REF }}
-        timeout-minutes: 45
-
-      # The fixture target reuses this build's compiled API, so System E2E does not compile
-      # the API on its critical path. Its layers are not exported to keep the Runtime scope intact.
-      - name: Build System E2E session fixture
-        if: github.event_name != 'pull_request' || inputs.package_image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          cache-from: type=gha,scope=momo-result-runtime-v1
-          context: .
-          target: e2e-session-fixture
-          outputs: type=local,dest=e2e-session-fixture
-        timeout-minutes: 10
-
-      - name: Scan runtime image
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ env.IMAGE_REF }}
-          version: v0.73.0
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          format: table
-          exit-code: "1"
-        env:
-          TRIVY_DISABLE_VEX_NOTICE: "true"
-
-      - name: Validate runtime executables
-        run: scripts/ci/validate-runtime-image.sh
-        env:
-          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
-
-      - name: Build structured CI tool
-        continue-on-error: true
-        uses: ./.github/actions/setup-ci-tool
-
-      - name: Start runtime container
-        run: scripts/ci/start-runtime-container.sh
-        env:
-          IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT: "100"
-          IMAGE_UPLOAD_STORAGE_MIN_FREE_BYTES: "1"
-          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
-          MUTATION_RATE_LIMIT_PER_MINUTE: "240"
-          MUTATION_ATTEMPT_RATE_LIMIT_PER_MINUTE: "720"
-          # The isolated memory probe must exercise accepted reads, not rate-limit responses.
-          READ_API_RATE_LIMIT_PER_MINUTE: "3600"
-          RUNTIME_CPU_LIMIT: "2"
-          RUNTIME_MEMORY_LIMIT: "512m"
-        timeout-minutes: 3
-
-      - name: Release DB contract preflight
-        run: docker exec momo-result-runtime /opt/momo-result/bin/momo-runtime-tool preflight
-        timeout-minutes: 1
-
-      - name: Runtime HTTP smoke
-        run: node scripts/e2e/runtime-smoke.mts
-        env:
-          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
-        timeout-minutes: 2
-
-      - name: Runtime memory headroom smoke
-        if: github.event_name != 'pull_request'
-        run: scripts/ci/runtime-memory-smoke.sh
-        env:
-          MOMO_ORIGIN_LOCK_TOKEN: ${{ env.CI_DUMMY_ORIGIN_LOCK_TOKEN }}
-        timeout-minutes: 3
-
-      - name: Graceful runtime shutdown smoke
-        run: scripts/ci/runtime-shutdown-smoke.sh
-        timeout-minutes: 2
-
-      - name: Capture safe runtime diagnostics
-        if: failure()
-        run: >-
-          docker logs momo-result-runtime 2>&1 |
-          scripts/ci/ci-tool.sh runtime-logs > runtime-container-summary.json || true
-
-      - name: Upload safe runtime diagnostics
-        if: failure()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runtime-container-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: runtime-container-summary.json
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Stop runtime container
-        if: always()
-        run: docker rm -f momo-result-runtime || true
-
-      - name: Record runtime image identity
-        if: github.event_name != 'pull_request' || inputs.package_image
-        run: |
-          mkdir -p "${IMAGE_ARTIFACT_NAME}"
-          printf "%s\n" "${IMAGE_REF}" > "${IMAGE_ARTIFACT_NAME}/image-ref.txt"
-          docker image inspect "${IMAGE_REF}" --format '{{.Id}}' > "${IMAGE_ARTIFACT_NAME}/image-id.txt"
-          http4s_repository="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
-            /opt/momo-result/contracts/http4s-patch/repository.txt)"
-          http4s_source_sha="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
-            /opt/momo-result/contracts/http4s-patch/source-sha.txt)"
-          http4s_version="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
-            /opt/momo-result/contracts/http4s-patch/version.txt)"
-          http4s_scala_version="$(docker run --rm --entrypoint /usr/bin/cat "${IMAGE_REF}" \
-            /opt/momo-result/contracts/http4s-patch/scala-version.txt)"
-          scripts/ci/ci-tool.sh create-http4s-patch \
-            --repository "${http4s_repository}" --scala-version "${http4s_scala_version}" \
-            --source-sha "${http4s_source_sha}" --version "${http4s_version}" \
-            > "${IMAGE_ARTIFACT_NAME}/http4s-patch.json"
-
-      - name: Save runtime image
-        if: github.event_name != 'pull_request' || inputs.package_image
-        run: |
-          docker save "${IMAGE_REF}" | gzip -1 > "${IMAGE_ARTIFACT_NAME}/momo-result-image.tar.gz"
-          sha256sum "${IMAGE_ARTIFACT_NAME}/momo-result-image.tar.gz" \
-            > "${IMAGE_ARTIFACT_NAME}/image-tar.sha256"
-        timeout-minutes: 10
-
-      - name: Record runtime candidate provenance
-        if: github.event_name != 'pull_request' || inputs.package_image
-        id: candidate
-        run: |
-          scripts/ci/ci-tool.sh create-runtime-candidate \
-            --artifact-dir "${IMAGE_ARTIFACT_NAME}" --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" --commit "${GITHUB_SHA}" \
-            --image-ref "${IMAGE_REF}" > "${IMAGE_ARTIFACT_NAME}/candidate.json"
-          {
-            printf 'artifact_name=%s\n' "${IMAGE_ARTIFACT_NAME}"
-            printf 'image_ref=%s\n' "${IMAGE_REF}"
-            printf 'run_attempt=%s\n' "${GITHUB_RUN_ATTEMPT}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - name: Upload runtime image
-        if: github.event_name != 'pull_request' || inputs.package_image
-        id: image-upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ env.IMAGE_ARTIFACT_NAME }}
-          path: ${{ env.IMAGE_ARTIFACT_NAME }}/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-
-      - name: Bind session fixture to the runtime candidate
-        if: github.event_name != 'pull_request' || inputs.package_image
-        run: |
-          runtime_image_id="$(< "${IMAGE_ARTIFACT_NAME}/image-id.txt")"
-          node scripts/e2e/record-session-fixture.mts e2e-session-fixture "${runtime_image_id}"
-          scripts/ci/ci-tool.sh create-e2e-candidate --kind session-fixture \
-            --artifact-dir e2e-session-fixture --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" --commit "${GITHUB_SHA}" \
-            --runtime-image-id "${runtime_image_id}" > e2e-session-fixture/candidate.json
-
-      - name: Upload session fixture
-        if: github.event_name != 'pull_request' || inputs.package_image
-        id: fixture-upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: e2e-session-fixture-${{ github.run_id }}-${{ github.run_attempt }}
-          path: e2e-session-fixture/
-          if-no-files-found: error
-          retention-days: 7
+  runtime:
+    uses: ./.github/workflows/runtime.yml
+    with:
+      package_image: true
 
   system-e2e:
-    name: Verify assembled system candidate
-    needs: [runtime-image, analysis-candidate, web]
-    if: github.event_name != 'pull_request'
+    needs: [runtime, worker, web]
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/system-e2e.yml
     with:
-      edge_artifact_id: ${{ needs.web.outputs.edge_artifact_id }}
-      edge_artifact_digest: ${{ needs.web.outputs.edge_artifact_digest }}
-      edge_run_attempt: ${{ needs.web.outputs.edge_run_attempt }}
-      runtime_artifact_id: ${{ needs.runtime-image.outputs.artifact_id }}
-      runtime_artifact_digest: ${{ needs.runtime-image.outputs.artifact_digest }}
-      runtime_artifact_name: ${{ needs.runtime-image.outputs.artifact_name }}
-      runtime_image_ref: ${{ needs.runtime-image.outputs.image_ref }}
-      runtime_run_attempt: ${{ needs.runtime-image.outputs.run_attempt }}
-      worker_metadata_id: ${{ needs.analysis-candidate.outputs.metadata_artifact_id }}
-      worker_metadata_digest: ${{ needs.analysis-candidate.outputs.metadata_artifact_digest }}
-      worker_metadata_name: ${{ needs.analysis-candidate.outputs.metadata_artifact_name }}
-      worker_run_attempt: ${{ needs.analysis-candidate.outputs.producer_run_attempt }}
-      controlled_worker_artifact_id: ${{ needs.analysis-candidate.outputs.controlled_worker_artifact_id }}
-      controlled_worker_artifact_digest: ${{ needs.analysis-candidate.outputs.controlled_worker_artifact_digest }}
-      controlled_worker_run_attempt: ${{ needs.analysis-candidate.outputs.controlled_worker_run_attempt }}
-      session_fixture_artifact_id: ${{ needs.runtime-image.outputs.session_fixture_artifact_id }}
-      session_fixture_artifact_digest: ${{ needs.runtime-image.outputs.session_fixture_artifact_digest }}
+      producers: &producers >-
+        {"runtime":${{ toJSON(needs.runtime.outputs) }},
+         "worker":${{ toJSON(needs.worker.outputs) }},
+         "web":${{ toJSON(needs.web.outputs) }}}
 
   release-ready:
+    needs: [public-safety, workflow-lint, api, web, worker-quality, worker, runtime, system-e2e]
     runs-on: ubuntu-latest
-    timeout-minutes: 3
-    needs:
-      - analysis-candidate
-      - workflow-lint
-      - public-safety
-      - api
-      - web
-      - dockerfile-lint
-      - runtime-image
-      - system-e2e
-    if: github.event_name != 'pull_request'
-    env:
-      IMAGE_REF: ${{ needs.runtime-image.outputs.image_ref }}
-      RUNTIME_CANDIDATE_ARTIFACT_DIGEST: ${{ needs.runtime-image.outputs.artifact_digest }}
-      RUNTIME_CANDIDATE_ARTIFACT_ID: ${{ needs.runtime-image.outputs.artifact_id }}
-      RUNTIME_CANDIDATE_ARTIFACT_NAME: ${{ needs.runtime-image.outputs.artifact_name }}
-      RUNTIME_CANDIDATE_RUN_ATTEMPT: ${{ needs.runtime-image.outputs.run_attempt }}
+    timeout-minutes: 5
+    outputs:
+      manifest_id: ${{ steps.upload.outputs.artifact-id }}
+      manifest_digest: ${{ steps.upload.outputs.artifact-digest }}
+      manifest_attempt: ${{ steps.confirm.outputs.attempt }}
+      manifest_sha256: ${{ steps.confirm.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Build structured CI tool
-        uses: ./.github/actions/setup-ci-tool
-
-      - name: Validate exact release candidate selection
-        run: |
-          scripts/ci/ci-tool.sh runtime-release-selection \
-            "${GITHUB_RUN_ID}" "${GITHUB_SHA}" "${RUNTIME_CANDIDATE_RUN_ATTEMPT}" \
-            "${RUNTIME_CANDIDATE_ARTIFACT_NAME}" "${RUNTIME_CANDIDATE_ARTIFACT_ID}" \
-            "${RUNTIME_CANDIDATE_ARTIFACT_DIGEST}" "${IMAGE_REF}"
-
-      - name: Validate exact worker producer selection
+      - name: Require every release gate
         env:
-          METADATA_ID: ${{ needs.analysis-candidate.outputs.metadata_artifact_id }}
-          METADATA_NAME: ${{ needs.analysis-candidate.outputs.metadata_artifact_name }}
-          METADATA_DIGEST: ${{ needs.analysis-candidate.outputs.metadata_artifact_digest }}
-          PRODUCER_ATTEMPT: ${{ needs.analysis-candidate.outputs.producer_run_attempt }}
+          PUBLIC_SAFETY_RESULT: ${{ needs.public-safety.result }}
+          PUBLIC_SAFETY_CHECKS: ${{ needs.public-safety.outputs.checks }}
+          WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
+          WORKFLOW_LINT_CHECKS: ${{ needs.workflow-lint.outputs.checks }}
+          API_RESULT: ${{ needs.api.result }}
+          API_CHECKS: ${{ needs.api.outputs.checks }}
+          WEB_RESULT: ${{ needs.web.result }}
+          WEB_CHECKS: ${{ needs.web.outputs.checks }}
+          WORKER_QUALITY_RESULT: ${{ needs.worker-quality.result }}
+          WORKER_QUALITY_CHECKS: ${{ needs.worker-quality.outputs.checks }}
+          WORKER_RESULT: ${{ needs.worker.result }}
+          WORKER_CHECKS: ${{ needs.worker.outputs.checks }}
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+          RUNTIME_CHECKS: ${{ needs.runtime.outputs.checks }}
+          SYSTEM_E2E_RESULT: ${{ needs.system-e2e.result }}
+          SYSTEM_E2E_CHECKS: ${{ needs.system-e2e.outputs.checks }}
+        run: scripts/ci/check-workflow-gates.sh release
+      - uses: ./.github/actions/setup-ci-tool
+      - name: Match all current producers to the verified system
+        id: confirm
+        env:
+          PRODUCERS: *producers
+          VERIFIED_SHA256: ${{ needs.system-e2e.outputs.verified_sha256 }}
         run: |
-          scripts/ci/ci-tool.sh analysis-release-selection \
-            "${GITHUB_RUN_ID}" "${PRODUCER_ATTEMPT}" "${METADATA_NAME}" \
-            "${METADATA_ID}" "${METADATA_DIGEST}"
-
-      - name: Confirm release gates
-        run: echo "All release gates passed for ${IMAGE_REF}."
+          scripts/ci/candidate-manifest.sh confirm
+          printf 'attempt=%s\n' "${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
+      - name: Publish the verified candidate selection
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.json
+          if-no-files-found: error
+          retention-days: 7
 
   deploy:
+    needs: release-ready
     runs-on: ubuntu-latest
-    timeout-minutes: 125
-    needs:
-      - release-ready
-      - web
-      - runtime-image
-      - analysis-candidate
-    if: github.event_name != 'pull_request'
-    concurrency:
-      group: fly-deploy-production
-      cancel-in-progress: false
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
     environment:
       name: production
-      url: https://momo-result.ponta.me
-    env:
-      IMAGE_ARTIFACT_NAME: ${{ needs.runtime-image.outputs.artifact_name }}
-      IMAGE_REF: ${{ needs.runtime-image.outputs.image_ref }}
-      RUNTIME_CANDIDATE_RUN_ATTEMPT: ${{ needs.runtime-image.outputs.run_attempt }}
+    outputs:
+      receipt: ${{ steps.record.outputs.receipt }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build structured CI tool
-        uses: ./.github/actions/setup-ci-tool
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
-      - name: Download verified Web edge candidate
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.web.outputs.edge_artifact_id }}
-          path: web-edge-candidate
-      - name: Validate Web edge candidate
+      - name: Require current master and a safe deployment attempt
+        id: admission
         env:
-          EDGE_ATTEMPT: ${{ needs.web.outputs.edge_run_attempt }}
-          EDGE_ID: ${{ needs.web.outputs.edge_artifact_id }}
-          EDGE_DIGEST: ${{ needs.web.outputs.edge_artifact_digest }}
-        run: |
-          scripts/ci/ci-tool.sh edge-candidate web-edge-candidate \
-            "${GITHUB_RUN_ID}" "${EDGE_ATTEMPT}" "${GITHUB_SHA}" "${EDGE_ID}" "${EDGE_DIGEST}"
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/require-current-release.sh fresh
 
-      - name: Verify deployment credentials are configured
+      - name: Require all deployment credentials before preparing any service
         env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          WORKER_FLY_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          [[ -n "${CLOUDFLARE_API_TOKEN}" && -n "${CLOUDFLARE_ACCOUNT_ID}" ]] || {
-            echo "Web edge deployment credentials are not configured." >&2
+          [[ -n "${FLY_API_TOKEN}" && -n "${WORKER_FLY_TOKEN}" &&
+             -n "${CLOUDFLARE_API_TOKEN}" && -n "${CLOUDFLARE_ACCOUNT_ID}" ]] || {
+            echo "Deployment credentials are incomplete." >&2
             exit 1
           }
 
-      - name: Download smoke-tested image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/setup-production
+      - &edge-tools
+        uses: ./.github/actions/setup-node-project
         with:
-          artifact-ids: ${{ needs.runtime-image.outputs.artifact_id }}
-          path: ${{ env.IMAGE_ARTIFACT_NAME }}
+          directory: apps/edge
 
-      - name: Load smoke-tested image
-        run: scripts/ci/load-runtime-image-artifact.sh
-        timeout-minutes: 10
-
-      - name: Setup flyctl
-        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
-        with:
-          version: 0.4.79
-
-      - name: Download exact worker producer metadata
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.analysis-candidate.outputs.metadata_artifact_id }}
-          path: analysis-candidate-metadata
-
-      - name: Validate worker candidate
-        id: analysis-candidate
+      - name: Check the release manifest archive
         env:
-          PRODUCER_ATTEMPT: ${{ needs.analysis-candidate.outputs.producer_run_attempt }}
+          MANIFEST_ID: ${{ needs.release-ready.outputs.manifest_id }}
+          MANIFEST_DIGEST: ${{ needs.release-ready.outputs.manifest_digest }}
+          MANIFEST_ATTEMPT: ${{ needs.release-ready.outputs.manifest_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/candidate-manifest.sh download
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.release-ready.outputs.manifest_id }}
+          path: ${{ runner.temp }}/selection
+      - name: Check the E2E manifest before loading any candidates
+        env:
+          VERIFIED_SHA256: ${{ needs.release-ready.outputs.manifest_sha256 }}
         run: |
-          candidate=analysis-candidate-metadata/candidate.json
-          scripts/ci/ci-tool.sh analysis-candidate \
-            "${candidate}" "${GITHUB_RUN_ID}" "${PRODUCER_ATTEMPT}" "${GITHUB_SHA}" \
-            --config fly.analysis.toml \
-            >> "${GITHUB_OUTPUT}"
-
-      - name: Download verified worker image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          scripts/ci/ci-tool.sh file-digest-match "${RUNNER_TEMP}/selection/candidate.json" "${VERIFIED_SHA256}"
+          mv "${RUNNER_TEMP}/selection/candidate.json" "${RUNNER_TEMP}/candidate.json"
+      - name: Load the release candidates
+        uses: ./.github/actions/load-candidates
         with:
-          artifact-ids: ${{ steps.analysis-candidate.outputs.image_artifact_id }}
-          path: analysis-candidate-image
+          mode: release
 
-      - name: Load verified worker image
-        env:
-          CANDIDATE_IMAGE: ${{ steps.analysis-candidate.outputs.image_ref }}
-          CANDIDATE_TAR_SHA: ${{ steps.analysis-candidate.outputs.tar_sha256 }}
-        run: scripts/ci/load-analysis-candidate.sh analysis-candidate-image "${CANDIDATE_IMAGE}" "${CANDIDATE_TAR_SHA}"
+      - name: Validate the Edge payload and current deployment
+        env: &edge
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: scripts/ci/release-edge.sh preflight
+        timeout-minutes: 3
 
-      - name: Authenticate Docker to Fly registry
+      - name: Prepare Runtime and verify its registry manifest
+        id: registry
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl auth docker
+        run: scripts/ci/deploy-runtime.sh prepare
+        timeout-minutes: 10
 
-      - name: Push smoke-tested image
-        id: registry
-        run: |
-          docker push "${IMAGE_REF}"
-          registry_ref="$(scripts/ci/resolve-pushed-runtime-image.sh "${IMAGE_REF}")"
-          docker manifest inspect "${registry_ref}" | scripts/ci/ci-tool.sh canonical-json \
-            > "${IMAGE_ARTIFACT_NAME}/registry-manifest.json"
-          printf '%s\n' "${registry_ref}" > "${IMAGE_ARTIFACT_NAME}/registry-ref.txt"
-          printf 'registry_ref=%s\n' "${registry_ref}" >> "${GITHUB_OUTPUT}"
+      - name: Prepare Worker and verify its registry manifest
+        id: worker-image
+        env:
+          FLY_API_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
+          ANALYSIS_RELEASE_SHA: ${{ github.sha }}
+          WORKER_WAKE_HOSTS: ${{ steps.registry.outputs.writer }}.vm.momo-result.internal
+        run: scripts/ci/deploy-processing-worker.sh prepare
         timeout-minutes: 10
 
       - name: Upload pushed image manifest
@@ -566,63 +226,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Reject a stale runtime release
+      - name: Confirm current master before the first service change
+        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin refs/heads/master
-          test "${GITHUB_SHA}" = "$(git rev-parse FETCH_HEAD)" || {
-            echo "A newer release superseded this candidate; use its deploy run." >&2
-            exit 1
-          }
+        run: scripts/ci/require-current-release.sh current
 
-      - name: Identify the writer admitted by both deployments
-        id: writer
-        env:
+      # Attempt history uses this stable step name to prevent a blind replay.
+      - name: Apply verified Runtime
+        id: runtime
+        env: &runtime
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          WORKER_FLY_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
-        run: |
-          flyctl secrets list --app momo-result --json | scripts/ci/ci-tool.sh analysis-secrets ready
-          FLY_API_TOKEN="${WORKER_FLY_TOKEN}" flyctl secrets list --app momo-result-analysis --json |
-            scripts/ci/ci-tool.sh analysis-secrets ready
-          writer="$(flyctl machine list --app momo-result --json |
-            jq -er 'select(length == 1) | .[0] | select(.state == "started" or .state == "stopped") | .id | select(test("^[a-z0-9]+$"))')"
-          printf 'id=%s\n' "${writer}" >> "${GITHUB_OUTPUT}"
+          REGISTRY_REF: ${{ steps.registry.outputs.registry_ref }}
+          WRITER: ${{ steps.registry.outputs.writer }}
+        run: scripts/ci/deploy-runtime.sh apply
+        timeout-minutes: 20
 
-      - name: Deploy to Fly.io
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          flyctl deploy --image "${{ steps.registry.outputs.registry_ref }}" --env WORKER_WAKE_WRITER_IDS="${{ steps.writer.outputs.id }}" --yes
-          scripts/ci/start-deployed-machine.sh runtime momo-result "${{ steps.registry.outputs.registry_ref }}"
-
-      - name: Verify deployed image identity
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          mkdir -p runtime-production-evidence
-          flyctl machine list --app momo-result --json |
-            scripts/ci/ci-tool.sh runtime-machine-evidence "${{ steps.registry.outputs.registry_ref }}" \
-            > runtime-production-evidence/deployment-state.json
+      - name: Verify deployed Runtime and writer
+        id: identity
+        env: *runtime
+        run: scripts/ci/deploy-runtime.sh verify
         timeout-minutes: 2
 
-      - name: Deploy the verified Web edge
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/edge-deploy.jsonl
-          WRANGLER_SEND_METRICS: "false"
-          WRANGLER_WRITE_LOGS: "false"
-          WRANGLER_LOG: error
-          WRANGLER_LOG_SANITIZE: "true"
-        run: |
-          # Account-local vars and secrets are prepared once. The tested bundle and
-          # asset tree are deployed unchanged; routing stays in provider settings.
-          pnpm --filter edge exec wrangler deploy \
-            --config "${GITHUB_WORKSPACE}/web-edge-candidate/edge/wrangler.json" \
-            --keep-vars --no-bundle
-          scripts/ci/ci-tool.sh edge-deployment "${WRANGLER_OUTPUT_FILE_PATH}" momo-result-web \
-            > "${RUNNER_TEMP}/edge-deployment.json"
+      - name: Deploy and verify the serving Edge version
+        id: edge
+        env: *edge
+        run: scripts/ci/release-edge.sh deploy
         timeout-minutes: 5
 
       - name: Create immutable deployment provenance
@@ -630,10 +259,6 @@ jobs:
           MANIFEST_ARTIFACT_DIGEST: ${{ steps.manifest-upload.outputs.artifact-digest }}
           MANIFEST_ARTIFACT_ID: ${{ steps.manifest-upload.outputs.artifact-id }}
           REGISTRY_REF: ${{ steps.registry.outputs.registry_ref }}
-          SOURCE_ARTIFACT_DIGEST: ${{ needs.runtime-image.outputs.artifact_digest }}
-          SOURCE_ARTIFACT_ID: ${{ needs.runtime-image.outputs.artifact_id }}
-          EDGE_ARTIFACT_ID: ${{ needs.web.outputs.edge_artifact_id }}
-          EDGE_ARTIFACT_DIGEST: ${{ needs.web.outputs.edge_artifact_digest }}
         run: |
           mkdir -p runtime-deployment-metadata
           scripts/ci/ci-tool.sh create-runtime-deployment \
@@ -648,6 +273,7 @@ jobs:
             > runtime-deployment-metadata/deployment.json
 
       - name: Upload immutable deployment provenance
+        id: provenance
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runtime-deployment-metadata-${{ github.run_id }}-${{ github.run_attempt }}
@@ -656,13 +282,51 @@ jobs:
           retention-days: 30
 
       - name: Run post-deploy dependency, process, and public edge smoke
+        id: smoke
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: scripts/ci/runtime-postdeploy-smoke.sh
         timeout-minutes: 3
 
+      - name: Apply or verify the prepared Processing Worker
+        id: worker
+        env:
+          ANALYSIS_REGISTRY_REF: ${{ steps.worker-image.outputs.registry_ref }}
+          ANALYSIS_RELEASE_SHA: ${{ github.sha }}
+          WORKER_WAKE_HOSTS: ${{ steps.registry.outputs.writer }}.vm.momo-result.internal
+          FLY_API_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
+        run: scripts/ci/deploy-processing-worker.sh apply
+        timeout-minutes: 25
+
+      - name: Bind the verified fleet to the tested manifest
+        id: record
+        env:
+          MANIFEST_SHA256: ${{ needs.release-ready.outputs.manifest_sha256 }}
+          RUNTIME_REF: ${{ steps.registry.outputs.registry_ref }}
+          EDGE_VERSION: ${{ steps.edge.outputs.version }}
+          WORKER_REF: ${{ steps.worker-image.outputs.registry_ref }}
+          WORKER_GENERATION: ${{ steps.worker.outputs.worker_generation }}
+          WORKER_ACTION: ${{ steps.worker.outputs.worker_action }}
+        run: scripts/ci/release-receipt.sh record
+
+      - name: Report partial changes and recovery boundaries
+        if: always()
+        continue-on-error: true
+        env:
+          ADMISSION_RESULT: ${{ steps.admission.outcome }}
+          PREFLIGHT_RESULT: ${{ steps.preflight.outcome }}
+          RUNTIME_RESULT: ${{ steps.runtime.outcome }}
+          IDENTITY_RESULT: ${{ steps.identity.outcome }}
+          EDGE_RESULT: ${{ steps.edge.outcome }}
+          PROVENANCE_RESULT: ${{ steps.provenance.outcome }}
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+          WORKER_RESULT: ${{ steps.worker.outcome }}
+          RECEIPT_RESULT: ${{ steps.record.outcome }}
+        run: scripts/ci/deployment-summary.sh
+
       - name: Upload production verification evidence
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runtime-production-${{ github.run_id }}-${{ github.run_attempt }}
@@ -670,33 +334,77 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Deploy and verify Processing Worker
-        env:
-          ANALYSIS_IMAGE_REF: ${{ steps.analysis-candidate.outputs.image_ref }}
-          ANALYSIS_RELEASE_SHA: ${{ github.sha }}
-          WORKER_WAKE_HOSTS: ${{ steps.writer.outputs.id }}.vm.momo-result.internal
-          FLY_API_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
-        run: scripts/ci/deploy-processing-worker.sh
-        timeout-minutes: 25
+      - name: Upload Worker deployment evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: worker-production-${{ github.run_id }}-${{ github.run_attempt }}
+          path: analysis-production-artifact/
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Reconcile analysis promotion and backfill
+  maintain:
+    needs: [release-ready, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: production
+    outputs:
+      terminal: ${{ steps.analysis.outputs.terminal }}
+      confirmed_receipt: ${{ steps.receipt.outputs.digest }}
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup-production
+      - name: Check deployment identity before maintenance or recovery
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ needs.release-ready.outputs.manifest_sha256 }}
+          RECEIPT: ${{ needs.deploy.outputs.receipt }}
+        run: |
+          scripts/ci/require-current-release.sh current
+          scripts/ci/release-receipt.sh maintain
+      - *edge-tools
+      - name: Confirm the serving Edge before maintenance
+        env: *edge
+        run: scripts/ci/release-edge.sh verify
+      - name: Reconcile and audit the deployed generation
+        id: analysis
         env:
           RUNTIME_FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FLY_API_TOKEN: ${{ secrets.ANALYSIS_FLY_API_TOKEN }}
         run: scripts/ops/analysis-maintain.sh auto
         timeout-minutes: 35
+      - name: Confirm the serving Edge after maintenance
+        env: *edge
+        run: scripts/ci/release-edge.sh verify
 
       - name: Summarize maintenance and required follow-up
         if: always()
+        continue-on-error: true
         env:
           OPERATION_RESULT: ${{ job.status }}
         run: scripts/ci/analysis-maintenance-summary.sh
 
       - name: Upload analysis release evidence
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: analysis-production-${{ github.run_id }}-${{ github.run_attempt }}
           path: analysis-production-artifact/
           if-no-files-found: ignore
           retention-days: 7
+
+  publish:
+    needs: [release-ready, deploy, maintain]
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/runtime-release.yml
+    with:
+      manifest_sha256: ${{ needs.release-ready.outputs.manifest_sha256 }}
+      receipt: ${{ needs.deploy.outputs.receipt }}
+      confirmed_receipt: ${{ needs.maintain.outputs.confirmed_receipt }}
+      terminal: ${{ needs.maintain.outputs.terminal }}

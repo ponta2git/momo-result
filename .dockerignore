@@ -35,3 +35,6 @@ docs/ops
 docs/tmp
 ocr_samples
 samples
+
+dist
+apps/edge/dist

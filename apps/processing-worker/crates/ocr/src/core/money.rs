@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{borrow::Cow, cmp::Reverse, collections::BTreeMap, sync::LazyLock};
 
 use regex::Regex;
 
@@ -32,13 +32,13 @@ struct Candidate {
 }
 
 pub(crate) fn parse_money_man_yen(value: &str) -> Option<i64> {
-    let normalized = normalize_units(value).replace([',', '，'], "");
-    let mut candidates = unit_candidates(&normalized);
-    candidates.extend(partial_oku_candidates(&normalized));
-    if !candidates.iter().any(|candidate| candidate.amount != 0) {
-        candidates.extend(digit_fallback_candidates(&normalized));
+    let normalized = normalize_units(value);
+    let preferred =
+        select_candidate(unit_candidates(&normalized).chain(partial_oku_candidates(&normalized)));
+    match preferred {
+        Some(amount) if amount != 0 => preferred,
+        _ => select_candidate(digit_fallback_candidates(&normalized)).or(preferred),
     }
-    select_candidate(&candidates)
 }
 
 pub(crate) fn parse_revenue_man_yen(value: &str) -> Option<i64> {
@@ -46,51 +46,47 @@ pub(crate) fn parse_revenue_man_yen(value: &str) -> Option<i64> {
 }
 
 pub(crate) fn has_unit_bearing_money_text(value: &str) -> bool {
-    let normalized = normalize_units(value).replace([',', '，'], "");
-    MONEY_PATTERN.is_match(&normalized)
+    MONEY_PATTERN.is_match(&normalize_units(value))
 }
 
-fn unit_candidates(value: &str) -> Vec<Candidate> {
-    MONEY_PATTERN
-        .captures_iter(value)
-        .filter_map(|captures| {
-            let matched = captures.iter().next().flatten()?;
-            let sign = sign_for_match(value, matched.start(), captures.name("sign"));
-            let oku = capture_integer(&captures, "oku");
-            let oku_man = capture_integer(&captures, "oku_man");
-            let man = capture_integer(&captures, "man");
-            let bare = capture_integer(&captures, "bare");
-            match (oku, oku_man, man, bare) {
-                (Some(oku_value), Some(man_value), None, None) => Some(Candidate {
-                    amount: sign
-                        * (oku_value
-                            .checked_mul(MAN_YEN_PER_OKU)?
-                            .checked_add(man_value)?),
-                    score: 4,
-                }),
-                (Some(oku_value), None, None, None) => Some(Candidate {
-                    amount: sign * oku_value.checked_mul(MAN_YEN_PER_OKU)?,
-                    score: 3,
-                }),
-                (None, None, Some(man_value), None) => Some(Candidate {
-                    amount: sign * man_value,
-                    score: 2,
-                }),
-                (None, None, None, Some(bare_value)) => Some(Candidate {
-                    amount: sign * bare_value,
-                    score: 1,
-                }),
-                _ => None,
-            }
-        })
-        .collect()
+fn unit_candidates(value: &str) -> impl Iterator<Item = Candidate> {
+    MONEY_PATTERN.captures_iter(value).filter_map(|captures| {
+        let matched = captures.get(0)?;
+        let sign = sign_for_match(value, matched.start(), captures.name("sign"));
+        let oku = capture_integer(&captures, "oku");
+        let oku_man = capture_integer(&captures, "oku_man");
+        let man = capture_integer(&captures, "man");
+        let bare = capture_integer(&captures, "bare");
+        match (oku, oku_man, man, bare) {
+            (Some(oku_value), Some(man_value), None, None) => Some(Candidate {
+                amount: sign
+                    * (oku_value
+                        .checked_mul(MAN_YEN_PER_OKU)?
+                        .checked_add(man_value)?),
+                score: 4,
+            }),
+            (Some(oku_value), None, None, None) => Some(Candidate {
+                amount: sign * oku_value.checked_mul(MAN_YEN_PER_OKU)?,
+                score: 3,
+            }),
+            (None, None, Some(man_value), None) => Some(Candidate {
+                amount: sign * man_value,
+                score: 2,
+            }),
+            (None, None, None, Some(bare_value)) => Some(Candidate {
+                amount: sign * bare_value,
+                score: 1,
+            }),
+            _ => None,
+        }
+    })
 }
 
-fn partial_oku_candidates(value: &str) -> Vec<Candidate> {
+fn partial_oku_candidates(value: &str) -> impl Iterator<Item = Candidate> {
     PARTIAL_OKU_PATTERN
         .captures_iter(value)
         .filter_map(|captures| {
-            let matched = captures.iter().next().flatten()?;
+            let matched = captures.get(0)?;
             if value
                 .get(matched.end()..)
                 .and_then(|suffix| suffix.chars().next())
@@ -106,10 +102,9 @@ fn partial_oku_candidates(value: &str) -> Vec<Candidate> {
                 score: 3,
             })
         })
-        .collect()
 }
 
-fn digit_fallback_candidates(value: &str) -> Vec<Candidate> {
+fn digit_fallback_candidates(value: &str) -> impl Iterator<Item = Candidate> {
     DIGIT_FALLBACK_PATTERN
         .find_iter(value)
         .filter_map(|matched| {
@@ -135,7 +130,6 @@ fn digit_fallback_candidates(value: &str) -> Vec<Candidate> {
                 .ok()
                 .map(|amount| Candidate { amount, score: 0 })
         })
-        .collect()
 }
 
 fn capture_integer(captures: &regex::Captures<'_>, name: &str) -> Option<i64> {
@@ -157,84 +151,61 @@ fn sign_for_match(value: &str, start: usize, sign_match: Option<regex::Match<'_>
 }
 
 fn normalize_units(value: &str) -> String {
-    let characters: Vec<char> = value.chars().collect();
     let mut normalized = String::with_capacity(value.len());
-    for (index, character) in characters.iter().copied().enumerate() {
-        let previous = nearest_nonspace(&characters, index, false);
-        let next = nearest_nonspace(&characters, index, true);
-        let replacement = if matches!(character, '借' | '信' | '僧')
-            && previous.is_some_and(|item| item.is_ascii_digit())
-            && next.is_some_and(|item| item.is_ascii_digit())
-        {
-            '億'
-        } else if matches!(character, '口' | '幅')
-            && previous.is_some_and(|item| item.is_ascii_digit())
-        {
-            '円'
-        } else {
-            character
+    let mut chars = value.chars();
+    let mut previous_digit = false;
+    while let Some(character) = chars.next() {
+        let replacement = match character {
+            '借' | '信' | '僧'
+                if previous_digit
+                    && chars
+                        .clone()
+                        .find(|c| !c.is_whitespace())
+                        .is_some_and(|c| c.is_ascii_digit()) =>
+            {
+                '億'
+            }
+            '口' | '幅' if previous_digit => '円',
+            'ら' if normalized
+                .strip_suffix(' ')
+                .unwrap_or(&normalized)
+                .ends_with(|c: char| MINUS_SIGNS.contains(c)) =>
+            {
+                '5'
+            }
+            '/' | '／' if normalized.ends_with('億') => '7',
+            _ => character,
         };
         normalized.push(replacement);
+        if !character.is_whitespace() {
+            previous_digit = character.is_ascii_digit();
+        }
     }
-    for sign in MINUS_SIGNS.chars() {
-        normalized = normalized
-            .replace(&format!("{sign}ら"), &format!("{sign}5"))
-            .replace(&format!("{sign} ら"), &format!("{sign} 5"));
+    if let Cow::Owned(repaired) =
+        MINUS_ONE_HUNDREDS_PATTERN.replace_all(&normalized, "${sign}1${rest}万")
+    {
+        normalized = repaired;
     }
-    normalized = normalized.replace("億/", "億7").replace("億／", "億7");
-    normalized = MINUS_ONE_HUNDREDS_PATTERN
-        .replace_all(&normalized, |captures: &regex::Captures<'_>| {
-            let sign = captures.name("sign").map_or("", |matched| matched.as_str());
-            let rest = captures.name("rest").map_or("", |matched| matched.as_str());
-            format!("{sign}1{rest}万")
-        })
-        .into_owned();
+    // Keep separators through glyph repair so removing them cannot introduce a new repair.
+    normalized.retain(|c| !matches!(c, ',' | '，'));
     normalized
 }
 
-fn nearest_nonspace(characters: &[char], index: usize, forward: bool) -> Option<char> {
-    if forward {
-        characters
-            .iter()
-            .skip(index.saturating_add(1))
-            .copied()
-            .find(|character| !character.is_whitespace())
-    } else {
-        characters
-            .iter()
-            .take(index)
-            .rev()
-            .copied()
-            .find(|character| !character.is_whitespace())
+fn select_candidate(candidates: impl Iterator<Item = Candidate>) -> Option<i64> {
+    // Prefer nonzero amounts, then frequency, strongest evidence and earliest observation.
+    let mut votes = BTreeMap::new();
+    for (index, candidate) in candidates.enumerate() {
+        let (count, score, _) =
+            votes
+                .entry(candidate.amount)
+                .or_insert((0_usize, 0, Reverse(index)));
+        *count += 1;
+        *score = (*score).max(candidate.score);
     }
-}
-
-fn select_candidate(candidates: &[Candidate]) -> Option<i64> {
-    let has_nonzero = candidates.iter().any(|candidate| candidate.amount != 0);
-    let mut best: Option<(i64, usize, u8)> = None;
-    for candidate in candidates
-        .iter()
-        .filter(|candidate| !has_nonzero || candidate.amount != 0)
-    {
-        if best.is_some_and(|(amount, _, _)| amount == candidate.amount) {
-            continue;
-        }
-        let count = candidates
-            .iter()
-            .filter(|other| (!has_nonzero || other.amount != 0) && other.amount == candidate.amount)
-            .count();
-        let score = candidates
-            .iter()
-            .filter(|other| other.amount == candidate.amount)
-            .map(|other| other.score)
-            .max()
-            .unwrap_or(0);
-        if best.is_none_or(|(_, best_count, best_score)| (count, score) > (best_count, best_score))
-        {
-            best = Some((candidate.amount, count, score));
-        }
-    }
-    best.map(|(amount, _, _)| amount)
+    votes
+        .into_iter()
+        .max_by_key(|(amount, vote)| (*amount != 0, *vote))
+        .map(|(amount, _)| amount)
 }
 
 fn zero_revenue_alias(value: &str) -> bool {
@@ -278,13 +249,41 @@ mod tests {
     fn bounded_glyph_repairs_preserve_game_money_units() {
         assert_eq!(parse_money_man_yen("NO11社長 2億/600万円"), Some(27_600));
         assert_eq!(parse_money_man_yen("ぽんた社長 -] 00万円"), Some(-100));
+        assert_eq!(
+            normalize_units("1 借 2，345万口 8 幅"),
+            "1 億 2345万口 8 円"
+        );
+        assert_eq!(
+            normalize_units("−ら万 - ら万 -  ら万"),
+            "−5万 - 5万 -  ら万"
+        );
+        assert_eq!(normalize_units("1,借2 -，ら 億／"), "1借2 -ら 億7");
     }
 
     #[test]
-    fn static_money_patterns_are_validated_as_code_invariants() {
-        assert!(MONEY_PATTERN.is_match("1万円"));
-        assert!(PARTIAL_OKU_PATTERN.is_match("1億2345"));
-        assert!(DIGIT_FALLBACK_PATTERN.is_match("12345"));
-        assert!(MINUS_ONE_HUNDREDS_PATTERN.is_match("-] 00万"));
+    fn amount_votes_keep_first_ties_and_fallback_only_for_missing_or_zero() {
+        assert_eq!(parse_money_man_yen("9万円 | 1万円"), Some(9));
+        assert_eq!(parse_money_man_yen("9円 | 1万円"), Some(1));
+        assert_eq!(parse_money_man_yen("9円 | 1万円 | 9円"), Some(9));
+        assert_eq!(parse_money_man_yen("0円 | 123450"), Some(12_345));
+        assert_eq!(parse_money_man_yen("0円 | 9万円 | 123450"), Some(9));
+    }
+
+    #[test]
+    fn partial_amounts_and_digit_fallback_respect_digit_boundaries() {
+        for (text, expected) in [
+            ("1万円", Some(1)),
+            ("1億23", None),
+            ("1億234", Some(10_234)),
+            ("1億2345", Some(12_345)),
+            ("1234", None),
+            ("12345", Some(1_234)),
+            ("123456", Some(12_345)),
+            ("1234567", Some(12_345)),
+            ("12345678", Some(123_456)),
+            ("123456789", None),
+        ] {
+            assert_eq!(parse_money_man_yen(text), expected, "{text}");
+        }
     }
 }

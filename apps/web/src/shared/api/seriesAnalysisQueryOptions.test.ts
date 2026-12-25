@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 
 import { readSeriesAnalysisMatchContext } from "@/shared/api/seriesAnalysisMatchContextState";
@@ -71,7 +71,6 @@ describe("series analysis live query options", () => {
         error: null,
         unavailable: false,
       });
-      client.clear();
     },
   );
 });

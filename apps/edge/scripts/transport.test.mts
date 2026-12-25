@@ -81,14 +81,13 @@ test("API transport in workerd", { concurrency: true }, async (t) => {
         controller.close();
       },
     });
-    const init = {
+    const response = await fetch(new URL(path, endpoint), {
       method: "POST",
       duplex: "half",
       body,
       headers: clientHeaders,
       signal: AbortSignal.timeout(5_000),
-    };
-    const response = await fetch(new URL(path, endpoint), init);
+    });
     assert.equal(response.status, 200);
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
   });
@@ -106,14 +105,13 @@ test("API transport in workerd", { concurrency: true }, async (t) => {
       },
     });
     try {
-      const init = {
+      const response = await fetch(new URL(path, endpoint), {
         method: "POST",
         duplex: "half",
         body,
         headers: { ...clientHeaders, "Content-Length": "2" },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
-      };
-      const response = await fetch(new URL(path, endpoint), init);
+      });
       assert.equal(response.status, 413);
       await response.body?.cancel();
     } finally {
@@ -177,14 +175,13 @@ test("API transport in workerd", { concurrency: true }, async (t) => {
         stream.close();
       },
     });
-    const init = {
+    const response = await fetch(new URL(path, endpoint), {
       method: "POST",
       duplex: "half",
       body,
       headers: { ...clientHeaders, "Content-Length": "2" },
       signal: AbortSignal.timeout(40_000),
-    };
-    const response = await fetch(new URL(path, endpoint), init);
+    });
     assert.equal(response.status, 200);
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([1, 2]));
     assert.equal(declaredLength, "2");

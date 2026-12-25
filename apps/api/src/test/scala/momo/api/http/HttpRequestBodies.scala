@@ -38,7 +38,7 @@ object HttpRequestBodies:
   object Matches:
     def createHeldEvent(heldAt: String): Json = CreateHeldEventRequest(heldAt).asJson
 
-    def emptyMatchDraft: Json = CreateMatchDraftRequest(
+    private val draft = CreateMatchDraftRequest(
       heldEventId = None,
       matchNoInEvent = None,
       gameTitleId = None,
@@ -48,19 +48,14 @@ object HttpRequestBodies:
       mapMasterId = None,
       playedAt = None,
       status = None,
-    ).asJson
+    )
 
-    def matchDraftForHeldEvent(heldEventId: String): Json = CreateMatchDraftRequest(
-      heldEventId = Some(heldEventId),
-      matchNoInEvent = Some(1),
-      gameTitleId = None,
-      layoutFamily = None,
-      seasonMasterId = None,
-      ownerMemberId = None,
-      mapMasterId = None,
-      playedAt = None,
-      status = None,
-    ).asJson
+    def emptyMatchDraft: Json = draft.asJson
+
+    def matchDraftForHeldEvent(heldEventId: String): Json = matchDraftForHeldEvent(heldEventId, 1)
+
+    def matchDraftForHeldEvent(heldEventId: String, matchNo: Int): Json =
+      draft.copy(heldEventId = Some(heldEventId), matchNoInEvent = Some(matchNo)).asJson
 
     def matchDraftForMasters(
         gameTitleId: String,
@@ -68,26 +63,22 @@ object HttpRequestBodies:
         seasonMasterId: String,
         ownerMemberId: String,
         mapMasterId: String,
-    ): Json = CreateMatchDraftRequest(
-      heldEventId = None,
-      matchNoInEvent = None,
+    ): Json = draft.copy(
       gameTitleId = Some(gameTitleId),
       layoutFamily = Some(layoutFamily),
       seasonMasterId = Some(seasonMasterId),
       ownerMemberId = Some(ownerMemberId),
       mapMasterId = Some(mapMasterId),
-      playedAt = None,
-      status = None,
     ).asJson
 
     def createOcrJob(
         imageId: String,
         requestedScreenType: String,
-        matchDraftId: String,
+        submissionId: String,
     ): Json = CreateOcrJobRequest(
       imageId = imageId,
       requestedScreenType = requestedScreenType,
-      submissionId = matchDraftId,
+      submissionId = submissionId,
     ).asJson
 
     def defaultIncidentCounts: IncidentCountsRequest = incidentCounts(1, 0, 0, 0, 0, 0)

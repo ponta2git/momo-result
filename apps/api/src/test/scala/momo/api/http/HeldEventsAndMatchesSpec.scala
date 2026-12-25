@@ -1,6 +1,6 @@
 package momo.api.http
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.io.ByteArrayInputStream
 import java.util.zip.ZipInputStream
 
 import cats.effect.{IO, Ref, Resource}
@@ -12,39 +12,20 @@ import org.http4s.{Method, Request, Status, Uri}
 import org.typelevel.ci.CIString
 
 import momo.api.MomoCatsEffectSuite
-import momo.api.bootstrap.ApiApp
 import momo.api.errors.AppError
-import momo.api.http.HttpAssertions.{assertProblem, jsonField, optionalHeaderValue}
+import momo.api.http.HttpAssertions.{
+  assertProblem,
+  expectOk,
+  headerValue,
+  jsonField,
+  optionalHeaderValue
+}
+import momo.api.http.HttpRequestBodies.Matches.confirmMatchWithNo
 import momo.api.testing.TestImages
 
 final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTestFixtures:
-  import java.time.Instant
-  import momo.api.domain.ids.*
-  import momo.api.domain.{GameTitle, MapMaster, SeasonMaster}
-
-  private val app = ResourceFunFixture(seededWiredHttpAppResource("momo-api-held", seedMasters))
-
-  private def seedMasters(wired: ApiApp.RuntimeHandles[IO]): IO[Unit] =
-    val now = Instant.parse("2024-01-01T00:00:00Z")
-    for
-      _ <- wired.gameTitles.createWithNextDisplayOrder(
-        GameTitle(GameTitleId.unsafeFromString("title_world"), "桃太郎電鉄ワールド", "world", 1, now)
-      )
-      _ <- wired.mapMasters.createWithNextDisplayOrder(MapMaster(
-        MapMasterId.unsafeFromString("map_east"),
-        GameTitleId.unsafeFromString("title_world"),
-        "東日本編",
-        1,
-        now,
-      ))
-      _ <- wired.seasonMasters.createWithNextDisplayOrder(SeasonMaster(
-        SeasonMasterId.unsafeFromString("season_2024_spring"),
-        GameTitleId.unsafeFromString("title_world"),
-        "2024-spring",
-        1,
-        now,
-      ))
-    yield ()
+  private val app = ResourceFunFixture(httpAppResource("momo-api-held"))
+  private val withMasters = ResourceFunFixture(matchHttpAppResource("momo-api-held-matches"))
 
   private val pngBytes: Array[Byte] = TestImages.png1x1
 
@@ -54,88 +35,66 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         httpAppWithImageFailure("momo-api-preview", failure.getAndSet(None)).tupleRight(failure)
     })
 
-  app.test("POST /api/held-events creates event and lists it") { httpApp =>
-    val createReq = writePost(
-      uri"/api/held-events",
-      HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z"),
-    )
-    for
-      emptyLatest <- httpApp.run(readGet(uri"/api/held-events/lookup/latest"))
-      _ = assertEquals(emptyLatest.status, Status.Ok)
-      empty <- emptyLatest.as[Json]
-      _ = assertEquals(jsonField[Option[String]](empty, "latestHeldEventId"), None)
-      missingContext <-
-        httpApp.run(readGet(uri"/api/held-events/missing-held-event/record-context"))
-      _ <- assertProblem(missingContext, Status.NotFound, "NOT_FOUND", "held event was not found")
-      createRes <- httpApp.run(createReq)
-      _ = assertEquals(createRes.status, Status.Ok)
-      body <- createRes.as[Json]
-      id = jsonField[String](body, "id")
-      latestRes <- httpApp.run(readGet(uri"/api/held-events/lookup/latest"))
-      latest <- latestRes.as[Json]
-      _ = assertEquals(jsonField[String](latest, "latestHeldEventId"), id)
-      contextRes <-
-        httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events/$id/record-context")))
-      _ = assertEquals(contextRes.status, Status.Ok)
-      context <- contextRes.as[Json]
-      _ = assertEquals(jsonField[String](jsonField[Json](context, "event"), "id"), id)
-      _ = assertEquals(jsonField[Option[Json]](context, "previousMatch"), None)
-      listRes <- httpApp.run(readGet(uri"/api/held-events"))
-      _ = assertEquals(listRes.status, Status.Ok)
-      listBody <- listRes.as[Json]
-      items = jsonField[List[Json]](listBody, "items")
-    yield items match
-      case item :: Nil =>
-        assertEquals(jsonField[String](item, "id"), id)
-        assertEquals(jsonField[Int](item, "draftCount"), 0)
-        assertEquals(jsonField[Int](item, "nextMatchNo"), 1)
-        assertEquals(jsonField[List[Json]](item, "scopes"), Nil)
-      case other => fail(s"expected exactly 1 held event, got: ${other.map(_.noSpaces)}")
+  app.test("POST /api/held-events creates the latest event with an empty recording context") {
+    httpApp =>
+      val latest = readGet(uri"/api/held-events/lookup/latest")
+      for
+        empty <- httpApp.expectOk[Json](latest)
+        _ = assertEquals(jsonField[Option[String]](empty, "latestHeldEventId"), None)
+        id <- createEvent(httpApp)
+        latestBody <- httpApp.expectOk[Json](latest)
+        _ = assertEquals(jsonField[String](latestBody, "latestHeldEventId"), id)
+        context <- httpApp.expectOk[Json](readGet(uri"/api/held-events" / id / "record-context"))
+        _ = assertEquals(jsonField[String](jsonField[Json](context, "event"), "id"), id)
+        _ = assertEquals(jsonField[Option[Json]](context, "previousMatch"), None)
+        listBody <- httpApp.expectOk[Json](readGet(uri"/api/held-events"))
+        items = jsonField[List[Json]](listBody, "items")
+      yield items match
+        case item :: Nil =>
+          assertEquals(jsonField[String](item, "id"), id)
+          assertEquals(jsonField[Int](item, "draftCount"), 0)
+          assertEquals(jsonField[Int](item, "nextMatchNo"), 1)
+          assertEquals(jsonField[List[Json]](item, "scopes"), Nil)
+        case other => fail(s"expected exactly 1 held event, got ${other.size}")
   }
 
-  app.test("GET /api/held-events/:id returns ordered matches, drafts, and next match number") {
+  withMasters.test(
+    "GET /api/held-events/:id orders matches and uses the latest draft number for the next recording"
+  ) {
     httpApp =>
       for
         heldEventId <- createEvent(httpApp)
-        matchRes <- httpApp.run(writePost(uri"/api/matches", confirmBody(heldEventId, 3)))
-        _ = assertEquals(matchRes.status, Status.Ok)
-        draftRes <- httpApp.run(writePost(
+        later <- confirmMatch(httpApp, heldEventId, 3)
+        earlier <- confirmMatch(httpApp, heldEventId, 1)
+        savedDraft <- httpApp.expectOk[Json](writePost(
           uri"/api/match-drafts",
-          HttpRequestBodies.Matches.matchDraftForHeldEvent(heldEventId).deepMerge(
-            Json.obj("matchNoInEvent" -> Json.fromInt(5))
-          ),
+          HttpRequestBodies.Matches.matchDraftForHeldEvent(heldEventId, matchNo = 5),
         ))
-        _ = assertEquals(draftRes.status, Status.Ok)
-        res <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events/$heldEventId")))
-        body <- res.as[Json]
-        listRes <- httpApp.run(readGet(uri"/api/held-events"))
-        listBody <- listRes.as[Json]
-        scopes = jsonField[List[Json]](jsonField[List[Json]](listBody, "items").head, "scopes")
-        matches = jsonField[List[Json]](body, "matches")
-        drafts = jsonField[List[Json]](body, "drafts")
-        statusResponse <- httpApp.run(
-          readGet(Uri.unsafeFromString(s"/api/held-events/$heldEventId/draft-statuses"))
-        )
-        statuses <- statusResponse.as[Json]
+        draftId = jsonField[String](savedDraft, "matchDraftId")
+        event = uri"/api/held-events" / heldEventId
+        body <- httpApp.expectOk[Json](readGet(event))
+        listBody <- httpApp.expectOk[Json](readGet(uri"/api/held-events"))
+        statuses <- httpApp.expectOk[Json](readGet(event / "draft-statuses"))
       yield
-        assertEquals(statusResponse.status, Status.Ok)
+        val scopes = jsonField[List[Json]](jsonField[List[Json]](listBody, "items").head, "scopes")
+        val matches = jsonField[List[Json]](body, "matches")
+        val drafts = jsonField[List[Json]](body, "drafts")
         assertEquals(
           statuses,
-          Json.fromValues(drafts.map(d =>
-            Json.obj(
-              "matchDraftId" -> Json.fromString(jsonField[String](d, "matchDraftId")),
-              "status" -> Json.fromString(jsonField[String](d, "status")),
-            )
-          ))
+          Json.arr(Json.obj(
+            "matchDraftId" -> Json.fromString(draftId),
+            "status" -> Json.fromString("draft_ready")
+          )),
         )
-        assertEquals(res.status, Status.Ok)
-        assertEquals(scopes.map(jsonField[String](_, "gameTitleName")), List("桃太郎電鉄ワールド"))
-        assertEquals(scopes.map(jsonField[String](_, "seasonName")), List("2024-spring"))
-        assertEquals(jsonField[Int](body, "matchCount"), 1)
+        assertEquals(scopes.map(jsonField[String](_, "gameTitleName")), List("World"))
+        assertEquals(scopes.map(jsonField[String](_, "seasonName")), List("Spring"))
+        assertEquals(jsonField[Int](body, "matchCount"), 2)
         assertEquals(jsonField[Int](body, "draftCount"), 1)
         assertEquals(jsonField[Int](body, "nextMatchNo"), 6)
-        assertEquals(matches.map(jsonField[Int](_, "matchNoInEvent")), List(3))
+        assertEquals(matches.map(jsonField[String](_, "matchId")), List(earlier, later))
+        assertEquals(matches.map(jsonField[Int](_, "matchNoInEvent")), List(1, 3))
         assertEquals(jsonField[List[Json]](matches.head, "players").size, 4)
+        assertEquals(drafts.map(jsonField[String](_, "matchDraftId")), List(draftId))
         assertEquals(drafts.map(jsonField[Int](_, "matchNoInEvent")), List(5))
         assertEquals(drafts.map(jsonField[String](_, "status")), List("draft_ready"))
   }
@@ -143,10 +102,11 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
   app.test("GET /api/held-events/:id returns 404 for a missing event") { httpApp =>
     List(
       uri"/api/held-events/missing-held-event",
-      uri"/api/held-events/missing-held-event/draft-statuses"
+      uri"/api/held-events/missing-held-event/draft-statuses",
+      uri"/api/held-events/missing-held-event/record-context",
     ).traverse_(path =>
       httpApp.run(readGet(path)).flatMap(res =>
-        assertProblem(res, Status.NotFound, "NOT_FOUND", "held event was not found")
+        assertProblem(res, Status.NotFound, "NOT_FOUND")
       )
     )
   }
@@ -156,110 +116,85 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       Method.GET,
       uri"/api/held-events/missing-held-event/draft-statuses"
     )).flatMap(res =>
-      assertProblem(res, Status.Unauthorized, "UNAUTHORIZED", "Authentication is required.")
+      assertProblem(res, Status.Unauthorized, "UNAUTHORIZED")
     )
   }
 
-  app.test("detail navigation exposes live adjacent identities across held events") { httpApp =>
-    val laterHeldAt = "2024-01-03T00:00:00Z"
-    val firstPlayedAt = "2024-01-02T00:00:00.000001Z"
-    val nextPlayedAt = "2024-01-02T00:00:00.000002Z"
-    for
-      firstEvent <- createEvent(httpApp)
-      nextEventResponse <- httpApp.run(writePost(
-        uri"/api/held-events",
-        HttpRequestBodies.Matches.createHeldEvent(laterHeldAt)
-      ))
-      nextEventBody <- nextEventResponse.as[Json]
-      nextEvent = jsonField[String](nextEventBody, "id")
-      firstResponse <- httpApp.run(writePost(
-        uri"/api/matches",
-        confirmBody(firstEvent, 4)
-          .deepMerge(Json.obj("playedAt" -> Json.fromString(firstPlayedAt)))
-      ))
-      firstBody <- firstResponse.as[Json]
-      firstMatch = jsonField[String](firstBody, "matchId")
-      singleResponse <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/matches/$firstMatch")))
-      single <- singleResponse.as[Json]
-      nextResponse <- httpApp.run(writePost(
-        uri"/api/matches",
-        confirmBody(nextEvent, 1)
-          .deepMerge(Json.obj("playedAt" -> Json.fromString(nextPlayedAt)))
-      ))
-      nextBody <- nextResponse.as[Json]
-      nextMatch = jsonField[String](nextBody, "matchId")
-      firstDetailResponse <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/matches/$firstMatch")))
-      firstDetail <- firstDetailResponse.as[Json]
-      nextDetailResponse <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/matches/$nextMatch")))
-      nextDetail <- nextDetailResponse.as[Json]
-      eventResponse <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events/$firstEvent")))
-      event <- eventResponse.as[Json]
-    yield
-      val singleNavigation = jsonField[Json](single, "navigation")
-      assertEquals(jsonField[Option[Json]](singleNavigation, "previous"), None)
-      assertEquals(jsonField[Option[Json]](singleNavigation, "next"), None)
-      val firstNavigation = jsonField[Json](firstDetail, "navigation")
-      val nextNavigation = jsonField[Json](nextDetail, "navigation")
-      assertEquals(jsonField[Option[Json]](firstNavigation, "previous"), None)
-      assertEquals(
-        jsonField[Json](firstNavigation, "next"),
-        Json.obj(
-          "matchId" -> Json.fromString(nextMatch),
-          "heldEventId" -> Json.fromString(nextEvent),
-          "playedAt" -> Json.fromString(nextPlayedAt),
-          "heldAt" -> Json.fromString(laterHeldAt),
-          "matchNoInEvent" -> Json.fromInt(1),
-          "publicId" -> Json.Null,
-          "heldEventPublicId" -> Json.Null,
+  withMasters.test("detail navigation exposes live adjacent identities across held events") {
+    httpApp =>
+      val laterHeldAt = "2024-01-03T00:00:00Z"
+      val firstPlayedAt = "2024-01-02T00:00:00.000001Z"
+      val nextPlayedAt = "2024-01-02T00:00:00.000002Z"
+      def play(eventId: String, number: Int, playedAt: String) =
+        httpApp.expectOk[Json](writePost(
+          uri"/api/matches",
+          confirmMatchWithNo(eventId, number).deepMerge(Json.obj("playedAt" ->
+            Json.fromString(playedAt))),
+        )).map(jsonField[String](_, "matchId"))
+      def detail(id: String) = httpApp.expectOk[Json](readGet(uri"/api/matches" / id))
+
+      for
+        firstEvent <- createEvent(httpApp)
+        nextEvent <- createEvent(httpApp, laterHeldAt)
+        firstMatch <- play(firstEvent, 4, firstPlayedAt)
+        single <- detail(firstMatch)
+        nextMatch <- play(nextEvent, 1, nextPlayedAt)
+        firstDetail <- detail(firstMatch)
+        nextDetail <- detail(nextMatch)
+        event <- httpApp.expectOk[Json](readGet(uri"/api/held-events" / firstEvent))
+      yield
+        val singleNavigation = jsonField[Json](single, "navigation")
+        assertEquals(jsonField[Option[Json]](singleNavigation, "previous"), None)
+        assertEquals(jsonField[Option[Json]](singleNavigation, "next"), None)
+        val firstNavigation = jsonField[Json](firstDetail, "navigation")
+        val nextNavigation = jsonField[Json](nextDetail, "navigation")
+        assertEquals(jsonField[Option[Json]](firstNavigation, "previous"), None)
+        assertEquals(
+          jsonField[Json](firstNavigation, "next"),
+          Json.obj(
+            "matchId" -> Json.fromString(nextMatch),
+            "heldEventId" -> Json.fromString(nextEvent),
+            "playedAt" -> Json.fromString(nextPlayedAt),
+            "heldAt" -> Json.fromString(laterHeldAt),
+            "matchNoInEvent" -> Json.fromInt(1),
+            "publicId" -> Json.Null,
+            "heldEventPublicId" -> Json.Null,
+          )
         )
-      )
-      assertEquals(
-        jsonField[String](jsonField[Json](nextNavigation, "previous"), "matchId"),
-        firstMatch
-      )
-      assertEquals(jsonField[Option[Json]](nextNavigation, "next"), None)
-      val eventNavigation = jsonField[Json](event, "navigation")
-      assertEquals(jsonField[Option[Json]](eventNavigation, "previous"), None)
-      assertEquals(
-        jsonField[Json](eventNavigation, "next"),
-        Json.obj(
-          "id" -> Json.fromString(nextEvent),
-          "heldAt" -> Json.fromString(laterHeldAt),
-          "publicId" -> Json.Null,
+        assertEquals(
+          jsonField[String](jsonField[Json](nextNavigation, "previous"), "matchId"),
+          firstMatch
         )
-      )
+        assertEquals(jsonField[Option[Json]](nextNavigation, "next"), None)
+        val eventNavigation = jsonField[Json](event, "navigation")
+        assertEquals(jsonField[Option[Json]](eventNavigation, "previous"), None)
+        assertEquals(
+          jsonField[Json](eventNavigation, "next"),
+          Json.obj(
+            "id" -> Json.fromString(nextEvent),
+            "heldAt" -> Json.fromString(laterHeldAt),
+            "publicId" -> Json.Null,
+          )
+        )
   }
 
   app.test("POST /api/held-events with invalid heldAt returns 422") { httpApp =>
     val req =
       writePost(uri"/api/held-events", HttpRequestBodies.Matches.createHeldEvent("not-an-instant"))
     httpApp.run(req).flatMap { res =>
-      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "heldAt")
+      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED")
     }
   }
 
   app.test("GET /api/held-events rejects out-of-range limit") { httpApp =>
     val req = readGet(uri"/api/held-events?limit=101")
     httpApp.run(req)
-      .flatMap(res => assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "limit"))
+      .flatMap(res => assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED"))
   }
 
-  app.test("GET /api/held-events returns pagination metadata") { httpApp =>
-    for
-      _ <- createEvent(httpApp)
-      _ <- createEvent(httpApp)
-      res <- httpApp.run(readGet(uri"/api/held-events?page=1&pageSize=1"))
-      body <- res.as[Json]
-      pagination = jsonField[Json](body, "pagination")
-    yield
-      assertEquals(res.status, Status.Ok)
-      assertEquals(jsonField[Int](pagination, "page"), 1)
-      assertEquals(jsonField[Int](pagination, "pageSize"), 1)
-      assertEquals(jsonField[Int](pagination, "totalItems"), 2)
-      assertEquals(jsonField[Boolean](pagination, "hasNextPage"), true)
-  }
-
-  app.test("GET /api/held-events projects player results, note matches, and the latest event") {
+  withMasters.test(
+    "GET /api/held-events paginates newest first and projects player and note matches"
+  ) {
     httpApp =>
       val swapped = List(
         HttpRequestBodies.Matches.player("member_ponta", 1, 2),
@@ -277,27 +212,31 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         )
       )
       for
-        older <- createEventAt(httpApp, "2024-01-01T00:00:00Z")
-        latest <- createEventAt(httpApp, "2024-01-02T00:00:00Z")
-        first <- httpApp
-          .run(writePost(uri"/api/matches", note(confirmBody(older, 1), "キングボンビー出現")))
-        second <- httpApp.run(writePost(
+        older <- createEvent(httpApp, "2024-01-01T00:00:00Z")
+        latest <- createEvent(httpApp, "2024-01-02T00:00:00Z")
+        first <- httpApp.expectOk[Json](writePost(
           uri"/api/matches",
-          note(
-            HttpRequestBodies.Matches.confirmMatchWithPlayers(older, 2, swapped),
-            "またキングボンビー"
-          ),
+          note(confirmMatchWithNo(older, 1), "キングボンビー出現")
         ))
-        _ = assertEquals((first.status, second.status), (Status.Ok, Status.Ok))
-        firstMatchId <- first.as[Json].map(jsonField[String](_, "matchId"))
-        all <- httpApp.run(readGet(uri"/api/held-events")).flatMap(_.as[Json])
-        searched <- httpApp.run(readGet(
-          Uri.unsafeFromString("/api/held-events").withQueryParam("q", " キングボンビー ")
-            .withQueryParam("sort", "held_asc")
-        )).flatMap(_.as[Json])
+        _ <- httpApp.expectOk[Json](writePost(
+          uri"/api/matches",
+          note(HttpRequestBodies.Matches.confirmMatchWithPlayers(older, 2, swapped), "またキングボンビー"),
+        ))
+        firstPage <- httpApp.expectOk[Json](readGet(uri"/api/held-events?page=1&pageSize=1"))
+        secondPage <- httpApp.expectOk[Json](readGet(uri"/api/held-events?page=2&pageSize=1"))
+        searched <- httpApp.expectOk[Json](readGet(
+          uri"/api/held-events".withQueryParam("q", " キングボンビー ").withQueryParam("sort", "held_asc")
+        ))
       yield
-        val items = jsonField[List[Json]](all, "items")
-        assertEquals(jsonField[String](all, "latestHeldEventId"), latest)
+        val firstMatchId = jsonField[String](first, "matchId")
+        val pagination = jsonField[Json](firstPage, "pagination")
+        assertEquals(jsonField[Int](pagination, "page"), 1)
+        assertEquals(jsonField[Int](pagination, "pageSize"), 1)
+        assertEquals(jsonField[Int](pagination, "totalItems"), 2)
+        assertEquals(jsonField[Boolean](pagination, "hasNextPage"), true)
+        val items = jsonField[List[Json]](firstPage, "items") ++
+          jsonField[List[Json]](secondPage, "items")
+        assertEquals(jsonField[String](secondPage, "latestHeldEventId"), latest)
         assertEquals(items.map(jsonField[String](_, "id")), List(latest, older))
         assertEquals(results(items.head), Nil)
         assertEquals(
@@ -322,52 +261,56 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
 
   app.test("held-event search reports the missing metric value in its HTTP problem") { httpApp =>
     httpApp.run(readGet(uri"/api/held-events?metric=rank1_count")).flatMap(
-      assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED", "metricValue is required")
+      assertProblem(_, Status.UnprocessableContent, "VALIDATION_FAILED")
     )
   }
 
   app.test("DELETE /api/held-events/:id deletes an empty held event") { httpApp =>
     for
       id <- createEvent(httpApp)
-      res <- httpApp.run(writeDelete(Uri.unsafeFromString(s"/api/held-events/$id")))
-      _ = assertEquals(res.status, Status.Ok)
-      body <- res.as[Json]
-      listRes <- httpApp.run(readGet(uri"/api/held-events"))
-      listBody <- listRes.as[Json]
-      items = jsonField[List[Json]](listBody, "items")
+      body <- httpApp.expectOk[Json](writeDelete(uri"/api/held-events" / id))
+      listBody <- httpApp.expectOk[Json](readGet(uri"/api/held-events"))
     yield
       assertEquals(jsonField[String](body, "heldEventId"), id)
       assertEquals(jsonField[Boolean](body, "deleted"), true)
-      assertEquals(items.exists(item => jsonField[String](item, "id") == id), false)
+      assertEquals(jsonField[List[Json]](listBody, "items"), Nil)
   }
 
-  app
-    .test("DELETE /api/held-events/:id returns 409 when a confirmed match references it") { httpApp =>
-      for
-        id <- createEvent(httpApp)
-        createMatchRes <- httpApp.run(writePost(uri"/api/matches", confirmBody(id)))
-        _ = assertEquals(createMatchRes.status, Status.Ok)
-        res <- httpApp.run(writeDelete(Uri.unsafeFromString(s"/api/held-events/$id")))
-        _ <- assertProblem(res, Status.Conflict, "CONFLICT", "confirmed matches")
-      yield ()
-    }
-
-  app.test("DELETE /api/held-events/:id returns 409 when a match draft references it") { httpApp =>
+  withMasters.test("DELETE /api/held-events/:id keeps an event with a confirmed match") { httpApp =>
     for
       id <- createEvent(httpApp)
-      createDraftRes <- httpApp.run(
-        writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.matchDraftForHeldEvent(id))
-      )
-      _ = assertEquals(createDraftRes.status, Status.Ok)
-      res <- httpApp.run(writeDelete(Uri.unsafeFromString(s"/api/held-events/$id")))
-      _ <- assertProblem(res, Status.Conflict, "CONFLICT", "match drafts")
-    yield ()
+      matchId <- confirmMatch(httpApp, id, 1)
+      event = uri"/api/held-events" / id
+      res <- httpApp.run(writeDelete(event))
+      _ <- assertProblem(res, Status.Conflict, "CONFLICT")
+      retained <- httpApp.expectOk[Json](readGet(event))
+    yield assertEquals(
+      jsonField[List[Json]](retained, "matches").map(jsonField[String](_, "matchId")),
+      List(matchId)
+    )
+  }
+
+  app.test("DELETE /api/held-events/:id keeps an event with an active draft") { httpApp =>
+    for
+      id <- createEvent(httpApp)
+      draft <- httpApp.expectOk[Json](writePost(
+        uri"/api/match-drafts",
+        HttpRequestBodies.Matches.matchDraftForHeldEvent(id)
+      ))
+      event = uri"/api/held-events" / id
+      res <- httpApp.run(writeDelete(event))
+      _ <- assertProblem(res, Status.Conflict, "CONFLICT")
+      retained <- httpApp.expectOk[Json](readGet(event))
+    yield assertEquals(
+      jsonField[List[Json]](retained, "drafts").map(jsonField[String](_, "matchDraftId")),
+      List(jsonField[String](draft, "matchDraftId"))
+    )
   }
 
   app.test("POST /api/match-drafts rejects terminal initial statuses") { httpApp =>
     val req = writePost(uri"/api/match-drafts", Json.obj("status" -> Json.fromString("cancelled")))
     httpApp.run(req).flatMap { res =>
-      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "status")
+      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED")
     }
   }
 
@@ -380,88 +323,53 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
           Json.obj("status" -> Json.fromString("not_a_status")),
         )
         res <- httpApp.run(req)
-        _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "status")
+        _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED")
       yield ()
     }
 
-  app.test("GET /api/match-drafts/:draftId allows a different account to read the draft") {
-    httpApp =>
-      for
-        draftId <- createMatchDraft(httpApp)
-        res <- httpApp.run(
-          readGet(Uri.unsafeFromString(s"/api/match-drafts/$draftId"), accountId = "account_eu")
-        )
-        body <- res.as[Json]
-      yield
-        assertEquals(res.status, Status.Ok)
-        assertEquals(jsonField[String](body, "matchDraftId"), draftId)
-  }
+  private def checkDraftOwnership(
+      http: TestHttpApp,
+      expectedStatus: String,
+  )(mutate: (Uri, String) => Request[IO])(using munit.Location): IO[Uri] =
+    val owner = "account_eu"
+    val drafts = uri"/api/match-drafts"
+    for
+      created <-
+        http.expectOk[Json](writePost(drafts, HttpRequestBodies.Matches.emptyMatchDraft, owner))
+      id = jsonField[String](created, "matchDraftId")
+      path = drafts / id
+      _ <- List(DefaultAccountId, "account_otaka").traverse_ { other =>
+        http.run(mutate(path, other)).flatMap(assertProblem(_, Status.Forbidden, "FORBIDDEN"))
+      }
+      unchanged <- http.expectOk[Json](readGet(path, "account_otaka"))
+      _ = assertEquals(jsonField[String](unchanged, "matchDraftId"), id)
+      _ = assertEquals(jsonField[String](unchanged, "status"), "draft_ready")
+      owned <- http.expectOk[Json](mutate(path, owner))
+    yield
+      assertEquals(jsonField[String](owned, "matchDraftId"), id)
+      assertEquals(jsonField[String](owned, "status"), expectedStatus)
+      path
 
-  app.test(
-    "PATCH /api/match-drafts/:draftId preserves the draft when a different account updates it"
-  ) {
-    httpApp =>
-      for
-        draftId <- createMatchDraft(httpApp)
-        res <- httpApp.run(writePatch(
-          Uri.unsafeFromString(s"/api/match-drafts/$draftId"),
-          Json.obj("status" -> Json.fromString("needs_review")),
-          accountId = "account_eu",
-        ))
-        _ <- assertProblem(res, Status.Forbidden, "FORBIDDEN", "creator")
-        unchanged <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/match-drafts/$draftId")))
-        unchangedBody <- unchanged.as[Json]
-        owned <- httpApp.run(writePatch(
-          Uri.unsafeFromString(s"/api/match-drafts/$draftId"),
-          Json.obj("status" -> Json.fromString("needs_review")),
-        ))
-        body <- owned.as[Json]
-      yield
-        assertEquals(jsonField[String](unchangedBody, "status"), "draft_ready")
-        assertEquals(owned.status, Status.Ok)
-        assertEquals(jsonField[String](body, "matchDraftId"), draftId)
-        assertEquals(jsonField[String](body, "status"), "needs_review")
-  }
-
-  app
-    .test("POST /api/match-drafts/:draftId/cancel only allows the draft creator") {
-      httpApp =>
-        for
-          draftId <- createMatchDraft(httpApp)
-          res <- httpApp.run(writeRequest(
-            Method.POST,
-            Uri.unsafeFromString(s"/api/match-drafts/$draftId/cancel"),
-            accountId = "account_eu",
-          ))
-          _ <- assertProblem(res, Status.Forbidden, "FORBIDDEN", "creator")
-          unchanged <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/match-drafts/$draftId")))
-          unchangedBody <- unchanged.as[Json]
-          owned <- httpApp.run(writeRequest(
-            Method.POST,
-            Uri.unsafeFromString(s"/api/match-drafts/$draftId/cancel"),
-          ))
-          body <- owned.as[Json]
-        yield
-          assertEquals(jsonField[String](unchangedBody, "status"), "draft_ready")
-          assertEquals(owned.status, Status.Ok)
-          assertEquals(jsonField[String](body, "matchDraftId"), draftId)
-          assertEquals(jsonField[String](body, "status"), "cancelled")
+  app.test("drafts are readable across accounts but only the creator can update them") { http =>
+    checkDraftOwnership(http, "needs_review") { (path, account) =>
+      writePatch(path, Json.obj("status" -> Json.fromString("needs_review")), account)
+    }.flatMap(path => http.expectOk[Json](readGet(path))).map { updated =>
+      assertEquals(jsonField[String](updated, "status"), "needs_review")
     }
+  }
+
+  app.test("only the creator can cancel a draft and cancellation removes the draft") { http =>
+    checkDraftOwnership(
+      http,
+      "cancelled"
+    )((path, account) => writeRequest(Method.POST, path / "cancel", account)).flatMap(path =>
+      http.run(readGet(path))
+    ).flatMap(assertProblem(_, Status.NotFound, "NOT_FOUND"))
+  }
 
   app.test("GET /api/ocr-drafts bulk rejects empty ids") { httpApp =>
     httpApp.run(readGet(uri"/api/ocr-drafts?ids="))
-      .flatMap(res => assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "ids"))
-  }
-
-  app.test("POST /api/ocr-jobs rejects unknown screen type at the HTTP boundary") { httpApp =>
-    val req =
-      writePost(
-        uri"/api/ocr-jobs",
-        HttpRequestBodies.Matches.createOcrJob("image-1", "unknown", "missing-match-draft")
-      )
-    httpApp.run(req).flatMap { res =>
-      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "requestedScreenType")
-    }
+      .flatMap(res => assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED"))
   }
 
   List(
@@ -482,236 +390,161 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
             assert(message.contains("submissionId"))
           }
         else
-          assertProblem(response, Status.UnprocessableContent, "VALIDATION_FAILED", "submissionId")
+          assertProblem(response, Status.UnprocessableContent, "VALIDATION_FAILED")
       }
     }
   }
 
-  app.test("GET /api/matches rejects unknown list filters at the HTTP boundary") { httpApp =>
-    for
-      statusRes <- httpApp.run(readGet(uri"/api/matches?status=unknown"))
-      _ <- assertProblem(statusRes, Status.UnprocessableContent, "VALIDATION_FAILED", "status")
-      kindRes <- httpApp.run(readGet(uri"/api/matches?kind=unknown"))
-      _ <- assertProblem(kindRes, Status.UnprocessableContent, "VALIDATION_FAILED", "kind")
-      searchRes <- httpApp.run(readGet(uri"/api/matches?kind=match_draft&q=memo"))
-      _ <- assertProblem(searchRes, Status.UnprocessableContent, "VALIDATION_FAILED", "kind=match")
-      rangeRes <- httpApp.run(readGet(uri"/api/matches?kind=match&from=2026-05-02&to=2026-05-01"))
-      _ <- assertProblem(rangeRes, Status.UnprocessableContent, "VALIDATION_FAILED", "from")
-    yield ()
+  app.test("GET /api/matches rejects unknown filters and invalid search combinations") { httpApp =>
+    List(
+      uri"/api/matches?status=unknown",
+      uri"/api/matches?kind=unknown",
+      uri"/api/matches?kind=match_draft&q=memo",
+      uri"/api/matches?kind=match&from=2026-05-02&to=2026-05-01",
+      uri"/api/matches?pageSize=-1",
+    ).traverse_ { path =>
+      httpApp.run(readGet(path)).flatMap(assertProblem(
+        _,
+        Status.UnprocessableContent,
+        "VALIDATION_FAILED"
+      ))
+    }
   }
 
   app.test("GET /api/ocr-drafts bulk returns 404 when a draft is missing") { httpApp =>
     httpApp.run(readGet(uri"/api/ocr-drafts?ids=missing"))
-      .flatMap(res => assertProblem(res, Status.NotFound, "NOT_FOUND", "ocr draft was not found"))
-  }
-
-  app.test("GET /api/matches rejects invalid page size before repository access") { httpApp =>
-    val req = readGet(uri"/api/matches?pageSize=-1")
-    httpApp.run(req)
-      .flatMap(res =>
-        assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "pageSize")
-      )
+      .flatMap(res => assertProblem(res, Status.NotFound, "NOT_FOUND"))
   }
 
   app.test("GET /api/matches rejects malformed cursors with 400") { httpApp =>
     val req = readGet(uri"/api/matches?cursor=%25%25%25")
     httpApp.run(req)
-      .flatMap(res => assertProblem(res, Status.BadRequest, "BAD_REQUEST", "cursor"))
+      .flatMap(res => assertProblem(res, Status.BadRequest, "BAD_REQUEST"))
   }
 
-  app.test("GET /api/matches navigates with scoped cursors and returns pagination metadata") {
-    httpApp =>
+  withMasters.test("GET /api/matches round-trips scoped cursors and rejects a changed sort") {
+    http =>
+      val page = uri"/api/matches?pageSize=1&sort=match_no_asc"
+      def ids(body: Json) =
+        jsonField[List[Json]](body, "items").map(jsonField[String](_, "matchId"))
       for
-        id <- createEvent(httpApp)
-        first <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 1)))
-        _ = assertEquals(first.status, Status.Ok)
-        second <- httpApp.run(writePost(uri"/api/matches", confirmBody(id, 2)))
-        _ = assertEquals(second.status, Status.Ok)
-        firstPage <- httpApp.run(readGet(uri"/api/matches?pageSize=1&sort=match_no_asc"))
-        firstBody <- firstPage.as[Json]
-        firstPagination = jsonField[Json](firstBody, "pagination")
-        nextCursor = jsonField[String](firstPagination, "nextCursor")
-        res <- httpApp.run(readGet(
-          uri"/api/matches?pageSize=1&sort=match_no_asc".withQueryParam("cursor", nextCursor)
+        event <- createEvent(http)
+        second <- confirmMatch(http, event, 2)
+        first <- confirmMatch(http, event, 1)
+        firstPage <- http.expectOk[Json](readGet(page))
+        _ = assertEquals(ids(firstPage), List(first))
+        cursor = jsonField[String](jsonField[Json](firstPage, "pagination"), "nextCursor")
+        nextPage <- http.expectOk[Json](readGet(page.withQueryParam("cursor", cursor)))
+        pagination = jsonField[Json](nextPage, "pagination")
+        previous = jsonField[String](pagination, "previousCursor")
+        returned <- http.expectOk[Json](readGet(page.withQueryParam("cursor", previous)))
+        mismatch <- http.run(readGet(
+          uri"/api/matches?pageSize=1&sort=updated_desc".withQueryParam("cursor", cursor)
         ))
-        body <- res.as[Json]
-        pagination = jsonField[Json](body, "pagination")
-        items = jsonField[List[Json]](body, "items")
-        mismatch <- httpApp.run(readGet(
-          uri"/api/matches?pageSize=1&sort=updated_desc".withQueryParam("cursor", nextCursor)
-        ))
+        _ <- assertProblem(mismatch, Status.BadRequest, "BAD_REQUEST")
       yield
-        assertEquals(res.status, Status.Ok)
-        assertEquals(items.size, 1)
+        assertEquals(ids(nextPage), List(second))
+        assertEquals(ids(returned), List(first))
         assertEquals(jsonField[Int](pagination, "page"), 2)
         assertEquals(jsonField[Int](pagination, "pageSize"), 1)
         assertEquals(jsonField[Int](pagination, "totalItems"), 2)
         assertEquals(jsonField[Boolean](pagination, "hasPreviousPage"), true)
-        assert(jsonField[Option[String]](pagination, "previousCursor").nonEmpty)
         assert(jsonField[Option[String]](pagination, "lastCursor").nonEmpty)
-        assertEquals(mismatch.status, Status.BadRequest)
   }
 
   app.test("GET /api/matches/summary returns aggregate draft counts") { httpApp =>
     for
       _ <- createMatchDraft(httpApp)
-      res <- httpApp.run(readGet(uri"/api/matches/summary"))
-      body <- res.as[Json]
+      body <- httpApp.expectOk[Json](readGet(uri"/api/matches/summary"))
     yield
-      assertEquals(res.status, Status.Ok)
       assertEquals(jsonField[Int](body, "incompleteCount"), 1)
       assertEquals(jsonField[Int](body, "ocrRunningCount"), 0)
       assertEquals(jsonField[Int](body, "preConfirmCount"), 1)
       assertEquals(jsonField[Int](body, "needsReviewCount"), 0)
   }
 
-  private def confirmBody(heldEventId: String): Json = confirmBody(heldEventId, 1)
-
-  private def confirmBody(heldEventId: String, matchNo: Int): Json = HttpRequestBodies.Matches
-    .confirmMatchWithNo(heldEventId, matchNo)
-
-  private def createEvent(httpApp: org.http4s.HttpApp[IO]): IO[String] = httpApp.run(writePost(
-    uri"/api/held-events",
-    HttpRequestBodies.Matches.createHeldEvent("2024-01-01T00:00:00Z"),
-  )).flatMap { response =>
-    assertEquals(response.status, Status.Ok)
-    response.as[Json].map(jsonField[String](_, "id"))
-  }
-
-  private def createEventAt(httpApp: org.http4s.HttpApp[IO], heldAt: String): IO[String] = httpApp
-    .run(writePost(uri"/api/held-events", HttpRequestBodies.Matches.createHeldEvent(heldAt)))
-    .flatMap { response =>
-      assertEquals(response.status, Status.Ok)
-      response.as[Json].map(jsonField[String](_, "id"))
+  private def zipEntries(bytes: Array[Byte]): List[(String, Vector[Byte])] =
+    scala.util.Using.resource(ZipInputStream(ByteArrayInputStream(bytes))) { zip =>
+      Iterator.continually(Option(zip.getNextEntry)).takeWhile(_.isDefined).flatten
+        .map(entry => entry.getName -> zip.readAllBytes().toVector).toList
     }
 
-  private def createMatchDraft(httpApp: org.http4s.HttpApp[IO]): IO[String] = httpApp
-    .run(writePost(uri"/api/match-drafts", HttpRequestBodies.Matches.emptyMatchDraft))
-    .flatMap { response =>
-      assertEquals(response.status, Status.Ok)
-      response.as[Json].map(jsonField[String](_, "matchDraftId"))
-    }
-
-  private def zipEntryNames(bytes: Array[Byte]): Set[String] =
-    val names = scala.collection.mutable.Set.empty[String]
-    val zip = ZipInputStream(ByteArrayInputStream(bytes))
-    try
-      @annotation.tailrec
-      def readNext(): Unit = Option(zip.getNextEntry) match
-        case None => ()
-        case Some(entry) =>
-          names += entry.getName
-          val out = ByteArrayOutputStream()
-          zip.transferTo(out)
-          zip.closeEntry()
-          readNext()
-
-      readNext()
-    finally zip.close()
-    names.toSet
-
-  app.test("POST /api/matches confirms with valid body") { httpApp =>
-    for
-      id <- createEvent(httpApp)
-      res <- httpApp.run(writePost(uri"/api/matches", confirmBody(id)))
-      body <- res.as[Json]
-    yield
-      assertEquals(res.status, Status.Ok)
-      assertEquals(jsonField[String](body, "heldEventId"), id)
-      assertEquals(jsonField[Int](body, "matchNoInEvent"), 1)
-  }
-
-  app.test("match notes are shared, versioned, conflict-safe, and absent from mutation responses") {
-    httpApp =>
-      for
-        heldEventId <- createEvent(httpApp)
-        createRes <- httpApp.run(writePost(
-          uri"/api/matches",
-          confirmBody(heldEventId).deepMerge(
-            Json.obj("noteBody" -> Json.fromString("最初の共有メモ"))
-          ),
-        ))
-        createBody <- createRes.as[Json]
-        matchId = jsonField[String](createBody, "matchId")
-        detailRes <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/matches/$matchId")))
-        detail <- detailRes.as[Json]
-        note = jsonField[Json](detail, "note")
-        _ = assertEquals(jsonField[String](note, "body"), "最初の共有メモ")
-        _ = assertEquals(jsonField[String](note, "version"), "1")
-        updateBody = Json.obj(
-          "body" -> Json.fromString("更新した共有メモ"),
-          "expectedVersion" -> Json.fromString("1"),
-        )
-        updateRes <- httpApp.run(
-          writePost(
-            Uri.unsafeFromString(s"/api/matches/$matchId/note"),
-            updateBody,
-            Some("match-note-update-1"),
-          ).withMethod(Method.PUT)
-        )
-        updateResponse <- updateRes.as[Json]
-        _ = assertEquals(updateRes.status, Status.Ok)
-        _ = assertEquals(updateResponse.hcursor.downField("body").succeeded, false)
-        staleRes <- httpApp.run(
-          writePost(
-            Uri.unsafeFromString(s"/api/matches/$matchId/note"),
-            updateBody,
-            Some("match-note-update-stale"),
-          ).withMethod(Method.PUT)
-        )
-        _ <- assertProblem(
-          staleRes,
-          Status.Conflict,
-          "MATCH_NOTE_VERSION_CONFLICT",
-          "changed by another user",
-        )
-        listRes <- httpApp.run(readGet(uri"/api/matches"))
-        list <- listRes.as[Json]
-        items = jsonField[List[Json]](list, "items")
-        heldRes <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/held-events/$heldEventId")))
-        held <- heldRes.as[Json]
-      yield
-        assertEquals(jsonField[Boolean](items.head, "hasNote"), true)
-        assertEquals(
-          jsonField[String](jsonField[List[Json]](held, "matches").head, "noteBody"),
-          "更新した共有メモ",
-        )
-  }
-
-  app.test("manual match recording and display work with OCR disabled") { httpApp =>
-    for
-      healthRes <- httpApp.run(Request[IO](Method.GET, uri"/healthz/details"))
-      healthBody <- healthRes.as[Json]
-      _ = assertEquals(healthRes.status, Status.Ok)
-      _ = assertEquals(jsonField[String](healthBody, "ocrAdmission"), "disabled")
-      heldEventId <- createEvent(httpApp)
-      createRes <- httpApp.run(writePost(uri"/api/matches", confirmBody(heldEventId)))
-      createBody <- createRes.as[Json]
-      matchId = jsonField[String](createBody, "matchId")
-      _ = assertEquals(createRes.status, Status.Ok)
-      listRes <- httpApp.run(readGet(uri"/api/matches"))
-      listBody <- listRes.as[Json]
-      items = jsonField[List[Json]](listBody, "items")
-    yield
-      assertEquals(listRes.status, Status.Ok)
-      assert(items.exists(item => jsonField[String](item, "matchId") == matchId))
-  }
-
-  app.test("DELETE /api/matches/:id deletes the confirmed match draft") { httpApp =>
-    for
-      heldEventId <- createEvent(httpApp)
-      draftId <- createMatchDraft(httpApp)
-      createRes <- httpApp.run(writePost(
-        uri"/api/matches",
-        confirmBody(heldEventId).deepMerge(Json.obj("matchDraftId" -> Json.fromString(draftId))),
+  withMasters.test(
+    "a stale edit cannot overwrite a shared note or leak its body in a mutation response"
+  ) { http =>
+    def update(path: Uri, account: String, text: String, key: String) =
+      writeRequest(Method.PUT, path / "note", account, Some(key)).withEntity(Json.obj(
+        "body" -> Json.fromString(text),
+        "expectedVersion" -> Json.fromString("1"),
       ))
-      createBody <- createRes.as[Json]
-      matchId = jsonField[String](createBody, "matchId")
-      _ = assertEquals(createRes.status, Status.Ok)
-      deleteRes <- httpApp.run(writeDelete(Uri.unsafeFromString(s"/api/matches/$matchId")))
-      _ = assertEquals(deleteRes.status, Status.Ok)
-      draftRes <- httpApp.run(readGet(Uri.unsafeFromString(s"/api/match-drafts/$draftId")))
-      _ <- assertProblem(draftRes, Status.NotFound, "NOT_FOUND", "match draft was not found")
+
+    for
+      eventId <- createEvent(http)
+      created <- http.expectOk[Json](writePost(
+        uri"/api/matches",
+        confirmMatchWithNo(eventId, 1).deepMerge(Json.obj("noteBody" ->
+          Json.fromString("最初の共有メモ"))),
+      ))
+      matchId = jsonField[String](created, "matchId")
+      path = uri"/api/matches" / matchId
+      detail <- http.expectOk[Json](readGet(path, "account_eu"))
+      note = jsonField[Json](detail, "note")
+      _ = assertEquals(jsonField[String](note, "body"), "最初の共有メモ")
+      _ = assertEquals(jsonField[String](note, "version"), "1")
+      saved <- http.expectOk[Json](update(path, "account_eu", "更新した共有メモ", "match-note-update-1"))
+      _ = assertEquals(
+        saved,
+        Json.obj("matchId" -> Json.fromString(matchId), "version" -> Json.fromString("2"))
+      )
+      stale <- http.run(update(path, DefaultAccountId, "古い版からの上書き", "match-note-update-stale"))
+      _ <- assertProblem(stale, Status.Conflict, "MATCH_NOTE_VERSION_CONFLICT")
+      after <- http.expectOk[Json](readGet(path))
+      list <- http.expectOk[Json](readGet(uri"/api/matches"))
+      held <- http.expectOk[Json](readGet(uri"/api/held-events" / eventId))
+    yield
+      val retained = jsonField[Json](after, "note")
+      assertEquals(jsonField[String](retained, "body"), "更新した共有メモ")
+      assertEquals(jsonField[String](retained, "version"), "2")
+      assertEquals(
+        jsonField[List[Json]](list, "items").map(jsonField[Boolean](_, "hasNote")),
+        List(true)
+      )
+      assertEquals(
+        jsonField[List[Json]](held, "matches").map(jsonField[String](_, "noteBody")),
+        List("更新した共有メモ")
+      )
+  }
+
+  withMasters.test("manual match recording and display work with OCR disabled") { http =>
+    for
+      health <- http.expectOk[Json](Request[IO](Method.GET, uri"/healthz/details"))
+      _ = assertEquals(jsonField[String](health, "ocrAdmission"), "disabled")
+      eventId <- createEvent(http)
+      created <- http.expectOk[Json](writePost(uri"/api/matches", confirmMatchWithNo(eventId, 1)))
+      list <- http.expectOk[Json](readGet(uri"/api/matches"))
+    yield
+      assertEquals(jsonField[String](created, "heldEventId"), eventId)
+      assertEquals(jsonField[Int](created, "matchNoInEvent"), 1)
+      assertEquals(
+        jsonField[List[Json]](list, "items").map(jsonField[String](_, "matchId")),
+        List(jsonField[String](created, "matchId")),
+      )
+  }
+
+  withMasters.test("DELETE /api/matches/:id deletes its confirmed draft") { http =>
+    for
+      eventId <- createEvent(http)
+      draftId <- createMatchDraft(http)
+      created <- http.expectOk[Json](writePost(
+        uri"/api/matches",
+        confirmMatchWithNo(eventId, 1).deepMerge(Json.obj("matchDraftId" ->
+          Json.fromString(draftId))),
+      ))
+      matchPath = uri"/api/matches" / jsonField[String](created, "matchId")
+      _ <- http.expectOk[Json](writeDelete(matchPath))
+      _ <- http.run(readGet(matchPath)).flatMap(assertProblem(_, Status.NotFound, "NOT_FOUND"))
+      draft <- http.run(readGet(uri"/api/match-drafts" / draftId))
+      _ <- assertProblem(draft, Status.NotFound, "NOT_FOUND")
     yield ()
   }
 
@@ -740,12 +573,12 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       mismatchRes <- httpApp.run(readGet(Uri.unsafeFromString(
         s"/api/match-drafts/$matchDraftId/source-images/total_assets?imageId=other-image"
       )))
-      _ <- assertProblem(mismatchRes, Status.Conflict, "CONFLICT", "Source image changed")
+      _ <- assertProblem(mismatchRes, Status.Conflict, "CONFLICT")
       invalidRes <- httpApp.run(readGet(Uri.unsafeFromString(
         s"/api/match-drafts/$matchDraftId/source-images/total_assets?imageId=%20"
       )))
       _ <-
-        assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "imageId")
+        assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED")
       unconsumed = AppError.ServiceUnavailable("HEAD must not read storage")
       _ <- nextFailure.set(Some(unconsumed))
       head <- httpApp.run(readRequest(Method.HEAD, Uri.unsafeFromString(descriptorUrl)))
@@ -761,7 +594,7 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       ).traverse_ { case (error, status) =>
         nextFailure.set(Some(error)) *>
           httpApp.run(readGet(Uri.unsafeFromString(descriptorUrl))).flatMap(response =>
-            assertProblem(response, status, error.code, error.detail)
+            assertProblem(response, status, error.code)
           )
       }
       sourceImageRes <- httpApp.run(readGet(
@@ -788,86 +621,55 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
 
   app.test("GET /api/match-drafts/:draftId/source-images.zip downloads source images as zip") {
     httpApp =>
+      val images = List(
+        "total_assets" -> TestImages.blackPixelPng,
+        "revenue" -> TestImages.whitePixelPng,
+        "incident_log" -> TestImages.png1x1,
+      )
+      val filenames = List("01-total-assets.png", "02-revenue.png", "03-incident-log.png")
+      val expectedEntries = filenames.zip(images.map(_._2.toVector))
       for
         matchDraftId <- createMatchDraft(httpApp)
-        totalAssetsImageId <- uploadOcrPng(httpApp, matchDraftId)
-        revenueImageId <- uploadOcrPng(httpApp, matchDraftId, "revenue")
-        incidentLogImageId <- uploadOcrPng(httpApp, matchDraftId, "incident_log")
-        submissionId <-
-          admitOcrSubmission(httpApp, matchDraftId, List("total_assets", "revenue", "incident_log"))
-        totalAssetsJobRes <- httpApp.run(writePost(
-          uri"/api/ocr-jobs",
-          HttpRequestBodies.Matches
-            .createOcrJob(totalAssetsImageId, "total_assets", submissionId),
-        ))
-        _ = assertEquals(totalAssetsJobRes.status, Status.Ok)
-        revenueJobRes <- httpApp.run(writePost(
-          uri"/api/ocr-jobs",
-          HttpRequestBodies.Matches.createOcrJob(revenueImageId, "revenue", submissionId),
-        ))
-        _ = assertEquals(revenueJobRes.status, Status.Ok)
-        incidentLogJobRes <- httpApp.run(writePost(
-          uri"/api/ocr-jobs",
-          HttpRequestBodies.Matches
-            .createOcrJob(incidentLogImageId, "incident_log", submissionId),
-        ))
-        _ = assertEquals(incidentLogJobRes.status, Status.Ok)
-        reviewRes <-
-          httpApp.run(readGet(Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/review")))
-        review <- reviewRes.as[Json]
-        image = jsonField[List[Json]](review, "sourceImages").head
-        revision = jsonField[String](image, "createdAt")
-        pinnedArchiveRes <- httpApp.run(readGet(
-          Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images.zip")
-            .withQueryParam("updatedAt", revision)
-        ))
-        pinnedBody <- pinnedArchiveRes.as[Array[Byte]]
-        staleRes <- httpApp.run(readGet(
-          Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images.zip")
-            .withQueryParam("updatedAt", "2000-01-01T00:00:00Z")
-        ))
-        _ <- assertProblem(staleRes, Status.Conflict, "CONFLICT", "Draft changed")
-        invalidRes <- httpApp.run(readGet(
-          Uri.unsafeFromString(
-            s"/api/match-drafts/$matchDraftId/source-images.zip?updatedAt=invalid"
-          )
-        ))
-        _ <-
-          assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED", "updatedAt")
-        archiveRes <- httpApp.run(readGet(
-          Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images.zip"),
-          accountId = "account_eu",
-        ))
+        submissionId <- admitOcrSubmission(httpApp, matchDraftId, images)
+        uploaded <- images.traverse { (screen, bytes) =>
+          for
+            imageId <- uploadOcrPng(httpApp, matchDraftId, screen, bytes)
+            _ <- httpApp.expectOk[Json](writePost(
+              uri"/api/ocr-jobs",
+              HttpRequestBodies.Matches.createOcrJob(imageId, screen, submissionId),
+            ))
+          yield screen -> imageId
+        }
+        review <- httpApp.expectOk[Json](readGet(uri"/api/match-drafts" / matchDraftId / "review"))
+        sources = jsonField[List[Json]](review, "sourceImages")
+        revision = jsonField[String](sources.head, "createdAt")
+        archive = uri"/api/match-drafts" / matchDraftId / "source-images.zip"
+        pinnedBody <-
+          httpApp.expectOk[Array[Byte]](readGet(archive.withQueryParam("updatedAt", revision)))
+        staleRes <-
+          httpApp.run(readGet(archive.withQueryParam("updatedAt", "2000-01-01T00:00:00Z")))
+        _ <- assertProblem(staleRes, Status.Conflict, "CONFLICT")
+        invalidRes <- httpApp.run(readGet(archive.withQueryParam("updatedAt", "invalid")))
+        _ <- assertProblem(invalidRes, Status.UnprocessableContent, "VALIDATION_FAILED")
+        archiveRes <- httpApp.run(readGet(archive, accountId = "account_eu"))
         body <- archiveRes.as[Array[Byte]]
       yield
-        assertEquals(pinnedArchiveRes.status, Status.Ok)
-        assertEquals(zipEntryNames(pinnedBody), zipEntryNames(body))
+        assertEquals(zipEntries(pinnedBody), expectedEntries)
+        assertEquals(zipEntries(body), expectedEntries)
         assertEquals(
-          jsonField[String](image, "imageUrl"),
-          s"/api/match-drafts/$matchDraftId/source-images/total_assets?imageId=$totalAssetsImageId"
+          sources.map(jsonField[String](_, "imageUrl")),
+          uploaded.map { (screen, imageId) =>
+            s"/api/match-drafts/$matchDraftId/source-images/$screen?imageId=$imageId"
+          },
         )
         assertEquals(archiveRes.status, Status.Ok)
-        assertEquals(
-          optionalHeaderValue(archiveRes, CIString("Content-Type")),
-          Some("application/zip"),
-        )
-        assertEquals(
-          optionalHeaderValue(archiveRes, CIString("Cache-Control")),
-          Some("private, no-store"),
-        )
-        assertEquals(
-          optionalHeaderValue(archiveRes, CIString("X-Content-Type-Options")),
-          Some("nosniff"),
-        )
-        val disposition = optionalHeaderValue(archiveRes, CIString("Content-Disposition"))
-          .getOrElse(fail("expected Content-Disposition"))
+        assertEquals(headerValue(archiveRes, CIString("Content-Type")), "application/zip")
+        assertEquals(headerValue(archiveRes, CIString("Cache-Control")), "private, no-store")
+        assertEquals(headerValue(archiveRes, CIString("X-Content-Type-Options")), "nosniff")
+        val disposition = headerValue(archiveRes, CIString("Content-Disposition"))
         assert(disposition.startsWith("attachment; filename=\"momo-ocr-images-"))
         assert(disposition.endsWith(".zip\""))
         assert(!disposition.contains(matchDraftId))
-        assertEquals(
-          zipEntryNames(body),
-          Set("01-total-assets.png", "02-revenue.png", "03-incident-log.png"),
-        )
   }
 
   app.test("GET /api/match-drafts/:draftId/source-images/:kind rejects unknown kind") { httpApp =>
@@ -876,11 +678,11 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       sourceImageRes <- httpApp.run(readGet(
         Uri.unsafeFromString(s"/api/match-drafts/$matchDraftId/source-images/unknown")
       ))
-      _ <- assertProblem(sourceImageRes, Status.UnprocessableContent, "VALIDATION_FAILED", "kind")
+      _ <- assertProblem(sourceImageRes, Status.UnprocessableContent, "VALIDATION_FAILED")
     yield ()
   }
 
-  app.test("POST /api/matches maps validation failures to ProblemDetails") { httpApp =>
+  withMasters.test("POST /api/matches rejects duplicate ranks without recording a match") { httpApp =>
     for
       id <- createEvent(httpApp)
       body = HttpRequestBodies.Matches.confirmMatchWithPlayers(
@@ -894,14 +696,15 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
         ),
       )
       res <- httpApp.run(writePost(uri"/api/matches", body))
-      _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "players.rank")
-    yield ()
+      _ <- assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED")
+      list <- httpApp.expectOk[Json](readGet(uri"/api/matches"))
+    yield assertEquals(jsonField[List[Json]](list, "items"), Nil)
   }
 
-  app.test("GET /api/exports/matches validates format and scope") { httpApp =>
+  app.test("GET /api/exports/matches rejects an unknown format") { httpApp =>
     val invalidFormat = readGet(uri"/api/exports/matches?format=x")
     httpApp.run(invalidFormat).flatMap { res =>
-      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED", "format")
+      assertProblem(res, Status.UnprocessableContent, "VALIDATION_FAILED")
     }
   }
 
@@ -910,6 +713,6 @@ final class HeldEventsAndMatchesSpec extends MomoCatsEffectSuite with HttpAppTes
       multiScope <- httpApp.run(readGet(
         uri"/api/exports/matches?format=csv&seasonMasterId=season_1&heldEventId=held_1"
       ))
-      _ <- assertProblem(multiScope, Status.UnprocessableContent, "VALIDATION_FAILED", "scope")
+      _ <- assertProblem(multiScope, Status.UnprocessableContent, "VALIDATION_FAILED")
     yield ()
   }

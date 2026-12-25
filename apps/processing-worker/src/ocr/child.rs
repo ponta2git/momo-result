@@ -7,13 +7,17 @@ use std::path::PathBuf;
 #[must_use]
 pub(crate) fn execute(tessdata_path: Option<PathBuf>) -> i32 {
     let stdin = io::stdin();
-    let request = match read_request(stdin.lock()) {
-        Ok(request) => request,
-        Err(_kind) => return crate::process::CHILD_START_BARRIER_FAILED_EXIT_CODE,
+    let Ok(frame) = read_frame(stdin.lock()) else {
+        return crate::process::CHILD_START_BARRIER_FAILED_EXIT_CODE;
+    };
+    let Ok(request) =
+        momo_ocr::protocol::decode_request(crate::process::CHILD_START_MARKER, &frame)
+    else {
+        return crate::process::CHILD_START_BARRIER_FAILED_EXIT_CODE;
     };
     let result = super::native_engine::analyze_local_image_bytes(
         tessdata_path,
-        &request.image,
+        request.image,
         request.requested_screen_type,
         &request.hints,
     );
@@ -35,7 +39,7 @@ pub(crate) fn execute(tessdata_path: Option<PathBuf>) -> i32 {
     }
 }
 
-fn read_request(input: impl io::Read) -> Result<momo_ocr::protocol::OcrRequest, &'static str> {
+fn read_frame(input: impl io::Read) -> Result<Vec<u8>, &'static str> {
     let maximum_frame_bytes = momo_ocr::protocol::MAXIMUM_REQUEST_FRAME_BYTES;
     let read_limit = u64::try_from(maximum_frame_bytes)
         .ok()
@@ -49,7 +53,7 @@ fn read_request(input: impl io::Read) -> Result<momo_ocr::protocol::OcrRequest, 
     if frame.len() > maximum_frame_bytes {
         return Err("ocr_child_input_frame");
     }
-    momo_ocr::protocol::decode_request(crate::process::CHILD_START_MARKER, frame)
+    Ok(frame)
 }
 
 #[cfg(test)]
@@ -62,7 +66,7 @@ mod tests {
     fn child_stdio_adapter_rejects_a_request_before_reading_beyond_its_bound() {
         let oversized = vec![0_u8; momo_ocr::protocol::MAXIMUM_REQUEST_FRAME_BYTES + 1];
         assert_eq!(
-            read_request(Cursor::new(oversized)),
+            read_frame(Cursor::new(oversized)),
             Err("ocr_child_input_frame")
         );
     }

@@ -1,0 +1,6 @@
+# Remove once the pinned actionlint supports concurrency.queue (rhysd/actionlint#657).
+# TestProductionBoundaries checks the value, lock scope and cancellation policy.
+paths:
+  .github/workflows/{deploy,analysis-production}.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

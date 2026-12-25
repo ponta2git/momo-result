@@ -53,7 +53,10 @@ if (args[0] === "image") {
   process.env.PATH = `${directory}:${previousPath}`;
   await writeFile(
     join(directory, "pnpm"),
-    `#!${process.execPath}\nif (require("node:fs").existsSync("fail-build")) process.exit(1);\n`,
+    `#!${process.execPath}
+if (process.argv.slice(2).join(" ") !== "build:all") process.exit(2);
+if (require("node:fs").existsSync("fail-build")) process.exit(1);
+`,
     { mode: 0o700 },
   );
   const signal = AbortSignal.timeout(10_000);
@@ -71,7 +74,7 @@ if (args[0] === "image") {
     workerId,
     controlledWorkerId,
     fixture,
-    join(root, "apps/edge/dist"),
+    join(root, "dist/web-edge"),
   ]);
   assert.equal((await verifiedSessionFixture(fixture, runtimeId)).toString(), "fixture classes");
 

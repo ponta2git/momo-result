@@ -1,69 +1,62 @@
 import type { components } from "@/shared/api/generated";
-import type {
-  SeriesAnalysisAdminOverview,
-  SeriesAnalysisRecalculationAccepted,
-} from "@/shared/api/seriesAnalysisAdminTypes";
 import { decodeSeriesAnalysisContract } from "@/shared/api/seriesAnalysisContractDecoder";
-import type { ContractValidatorLoader } from "@/shared/api/seriesAnalysisContractDecoder";
-import type {
-  SeriesAnalysisOptionsResponse,
-  SeriesAnalysisStatusResponse,
-} from "@/shared/api/seriesAnalysisCoreTypes";
+import type { ContractValidator } from "@/shared/api/seriesAnalysisContractDecoder";
 
-type EnvelopeResponseByName = {
-  SeriesAnalysisAdminOverviewResponse: components["schemas"]["SeriesAnalysisAdminOverviewResponse"];
-  SeriesAnalysisOptionsResponse: components["schemas"]["SeriesAnalysisOptionsResponse"];
-  SeriesAnalysisRecalculationAcceptedResponse: components["schemas"]["SeriesAnalysisRecalculationAcceptedResponse"];
-  SeriesAnalysisStatusResponse: components["schemas"]["SeriesAnalysisStatusResponse"];
-};
+const loadEnvelope = () =>
+  import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated");
+const loadRadar = () =>
+  import("@/shared/api/generatedContracts/series-analysis-radar-validators.generated");
 
-type EnvelopeName = keyof EnvelopeResponseByName;
-
-const envelopeValidatorLoaders = {
-  SeriesAnalysisAdminOverviewResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated"))
-      .validateSeriesAnalysisAdminOverviewResponse,
-  SeriesAnalysisOptionsResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated"))
-      .validateSeriesAnalysisOptionsResponse,
-  SeriesAnalysisRecalculationAcceptedResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated"))
-      .validateSeriesAnalysisRecalculationAcceptedResponse,
-  SeriesAnalysisStatusResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated"))
-      .validateSeriesAnalysisStatusResponse,
-} satisfies Record<EnvelopeName, ContractValidatorLoader>;
-
-function decodeEnvelope<K extends EnvelopeName>(
-  name: K,
-  value: unknown,
-): Promise<EnvelopeResponseByName[K]> {
-  return decodeSeriesAnalysisContract(
-    `envelope:${name}`,
-    name,
-    envelopeValidatorLoaders[name],
-    value,
-  );
+// One OpenAPI name determines both the lazy validator export and the decoded response type.
+function envelopeDecoder<Name extends keyof components["schemas"]>(
+  name: Name,
+  load: () => Promise<Record<`validate${Name}`, ContractValidator>>,
+) {
+  const validator = `validate${name}` as const;
+  return (value: unknown): Promise<components["schemas"][Name]> =>
+    decodeSeriesAnalysisContract(
+      `envelope:${name}`,
+      name,
+      async () => (await load())[validator],
+      value,
+    );
 }
 
-export function decodeSeriesAnalysisOptions(
-  value: unknown,
-): Promise<SeriesAnalysisOptionsResponse> {
-  return decodeEnvelope("SeriesAnalysisOptionsResponse", value);
-}
+export const decodeSeriesAnalysisOptions = envelopeDecoder(
+  "SeriesAnalysisOptionsResponse",
+  loadEnvelope,
+);
+export const decodeSeriesAnalysisStatus = envelopeDecoder(
+  "SeriesAnalysisStatusResponse",
+  loadEnvelope,
+);
+export const decodeSeriesAnalysisAdminOverview = envelopeDecoder(
+  "SeriesAnalysisAdminOverviewResponse",
+  loadEnvelope,
+);
+export const decodeSeriesAnalysisRecalculationAccepted = envelopeDecoder(
+  "SeriesAnalysisRecalculationAcceptedResponse",
+  loadEnvelope,
+);
+export const decodeSeriesAnalysisScopeStatus = envelopeDecoder(
+  "SeriesAnalysisScopeStatusResponse",
+  loadEnvelope,
+);
 
-export function decodeSeriesAnalysisStatus(value: unknown): Promise<SeriesAnalysisStatusResponse> {
-  return decodeEnvelope("SeriesAnalysisStatusResponse", value);
-}
-
-export function decodeSeriesAnalysisAdminOverview(
-  value: unknown,
-): Promise<SeriesAnalysisAdminOverview> {
-  return decodeEnvelope("SeriesAnalysisAdminOverviewResponse", value);
-}
-
-export function decodeSeriesAnalysisRecalculationAccepted(
-  value: unknown,
-): Promise<SeriesAnalysisRecalculationAccepted> {
-  return decodeEnvelope("SeriesAnalysisRecalculationAcceptedResponse", value);
-}
+export const decodePlayerRadarState = envelopeDecoder("SeriesPlayerRadarStateResponse", loadRadar);
+export const decodePlayerRadarPreview = envelopeDecoder(
+  "SeriesPlayerRadarPreviewResponse",
+  loadRadar,
+);
+export const decodePlayerRadarOperation = envelopeDecoder(
+  "SeriesPlayerRadarOperationResponse",
+  loadRadar,
+);
+export const decodePlayerRadarRevisionList = envelopeDecoder(
+  "SeriesPlayerRadarRevisionListResponse",
+  loadRadar,
+);
+export const decodePlayerRadarRevisionDetail = envelopeDecoder(
+  "SeriesPlayerRadarRevisionDetailResponse",
+  loadRadar,
+);

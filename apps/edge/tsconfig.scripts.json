@@ -1,4 +1,0 @@
-{
-  "extends": "../web/tsconfig.scripts.json",
-  "include": ["scripts/**/*.mts"]
-}

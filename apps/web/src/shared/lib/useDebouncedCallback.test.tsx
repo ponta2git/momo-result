@@ -1,9 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { useDebouncedCallback } from "@/shared/lib/useDebouncedCallback";
-
-afterEach(() => vi.useRealTimers());
 
 describe("useDebouncedCallback", () => {
   it("runs only the latest value after quiet time, with the current callback", () => {

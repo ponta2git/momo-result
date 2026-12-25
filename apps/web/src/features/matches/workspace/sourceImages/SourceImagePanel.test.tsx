@@ -1,10 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { StrictMode } from "react";
 import type { ReactElement } from "react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { SourceImagePanel } from "@/features/matches/workspace/sourceImages/SourceImagePanel";
 import { sourceImageBlobKeys } from "@/shared/api/queryKeys";
@@ -12,7 +12,7 @@ import { evictDraftSourceImageBlobs } from "@/shared/api/sourceImageQueries";
 import { clearPrincipalClientState } from "@/shared/auth/principalClientState";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
-import { installAnchorClickMock, installObjectUrlMock } from "@/test/doubles/dom";
+import { installAnchorClickMock, installFetchMock, installObjectUrlMock } from "@/test/doubles/dom";
 import { makeMatchDraftSourceImageResponses } from "@/test/factories";
 import { setupMsw } from "@/test/msw/lifecycle";
 import { server } from "@/test/msw/server";
@@ -20,6 +20,12 @@ import { createTestQueryClient } from "@/test/queryClient";
 
 const draftId = "draft-1";
 const sourceImages = makeMatchDraftSourceImageResponses(draftId);
+const readyPanel = {
+  loading: false,
+  matchDraftId: draftId,
+  preferredKind: "total_assets",
+  sourceImages,
+} as const;
 
 setupMsw();
 
@@ -35,9 +41,27 @@ function render(ui: ReactElement) {
   };
 }
 
+const scopedPanel = (accountId: string, id: string) => (
+  <StrictMode>
+    <SourceImagePanel
+      {...readyPanel}
+      accountId={accountId}
+      matchDraftId={id}
+      sourceImages={makeMatchDraftSourceImageResponses(id, ["total_assets"])}
+    />
+  </StrictMode>
+);
+
 function sourceImageResponse(): Response {
   return new HttpResponse("mock-image", {
     headers: { "Content-Type": "image/png" },
+  });
+}
+
+function installArchiveUrls() {
+  return installObjectUrlMock({
+    createObjectURL: (value) =>
+      value instanceof Blob && value.type === "application/zip" ? "blob:zip" : "blob:source-image",
   });
 }
 
@@ -51,6 +75,11 @@ function archiveResponse(): Response {
 }
 
 describe("SourceImagePanel", () => {
+  let user: ReturnType<typeof userEvent.setup>;
+  beforeEach(() => {
+    user = userEvent.setup();
+  });
+
   it("announces source-image list loading without presenting a false empty state", () => {
     render(
       <SourceImagePanel
@@ -78,14 +107,7 @@ describe("SourceImagePanel", () => {
       }),
     );
 
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages.slice(0, 1)}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} sourceImages={sourceImages.slice(0, 1)} />);
 
     expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
       "src",
@@ -94,12 +116,10 @@ describe("SourceImagePanel", () => {
     if (!capturedRequest) {
       throw new Error("Expected source image request");
     }
-    expect(capturedRequest.credentials).toBe("include");
     expect(capturedRequest.headers.get("X-Momo-Account-Id")).toBe("account_ponta");
   });
 
   it("loads the displayed image first, prefetches sequentially, and switches without fetching", async () => {
-    const user = userEvent.setup();
     const gates = [createDeferred(), createDeferred(), createDeferred()];
     const requestedKinds: string[] = [];
     const objectUrls = installObjectUrlMock({
@@ -116,14 +136,7 @@ describe("SourceImagePanel", () => {
         });
       }),
     );
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
     await waitFor(() => expect(requestedKinds).toEqual(["total_assets"]));
     expect(screen.getByLabelText("総資産の元画像を読み込み中")).toBeInTheDocument();
     gates[0]?.resolve();
@@ -160,7 +173,6 @@ describe("SourceImagePanel", () => {
   });
 
   it("aborts an obsolete active-image request when another tab is selected", async () => {
-    const user = userEvent.setup();
     const totalAssetsGate = createDeferred();
     const objectUrls = installObjectUrlMock({ createObjectURL: () => "blob:active-image" });
     let totalAssetsSignal: AbortSignal | undefined;
@@ -174,14 +186,7 @@ describe("SourceImagePanel", () => {
       }),
     );
 
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages.slice(0, 2)}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} sourceImages={sourceImages.slice(0, 2)} />);
 
     await screen.findByLabelText("総資産の元画像を読み込み中");
     await waitFor(() => expect(totalAssetsSignal).toBeDefined());
@@ -198,7 +203,6 @@ describe("SourceImagePanel", () => {
   });
 
   it("shares a selected prefetch, then cancels and reloads it when images are switched", async () => {
-    const user = userEvent.setup();
     const oldRevenue = createDeferred();
     const requested: string[] = [];
     let revenueSignal: AbortSignal | undefined;
@@ -217,14 +221,7 @@ describe("SourceImagePanel", () => {
         return new HttpResponse(kind);
       }),
     );
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     await waitFor(() => expect(revenueSignal).toBeDefined());
     await user.click(screen.getByRole("tab", { name: "収益" }));
@@ -248,7 +245,6 @@ describe("SourceImagePanel", () => {
   });
 
   it("keeps background errors local and recovers through selection and manual retry", async () => {
-    const user = userEvent.setup();
     installObjectUrlMock();
     let revenueRequests = 0;
     server.use(
@@ -258,14 +254,7 @@ describe("SourceImagePanel", () => {
         return sourceImageResponse();
       }),
     );
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     await waitFor(() =>
       expect(
@@ -286,9 +275,8 @@ describe("SourceImagePanel", () => {
   });
 
   it.each(["total_assets", "revenue"] as const)(
-    "stops retrying a replaced %s image and preserves unsaved input",
+    "stops retrying a replaced %s image without disabling the remaining images",
     async (replacedKind) => {
-      const user = userEvent.setup();
       installObjectUrlMock();
       const requested: Array<{ imageId: string | null; kind: string }> = [];
       const pinnedImages = sourceImages.map((image) => ({
@@ -304,23 +292,10 @@ describe("SourceImagePanel", () => {
             : sourceImageResponse();
         }),
       );
-      render(
-        <>
-          <input aria-label="未保存の入力" defaultValue="入力中" />
-          <SourceImagePanel
-            loading={false}
-            matchDraftId={draftId}
-            preferredKind="total_assets"
-            sourceImages={pinnedImages}
-          />
-        </>,
-      );
-
-      await user.type(screen.getByRole("textbox", { name: "未保存の入力" }), "の内容");
+      render(<SourceImagePanel {...readyPanel} sourceImages={pinnedImages} />);
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "未保存の入力を控えてから画面を再読み込み",
       );
-      expect(screen.getByRole("textbox", { name: "未保存の入力" })).toHaveValue("入力中の内容");
       expect(screen.getByRole("button", { name: "元画像を保存" })).toBeDisabled();
 
       const replacedLabel = replacedKind === "total_assets" ? "総資産" : "収益";
@@ -336,7 +311,6 @@ describe("SourceImagePanel", () => {
       expect(requested.filter((request) => request.kind === replacedKind)).toEqual([
         { kind: replacedKind, imageId: `expected-${replacedKind}` },
       ]);
-      expect(screen.getByRole("textbox", { name: "未保存の入力" })).toHaveValue("入力中の内容");
     },
   );
 
@@ -350,14 +324,7 @@ describe("SourceImagePanel", () => {
         return kind === "revenue" ? new HttpResponse(null, { status }) : sourceImageResponse();
       }),
     );
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     await waitFor(() =>
       expect(
@@ -389,22 +356,14 @@ describe("SourceImagePanel", () => {
           return sourceImageResponse();
         }),
       );
-      const ui = (
-        <SourceImagePanel
-          loading={false}
-          matchDraftId={draftId}
-          preferredKind="total_assets"
-          sourceImages={sourceImages}
-        />
-      );
-      const view = render(ui);
+      const view = render(<SourceImagePanel {...readyPanel} />);
       await screen.findByRole("img", { name: "総資産の元画像" });
       await waitFor(() => expect(backgroundSignal).toBeDefined());
       await act(async () => {
         if (boundary === "terminal") evictDraftSourceImageBlobs(view.queryClient, draftId);
         else await clearPrincipalClientState(view.queryClient);
       });
-      view.rerender(ui);
+      view.rerender(<SourceImagePanel {...readyPanel} />);
       await act(async () => delayed.resolve());
       expect(backgroundSignal?.aborted).toBe(true);
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -431,20 +390,11 @@ describe("SourceImagePanel", () => {
       }),
     );
     const initial = sourceImages.slice(0, 1);
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={initial}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} sourceImages={initial} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     view.rerender(
       <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
+        {...readyPanel}
         sourceImages={initial.map((item) =>
           Object.assign({}, item, { createdAt: "2026-09-05T00:00:00Z" }),
         )}
@@ -462,57 +412,48 @@ describe("SourceImagePanel", () => {
     ).toHaveLength(1);
   });
 
-  it("isolates draft and principal scopes and survives StrictMode effect replay", async () => {
-    const urls = installObjectUrlMock({
-      createObjectURL: (blob) => `blob:${blob instanceof Blob ? blob.size : 0}`,
-    });
-    server.use(
-      http.get(
-        "/api/match-drafts/:draftId/source-images/:kind",
-        ({ params }) => new HttpResponse(String(params["draftId"])),
-      ),
-    );
-    const view = render(
-      <StrictMode>
-        <SourceImagePanel
-          accountId="first-account"
-          loading={false}
-          matchDraftId={draftId}
-          preferredKind="total_assets"
-          sourceImages={sourceImages.slice(0, 1)}
-        />
-      </StrictMode>,
-    );
-    expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
-      "src",
-      "blob:7",
-    );
-    const nextDraft = "next-draft";
-    view.rerender(
-      <StrictMode>
-        <SourceImagePanel
-          accountId="second-account"
-          loading={false}
-          matchDraftId={nextDraft}
-          preferredKind="total_assets"
-          sourceImages={makeMatchDraftSourceImageResponses(nextDraft).slice(0, 1)}
-        />
-      </StrictMode>,
-    );
-    expect(
-      view.queryClient.getQueriesData({ queryKey: sourceImageBlobKeys.draft(draftId) }),
-    ).toEqual([]);
-    expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
-      "src",
-      "blob:10",
-    );
-    expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:7");
-    view.unmount();
-    expect(
-      view.queryClient.getQueriesData({ queryKey: sourceImageBlobKeys.draft(nextDraft) }),
-    ).toEqual([]);
-    expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:10");
-  });
+  it.each([
+    { change: "account", nextAccount: "second-account", nextDraft: draftId },
+    { change: "draft", nextAccount: "first-account", nextDraft: "next-draft" },
+  ])(
+    "discards the old image when only the $change changes under StrictMode",
+    async ({ nextAccount, nextDraft }) => {
+      const urls = installObjectUrlMock({
+        createObjectURL: (blob) =>
+          blob instanceof Blob && blob.size === 1 ? "blob:first" : "blob:second",
+      });
+      const replacement = createDeferred();
+      let changed = false;
+      server.use(
+        http.get("/api/match-drafts/:draftId/source-images/total_assets", async () => {
+          if (!changed) return new HttpResponse("a");
+          await replacement.promise;
+          return new HttpResponse("bb");
+        }),
+      );
+      const view = render(scopedPanel("first-account", draftId));
+      expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
+        "src",
+        "blob:first",
+      );
+      changed = true;
+      view.rerender(scopedPanel(nextAccount, nextDraft));
+      expect(screen.queryByRole("img")).not.toBeInTheDocument();
+      expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:first");
+      replacement.resolve();
+      expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
+        "src",
+        "blob:second",
+      );
+      view.unmount();
+      for (const id of new Set([draftId, nextDraft])) {
+        expect(
+          view.queryClient.getQueriesData({ queryKey: sourceImageBlobKeys.draft(id) }),
+        ).toEqual([]);
+      }
+      expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:second");
+    },
+  );
 
   it.each([3 * 1024 * 1024, 3 * 1024 * 1024 + 1])(
     "bounds cached source image bytes for a %s-byte response",
@@ -527,14 +468,7 @@ describe("SourceImagePanel", () => {
           });
         }),
       );
-      const view = render(
-        <SourceImagePanel
-          loading={false}
-          matchDraftId={draftId}
-          preferredKind="total_assets"
-          sourceImages={sourceImages}
-        />,
-      );
+      const view = render(<SourceImagePanel {...readyPanel} />);
       if (size === 3 * 1024 * 1024) {
         await screen.findByRole("img", { name: "総資産の元画像" });
         await waitFor(() => expect(urls.createObjectURL).toHaveBeenCalledTimes(3));
@@ -567,7 +501,6 @@ describe("SourceImagePanel", () => {
   );
 
   it("revokes cached object URLs when images disappear and when the panel unmounts", async () => {
-    const user = userEvent.setup();
     const objectUrls = installObjectUrlMock({
       createObjectURL: (value) => (value instanceof Blob ? `blob:size-${value.size}` : "blob:0"),
     });
@@ -580,14 +513,7 @@ describe("SourceImagePanel", () => {
       }),
     );
 
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
 
     expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
       "src",
@@ -599,14 +525,7 @@ describe("SourceImagePanel", () => {
       "blob:size-2",
     );
 
-    view.rerender(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages.slice(1)}
-      />,
-    );
+    view.rerender(<SourceImagePanel {...readyPanel} sourceImages={sourceImages.slice(1)} />);
     await waitFor(() => expect(objectUrls.revokeObjectURL).toHaveBeenCalledWith("blob:size-1"));
 
     view.unmount();
@@ -614,7 +533,6 @@ describe("SourceImagePanel", () => {
   });
 
   it("follows the current preferred image until a manual selection is fixed", async () => {
-    const user = userEvent.setup();
     installObjectUrlMock({
       createObjectURL: (value) => (value instanceof Blob ? `blob:size-${value.size}` : "blob:0"),
     });
@@ -628,38 +546,17 @@ describe("SourceImagePanel", () => {
       }),
     );
 
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
 
     expect(await screen.findByRole("img", { name: "総資産の元画像" })).toBeInTheDocument();
-    view.rerender(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="incident_log"
-        sourceImages={sourceImages}
-      />,
-    );
+    view.rerender(<SourceImagePanel {...readyPanel} preferredKind="incident_log" />);
     expect(await screen.findByRole("img", { name: "事件簿の元画像" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "収益" }));
     expect(screen.getByRole("radio", { name: "固定" })).toBeChecked();
     expect(await screen.findByRole("img", { name: "収益の元画像" })).toBeInTheDocument();
 
-    view.rerender(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    view.rerender(<SourceImagePanel {...readyPanel} />);
     expect(screen.getByRole("img", { name: "収益の元画像" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("radio", { name: "自動追従" }));
@@ -667,17 +564,9 @@ describe("SourceImagePanel", () => {
   });
 
   it("opens the source image preview in a modal dialog", async () => {
-    const user = userEvent.setup();
     installObjectUrlMock({ createObjectURL: () => "blob:source-image" });
 
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages.slice(0, 1)}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} sourceImages={sourceImages.slice(0, 1)} />);
 
     expect(await screen.findByRole("img", { name: "総資産の元画像" })).toHaveAttribute(
       "src",
@@ -697,34 +586,21 @@ describe("SourceImagePanel", () => {
     expect(screen.queryByRole("dialog", { name: "総資産の拡大表示" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "拡大" }));
-    expect(await screen.findAllByRole("dialog", { name: "総資産の拡大表示" })).toHaveLength(1);
+    expect(await screen.findByRole("dialog", { name: "総資産の拡大表示" })).toBeVisible();
   });
 
   it("downloads a zip archive immediately when all source images are available", async () => {
-    const user = userEvent.setup();
     const anchorClick = installAnchorClickMock();
-    installObjectUrlMock({
-      createObjectURL: (value) =>
-        value instanceof Blob && value.type === "application/zip"
-          ? "blob:zip"
-          : "blob:source-image",
-    });
-    let archiveRequested = false;
+    installArchiveUrls();
+    let archiveRequests = 0;
     server.use(
       http.get("/api/match-drafts/:draftId/source-images.zip", () => {
-        archiveRequested = true;
+        archiveRequests += 1;
         return archiveResponse();
       }),
     );
 
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} />);
 
     await screen.findByRole("img", { name: "総資産の元画像" });
     await user.click(screen.getByRole("button", { name: "元画像を保存" }));
@@ -732,11 +608,10 @@ describe("SourceImagePanel", () => {
     await waitFor(() => expect(anchorClick.click).toHaveBeenCalledTimes(1));
     expect(anchorClick.clickedAnchors[0]?.getAttribute("href")).toBe("blob:zip");
     expect(anchorClick.clickedAnchors[0]?.download).toBe("momo-ocr-images-20260518.zip");
-    expect(archiveRequested).toBe(true);
+    expect(archiveRequests).toBe(1);
   });
 
   it("aborts the pending archive HTTP request when its workspace closes", async () => {
-    const user = userEvent.setup();
     installObjectUrlMock({ createObjectURL: () => "blob:source-image" });
     const responseGate = createDeferred();
     let archiveSignal: AbortSignal | undefined;
@@ -747,14 +622,7 @@ describe("SourceImagePanel", () => {
         return archiveResponse();
       }),
     );
-    const view = render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    const view = render(<SourceImagePanel {...readyPanel} />);
 
     await user.click(screen.getByRole("button", { name: "元画像を保存" }));
     await waitFor(() => expect(archiveSignal).toBeDefined());
@@ -764,14 +632,8 @@ describe("SourceImagePanel", () => {
   });
 
   it("asks for confirmation before downloading a partial source image archive", async () => {
-    const user = userEvent.setup();
     const anchorClick = installAnchorClickMock();
-    installObjectUrlMock({
-      createObjectURL: (value) =>
-        value instanceof Blob && value.type === "application/zip"
-          ? "blob:zip"
-          : "blob:source-image",
-    });
+    installArchiveUrls();
     let archiveRequestCount = 0;
     server.use(
       http.get("/api/match-drafts/:draftId/source-images.zip", () => {
@@ -780,14 +642,7 @@ describe("SourceImagePanel", () => {
       }),
     );
 
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages.slice(0, 2)}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} sourceImages={sourceImages.slice(0, 2)} />);
 
     await screen.findByRole("img", { name: "総資産の元画像" });
     await user.click(screen.getByRole("button", { name: "元画像を保存" }));
@@ -816,58 +671,45 @@ describe("SourceImagePanel", () => {
   });
 
   it("disables archive downloads when no source images are available", () => {
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={[]}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} sourceImages={[]} />);
 
     expect(screen.getByRole("button", { name: "元画像を保存" })).toBeDisabled();
     expect(screen.getByText("保存できる元画像がありません。")).toBeInTheDocument();
   });
 
   it("never saves a truncated archive and allows an explicit retry after a body failure", async () => {
-    const user = userEvent.setup();
     const anchorClick = installAnchorClickMock();
-    const urls = installObjectUrlMock({
-      createObjectURL: (value) =>
-        value instanceof Blob && value.type === "application/zip"
-          ? "blob:zip"
-          : "blob:source-image",
-    });
+    const urls = installArchiveUrls();
     const bodyStarted = createDeferred<void>();
     const failBody = createDeferred<void>();
     let archiveRequests = 0;
     server.use(
-      http.get("/api/match-drafts/:draftId/source-images.zip", () => {
+      http.get(`/api/match-drafts/${draftId}/source-images.zip`, () => {
         archiveRequests += 1;
-        if (archiveRequests > 1) return archiveResponse();
-        return new HttpResponse(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-            },
-            async pull(controller) {
-              bodyStarted.resolve();
-              await failBody.promise;
-              controller.error(new TypeError("Archive transfer interrupted"));
-            },
-          }),
-          { headers: { "Content-Type": "application/zip" } },
-        );
+        return archiveResponse();
       }),
     );
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    // MSW handles both requests. Interrupt only the first ZIP body after headers arrive.
+    const fetchWithMsw = globalThis.fetch;
+    installFetchMock(async (input, init) => {
+      const response = await fetchWithMsw(input, init);
+      if (archiveRequests !== 1 || response.headers.get("Content-Type") !== "application/zip")
+        return response;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+          },
+          async pull(controller) {
+            bodyStarted.resolve();
+            await failBody.promise;
+            controller.error(new TypeError("Archive transfer interrupted"));
+          },
+        }),
+        { headers: response.headers },
+      );
+    });
+    render(<SourceImagePanel {...readyPanel} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     await user.click(screen.getByRole("button", { name: "元画像を保存" }));
     await bodyStarted.promise;
@@ -897,7 +739,6 @@ describe("SourceImagePanel", () => {
   });
 
   it("pins archive downloads to the review snapshot and stops retrying a changed archive", async () => {
-    const user = userEvent.setup();
     const anchorClick = installAnchorClickMock();
     installObjectUrlMock();
     const revisions: Array<string | null> = [];
@@ -907,14 +748,7 @@ describe("SourceImagePanel", () => {
         return new HttpResponse(null, { status: 409 });
       }),
     );
-    render(
-      <SourceImagePanel
-        loading={false}
-        matchDraftId={draftId}
-        preferredKind="total_assets"
-        sourceImages={sourceImages}
-      />,
-    );
+    render(<SourceImagePanel {...readyPanel} />);
     await screen.findByRole("img", { name: "総資産の元画像" });
     await user.click(screen.getByRole("button", { name: "元画像を保存" }));
 

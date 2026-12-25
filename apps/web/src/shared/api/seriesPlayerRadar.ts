@@ -1,7 +1,13 @@
 import { apiRequest } from "@/shared/api/client";
 import type { ApiSignalOptions, IdempotencyRequestOptions } from "@/shared/api/client";
 import type { components } from "@/shared/api/generated";
-import { decodeSeriesAnalysisContract } from "@/shared/api/seriesAnalysisContractDecoder";
+import type { FilterQuery } from "@/shared/api/requestTypes";
+import {
+  decodeSeriesAnalysisScopeStatus,
+  decodePlayerRadarOperation,
+  decodePlayerRadarPreview,
+  decodePlayerRadarState,
+} from "@/shared/api/seriesAnalysisEnvelopeSchemas";
 
 export type SeriesPlayerRadarState = components["schemas"]["SeriesPlayerRadarStateResponse"];
 export type SeriesPlayerRadarPreview = components["schemas"]["SeriesPlayerRadarPreviewResponse"];
@@ -12,38 +18,9 @@ export type SeriesPlayerRadarBasisRecord = NonNullable<SeriesPlayerRadarState["c
 export type SeriesPlayerRadarEvaluation = NonNullable<SeriesPlayerRadarPreview["after"]>;
 export type SeriesAnalysisScopeStatus = components["schemas"]["SeriesAnalysisScopeStatusResponse"];
 
-export type SeriesPlayerRadarPreviewQuery = {
-  gameTitleId: string;
-  previewId: string;
-  seasonMasterId?: string | undefined;
-  mapMasterId?: string | undefined;
-};
-
-export type SeriesAnalysisScopeStatusQuery = {
-  gameTitleId: string;
-  artifactId?: string | undefined;
-  seasonMasterId?: string | undefined;
-  mapMasterId?: string | undefined;
-};
-
-const validatorLoaders = {
-  SeriesPlayerRadarStateResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-radar-validators.generated"))
-      .validateSeriesPlayerRadarStateResponse,
-  SeriesPlayerRadarPreviewResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-radar-validators.generated"))
-      .validateSeriesPlayerRadarPreviewResponse,
-  SeriesPlayerRadarOperationResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-radar-validators.generated"))
-      .validateSeriesPlayerRadarOperationResponse,
-  SeriesAnalysisScopeStatusResponse: async () =>
-    (await import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated"))
-      .validateSeriesAnalysisScopeStatusResponse,
-};
-
-function decode<T>(name: keyof typeof validatorLoaders, value: unknown): Promise<T> {
-  return decodeSeriesAnalysisContract(`envelope:${name}`, name, validatorLoaders[name], value);
-}
+export type SeriesPlayerRadarPreviewQuery = FilterQuery<"/api/admin/series-analysis/radar/preview">;
+export type SeriesAnalysisScopeStatusQuery =
+  FilterQuery<"/api/analytics/series-comparison/v2/scope-status">;
 
 export function getSeriesPlayerRadarState(
   gameTitleId: string,
@@ -52,7 +29,7 @@ export function getSeriesPlayerRadarState(
   const params = new URLSearchParams({ gameTitleId });
   return apiRequest(`/api/admin/series-analysis/radar?${params}`, {
     ...options,
-    decodeResponse: (value) => decode("SeriesPlayerRadarStateResponse", value),
+    decodeResponse: decodePlayerRadarState,
   });
 }
 
@@ -68,7 +45,7 @@ export function getSeriesPlayerRadarPreview(
   if (query.mapMasterId) params.set("mapMasterId", query.mapMasterId);
   return apiRequest(`/api/admin/series-analysis/radar/preview?${params}`, {
     ...options,
-    decodeResponse: (value) => decode("SeriesPlayerRadarPreviewResponse", value),
+    decodeResponse: decodePlayerRadarPreview,
   });
 }
 
@@ -80,7 +57,7 @@ export function getSeriesPlayerRadarOperation(
   const params = new URLSearchParams({ gameTitleId, operationId });
   return apiRequest(`/api/admin/series-analysis/radar/operation?${params}`, {
     ...options,
-    decodeResponse: (value) => decode("SeriesPlayerRadarOperationResponse", value),
+    decodeResponse: decodePlayerRadarOperation,
   });
 }
 
@@ -92,7 +69,7 @@ export function requestSeriesPlayerRadarOperation(
     body: command,
     method: "POST",
     idempotency: { key: options.idempotencyKey },
-    decodeResponse: (value) => decode("SeriesPlayerRadarOperationResponse", value),
+    decodeResponse: decodePlayerRadarOperation,
   });
 }
 
@@ -106,6 +83,6 @@ export function getSeriesAnalysisScopeStatus(
   if (query.mapMasterId) params.set("mapMasterId", query.mapMasterId);
   return apiRequest(`/api/analytics/series-comparison/v2/scope-status?${params}`, {
     ...options,
-    decodeResponse: (value) => decode("SeriesAnalysisScopeStatusResponse", value),
+    decodeResponse: decodeSeriesAnalysisScopeStatus,
   });
 }

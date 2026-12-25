@@ -4,26 +4,51 @@ import cats.effect.IO
 import io.circe.{Decoder, Json}
 import munit.Assertions.*
 import org.http4s.circe.*
-import org.http4s.{Response, Status}
+import org.http4s.{EntityDecoder, HttpApp, Request, Response, Status}
 import org.typelevel.ci.CIString
 
 object HttpAssertions:
+  extension (app: HttpApp[IO])
+    def expectStatus(request: Request[IO], expected: Status)(using munit.Location): IO[Unit] =
+      app.run(request).flatMap(response =>
+        response.body.compile.drain.map(_ =>
+          assertEquals(response.status, expected, s"${request.method} ${request.uri.path}")
+        )
+      )
+
+    def expectOk[A](request: Request[IO])(using EntityDecoder[IO, A], munit.Location): IO[A] =
+      app.expectResponse[A](request, Status.Ok)
+
+    def expectResponse[A](
+        request: Request[IO],
+        expected: Status
+    )(using EntityDecoder[IO, A], munit.Location): IO[A] =
+      app.run(request).flatMap { response =>
+        if response.status.code == expected.code then response.as[A]
+        else
+          response.body.compile.drain.map(_ =>
+            fail(s"expected HTTP ${expected.code}, got ${response.status.code}")
+          )
+      }
+
   def assertProblem(
       response: Response[IO],
       expectedStatus: Status,
       expectedCode: String,
-      privateDetail: String,
-  ): IO[Unit] = response.as[Json].map { body =>
-    assertProblemFields(response, body, expectedStatus, expectedCode)
-    val detail = body.hcursor.get[String]("detail")
-    assertEquals(detail, Right(expectedPublicDetail(expectedCode)))
-    assert(
-      !detail.exists(_.contains(privateDetail)),
-      s"private detail was exposed: ${body.noSpaces}"
+  )(using munit.Location): IO[Unit] = response.as[Json].map { body =>
+    assertEquals(response.status, expectedStatus)
+    assertEquals(
+      body.asObject.map(_.keys.toSet),
+      Some(Set("type", "title", "status", "detail", "code"))
     )
+    assertEquals(jsonField[Int](body, "status"), expectedStatus.code)
+    assertEquals(jsonField[String](body, "code"), expectedCode)
+    // Never include a possibly private response detail in a failed assertion's diff.
+    if jsonField[String](body, "detail") != expectedPublicDetail(expectedCode) then
+      fail(s"unexpected public detail for problem code $expectedCode")
   }
 
-  private def expectedPublicDetail(code: String): String = code match
+  private def expectedPublicDetail(code: String)(using munit.Location): String = code match
     case "BAD_REQUEST" | "VALIDATION_FAILED" => "入力内容を確認してください。"
     case "UNAUTHORIZED" => "ログインが必要です。再度ログインしてください。"
     case "FORBIDDEN" => "この操作を行う権限がありません。"
@@ -59,24 +84,15 @@ object HttpAssertions:
     case "INTERNAL_ERROR" => "予期しないエラーが発生しました。もう一度お試しください。"
     case other => fail(s"missing public detail assertion for problem code: $other")
 
-  private def assertProblemFields(
-      response: Response[IO],
-      body: Json,
-      expectedStatus: Status,
-      expectedCode: String,
-  ): Unit =
-    assertEquals(response.status, expectedStatus)
-    assertEquals(body.hcursor.get[Int]("status"), Right(expectedStatus.code))
-    assertEquals(body.hcursor.get[String]("code"), Right(expectedCode))
-
-  def jsonField[A: Decoder](body: Json, field: String): A = body.hcursor.get[A](field).fold(
-    error => fail(s"expected JSON field '$field': ${error.getMessage}; body=${body.noSpaces}"),
-    identity,
-  )
+  def jsonField[A: Decoder](body: Json, field: String)(using munit.Location): A =
+    body.hcursor.get[A](field).fold(
+      error => fail(s"expected JSON field '$field': ${error.getMessage}"),
+      identity,
+    )
 
   def optionalHeaderValue(response: Response[IO], name: CIString): Option[String] = response.headers
     .get(name).map(_.head.value)
 
-  def headerValue(response: Response[IO], name: CIString): String =
+  def headerValue(response: Response[IO], name: CIString)(using munit.Location): String =
     optionalHeaderValue(response, name)
       .getOrElse(fail(s"expected header '${name.toString}' on response status=${response.status}"))

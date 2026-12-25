@@ -5,7 +5,8 @@ import java.time.Instant
 import munit.FunSuite
 
 import momo.api.domain.ids.*
-import momo.api.domain.{MatchDraft, MatchDraftCommon, MatchDraftReview, ScreenType}
+import momo.api.domain.{MatchDraft, MatchDraftReview, ScreenType}
+import momo.api.testing.MatchFixtures
 
 final class MatchDraftModelsSpec extends FunSuite:
   private val now = Instant.parse("2026-05-31T00:00:00Z")
@@ -38,28 +39,13 @@ final class MatchDraftModelsSpec extends FunSuite:
     )
 
   private def confirmedDraft: MatchDraft = MatchDraft.Confirmed(
-    common = MatchDraftCommon(
-      id = MatchDraftId.unsafeFromString("draft-confirmed-1"),
-      createdByAccountId = AccountId.unsafeFromString("account-ponta"),
+    common = MatchFixtures.draftCommon(
+      MatchDraftId.unsafeFromString("draft-confirmed-1"),
+      AccountId.unsafeFromString("account-ponta"),
+      now,
+    ).copy(
       createdByMemberId = Some(MemberId.unsafeFromString("member_ponta")),
-      heldEventId = None,
-      matchNoInEvent = None,
-      gameTitleId = None,
       layoutFamily = Some("world"),
-      seasonMasterId = None,
-      ownerMemberId = None,
-      mapMasterId = None,
-      playedAt = None,
-      totalAssetsImageId = None,
-      revenueImageId = None,
-      incidentLogImageId = None,
-      totalAssetsDraftId = None,
-      revenueDraftId = None,
-      incidentLogDraftId = None,
-      sourceImagesRetainedUntil = None,
-      sourceImagesDeletedAt = None,
-      createdAt = now,
-      updatedAt = now,
     ),
     confirmedMatchIdValue = MatchId.unsafeFromString("match-confirmed-1"),
   )

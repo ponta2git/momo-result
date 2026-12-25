@@ -1,20 +1,13 @@
 package momo.api.adapters.inmemory
 
-import cats.effect.{Ref, Sync}
-import cats.syntax.all.*
+import cats.Applicative
 
-import momo.api.domain.*
-import momo.api.domain.ids.*
-import momo.api.repositories.*
+import momo.api.domain.ids.MemberId
+import momo.api.repositories.MembersRepository
 
-final class InMemoryMembersRepository[F[_]: Sync] private (ref: Ref[F, Map[MemberId, Member]])
+final class InMemoryMembersRepository[F[_]: Applicative](ids: List[MemberId])
     extends MembersRepository[F]:
-  override def list: F[List[Member]] = ref.get.map(_.values.toList.sortBy(_.id.value))
-  override def find(id: MemberId): F[Option[Member]] = ref.get.map(_.get(id))
+  private val roster = ids.distinct.sortBy(_.value)
 
-object InMemoryMembersRepository:
-  def create[F[_]: Sync]: F[InMemoryMembersRepository[F]] = create(Nil)
-
-  def create[F[_]: Sync](members: List[Member]): F[InMemoryMembersRepository[F]] = Ref
-    .of[F, Map[MemberId, Member]](members.map(m => m.id -> m).toMap)
-    .map(new InMemoryMembersRepository(_))
+  override def list: F[List[MemberId]] = Applicative[F].pure(roster)
+  override def find(id: MemberId): F[Option[MemberId]] = Applicative[F].pure(roster.find(_ == id))

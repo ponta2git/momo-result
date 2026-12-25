@@ -11,8 +11,6 @@ private[postgres] object CanonicalIdentity:
     case Members extends Entity("members", "members")
     case MemberAliases extends Entity("member_aliases", "member_aliases")
     case Accounts extends Entity("momo_login_accounts", "momo_login_accounts")
-    case Sessions extends Entity("sessions", "sessions")
-    case Responses extends Entity("responses", "responses")
     case HeldEvents extends Entity("held_events", "held_events")
     case GameTitles extends Entity("game_titles", "game_titles")
     case MapMasters extends Entity("map_masters", "map_masters")

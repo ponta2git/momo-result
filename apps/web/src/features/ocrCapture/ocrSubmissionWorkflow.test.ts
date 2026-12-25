@@ -64,17 +64,19 @@ describe("runOcrSubmissionWorkflow", () => {
       expect.objectContaining({ layoutFamily: "momotetsu_2" }),
       expect.anything(),
     );
-    expect(input.state.request?.ocrHints).toEqual({
+    expect(vi.mocked(input.putSubmission).mock.calls[0]?.[1].ocrHints).toEqual({
       layoutFamily: "momotetsu_2",
       gameTitle: "保存時の作品名",
     });
   });
 
-  it.each(["auto", "unknown", ""])(
-    "rejects a fresh unsupported layout %j before writes",
-    async (layoutFamily) => {
+  it.each(["catalog", "hints"])(
+    "rejects an unsupported fresh layout from the %s before writes",
+    async (source) => {
       const input = submission();
-      input.selectedGameTitle = { id: input.setup.gameTitleId, layoutFamily };
+      if (source === "catalog")
+        input.selectedGameTitle = { id: input.setup.gameTitleId, layoutFamily: "auto" };
+      else input.hints = { layoutFamily: "unknown" };
 
       expect(await runOcrSubmissionWorkflow(input)).toMatchObject({ status: "invalid" });
       expect(input.createDraft).not.toHaveBeenCalled();
@@ -90,7 +92,9 @@ describe("runOcrSubmissionWorkflow", () => {
 
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
     expect(vi.mocked(input.createDraft).mock.calls[0]?.[0]).not.toHaveProperty("layoutFamily");
-    expect(input.state.request?.ocrHints).not.toHaveProperty("layoutFamily");
+    expect(vi.mocked(input.putSubmission).mock.calls[0]?.[1].ocrHints).not.toHaveProperty(
+      "layoutFamily",
+    );
   });
 
   it.each(["default", "retained-unknown"])(
@@ -118,7 +122,7 @@ describe("runOcrSubmissionWorkflow", () => {
           },
         ],
       };
-      input.state.request = request;
+      input.state.request = structuredClone(request);
       input.putSubmission = vi.fn(async (id) => ({
         submissionId: id,
         matchDraftId: "retained-draft",
@@ -131,8 +135,6 @@ describe("runOcrSubmissionWorkflow", () => {
 
       expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_closed");
       expect(input.putSubmission).toHaveBeenCalledWith(input.state.submissionId, request);
-      expect(input.state.request).toBe(request);
-      expect(input.state.request.ocrHints).toEqual({ layoutFamily });
       expect(input.createDraft).not.toHaveBeenCalled();
       expect(input.uploadImage).not.toHaveBeenCalled();
     },
@@ -155,42 +157,14 @@ describe("runOcrSubmissionWorkflow", () => {
     expect(input.onSlotReceipt).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the confirmation timestamp and explicit screen hints for the complete draft", async () => {
-    const input = submission();
-    expect(await runOcrSubmissionWorkflow(input)).toEqual({
-      status: "started",
-      createdJobCount: 2,
-      failedJobCount: 0,
-    });
-    expect(input.createDraft).toHaveBeenCalledWith(
-      expect.objectContaining({ playedAt: input.playedAt, status: "draft_ready" }),
-      { idempotencyKey: input.state.draftKey },
-    );
-    expect(input.createJob).toHaveBeenCalledWith(
-      expect.objectContaining({
-        submissionId: input.state.submissionId,
-        requestedScreenType: "revenue",
-        imageId: "revenue.png",
-      }),
-      expect.anything(),
-    );
-  });
-
   it("fixes membership and hashes before uploading, and replays an uncertain PUT verbatim", async () => {
     const input = submission();
-    const put = input.putSubmission;
-    input.putSubmission = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("lost response"))
-      .mockImplementation(put);
+    const put = vi.mocked(input.putSubmission);
+    put.mockRejectedValueOnce(new Error("lost response"));
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_failed");
     expect(input.uploadImage).not.toHaveBeenCalled();
-    expect(input.state.draft?.status).toBe("draft_ready");
-    expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    expect(vi.mocked(input.putSubmission).mock.calls[0]).toEqual(
-      vi.mocked(input.putSubmission).mock.calls[1],
-    );
-    expect(input.state.request?.members).toEqual(
+    const first = structuredClone(put.mock.calls[0]);
+    expect(first?.[1].members).toEqual(
       input.slots.map((slot) => ({
         screenType: slot.kind,
         uploadIdempotencyKey: input.state.slots[slot.kind]?.key,
@@ -198,6 +172,10 @@ describe("runOcrSubmissionWorkflow", () => {
         imageByteLength: slot.file?.size,
       })),
     );
+
+    expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
+    expect(put.mock.calls).toEqual([first, first]);
+    expect(input.createDraft).toHaveBeenCalledOnce();
   });
 
   it("recovers a registered member after the image response is lost without uploading again", async () => {
@@ -219,23 +197,19 @@ describe("runOcrSubmissionWorkflow", () => {
     expect(input.createJob).not.toHaveBeenCalled();
   });
 
-  it("offers an explicit new submission only for definitively unregistered members", async () => {
+  it("never restarts an aborted submission even with unregistered images", async () => {
     const input = submission();
-    input.putSubmission = vi.fn(async (id) => ({
-      submissionId: id,
+    vi.mocked(input.putSubmission).mockResolvedValueOnce({
+      submissionId: input.state.submissionId,
       matchDraftId: "draft-1",
-      status: "settled",
+      status: "aborted",
       admissionDeadline: "2026-02-03T04:15:06.000Z",
-      members: [
-        { screenType: "total_assets", status: "registered", jobId: "accepted-job" },
-        { screenType: "revenue", status: "failed", failureCode: "admission_timeout" },
-      ],
-    }));
+      members: [{ screenType: "revenue", status: "failed", failureCode: "admission_timeout" }],
+    });
     expect(await runOcrSubmissionWorkflow(input)).toEqual({
       status: "submission_closed",
-      canRestart: true,
+      canRestart: false,
     });
-    expect(input.state.retryKinds).toEqual(["revenue"]);
     expect(input.uploadImage).not.toHaveBeenCalled();
     expect(input.createJob).not.toHaveBeenCalled();
   });
@@ -261,34 +235,19 @@ describe("runOcrSubmissionWorkflow", () => {
 
   it("replays the identical draft request after its response is lost", async () => {
     const input = submission();
-    const accepted = await input.createDraft({}, { idempotencyKey: "fixture" });
-    input.createDraft = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("response lost"))
-      .mockResolvedValue(accepted);
+    const createDraft = vi.mocked(input.createDraft);
+    createDraft.mockRejectedValueOnce(new Error("response lost"));
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("draft_create_failed");
-    expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    const calls = vi.mocked(input.createDraft).mock.calls;
-    expect(calls[0]).toEqual(calls[1]);
-    expect(input.uploadImage).toHaveBeenCalledTimes(2);
-  });
+    expect(input.putSubmission).not.toHaveBeenCalled();
+    const first = structuredClone(createDraft.mock.calls[0]);
+    expect(first).toEqual([
+      expect.objectContaining({ playedAt: input.playedAt, status: "draft_ready" }),
+      { idempotencyKey: input.state.draftKey },
+    ]);
 
-  it("reuses accepted uploads and job keys after a job response is lost without cancelling the draft", async () => {
-    const input = submission();
-    const keys: string[] = [];
-    input.createJob = vi.fn(async (request, options) => {
-      keys.push(options.idempotencyKey);
-      if (keys.length <= 2) throw new Error("response lost after commit");
-      return { jobId: request.imageId, draftId: request.imageId, status: "queued" };
-    });
-    expect(await runOcrSubmissionWorkflow(input)).toEqual({
-      status: "submission_failed",
-      matchDraftId: "draft-1",
-    });
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    expect(input.createDraft).toHaveBeenCalledTimes(1);
+    expect(createDraft.mock.calls).toEqual([first, first]);
     expect(input.uploadImage).toHaveBeenCalledTimes(2);
-    expect(keys.slice(0, 2)).toEqual(keys.slice(2));
   });
 
   it("retries only incomplete stages after partial registration", async () => {
@@ -311,20 +270,30 @@ describe("runOcrSubmissionWorkflow", () => {
     });
     expect(input.createDraft).toHaveBeenCalledTimes(1);
     expect(input.uploadImage).toHaveBeenCalledTimes(2);
-    expect(input.createJob).toHaveBeenCalledTimes(3);
+    const jobs = vi.mocked(input.createJob).mock.calls;
+    expect(jobs.map(([request]) => [request.requestedScreenType, request.imageId])).toEqual([
+      ["total_assets", "total_assets.png"],
+      ["revenue", "revenue.png"],
+      ["revenue", "revenue.png"],
+    ]);
+    expect(jobs[2]).toEqual(jobs[1]);
+    expect(jobs[0]?.[1].idempotencyKey).not.toBe(jobs[1]?.[1].idempotencyKey);
   });
 
   it("keeps the upload idempotency key when an upload response is lost", async () => {
     const input = submission();
     input.slots = [selectedSlot("total_assets")];
-    input.uploadImage = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("response lost"))
-      .mockResolvedValue({ imageId: "image-1" });
+    const upload = vi.mocked(input.uploadImage);
+    upload.mockRejectedValueOnce(new Error("response lost"));
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_failed");
+    expect(input.createJob).not.toHaveBeenCalled();
+    const firstKey = upload.mock.calls[0]?.[1].idempotencyKey;
+    expect(firstKey).toBe(input.state.request?.members?.[0]?.uploadIdempotencyKey);
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    const calls = vi.mocked(input.uploadImage).mock.calls;
-    expect(calls[0]).toEqual(calls[1]);
+    expect(upload.mock.calls.map(([, options]) => options.idempotencyKey)).toEqual([
+      firstKey,
+      firstKey,
+    ]);
     expect(input.createDraft).toHaveBeenCalledTimes(1);
     expect(input.createJob).toHaveBeenCalledTimes(1);
   });

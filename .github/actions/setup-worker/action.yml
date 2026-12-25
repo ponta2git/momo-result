@@ -1,0 +1,47 @@
+name: Prepare Worker tests
+description: Select the repository Rust toolchain, OCR dependencies and matching native headers.
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      shell: bash
+      working-directory: apps/processing-worker
+      run: rustup show active-toolchain
+
+    - name: Install native OCR build dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          ca-certificates \
+          clang \
+          libclang-dev \
+          libleptonica-dev \
+          libtesseract-dev \
+          pkg-config \
+          tesseract-ocr-eng \
+          tesseract-ocr-jpn
+
+    # Runner images ship several LLVM releases. bindgen loads the newest libclang but takes
+    # header search paths from the clang on PATH; the two releases' builtin stdatomic.h then
+    # chain through include_next under one include guard, leaving atomic_int undefined for
+    # leptonica's environ.h. Use the libclang that shares the PATH clang's resource directory.
+    - name: Use the libclang that matches clang
+      shell: bash
+      run: |
+        libclang_dir="$(dirname "$(dirname "$(clang -print-resource-dir)")")"
+        ls "${libclang_dir}"/libclang*.so* > /dev/null
+        echo "LIBCLANG_PATH=${libclang_dir}" >> "${GITHUB_ENV}"
+
+    - name: Cache Cargo
+      id: cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        workspaces: apps/processing-worker
+
+    - name: Summarize Cargo cache
+      continue-on-error: true
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      shell: bash
+      run: scripts/ci/cache-summary.sh cargo

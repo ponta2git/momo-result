@@ -5,12 +5,9 @@ import { createEmptyMatchForm } from "@/features/matches/workspace/matchFormType
 import type { MatchFormValues } from "@/features/matches/workspace/matchFormTypes";
 import { validateMatchForm } from "@/features/matches/workspace/matchFormValidation";
 
-const baseIso = "2026-01-01T09:00";
-
 function validForm(): MatchFormValues {
-  const base = createEmptyMatchForm(baseIso);
   return {
-    ...base,
+    ...createEmptyMatchForm("2026-01-01T09:00"),
     gameTitleId: "gt_momotetsu_2",
     heldEventId: "held-1",
     mapMasterId: "map_east",
@@ -19,128 +16,60 @@ function validForm(): MatchFormValues {
 }
 
 describe("validateMatchForm", () => {
-  it("returns success with empty messages when the form satisfies every rule", () => {
-    const result = validateMatchForm(validForm());
-
-    expect(result.success).toBe(true);
-    expect(result.messages).toEqual([]);
-    expect(result.pathSet.size).toBe(0);
-    expect(result.firstMessage).toBeUndefined();
-  });
-
-  it("rejects duplicate ranks and surfaces the players-level message", () => {
+  it.each([
+    ["rank", "順位は1〜4を重複なく入力してください"],
+    ["playOrder", "プレー順は1〜4を重複なく入力してください"],
+    ["memberId", "4人全員を重複なく選択してください"],
+  ] as const)("rejects duplicate %s across players", (field, message) => {
     const values = validForm();
-    values.players[1]!.rank = values.players[0]!.rank;
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toContain("順位は1〜4を重複なく入力してください");
-    expect(result.pathSet.has("players")).toBe(true);
+    values.players[1] = { ...values.players[1]!, [field]: values.players[0]![field] };
+    expect(validateMatchForm(values)).toMatchObject({
+      success: false,
+      firstMessage: message,
+      firstPath: "players",
+    });
   });
 
-  it("rejects rank values outside 1..4 with the per-field path", () => {
+  it("identifies the out-of-range rank at the affected player", () => {
     const values = validForm();
     values.players[2]!.rank = 5;
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.pathSet.has("players.2.rank")).toBe(true);
-    expect(result.firstMessage).toContain("4");
+    expect(validateMatchForm(values)).toMatchObject({
+      success: false,
+      firstPath: "players.2.rank",
+    });
   });
 
-  it("rejects duplicate play orders with the players-level path", () => {
-    const values = validForm();
-    values.players[3]!.playOrder = values.players[0]!.playOrder;
-
+  it("identifies all missing setup fields and focuses the first one", () => {
+    const values = createEmptyMatchForm("");
     const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toContain("プレー順は1〜4を重複なく入力してください");
-    expect(result.pathSet.has("players")).toBe(true);
-  });
-
-  it("rejects duplicate member selections", () => {
-    const values = validForm();
-    values.players[1]!.memberId = values.players[0]!.memberId;
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toContain("4人全員を重複なく選択してください");
-    expect(result.pathSet.has("players")).toBe(true);
-  });
-
-  it("requires heldEventId and reports its message", () => {
-    const values = validForm();
-    values.heldEventId = "";
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toContain("開催を選択してください");
-    expect(result.pathSet.has("heldEventId")).toBe(true);
-    expect(result.firstPath).toBe("heldEventId");
-    expect(result.firstMessage).toBe("開催を選択してください");
-  });
-
-  it("requires gameTitleId, mapMasterId, seasonMasterId and playedAt", () => {
-    const values = validForm();
-    values.gameTitleId = "";
-    values.mapMasterId = "";
-    values.seasonMasterId = "";
-    values.playedAt = "";
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toEqual(
-      expect.arrayContaining([
-        "作品を選択してください",
-        "マップを選択してください",
-        "シーズンを選択してください",
-        "対戦日時を入力してください",
-      ]),
+    expect(result).toMatchObject({
+      success: false,
+      firstPath: "heldEventId",
+      firstMessage: "開催を選択してください",
+    });
+    expect(result.pathSet).toEqual(
+      new Set(["heldEventId", "gameTitleId", "mapMasterId", "seasonMasterId", "playedAt"]),
     );
-    expect(result.pathSet.has("gameTitleId")).toBe(true);
-    expect(result.pathSet.has("mapMasterId")).toBe(true);
-    expect(result.pathSet.has("seasonMasterId")).toBe(true);
-    expect(result.pathSet.has("playedAt")).toBe(true);
   });
 
-  it("requires matchNoInEvent to be at least 1", () => {
-    const values = validForm();
-    values.matchNoInEvent = 0;
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.messages).toContain("試合番号は1以上です");
-    expect(result.pathSet.has("matchNoInEvent")).toBe(true);
+  it.each([
+    { field: "matchNoInEvent", value: 0, message: "試合番号は1以上です" },
+    { field: "playedAt", value: "not-a-date", message: "対戦日時を正しく入力してください" },
+  ])("points to the invalid $field for correction", ({ field, value, message }) => {
+    expect(validateMatchForm({ ...validForm(), [field]: value })).toMatchObject({
+      success: false,
+      firstPath: field,
+      firstMessage: message,
+    });
   });
 
-  it("rejects non-integer money values for totalAssetsManYen / revenueManYen", () => {
+  it("rejects fractional amounts for both assets and revenue", () => {
     const values = validForm();
     values.players[0]!.totalAssetsManYen = 1.5;
     values.players[0]!.revenueManYen = 2.5;
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.pathSet.has("players.0.totalAssetsManYen")).toBe(true);
-    expect(result.pathSet.has("players.0.revenueManYen")).toBe(true);
-  });
-
-  it("rejects an invalid date with the path the editor uses for recovery", () => {
-    const values = validForm();
-    values.playedAt = "not-a-date";
-
-    const result = validateMatchForm(values);
-
-    expect(result.success).toBe(false);
-    expect(result.firstPath).toBe("playedAt");
-    expect(result.firstMessage).toBe("対戦日時を正しく入力してください");
+    expect(validateMatchForm(values).pathSet).toEqual(
+      new Set(["players.0.totalAssetsManYen", "players.0.revenueManYen"]),
+    );
   });
 
   it.each([
@@ -171,7 +100,7 @@ describe("validateMatchForm", () => {
   it("counts note characters after newline normalization without splitting emoji", () => {
     const values = validForm();
     values.noteBody = `${"🍑".repeat(148)}\r\n終`;
-    expect(validateMatchForm(values).success).toBe(true);
+    expect(validateMatchForm(values)).toEqual({ success: true, messages: [], pathSet: new Set() });
 
     values.noteBody += "。";
     const result = validateMatchForm(values);

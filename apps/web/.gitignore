@@ -5,11 +5,13 @@ playwright-report/
 playwright-report-ocr/
 playwright-ui-report/
 playwright-system-report/
+playwright-memory-report/
 playwright-recovery-report/
 playwright-contracts-report/
 test-results/
 test-results-ocr/
 test-results-system/
+test-results-memory/
 test-results-ui/
 test-results-recovery/
 test-results-contracts/

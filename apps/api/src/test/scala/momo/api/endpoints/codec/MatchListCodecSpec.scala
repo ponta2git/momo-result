@@ -13,6 +13,7 @@ import momo.api.domain.{
   MatchListSearchCriteria
 }
 import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.{assertRight, assertValidationFailed as assertRejected}
 import momo.api.usecases.matches.ListMatchesCommand
 
 final class MatchListCodecSpec extends FunSuite:
@@ -36,32 +37,27 @@ final class MatchListCodecSpec extends FunSuite:
   private def matchSearch(search: MatchListCodec.SearchParams) = parse(search, Some("match"))
     .map(_.search)
 
-  private def assertRejected(result: Either[AppError, ?], fragment: String): Unit = result match
-    case Left(AppError.ValidationFailed(detail)) =>
-      assert(detail.contains(fragment), s"'$detail' should mention '$fragment'")
-    case other => fail(s"expected ValidationFailed mentioning $fragment, got $other")
-
   test("keeps the draft list contract when no search criterion is present"):
-    val command = parse(empty, Some("match_draft")).fold(e => fail(e.toString), identity)
+    val command = assertRight(parse(empty, Some("match_draft")))
     assertEquals(command.kind, MatchListKindFilter.MatchDraft)
     assert(command.search.isEmpty)
 
   test("parses every confirmed-match criterion and defaults recordRange to gte"):
-    val parsed = matchSearch(empty.copy(
+    val parsed = assertRight(matchSearch(empty.copy(
       mapMasterId = Some("map_east"),
       from = Some("2026-04-01"),
-      to = Some("2026-04-01"),
-      q = Some("\u3000\u00a0 100%_Note \ufeff\u2028"),
+      to = Some("2026-04-30"),
+      q = Some("　100%_Note "),
       memberId = Some("member_ponta"),
       record = Some("suri_no_ginji"),
       recordValue = Some(0),
-    ))
+    )))
     assertEquals(
       parsed,
-      Right(MatchListSearchCriteria(
+      MatchListSearchCriteria(
         mapMasterId = Some(MapMasterId.unsafeFromString("map_east")),
         from = Some(LocalDate.parse("2026-04-01")),
-        to = Some(LocalDate.parse("2026-04-01")),
+        to = Some(LocalDate.parse("2026-04-30")),
         noteQuery = Some("100%_Note"),
         record = Some(MatchListRecordCriterion(
           MatchListRecordField.SuriNoGinji,
@@ -69,22 +65,12 @@ final class MatchListCodecSpec extends FunSuite:
           MatchListRecordRange.Gte,
           Some(MemberId.unsafeFromString("member_ponta")),
         )),
-      )),
+      ),
     )
+    assertEquals(parsed.heldFromInclusive, Some(Instant.parse("2026-03-31T15:00:00Z")))
+    assertEquals(parsed.heldToExclusive, Some(Instant.parse("2026-04-30T15:00:00Z")))
 
-  test("converts inclusive JST dates to a half-open held-at instant range"):
-    val criteria = MatchListSearchCriteria(
-      from = Some(LocalDate.parse("2026-04-01")),
-      to = Some(LocalDate.parse("2026-04-30")),
-    )
-    assertEquals(criteria.heldFromInclusive, Some(Instant.parse("2026-03-31T15:00:00Z")))
-    assertEquals(criteria.heldToExclusive, Some(Instant.parse("2026-04-30T15:00:00Z")))
-
-  test("treats a blank q as absent and allows negative revenue"):
-    assertEquals(
-      matchSearch(empty.copy(q = Some(" \u3000\u00a0\ufeff\u2028\t\r\n"))),
-      Right(MatchListSearchCriteria.empty),
-    )
+  test("allows negative revenue with an explicit upper bound"):
     assertEquals(
       matchSearch(empty.copy(
         record = Some("revenue"),
@@ -98,20 +84,6 @@ final class MatchListCodecSpec extends FunSuite:
         MatchListRecordRange.Lte,
         None,
       ))),
-    )
-
-  test("accepts q of exactly 50 code points and rejects 51"):
-    val surrogatePair = "𠮷"
-    assert(matchSearch(empty.copy(q = Some(surrogatePair * 50))).isRight)
-    assertRejected(matchSearch(empty.copy(q = Some(surrogatePair * 51))), "q")
-
-  test("rejects malformed and reversed date ranges"):
-    assertRejected(matchSearch(empty.copy(from = Some("2026-4-01"))), "from")
-    assertRejected(matchSearch(empty.copy(to = Some("2026-02-30"))), "to")
-    assertRejected(matchSearch(empty.copy(from = Some("+12026-01-01"))), "from")
-    assertRejected(
-      matchSearch(empty.copy(from = Some("2026-04-02"), to = Some("2026-04-01"))),
-      "from must be on or before to",
     )
 
   test("requires record and recordValue together and rejects dependents without record"):

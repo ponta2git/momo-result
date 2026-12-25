@@ -18,21 +18,18 @@ import {
   writeImages,
   writeMinioImageContexts,
 } from "../../apps/web/scripts/e2e/ocr-fixtures.mts";
-import {
-  applyMigrations,
-  configureDockerHost,
-  findFreePort,
-  startPostgres,
-} from "../../apps/web/scripts/e2e/runtime.mts";
+import { configureDockerHost, findFreePort } from "../../apps/web/scripts/e2e/runtime.mts";
 import { settle } from "../../apps/web/scripts/e2e/settle.mts";
 import { sessionFixtureJar, verifiedSessionFixture } from "./session-fixture.mts";
 import { startDiscordRecorder } from "./discord-recorder.mts";
+import { applyMigrations, startPostgres } from "./postgres.mts";
 import { seedRetainedNotifications } from "./retained-notifications.mts";
 import { analysisEnvironment } from "./worker-smoke-support.mts";
 
 const execute = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const databaseName = "mom24_e2e";
+const memoryLimitMiB = 512;
 const devMembers = "member_ponta,member_akane_mami,member_otaka,member_eu";
 type Cleanup = { label: string; close: () => Promise<unknown> };
 
@@ -69,7 +66,11 @@ export type SystemMetadata = {
 
 /** One fresh stack per invocation; candidates are resolved to immutable image IDs first. */
 export async function withSystemEnvironment(
-  { controlled = false, signal }: { controlled?: boolean; signal: AbortSignal },
+  {
+    controlled = false,
+    memory = false,
+    signal,
+  }: { controlled?: boolean; memory?: boolean; signal: AbortSignal },
   run: (metadata: SystemMetadata, metadataFile: string) => Promise<void>,
 ) {
   configureDockerHost();
@@ -178,7 +179,7 @@ export async function withSystemEnvironment(
     const [postgres, storage, images] = await settle([
       ownedContainer(() => startPostgres(databaseName)),
       prepareStorage(),
-      writeImages(runDir),
+      writeImages(runDir, memory),
     ]);
     checkpoint();
     // API object storage accepts loopback HTTP only. Sharing MinIO's network
@@ -255,11 +256,13 @@ export async function withSystemEnvironment(
       IMAGE_UPLOAD_STORAGE_MAX_USED_PERCENT: "100",
       IMAGE_UPLOAD_STORAGE_MIN_FREE_BYTES: "1",
     });
+    const limit = `${memoryLimitMiB}m`;
     const runtimeContainer = await launchContainer(`momo-system-runtime-${basename(runDir)}`, [
       "--network",
       `container:${storage.minio.getId()}`,
-      "--memory",
-      "768m",
+      ...(memory
+        ? ["--memory", limit, "--memory-swap", limit, "--cpus", "2"]
+        : ["--memory", "768m"]),
       "--env-file",
       runtimeEnv,
       runtimeImageId,
@@ -506,6 +509,14 @@ export async function withSystemEnvironment(
     await writeFile(metadataFile, JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
     phase = "run browser suite";
     await run(metadata, metadataFile);
+    if (memory) {
+      phase = "check Runtime memory limit and events";
+      await execute(
+        join(repoRoot, "scripts/ci/runtime-memory-check.sh"),
+        [runtimeContainer, String(memoryLimitMiB * 1024 * 1024)],
+        { signal, timeout: 30_000 },
+      );
+    }
   } catch (error) {
     if (!signal.aborted) {
       const detail =

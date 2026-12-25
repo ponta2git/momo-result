@@ -5,11 +5,8 @@ import java.time.Instant
 import momo.api.domain.ids.*
 
 /**
- * Master tables shared with the summit app via momo-db.
- *
- * `display_order` is owned by these tables and represents UI listing order. `id` is a stable text
- * identifier (not auto-generated) that is referenced by `matches.game_title_id`,
- * `matches.map_master_id`, etc.
+ * Master IDs are the stable external identifiers. The PostgreSQL adapters resolve them to
+ * storage keys. `displayOrder` controls the order in which the UI lists each catalog.
  */
 final case class GameTitle(
     id: GameTitleId,
@@ -53,12 +50,6 @@ final case class MemberAlias(
     alias: String,
     createdAt: Instant,
 )
-
-/**
- * Represents a row from the shared `members` table. The fixed 4 members are seeded by momo-db
- * migration `0009_seed_members`.
- */
-final case class Member(id: MemberId, userId: UserId, displayName: String, createdAt: Instant)
 
 /**
  * Login account for momo-result. `playerMemberId` is nullable because some accounts can

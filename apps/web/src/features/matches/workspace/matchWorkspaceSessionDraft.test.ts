@@ -8,6 +8,7 @@ import {
   matchWorkspaceSessionDraftTtlMs,
   matchWorkspaceValuesFingerprint,
   parseMatchWorkspaceSessionDraft,
+  recoverLegacyManualDraft,
   saveMatchWorkspaceSessionDraft,
 } from "@/features/matches/workspace/matchWorkspaceSessionDraft";
 
@@ -30,6 +31,32 @@ function makeDraft() {
 }
 
 describe("matchWorkspaceSessionDraft", () => {
+  it("offers to restore manual input saved before OCR references were included", () => {
+    const original = { ...values, matchDraftId: "manual" };
+    const initial = { ...original, draftIds: { incidentLog: "incident" } };
+    const stored = {
+      ...makeDraft(),
+      baselineFingerprint: matchWorkspaceValuesFingerprint(original, "create"),
+      resumeAutomatically: true,
+      values: { ...original, matchNoInEvent: 5, noteBody: "入力中" },
+    };
+    const updatedAt = stored.savedAt;
+    expect(recoverLegacyManualDraft(stored, initial, updatedAt)).toMatchObject({
+      resumeAutomatically: false,
+      values: { ...stored.values, draftIds: initial.draftIds },
+    });
+
+    const changed = { ...initial, matchNoInEvent: 2 };
+    const later = new Date(Date.parse(updatedAt) + 1).toISOString();
+    expect(recoverLegacyManualDraft(stored, changed, updatedAt)).toBeNull();
+    expect(recoverLegacyManualDraft(stored, initial, later)).toBeNull();
+    expect(recoverLegacyManualDraft(stored, initial, undefined)).toBeNull();
+    const other = { ...stored, values: { ...stored.values, matchDraftId: "other" } };
+    expect(recoverLegacyManualDraft(other, initial, updatedAt)).toBeNull();
+    const linked = { ...stored, values: { ...stored.values, draftIds: { revenue: "previous" } } };
+    expect(recoverLegacyManualDraft(linked, initial, updatedAt)).toBeNull();
+  });
+
   it("restores pending achievement selections with their concurrency versions and result baseline", () => {
     const editing = {
       ...values,

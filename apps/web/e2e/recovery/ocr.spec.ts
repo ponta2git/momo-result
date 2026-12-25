@@ -101,16 +101,26 @@ test("settles an interrupted upload and lets a failed reread be completed by han
   );
   const failedJob = await request.get(`/api/ocr-jobs/${jobId}`);
   await expectOk(failedJob, "read failed reread outcome");
-  expect((await readJsonObject(failedJob))["status"]).toBe("failed");
+  const job = await readJsonObject(failedJob);
+  expect(job["status"]).toBe("failed");
+  const totalAssetsDraftId = expectGeneratedId(job["draftId"], "failed total assets draft");
+  const draftPath = `/api/match-drafts/${operation.draftId}`;
+  const previewPath = `${draftPath}/source-images/total_assets`;
+  expect((await request.get(previewPath)).status()).toBe(200);
   expect(await submission(request, operation.id)).toEqual(closed);
 
   const reopened = await context.newPage();
   await reopened.goto(`/review/${operation.draftId}`);
   await expect(reopened.getByRole("button", { name: "確定前の確認へ進む" })).toBeEnabled();
-  // Nothing was read, so every value starts empty rather than as 0 and is entered by hand.
+  // The review page marks unread values as missing.
   const unreadTotal = reopened.getByLabel("ぽんた 総資産（万円）", { exact: true });
   await expect(unreadTotal).toHaveValue("");
   await expect(unreadTotal).toHaveAccessibleDescription(/未読み取り/u);
+
+  await reopened.goto("/drafts");
+  const draftRow = reopened.getByRole("row").filter({ hasText: fixture.mapName });
+  await draftRow.getByRole("button", { name: "手入力で続行", exact: true }).click();
+  await expect(reopened).toHaveURL(`/matches/new?matchDraftId=${operation.draftId}`);
   for (const [index, name] of ["ぽんた", "あかねまみ", "おーたか", "いーゆー"].entries()) {
     await reopened.getByLabel(`${name} 順位`, { exact: true }).fill(String(index + 1));
     await reopened
@@ -139,8 +149,19 @@ test("settles an interrupted upload and lets a failed reread be completed by han
     .click();
   const response = await confirmation;
   await expectOk(response, "confirm manually recovered OCR draft");
+  expect(response.request().postDataJSON()).toMatchObject({
+    matchDraftId: operation.draftId,
+    draftIds: { totalAssets: totalAssetsDraftId },
+  });
   const matchId = expectGeneratedId((await readJsonObject(response))["matchId"], "recovered match");
   e2eRun.trackMatch(matchId);
+  expect((await request.get(previewPath)).status()).toBe(404);
+  const confirmed = await request.get(draftPath);
+  await expectOk(confirmed, "read confirmed draft");
+  expect(await readJsonObject(confirmed)).toMatchObject({
+    status: "confirmed",
+    confirmedMatchId: matchId,
+  });
   await expect(reopened).toHaveURL(`/matches/${matchId}`);
   await reopened.reload();
   await expect(reopened.getByRole("region", { name: "順位・総資産" })).toBeVisible();
@@ -148,6 +169,7 @@ test("settles an interrupted upload and lets a failed reread be completed by han
   await expectOk(saved, "read manually recovered match");
   const result = (await saved.json()) as components["schemas"]["MatchDetailResponse"];
   expect(result.heldEventId).toBe(fixture.heldEventId);
+  expect(result.totalAssetsDraftId).toBe(totalAssetsDraftId);
   expect(
     result.players?.map(({ memberId, rank, totalAssetsManYen, revenueManYen }) => ({
       memberId,

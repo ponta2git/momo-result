@@ -6,6 +6,7 @@ import {
   matchWorkspaceDraftFingerprint,
   matchWorkspaceSessionDraftKey,
   matchWorkspaceValuesFingerprint,
+  recoverLegacyManualDraft,
   removeMatchWorkspaceSessionDraft,
   saveMatchWorkspaceSessionDraft,
 } from "@/features/matches/workspace/matchWorkspaceSessionDraft";
@@ -24,6 +25,7 @@ type SessionState = {
 export function useMatchWorkspaceSessionDraft({
   accountId,
   acknowledgedCellIds,
+  draftUpdatedAt,
   enabled,
   mode,
   onRestore,
@@ -33,6 +35,7 @@ export function useMatchWorkspaceSessionDraft({
 }: {
   accountId: string | undefined;
   acknowledgedCellIds: readonly string[];
+  draftUpdatedAt: string | undefined;
   enabled: boolean;
   mode: WorkspaceMode;
   onRestore: (draft: MatchWorkspaceSessionDraft) => void;
@@ -58,8 +61,11 @@ export function useMatchWorkspaceSessionDraft({
       values,
     });
     const stored = loadMatchWorkspaceSessionDraft(storageScope);
-    const recovery =
-      stored && stored.baselineFingerprint === baselineValuesFingerprint ? stored : null;
+    let recovery = stored;
+    if (stored && stored.baselineFingerprint !== baselineValuesFingerprint) {
+      recovery =
+        mode === "create" ? recoverLegacyManualDraft(stored, values, draftUpdatedAt) : null;
+    }
     setSessionState({
       baselineDraftFingerprint,
       baselineValuesFingerprint,

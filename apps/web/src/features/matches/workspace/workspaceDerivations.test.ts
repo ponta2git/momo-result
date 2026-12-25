@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import { toConfirmMatchRequest } from "@/features/matches/workspace/matchFormToRequest";
 import { createEmptyMatchForm } from "@/features/matches/workspace/matchFormTypes";
 import {
   dedupeWorkspaceErrors,
@@ -51,6 +52,27 @@ describe("dedupeWorkspaceErrors", () => {
 });
 
 describe("prefillFromDraftSummary", () => {
+  it("keeps the attached OCR references when confirming a failed draft by hand", () => {
+    const { draft } = makeMatchDraftReviewResponse("failed", { status: "ocr_failed" });
+    const base = { ...createEmptyMatchForm("2026-01-01T09:00"), matchDraftId: draft.matchDraftId };
+    const form = prefillFromDraftSummary(base, draft);
+    expect(form.players).toEqual(base.players);
+    expect(toConfirmMatchRequest(form)).toMatchObject({
+      matchDraftId: "failed",
+      draftIds: {
+        totalAssets: "failed-total",
+        revenue: "failed-revenue",
+        incidentLog: "failed-incident",
+      },
+    });
+
+    delete draft.revenueDraftId;
+    delete draft.totalAssetsDraftId;
+    expect(toConfirmMatchRequest(prefillFromDraftSummary(base, draft)).draftIds).toEqual({
+      incidentLog: "failed-incident",
+    });
+  });
+
   it("preserves the manual defaults for values missing from the draft", () => {
     const base = {
       ...createEmptyMatchForm("2026-01-01T09:00"),

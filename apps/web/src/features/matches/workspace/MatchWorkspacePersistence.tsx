@@ -102,6 +102,7 @@ export function MatchWorkspacePersistence({
   );
   const sessionDraft = useMatchWorkspaceSessionDraft({
     accountId: input.accountId,
+    draftUpdatedAt: input.draftDetail?.updatedAt,
     ...editingSnapshot,
     enabled: input.enabled && !view.confirmedDraftLoaded,
     mode,

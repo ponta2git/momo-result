@@ -107,6 +107,30 @@ export function matchWorkspaceValuesFingerprint(
   return JSON.stringify(normalizeBaseline(values, mode));
 }
 
+/** Older manual forms omitted all OCR references from both the baseline and the saved input. */
+export function recoverLegacyManualDraft(
+  stored: MatchWorkspaceSessionDraft,
+  initial: MatchFormValues,
+  draftUpdatedAt: string | undefined,
+): MatchWorkspaceSessionDraft | null {
+  if (
+    !initial.matchDraftId ||
+    stored.values.matchDraftId !== initial.matchDraftId ||
+    !draftUpdatedAt ||
+    !(Date.parse(draftUpdatedAt) <= Date.parse(stored.savedAt)) ||
+    Object.keys(stored.values.draftIds).length > 0 ||
+    stored.baselineFingerprint !==
+      matchWorkspaceValuesFingerprint({ ...initial, draftIds: {} }, "create")
+  ) {
+    return null;
+  }
+  return {
+    ...stored,
+    resumeAutomatically: false,
+    values: { ...stored.values, draftIds: initial.draftIds },
+  };
+}
+
 export function matchWorkspaceDraftFingerprint(args: {
   acknowledgedCellIds: readonly string[];
   mode: WorkspaceMode;

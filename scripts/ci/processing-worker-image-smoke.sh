@@ -46,6 +46,12 @@ docker run --rm --user 10001:10001 --entrypoint sh "${image_ref}" -c '
 
   test "$(pwd)" = /var/lib/momo-analysis || fail "unexpected working directory"
   test -r /etc/ssl/certs/ca-certificates.crt || fail "CA bundle is unreadable"
+  for lang in eng jpn; do
+    model="${TESSDATA_PREFIX}/${lang}.traineddata"
+    if [ ! -s "${model}" ] || [ ! -r "${model}" ]; then
+      fail "missing or unreadable ${lang} OCR model"
+    fi
+  done
   test -w /var/lib/momo-analysis || fail "state directory is not writable"
   state_directory_mode="$(stat -c %a /var/lib/momo-analysis)"
   test "${state_directory_mode}" = 700 \
@@ -85,6 +91,16 @@ docker run --rm --user 10001:10001 --entrypoint sh "${image_ref}" -c '
     exit 1
   fi
 '
+
+# Bilingual recognition can succeed with only one model. Use the synthetic frame
+# to exercise the English-only digit engine that reads incident counts.
+fixture="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/apps/web/e2e/fixtures/ocr/total-assets.png"
+docker run --rm --network none --read-only --user 10001:10001 \
+  --mount "type=bind,src=${fixture},dst=/sample.png,readonly" \
+  --entrypoint "${primary_binary}" "${image_ref}" ocr-pilot \
+  --image /sample.png --screen-type incident_log --layout-family momotetsu_2 |
+  jq -es 'length == 1 and .[0].detectedScreenType == "incident_log"' >/dev/null
+echo "Verified both OCR models and completed the incident log OCR probe."
 
 docker run --rm --user 10002:10002 --entrypoint sh "${image_ref}" -c '
   set -eu

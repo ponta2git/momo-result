@@ -83,8 +83,9 @@ ARG TESSDATA_REF=87416418657359cb625c412a48b6e1d6d41c29bd
 ARG TESSDATA_ENG_SHA256=7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
 ARG TESSDATA_JPN_SHA256=1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d
 WORKDIR /tessdata
-RUN for lang in eng jpn; do \
-    curl -fsSL \
+RUN set -eu; \
+  for lang in eng jpn; do \
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 --retry-max-time 120 \
       "https://github.com/tesseract-ocr/tessdata_fast/raw/${TESSDATA_REF}/${lang}.traineddata" \
       -o "${lang}.traineddata"; \
     case "${lang}" in \

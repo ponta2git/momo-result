@@ -15,9 +15,15 @@ export ANALYSIS_RELEASE_SHA="${GITHUB_SHA}"
 # The producer may belong to an earlier attempt.
 export ANALYSIS_IMAGE_REF="registry.fly.io/momo-result-analysis:${ANALYSIS_RELEASE_SHA}-101-2"
 printf -v prior '%040d' 1
-printf -v image_id 'sha256:%064d' 2
-printf -v digest 'sha256:%064d' 3
-export image_id digest
+printf -v config_id 'sha256:%064d' 2
+jq -n --arg id "${config_id}" '{
+  schemaVersion:2,mediaType:"application/vnd.oci.image.manifest.v1+json",
+  config:{mediaType:"application/vnd.oci.image.config.v1+json",digest:$id,size:123},layers:[]
+}' > registry.json
+digest="sha256:$(sha256sum registry.json | cut -d ' ' -f 1)"
+# The containerd store reports the manifest ID, not the config ID.
+image_id="${digest}"
+export image_id digest config_id
 export ANALYSIS_REGISTRY_REF="${ANALYSIS_IMAGE_REF%:*}@${digest}"
 echo "${image_id}" > analysis-candidate-image/image-id.txt
 echo fixture > fly.analysis.toml
@@ -29,15 +35,16 @@ echo private-marker >&2
 case "$1 $2" in
   'image inspect')
     if [[ "$5" == '{{.Id}}' ]]; then
-      if [[ "${FAULT:-}" == local-id ]]; then echo "${digest}"; else echo "${image_id}"; fi
+      if [[ "${FAULT:-}" == local-id ]]; then echo "${config_id}"; else echo "${image_id}"; fi
     else
       [[ "${FAULT:-}" != resolve ]] || exit 1
       printf '["%s@%s"]\n' "${3%:*}" "${digest}"
     fi ;;
-  'manifest inspect')
-    [[ "$3" == *"@${digest}" ]]
-    [[ "${FAULT:-}" != remote-id ]] || image_id="${digest}"
-    printf '{"schemaVersion":2,"config":{"digest":"%s"}}\n' "${image_id}" ;;
+  'buildx imagetools')
+    [[ "$3 $4" == 'inspect --raw' && "$5" == *"@${digest}" ]]
+    cat registry.json
+    # Even a change that preserves the parsed JSON must invalidate the digest.
+    if [[ "${FAULT:-}" == remote-id ]]; then echo; fi ;;
   'push '*)
     echo private-marker
     echo push >> pushes
@@ -132,7 +139,38 @@ expect_rollout() {
 runtime_tag="registry.fly.io/momo-result:${GITHUB_SHA}-101-2"
 runtime_ref="$(scripts/ci/push-candidate-image.sh "${runtime_tag}" analysis-candidate-image/image-id.txt runtime.json 2>> log)"
 [[ "${runtime_ref}" == "${runtime_tag%:*}@${digest}" ]]
-[[ "$(< runtime.json)" == "$(jq -cS . runtime.json)" ]]
+[[ "$(< runtime.json)" == "$(jq -cS . registry.json)" ]]
+
+reject_image() {
+  echo "${image_id}" > rejected-id.txt
+  if scripts/ci/push-candidate-image.sh "${runtime_tag}" rejected-id.txt rejected.json > rejected-ref 2>> log ||
+    [[ -s rejected-ref || -e rejected.json ]]; then
+    echo 'Unverified registry image was accepted.' >&2
+    exit 1
+  fi
+}
+printf -v unrelated 'sha256:%064d' 4
+image_id="${unrelated}" reject_image
+(
+  mv registry.json saved.json
+  # Classic Docker stores identify the image by its config, but deployment
+  # must still use the immutable manifest reference.
+  jq '.mediaType="application/vnd.docker.distribution.manifest.v2+json" |
+      .config.mediaType="application/vnd.docker.container.image.v1+json"' saved.json > registry.json
+  digest="sha256:$(sha256sum registry.json | cut -d ' ' -f 1)"
+  echo "${config_id}" > classic-id.txt
+  classic_ref="$(image_id="${config_id}" scripts/ci/push-candidate-image.sh "${runtime_tag}" classic-id.txt classic.json 2>> log)"
+  [[ "${classic_ref}" == "${runtime_tag%:*}@${digest}" ]]
+  [[ "$(< classic.json)" == "$(jq -cS . registry.json)" ]]
+
+  for invalid in 'del(.config)' '.config.digest="invalid"' \
+    '{schemaVersion:2,mediaType:"application/vnd.oci.image.index.v1+json",manifests:[]}'; do
+    jq "${invalid}" saved.json > registry.json
+    digest="sha256:$(sha256sum registry.json | cut -d ' ' -f 1)"
+    image_id="${digest}" reject_image
+  done
+  mv saved.json registry.json
+)
 
 cp active.json secrets.json
 cp baseline.json machines.json

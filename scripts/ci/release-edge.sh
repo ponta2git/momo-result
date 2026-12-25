@@ -11,7 +11,8 @@ fail() { echo "::error::$1" >&2; exit 1; }
 
 # Do not print the raw account data, deployment history or version metadata.
 current_version() {
-  "${wrangler[@]}" deployments status --name "${name}" --json 2>/dev/null |
+  # Wrangler writes the status JSON at log level. Pipe it only to the verifier.
+  WRANGLER_LOG=log "${wrangler[@]}" deployments status --name "${name}" --json 2>/dev/null |
     scripts/ci/ci-tool.sh serving-edge-version 2>/dev/null
 }
 

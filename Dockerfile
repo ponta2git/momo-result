@@ -101,7 +101,8 @@ ENV APP_ENV=prod
 ENV HTTP_HOST=0.0.0.0
 ENV HTTP_PORT=8080
 ENV JAVA_HOME=/opt/java/openjdk
-ENV JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:TrimNativeHeapInterval=120000 -XX:MaxHeapFreeRatio=60 -XX:+UseCompactObjectHeaders -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Djava.security.egd=file:/dev/./urandom"
+ENV MALLOC_ARENA_MAX=2
+ENV JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:CompressedClassSpaceSize=32m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:TrimNativeHeapInterval=120000 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=40 -XX:+UseCompactObjectHeaders -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Djava.security.egd=file:/dev/./urandom"
 ENV PATH="${JAVA_HOME}/bin:/opt/momo-result/bin:${PATH}"
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
 COPY --from=runtime-files /tools/ /

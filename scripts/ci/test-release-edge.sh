@@ -18,16 +18,19 @@ shift 4
 echo 'private-fixture' >&2
 case "$*" in
   'deploy --config '*" --keep-vars --no-bundle --dry-run")
+    [[ "${WRANGLER_LOG}" == error ]]
     echo dry >> calls
     [[ "${FAIL_DRY:-}" != yes ]]
     ;;
   'deploy --config '*" --keep-vars --no-bundle")
+    [[ "${WRANGLER_LOG}" == error ]]
     echo apply >> calls
     printf '{"type":"deploy","version":1,"worker_name":"momo-result-web","version_id":"%s"}\n' "${EXPECTED_EDGE_VERSION}" > "${WRANGLER_OUTPUT_FILE_PATH}"
     ;;
   'deployments status --name momo-result-web --json')
     echo status >> calls
-    cat status
+    # Wrangler can exit successfully without emitting JSON at the error level.
+    if [[ "${WRANGLER_LOG:-log}" == log ]]; then cat status; fi
     [[ "${FAIL_STATUS:-}" != yes ]]
     ;;
   *) exit 2 ;;
@@ -41,7 +44,8 @@ edge() {
   scripts/ci/release-edge.sh "$1" > log 2>&1 || result=failed
   if [[ "${result}" != "$2" ]] || grep -q private-fixture log; then echo "Unexpected Edge result for $1." >&2; exit 1; fi
 }
-jq -n --arg id "${EXPECTED_EDGE_VERSION}" '{versions:[{version_id:$id,percentage:100}]}' > status
+jq -n --arg id "${EXPECTED_EDGE_VERSION}" \
+  '{annotations:{note:"private-fixture"},versions:[{version_id:$id,percentage:100}]}' > status
 edge preflight ok
 FAIL_DRY=yes edge preflight failed
 FAIL_STATUS=yes edge preflight failed

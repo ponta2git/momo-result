@@ -84,7 +84,7 @@ pub(super) fn head_to_head_signal(match_count: usize, better_count: usize) -> &'
     if majority < slight || wins == losses {
         "neutral"
     } else {
-        match (wins > losses, strong > slight && majority >= strong) {
+        match (wins > losses, majority >= strong && majority > slight) {
             (true, true) => "strong_advantage",
             (true, false) => "slight_advantage",
             (false, true) => "strong_disadvantage",
@@ -94,8 +94,10 @@ pub(super) fn head_to_head_signal(match_count: usize, better_count: usize) -> &'
 }
 
 pub(super) struct PlayOrderComparison {
-    pub(super) best: Option<(i32, f64)>,
-    pub(super) worst: Option<(i32, f64)>,
+    pub(super) best: Option<i32>,
+    pub(super) best_average: Option<f64>,
+    pub(super) worst: Option<i32>,
+    pub(super) worst_average: Option<f64>,
     pub(super) spread: Option<f64>,
     pub(super) signal: &'static str,
 }
@@ -115,7 +117,9 @@ pub(super) fn compare_play_orders(
     let [first, .., last] = ranks.as_slice() else {
         return PlayOrderComparison {
             best: None,
+            best_average: None,
             worst: None,
+            worst_average: None,
             spread: None,
             signal: if observed {
                 "insufficient"
@@ -127,7 +131,7 @@ pub(super) fn compare_play_orders(
     let extreme = |entry: &(i32, f64, f64)| {
         let mut tied = ranks.iter().filter(|row| row.1.total_cmp(&entry.1).is_eq());
         let minimum = tied.clone().map(|row| row.2).fold(entry.2, f64::min);
-        let unique = tied.nth(1).is_none().then_some((entry.0, entry.1));
+        let unique = tied.nth(1).is_none().then_some(entry.0);
         (unique, minimum)
     };
     let (best, best_count) = extreme(first);
@@ -152,7 +156,9 @@ pub(super) fn compare_play_orders(
     };
     PlayOrderComparison {
         best,
+        best_average: Some(first.1),
         worst,
+        worst_average: Some(last.1),
         spread: Some(spread),
         signal,
     }
@@ -266,6 +272,10 @@ mod tests {
         assert_eq!(head_to_head_signal(2, 2), "reference");
         assert_eq!(head_to_head_signal(3, 3), "slight_advantage");
         assert_eq!(head_to_head_signal(50, 25), "neutral");
+        // A shared cutoff is weak at the boundary, not for the entire tail.
+        assert_eq!(head_to_head_signal(12, 9), "slight_advantage");
+        assert_eq!(head_to_head_signal(12, 10), "strong_advantage");
+        assert_eq!(head_to_head_signal(12, 2), "strong_disadvantage");
         // Exact two-sided binomial tails closest to 25% and 10%, respectively.
         for (n, slight, strong) in [
             (20, 13, 14),
@@ -305,8 +315,12 @@ mod tests {
         );
         assert_eq!(flat.signal, "flat");
         let partial = compare(&[rare, normal, tied, worse]);
-        assert_eq!((partial.best, partial.worst), (None, Some((4, 3.0))));
+        assert_eq!((partial.best, partial.worst), (None, Some(4)));
         assert_eq!(partial.signal, "visible");
+        assert_eq!(
+            (partial.best_average, partial.worst_average),
+            (Some(2.0), Some(3.0))
+        );
         assert_eq!(compare(&[normal, worse]).signal, "large");
         assert_eq!(compare(&[normal, (4, Some(2.5), 4)]).signal, "hint");
     }

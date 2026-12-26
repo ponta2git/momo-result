@@ -240,10 +240,10 @@ fn play_order_summary(rows: &[&PlayerMatchInput], rows_by_order: &[PlayOrderBrea
     json!({
         "targetCount": rows.len(),
         "currentAverageRank": average(rows.iter().map(|row| f64::from(row.rank))),
-        "bestPlayOrder": comparison.best.map(|(order, _)| order),
-        "bestPlayOrderAverageRank": comparison.best.map(|(_, rank)| rank),
-        "worstPlayOrder": comparison.worst.map(|(order, _)| order),
-        "worstPlayOrderAverageRank": comparison.worst.map(|(_, rank)| rank),
+        "bestPlayOrder": comparison.best,
+        "bestPlayOrderAverageRank": comparison.best_average,
+        "worstPlayOrder": comparison.worst,
+        "worstPlayOrderAverageRank": comparison.worst_average,
         "spread": comparison.spread,
         "countsByPlayOrder": (1..=4).map(|order| json!({
             "playOrder": order,

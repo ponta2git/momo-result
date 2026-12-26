@@ -28,6 +28,11 @@ type PlayOrderHistoryPayload = Extract<
 
 const PLAY_ORDERS = [1, 2, 3, 4] as const;
 
+function extremeOrder(order: number | null, rank: number | null) {
+  if (rank === null) return "判定保留";
+  return `${order === null ? "同率" : `${order}番手`}・${formatDecimal(rank)}位`;
+}
+
 export function PlayOrderHistoryDrilldown({
   payload,
   playerName,
@@ -51,23 +56,26 @@ export function PlayOrderHistoryDrilldown({
           {
             id: "best",
             label: "最良番手",
-            value:
-              payload.summary.bestPlayOrder === null
-                ? "—"
-                : `${payload.summary.bestPlayOrder}番手・${formatDecimal(payload.summary.bestPlayOrderAverageRank)}位`,
+            value: extremeOrder(
+              payload.summary.bestPlayOrder,
+              payload.summary.bestPlayOrderAverageRank,
+            ),
           },
           {
             id: "worst",
             label: "最悪番手",
-            value:
-              payload.summary.worstPlayOrder === null
-                ? "—"
-                : `${payload.summary.worstPlayOrder}番手・${formatDecimal(payload.summary.worstPlayOrderAverageRank)}位`,
+            value: extremeOrder(
+              payload.summary.worstPlayOrder,
+              payload.summary.worstPlayOrderAverageRank,
+            ),
           },
           {
             id: "spread",
             label: "番手間の平均順位差",
-            value: `${formatDecimal(payload.summary.spread)}位`,
+            value:
+              payload.summary.spread === null
+                ? "判定保留"
+                : `${formatDecimal(payload.summary.spread)}位`,
           },
           ...(qualityAdvisory
             ? [

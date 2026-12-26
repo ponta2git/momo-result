@@ -229,6 +229,17 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_only_contrasting_event_does_not_count_as_support() {
+        let owned = [row(1, 1, 2), row(2, 1, 4), row(3, 2, 3), row(4, 3, 3)];
+        let [first, _, second, third] = &owned;
+        let rows = owned.iter().collect::<Vec<_>>();
+        let contrast = event_contrast(&[first, second, third], &rows, -1.0 / 3.0, |r| {
+            Some(f64::from(r.rank))
+        });
+        assert!(contrast.is_some_and(|value| !value.consistent));
+    }
+
+    #[test]
     fn event_statistics_are_deterministic_and_hide_small_samples() {
         let owned = (0..12)
             .map(|index| row(index + 1, index / 3, index % 4 + 1))

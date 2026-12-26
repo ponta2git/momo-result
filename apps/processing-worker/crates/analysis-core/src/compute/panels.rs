@@ -206,9 +206,9 @@ pub(super) fn momentum_switch(
                 "memberId": member_id,
                 "denominator": rows.len(),
                 "transitionCount": transitions.len(),
-                "afterLower": momentum_rate(&transitions, |row| row.rank >= 3, |row| row.rank <= 2, podium_baseline, false),
-                "afterFourth": momentum_rate(&transitions, |row| row.rank == 4, |row| row.rank <= 2, podium_baseline, false),
-                "afterPodium": momentum_rate(&transitions, |row| row.rank <= 2, |row| row.rank >= 3, lower_baseline, true),
+                "afterLower": momentum_rate(rows.len(), &transitions, |row| row.rank >= 3, |row| row.rank <= 2, podium_baseline, false),
+                "afterFourth": momentum_rate(rows.len(), &transitions, |row| row.rank == 4, |row| row.rank <= 2, podium_baseline, false),
+                "afterPodium": momentum_rate(rows.len(), &transitions, |row| row.rank <= 2, |row| row.rank >= 3, lower_baseline, true),
                 "cells": cells,
             })
         })
@@ -216,6 +216,7 @@ pub(super) fn momentum_switch(
 }
 
 fn momentum_rate(
+    total: usize,
     transitions: &[(&PlayerMatchInput, &PlayerMatchInput)],
     previous: impl Fn(&PlayerMatchInput) -> bool,
     current: impl Fn(&PlayerMatchInput) -> bool,
@@ -232,13 +233,7 @@ fn momentum_rate(
         .zip(baseline)
         .map(|(value, baseline)| value - baseline);
     let status = momentum_status(target.len());
-    let signal = momentum_signal(
-        transitions.len() + 1,
-        target.len(),
-        baseline,
-        delta,
-        inverse,
-    );
+    let signal = momentum_signal(total, target.len(), baseline, delta, inverse);
     json!({
         "targetCount": target.len(),
         "successCount": success,

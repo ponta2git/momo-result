@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
     competition_rank::{CompetitionRanks, rank_for as competition_rank_for},
     model::PlayerMatchInput,
-    stats::{average, median_i32, population_stddev, quality_status, rate},
+    stats::{MINIMUM_OK_SAMPLE_SIZE, average, median_i32, population_stddev, quality_status, rate},
 };
 
 use super::{
@@ -433,8 +433,8 @@ pub(super) fn play_order_comparison(
             let comparison = compare_play_orders(cells.iter().map(|(order, rank, count, _)| (*order, *rank, *count)));
             json!({
                 "memberId": member_id,
-                "bestPlayOrder": comparison.best.map(|value| value.0),
-                "worstPlayOrder": comparison.worst.map(|value| value.0),
+                "bestPlayOrder": comparison.best,
+                "worstPlayOrder": comparison.worst,
                 "spread": comparison.spread,
                 "signal": comparison.signal,
                 "cells": cells.into_iter().map(|(order, rank_average, count, target)| json!({
@@ -444,7 +444,7 @@ pub(super) fn play_order_comparison(
                     "rankAverage": rank_average,
                     "podiumRate": rate(target.iter().filter(|row| row.rank <= 2).count(), count),
                     "qualityStatus": quality_status(count),
-                    "relativeIntensity": relative_intensity(rank_average.zip(comparison.best.map(|value| value.1)).map(|(value, best)| value - best)),
+                    "relativeIntensity": relative_intensity(rank_average.filter(|_| count >= MINIMUM_OK_SAMPLE_SIZE).zip(comparison.best_average).map(|(value, best)| value - best)),
                 })).collect::<Vec<_>>(),
             })
         })

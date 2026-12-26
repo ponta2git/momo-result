@@ -38,6 +38,7 @@ describe("series analysis history drilldowns", () => {
       throw new Error("unexpected fixture");
     }
 
+    response.payload.summary.bestPlayOrder = null;
     render(
       <MemoryRouter initialEntries={["/analytics/series?view=context"]}>
         <PlayOrderHistoryDrilldown
@@ -47,6 +48,9 @@ describe("series analysis history drilldowns", () => {
       </MemoryRouter>,
     );
 
+    expect(screen.getByLabelText("ぽんたの番手別順位推移の要約")).toHaveTextContent(
+      "最良番手同率・1.5位",
+    );
     expect(screen.getByText(/2位 → 1.5位/u)).toBeInTheDocument();
     expect(screen.getByText(/全体同番手 1.75位・差 -0.25位/u)).toBeInTheDocument();
     expect(screen.getByText("改善")).toBeInTheDocument();

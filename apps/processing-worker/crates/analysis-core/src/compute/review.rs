@@ -93,6 +93,7 @@ struct CommonTopic {
     category: Category,
     player_ids: Vec<String>,
     candidate_count: usize,
+    supported_across_events: bool,
     strongest_score: f64,
 }
 
@@ -655,6 +656,11 @@ fn apply_peer_selection(candidates: &mut [Candidate], players: &[String]) -> Vec
                 category,
                 player_ids,
                 candidate_count: indexes.len(),
+                supported_across_events: indexes.iter().any(|&i| {
+                    candidates
+                        .get(i)
+                        .is_some_and(|item| item.supported_across_events)
+                }),
                 strongest_score: indexes
                     .first()
                     .and_then(|index| candidates.get(*index))
@@ -666,6 +672,11 @@ fn apply_peer_selection(candidates: &mut [Candidate], players: &[String]) -> Vec
         right
             .candidate_count
             .cmp(&left.candidate_count)
+            .then_with(|| {
+                right
+                    .supported_across_events
+                    .cmp(&left.supported_across_events)
+            })
             .then_with(|| right.strongest_score.total_cmp(&left.strongest_score))
             .then_with(|| left.category.cmp(&right.category))
     });
@@ -745,9 +756,7 @@ fn worst_play_order(rows: &[&PlayerMatchInput]) -> Option<i32> {
         let count = ranks.clone().count();
         (order, average(ranks), count)
     });
-    super::signals::compare_play_orders(cells)
-        .worst
-        .map(|(order, _)| order)
+    super::signals::compare_play_orders(cells).worst
 }
 
 fn recovery_rows<'a>(rows: &[&'a PlayerMatchInput]) -> Vec<&'a PlayerMatchInput> {
@@ -957,8 +966,20 @@ mod tests {
                 candidates.push(candidate);
             }
         }
+        // A large but event-dependent contrast cannot displace supported topics.
+        for candidate in &mut candidates {
+            if candidate.category == Category::Destination {
+                candidate.supported_across_events = false;
+                candidate.shrunk_symptom = 1.0;
+            }
+        }
         let topics = apply_peer_selection(&mut candidates, &players);
         assert_eq!(topics.len(), 2);
+        assert!(
+            topics
+                .iter()
+                .all(|topic| topic.category != Category::Destination)
+        );
         assert!(topics.iter().all(|topic| topic.player_ids == players));
         for category in [
             Category::Destination,

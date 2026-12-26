@@ -7,6 +7,7 @@ import { ReviewView } from "@/features/seriesComparison/page/SeriesAnalysisRevie
 import {
   makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisReview,
+  reviewMatch,
 } from "@/test/msw/seriesAnalysisFixtures";
 
 function renderReview(response = makeSeriesAnalysisReview()) {
@@ -59,6 +60,14 @@ describe("ReviewView", () => {
     expect(detail.getByText("勝利時にマイナス駅への停車が少ないか")).toBeVisible();
     expect(detail.getByText(/ほかの指標を優先（同率を含む）/u)).toBeVisible();
     expect(detail.getByText("効果量が下限未満・Cliffのδ 0.17（下限 0.5）")).toBeVisible();
+    expect(detail.getByRole("heading", { name: /を同じ開催内で比較/u })).toHaveTextContent(
+      "目的地への到着を同じ開催内で比較",
+    );
+    expect(
+      detail.getByText("全2組のうち、傾向に沿う1組、同値0組、逆向き1組（Cliffのδ 0）"),
+    ).toBeVisible();
+    expect(detail.getByText(/比較できた2開催.*正の開催は1件、ゼロは0件、負は1件/u)).toBeVisible();
+    expect(detail.getByText(/開催を一つずつ除いて傾向を確かめる判定には使いません/u)).toBeVisible();
     expect(detail.getByText("勝利・銀次のみ0戦、マイナス駅のみ2戦、両方1戦")).toBeVisible();
     expect(detail.getByText("銀次の被害は行動を選ぶ指標に含めていません。")).toBeVisible();
     expect(detail.queryByText(/95%区間|対象5戦|playbook\./u)).not.toBeInTheDocument();
@@ -82,6 +91,49 @@ describe("ReviewView", () => {
     expect(screen.getByText(/四捨五入で同じ値/u)).toBeVisible();
   });
 
+  it.each([
+    [101, 100, "0より大きく0.01未満"],
+    [100, 101, "−0.01より大きく0未満"],
+  ] as const)(
+    "preserves the sign of a near-zero delta for %i favorable pairs",
+    async (favorable, unfavorable, label) => {
+      const user = userEvent.setup();
+      const response = makeSeriesAnalysisReview();
+      const comparison = response.playbookByPlayer[0]?.comparisons[0];
+      const [selected, , other] = comparison?.metrics ?? [];
+      if (!comparison || !selected || !other) throw new Error("primary comparison fixture missing");
+      // One win in the same event as all non-wins. The other two wins are in different events.
+      comparison.negative.count = 201;
+      const delta = (favorable - unfavorable) / 201;
+      selected.negativeMean = (2 * unfavorable) / 201;
+      selected.withinEventPairs = { total: 201, favorable, tied: 0, unfavorable };
+      selected.withinEventEffect = delta;
+      selected.eventDirections = {
+        total: 1,
+        favorable: Number(delta > 0),
+        tied: 0,
+        unfavorable: Number(delta < 0),
+      };
+      selected.pairs = {
+        total: 603,
+        favorable: 201 + 2 * favorable,
+        tied: unfavorable,
+        unfavorable,
+      };
+      selected.effectEstimate = (selected.pairs.favorable - unfavorable) / 603;
+      other.positiveMean = 1;
+      other.negativeMean = selected.negativeMean;
+      other.pairs = { total: 603, favorable: 3 * favorable, tied: 0, unfavorable: 3 * unfavorable };
+      other.effectEstimate = delta;
+      other.decision = delta > 0 ? "below_threshold" : "non_positive";
+      renderReview(response);
+      await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
+      await user.click(screen.getByRole("button", { name: "指標の採用理由と確からしさ" }));
+      expect(screen.getByText(/全201組のうち/u)).toHaveTextContent(`Cliffのδ ${label}`);
+      expect(screen.getByText(/下限未満・|平均差なし・/u)).toHaveTextContent(`Cliffのδ ${label}`);
+    },
+  );
+
   it("keeps related conditions separate and links supporting and contrary pairs", async () => {
     const user = userEvent.setup();
     const response = makeSeriesAnalysisReview();
@@ -92,6 +144,10 @@ describe("ReviewView", () => {
     const examples = detail.getByRole("button", { name: "根拠と反例の試合" });
     expect(detail.queryByRole("link")).not.toBeInTheDocument();
     await user.click(examples);
+    expect(detail.getByRole("heading", { name: "目的地への到着を比べた全6組" })).toBeVisible();
+    expect(detail.getByText("傾向に沿う4組、同値1組、逆向き1組")).toBeVisible();
+    expect(detail.getByText(/同じ試合が複数の組に入る/u)).toBeVisible();
+    expect(detail.queryByText(/同じ開催内で比較/u)).not.toBeInTheDocument();
     expect(detail.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
       "/matches/match-1",
       "/matches/match-3",
@@ -104,17 +160,25 @@ describe("ReviewView", () => {
     expect(detail.queryByRole("link")).not.toBeInTheDocument();
 
     await user.click(detail.getByRole("button", { name: "同じ行動を試せるほかの条件（1件）" }));
+    expect(detail.getByText(/重複を除くと全8戦。うち5戦が複数の条件/u)).toBeVisible();
     const related = within(detail.getByRole("region", { name: "銀次の被害またはマイナス駅あり" }));
     expect(related.getByRole("heading", { name: /再現する/u })).toBeVisible();
-    expect(related.getByText("入賞5戦で平均2回、下位3戦で平均0回（4開催）")).toBeVisible();
-    expect(related.getByText(/本人基準との差 順位スコア＋0.25/u)).toBeVisible();
+    expect(related.getByText("代表条件と重なる試合は5戦です。")).toBeVisible();
+    expect(related.getByText("入賞5戦で平均1.8回、下位3戦で平均0回（4開催）")).toBeVisible();
+    expect(related.getByText(/本人基準との差 順位スコア＋0.21/u)).toBeVisible();
     expect(related.getByText(/開催を一つずつ除いても.*向きは変わりませんでした/u)).toBeVisible();
     await user.click(related.getByRole("button", { name: "根拠と反例の試合" }));
+    expect(related.getByRole("heading", { name: "目的地への到着を比べた全15組" })).toBeVisible();
+    expect(related.getByText("傾向に沿う12組、同値3組、逆向き0組")).toBeVisible();
     expect(related.getByText("この条件で差が逆向きになる試合の組はありません。")).toBeVisible();
     expect(related.getAllByRole("link")).toHaveLength(2);
     await user.click(related.getByRole("button", { name: "指標の採用理由と確からしさ" }));
     expect(related.getByText("入賞時に物件収益順位が良いか")).toBeVisible();
-    expect(related.getByText(/想定した向きの平均差なし/u)).toBeVisible();
+    expect(related.getByText(/ほかの指標を優先（同率を含む）/u)).toBeVisible();
+    expect(
+      related.getByText(/全4組のうち、傾向に沿う3組、同値1組、逆向き0組（Cliffのδ 0.75）/u),
+    ).toBeVisible();
+    expect(related.getByText(/比較できた3開催.*正の開催は2件、ゼロは1件、負は0件/u)).toBeVisible();
   });
 
   it.each([
@@ -126,64 +190,83 @@ describe("ReviewView", () => {
       const user = userEvent.setup();
       const response = makeFourPlayerSeriesAnalysisReview();
       const entry = response.playbookByPlayer[0];
-      const card = entry?.secondaryCards.find((item) => item.category === "recovery");
-      const recovery = entry?.comparisons.find((item) => item.category === "recovery");
-      if (!entry || !card || !recovery) throw new Error("recovery fixture missing");
-      const related = structuredClone(recovery);
+      const category = support === "small_group" ? "recovery" : "destination";
+      const card = entry?.secondaryCards.find((item) => item.category === category);
+      const primary = entry?.comparisons.find((item) => item.category === category);
+      if (!entry || !card || !primary) throw new Error("secondary fixture missing");
+      const related = structuredClone(primary);
       related.category = "playOrder";
       related.playOrder = 3;
       related.status = "related";
       related.symptomDifference = -0.75;
       related.eventSupport = support;
       if (support === "small_group") {
-        related.positive.count = 1;
-        for (const metric of related.metrics) metric.minimumEffect = 0.5;
+        related.sharedWithRepresentative = 0;
+        card.conditionCoverage = { distinctMatchCount: 8, overlappingMatchCount: 0 };
+        related.examples = {
+          supporting: { positive: reviewMatch(8, 2, 0), negative: reviewMatch(5, 3, 1) },
+          counter: null,
+        };
+      } else {
+        related.sharedWithRepresentative = 3;
+        card.conditionCoverage = { distinctMatchCount: 9, overlappingMatchCount: 3 };
       }
       card.relatedCategories = ["playOrder"];
-      recovery.status = "primary";
+      primary.status = "primary";
       response.playbookByPlayer = [
-        { ...entry, primaryCard: card, secondaryCards: [], comparisons: [recovery, related] },
+        { ...entry, primaryCard: card, secondaryCards: [], comparisons: [primary, related] },
       ];
       renderReview(response);
       await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
+      expect(screen.queryByText(/代表条件と重なる試合/u)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /同じ行動を試せるほかの条件/u }));
       const order = within(screen.getByRole("region", { name: /3番手/u }));
       expect(order.getByRole("heading", { name: /3番手.*検証する/u })).toBeVisible();
       expect(order.getByText(/本人基準との差 順位スコア-0.75/u)).toBeVisible();
       expect(order.getByText(explanation)).toBeVisible();
+      if (support === "small_group") {
+        expect(screen.getByText(/重複を除くと全8戦。うち0戦が複数の条件/u)).toBeVisible();
+        expect(order.getByText("代表条件と重なる試合は0戦です。")).toBeVisible();
+      }
     },
   );
 
   it.each([
     [
       "ぽんたの補助仮説1。",
-      "入賞2戦で平均1.5位、下位3戦で平均3位（2開催）",
-      "結果2位・物件収益順位1.5位",
+      "入賞2戦で平均2.5位、下位4戦で平均3.25位（4開催）",
+      "結果4位・物件収益順位4位",
+      "全1組のうち、傾向に沿う1組、同値0組、逆向き0組（Cliffのδ 1）",
     ],
     [
       "ぽんたの補助仮説2。",
-      "入賞2戦で平均0回、下位3戦で平均2回（2開催）",
+      "入賞3戦で平均0.33回、下位1戦で平均1回（3開催）",
       "結果2位・マイナス駅への停車0回",
+      "入賞と下位が両方ある開催がなく、比較できません。",
     ],
-  ])("shows the natural units of %s for ranks and minus stops", async (heading, means, actual) => {
-    const user = userEvent.setup();
-    renderReview(makeFourPlayerSeriesAnalysisReview());
-    await user.click(screen.getByRole("button", { name: "ぽんたのほかの仮説" }));
-    const article = screen.getByRole("heading", { name: heading }).closest("article");
-    if (!article) throw new Error("secondary card missing");
-    await user.click(within(article).getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    const detail = within(await screen.findByRole("dialog"));
-    expect(detail.getByText(means)).toBeVisible();
-    expect(detail.queryByRole("button", { name: /同じ行動/u })).not.toBeInTheDocument();
-    await user.click(detail.getByRole("button", { name: "根拠と反例の試合" }));
-    expect(detail.getByText(actual)).toBeVisible();
-    await user.click(detail.getByRole("button", { name: "指標の採用理由と確からしさ" }));
-    expect(detail.getAllByText(/^入賞時に.*か$/u).map((item) => item.textContent)).toEqual([
-      "入賞時に物件収益順位が良いか",
-      "入賞時にマイナス駅への停車が少ないか",
-      "入賞時にカード売り場の利用が多いか",
-    ]);
-  });
+  ])(
+    "shows the natural units of %s for ranks and minus stops",
+    async (heading, means, actual, withinEvent) => {
+      const user = userEvent.setup();
+      renderReview(makeFourPlayerSeriesAnalysisReview());
+      await user.click(screen.getByRole("button", { name: "ぽんたのほかの仮説" }));
+      const article = screen.getByRole("heading", { name: heading }).closest("article");
+      if (!article) throw new Error("secondary card missing");
+      await user.click(within(article).getByRole("button", { name: "根拠・注意・試合後の確認" }));
+      const detail = within(await screen.findByRole("dialog"));
+      expect(detail.getByText(means)).toBeVisible();
+      expect(detail.queryByRole("button", { name: /同じ行動/u })).not.toBeInTheDocument();
+      await user.click(detail.getByRole("button", { name: "根拠と反例の試合" }));
+      expect(detail.getByText(actual)).toBeVisible();
+      await user.click(detail.getByRole("button", { name: "指標の採用理由と確からしさ" }));
+      expect(detail.getByText(withinEvent)).toBeVisible();
+      expect(detail.getAllByText(/^入賞時に.*か$/u).map((item) => item.textContent)).toEqual([
+        "入賞時に物件収益順位が良いか",
+        "入賞時にマイナス駅への停車が少ないか",
+        "入賞時にカード売り場の利用が多いか",
+      ]);
+    },
+  );
 
   it("labels the bootstrap interval as an effect size alongside the count difference", async () => {
     const user = userEvent.setup();
@@ -193,27 +276,33 @@ describe("ReviewView", () => {
     const comparison = entry?.comparisons.find((item) => item.category === "accident");
     if (!card || !comparison) throw new Error("accident comparison fixture missing");
     comparison.status = "primary";
+    comparison.sharedWithRepresentative = null;
     card.category = "accident";
     card.classification = "reproduce";
+    card.conditionCoverage = { distinctMatchCount: 8, overlappingMatchCount: 0 };
     card.relatedCategories = [];
     card.targetCount = 8;
+    card.supportCount = 3;
     card.evidence[1] = {
       ...card.evidence[1],
       confidenceHigh: 1,
       confidenceLow: 0.31,
       denominator: 8,
-      effectEstimate: 1,
+      effectEstimate: 0.8,
       method: "event_cluster_bootstrap_v1",
       stability: 0.74,
+      supportCount: 3,
       targetCount: 8,
-      value: 2,
+      value: 1.8,
     };
     renderReview(response);
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
     const detail = within(await screen.findByRole("dialog"));
     await user.click(detail.getByRole("button", { name: "指標の採用理由と確からしさ" }));
-    expect(detail.getByText("目的地回数差 2回")).toBeVisible();
-    expect(detail.getByText(/開催単位の再標本化/u)).toHaveTextContent("Cliffのδの95%区間は0.31〜1");
+    expect(detail.getByText("目的地回数差 1.8回")).toBeVisible();
+    expect(detail.getByText(/開催単位の再標本化/u)).toHaveTextContent(
+      "開催をまたぐ組も含めた全組でのCliffのδの95%区間は0.31〜1",
+    );
     expect(detail.getByText(/本人基準との差の安定度/u)).toHaveTextContent("安定度（0〜1） 0.74");
   });
 

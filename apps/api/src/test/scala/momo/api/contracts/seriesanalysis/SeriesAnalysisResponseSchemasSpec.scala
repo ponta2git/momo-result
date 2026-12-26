@@ -10,7 +10,7 @@ import munit.FunSuite
 import momo.api.testing.JsonSchemaAssertions
 
 final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAssertions:
-  private val versions = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 99)
+  private val versions = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99)
   private val registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12)
 
   List(
@@ -19,17 +19,17 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
       "aggregate-payload-v8.json",
       List(2, 3, 4, 5, 6, 7)
     ),
-    (SeriesAnalysisResponseSchemas.reviewV3, "review-payload-v5.json", List(2, 3, 4)),
+    (SeriesAnalysisResponseSchemas.reviewV3, "review-payload-v6.json", List(2, 3, 4, 5)),
   ).foreach { case (resource, file, obsoletePayloadVersions) =>
     test(s"${resource.kind} accepts only the current artifact and payload pair"):
       val schema = compiled(resource)
       val payload = fixture(file)
-      versions.foreach(version => assertResponse(schema, payload, version, version == 13))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 14))
       obsoletePayloadVersions.foreach(version =>
         assertResponse(
           schema,
           payload.mapObject(_.add("schemaVersion", Json.fromInt(version))),
-          13,
+          14,
           false
         )
       )
@@ -38,19 +38,19 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
   test("shared drilldown shapes accept only the current artifact generation"):
     val schema = compiled(SeriesAnalysisResponseSchemas.drilldown)
     List(fixture("drilldown-payload-v4.json"), evidenceWithNotes).foreach { payload =>
-      versions.foreach(version => assertResponse(schema, payload, version, version == 13))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 14))
     }
 
   test("evidence rows require the API-attached note and bound its length"):
     val schema = compiled(SeriesAnalysisResponseSchemas.drilldown)
-    assertResponse(schema, evidenceWithNotes, 13, true)
+    assertResponse(schema, evidenceWithNotes, 14, true)
     assertResponse(
       schema,
       fixture("expected-rank-gap-evidence-drilldown-payload-v4.json"),
-      13,
+      14,
       false
     )
-    assertResponse(schema, evidenceWith(Json.fromString("あ" * 151)), 13, false)
+    assertResponse(schema, evidenceWith(Json.fromString("あ" * 151)), 14, false)
 
   private def evidenceWith(note: Json): Json =
     val stored = fixture("expected-rank-gap-evidence-drilldown-payload-v4.json")
@@ -97,12 +97,12 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
         fields("match").get.mapObject(_.remove("ownerMemberId"))
       )
     )
-    assertResponse(schema, missingOwner, 13, false)
+    assertResponse(schema, missingOwner, 14, false)
     val extraOwnerOnExcluded =
       excluded.mapObject(_.add("ownerMemberId", Json.fromString("member-1")))
-    assertResponse(schema, extraOwnerOnExcluded, 13, false)
+    assertResponse(schema, extraOwnerOnExcluded, 14, false)
     List(included, excluded).foreach { payload =>
-      versions.foreach(version => assertResponse(schema, payload, version, version == 13))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 14))
     }
 
   private def compiled(resource: SeriesAnalysisResponseSchemas.Resource): Schema =
@@ -113,7 +113,7 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
       "artifactId" -> Json.fromString("artifact-fixture"),
       "gameTitleId" -> Json.fromString("title-fixture"),
       "inputRevision" -> Json.fromString("1"),
-      "algorithmVersion" -> Json.fromString("series-analysis-v19"),
+      "algorithmVersion" -> Json.fromString("series-analysis-v20"),
       "artifactSchemaVersion" -> Json.fromInt(version),
       "publishedAt" -> Json.fromString("2026-01-01T00:00:00Z"),
       "radarBasisCreatedAt" -> Json.Null,

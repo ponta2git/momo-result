@@ -186,7 +186,7 @@ describe("series analysis section navigation", () => {
         restored.getAllByRole("button", { name: "指標の採用理由と確からしさ" })[0],
       ).toHaveAttribute("aria-expanded", "true");
       expect(restored.queryByRole("heading", { name: "反例" }) !== null).toBe(
-        section === "counter",
+        section !== "related",
       );
       await user.click(restored.getByRole("link", { name: link }));
       expect(await screen.findByText("試合の結果")).toBeInTheDocument();

@@ -12,7 +12,9 @@ use crate::{
     contract::{REVIEW_SCHEMA_VERSION, ScopeRef},
     model::{PlayerMatchInput, PlayerMatchesByMember},
     numeric::count_as_f64,
-    stats::{average, cliffs_delta, percentile_i32, quality_status, rate, round},
+    stats::{
+        PairCounts, average, cliffs_delta, pair_counts, percentile_i32, quality_status, rate, round,
+    },
 };
 
 mod examples;
@@ -104,6 +106,8 @@ struct Assessment {
 
 #[derive(Clone, Copy, Debug)]
 struct DriverContrast {
+    pairs: PairCounts,
+    within_event: statistics::WithinEvent,
     positive_mean: f64,
     negative_mean: f64,
     minimum_effect: f64,
@@ -116,6 +120,7 @@ struct DriverContrast {
 
 #[derive(Clone, Debug)]
 struct Candidate {
+    matched: Vec<bool>,
     member_id: String,
     category: Category,
     play_order: Option<i32>,
@@ -283,6 +288,22 @@ fn group_summary(rows: &[&PlayerMatchInput]) -> Value {
     json!({ "count": rows.len(), "ginjiOnly": ginji_only, "minusOnly": minus_only, "both": both })
 }
 
+// Each condition selects a subsequence of the same player's canonical match order.
+fn condition_matches(
+    target_rows: &[&PlayerMatchInput],
+    baseline_rows: &[&PlayerMatchInput],
+) -> Vec<bool> {
+    let mut targets = target_rows.iter().peekable();
+    baseline_rows
+        .iter()
+        .map(|row| {
+            targets
+                .next_if(|target| target.match_id == row.match_id)
+                .is_some()
+        })
+        .collect()
+}
+
 fn assess(
     member_id: &str,
     category: Category,
@@ -351,6 +372,7 @@ fn assess(
             .flatten();
 
         Some(Candidate {
+            matched: condition_matches(target_rows, baseline_rows),
             member_id: String::from(member_id),
             category,
             play_order,
@@ -440,10 +462,19 @@ fn driver_contrasts(
             if positive_values.len() != positive.len() || negative_values.len() != negative.len() {
                 return None;
             }
-            let effect = cliffs_delta(&positive_values, &negative_values);
+            let pairs = pair_counts(&positive_values, &negative_values)?;
+            let effect = pairs.delta()?;
+            let within_event = statistics::within_event_pairs(
+                positive,
+                negative,
+                &positive_values,
+                &negative_values,
+            )?;
             let positive_mean = average(&positive_values)?;
             let negative_mean = average(&negative_values)?;
             Some(DriverContrast {
+                pairs,
+                within_event,
                 positive_mean: natural_value(*driver, positive_mean),
                 negative_mean: natural_value(*driver, negative_mean),
                 mean_difference: positive_mean - negative_mean,
@@ -1171,6 +1202,58 @@ mod tests {
     }
 
     #[test]
+    fn coverage_deduplicates_three_conditions_and_counts_related_only_intersections() {
+        let owned = (1..=12)
+            .map(|i| {
+                let mut game = row(
+                    i,
+                    1,
+                    match i {
+                        1 | 3 => 2,
+                        2 | 4 | 5 => 4,
+                        _ => 1,
+                    },
+                );
+                game.incidents.destination = 0;
+                game
+            })
+            .collect::<Vec<_>>();
+        let baseline = owned.iter().collect::<Vec<_>>();
+        let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
+        let mut items = Vec::new();
+        for (category, numbers, priority) in [
+            (Category::Destination, [1, 2, 3], 0.9),
+            (Category::Recovery, [1, 3, 4], 0.5),
+            (Category::PlayOrder, [1, 4, 5], 0.3),
+        ] {
+            let target = baseline
+                .iter()
+                .copied()
+                .filter(|game| numbers.contains(&game.match_no_in_event))
+                .collect::<Vec<_>>();
+            if let Some(mut item) = assess("member-1", category, &target, &baseline, &ranks) {
+                if let Some(candidate) = &mut item.candidate {
+                    candidate.action_advice_score = priority;
+                }
+                items.push(item);
+            }
+        }
+        let playbook = playbook_json("member-1", &items);
+        // Match 1 is in all three, match 3 is shared with the representative and match 4
+        // is shared only between the related conditions.
+        assert_eq!(
+            playbook.pointer("/primaryCard/conditionCoverage"),
+            Some(&json!({"distinctMatchCount": 5, "overlappingMatchCount": 3}))
+        );
+        for (index, shared) in [Value::Null, json!(2), json!(1)].iter().enumerate() {
+            assert_eq!(
+                playbook.pointer(&format!("/comparisons/{index}/sharedWithRepresentative")),
+                Some(shared)
+            );
+        }
+    }
+
+    #[test]
     fn comparisons_keep_weak_and_rejected_signals_separate_from_actions() {
         let rows = [row(1, 1, 2), row(2, 1, 3), row(3, 1, 4)];
         let baseline = rows.iter().collect::<Vec<_>>();
@@ -1290,8 +1373,13 @@ mod tests {
         );
         for (pointer, expected) in [
             ("/metrics/0/positiveMean", json!(1.0)),
+            ("/metrics/0/pairs/tied", json!(4)),
             ("/metrics/1/positiveMean", json!(0.5)),
             ("/metrics/1/negativeMean", json!(2.5)),
+            ("/metrics/1/pairs/favorable", json!(4)),
+            ("/metrics/1/withinEventPairs/total", json!(0)),
+            ("/metrics/1/eventDirections/total", json!(0)),
+            ("/metrics/1/withinEventEffect", Value::Null),
             ("/metrics/1/decision", json!("selected")),
             ("/metrics/2/decision", json!("weaker")),
             ("/examples/supporting/positive/value", json!(1.0)),

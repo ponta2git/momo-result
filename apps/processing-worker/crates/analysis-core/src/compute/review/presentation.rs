@@ -40,11 +40,11 @@ pub(super) fn playbook_json(member_id: &str, items: &[Assessment]) -> Value {
         .map(|candidate| {
             let related = ranked
                 .iter()
+                .copied()
                 .filter(|item| {
                     item.contrast.driver == candidate.contrast.driver
                         && item.category != candidate.category
                 })
-                .map(|item| item.category.code())
                 .collect::<Vec<_>>();
             candidate_json(candidate, &related)
         })
@@ -57,26 +57,35 @@ pub(super) fn playbook_json(member_id: &str, items: &[Assessment]) -> Value {
     })
 }
 
-fn status(item: &Assessment, shown: &[&Candidate]) -> &'static str {
+fn placement(item: &Assessment, shown: &[&Candidate]) -> (&'static str, Option<usize>) {
     let Some(candidate) = &item.candidate else {
-        return if item.weak_symptom {
+        let status = if item.weak_symptom {
             "weak_symptom"
         } else {
             "no_driver"
         };
+        return (status, None);
     };
     if !candidate.retained {
-        return "common";
+        return ("common", None);
     }
     match shown
         .iter()
         .enumerate()
         .find(|(_, card)| card.contrast.driver == candidate.contrast.driver)
     {
-        None => "limit",
-        Some((_, card)) if card.category != item.category => "related",
-        Some((0, _)) => "primary",
-        Some(_) => "secondary",
+        None => ("limit", None),
+        Some((_, card)) if card.category != item.category => {
+            let shared = candidate
+                .matched
+                .iter()
+                .zip(&card.matched)
+                .filter(|(left, right)| **left && **right)
+                .count();
+            ("related", Some(shared))
+        }
+        Some((0, _)) => ("primary", None),
+        Some(_) => ("secondary", None),
     }
 }
 
@@ -85,7 +94,9 @@ fn comparison_json(item: &Assessment, shown: &[&Candidate]) -> Value {
         OutcomeSplit::Win => "win",
         OutcomeSplit::Podium => "podium",
     };
+    let (status, shared) = placement(item, shown);
     json!({
+        "sharedWithRepresentative": shared,
         "category": item.category.code(),
         "split": split,
         "playOrder": item.play_order,
@@ -94,7 +105,7 @@ fn comparison_json(item: &Assessment, shown: &[&Candidate]) -> Value {
         "positive": item.positive,
         "negative": item.negative,
         "eventCount": item.event_count,
-        "status": status(item, shown),
+        "status": status,
         "classification": item.candidate.as_ref().map(classification),
         "metrics": item.metrics.iter().map(|metric| metric_json(item, metric)).collect::<Vec<_>>(),
         "examples": item.examples,
@@ -120,12 +131,33 @@ fn metric_json(item: &Assessment, metric: &DriverContrast) -> Value {
         "positiveMean": metric.positive_mean,
         "negativeMean": metric.negative_mean,
         "effectEstimate": metric.effect,
+        "pairs": metric.pairs,
+        "withinEventPairs": metric.within_event.pairs,
+        "withinEventEffect": metric.within_event.pairs.delta(),
+        "eventDirections": metric.within_event.directions,
         "minimumEffect": metric.minimum_effect,
         "decision": decision,
     })
 }
 
-pub(super) fn candidate_json(candidate: &Candidate, related: &[&str]) -> Value {
+/// Count each match once, including those that satisfy three or more conditions.
+fn condition_coverage(candidate: &Candidate, related: &[&Candidate]) -> Value {
+    if related.is_empty() {
+        return json!({ "distinctMatchCount": candidate.target_count, "overlappingMatchCount": 0 });
+    }
+    let mut frequencies = vec![0_u8; candidate.baseline_count];
+    for item in std::iter::once(candidate).chain(related.iter().copied()) {
+        for (count, matched) in frequencies.iter_mut().zip(&item.matched) {
+            *count += u8::from(*matched);
+        }
+    }
+    json!({
+        "distinctMatchCount": frequencies.iter().filter(|&&n| n > 0).count(),
+        "overlappingMatchCount": frequencies.iter().filter(|&&n| n > 1).count(),
+    })
+}
+
+pub(super) fn candidate_json(candidate: &Candidate, related: &[&Candidate]) -> Value {
     let template = template(
         candidate.category,
         candidate.contrast.driver,
@@ -164,7 +196,8 @@ pub(super) fn candidate_json(candidate: &Candidate, related: &[&str]) -> Value {
         "cardId": format!("playbook:{}:{}", candidate.member_id, candidate.category.code()),
         "classification": classification,
         "category": candidate.category.code(),
-        "relatedCategories": related,
+        "relatedCategories": related.iter().map(|item| item.category.code()).collect::<Vec<_>>(),
+        "conditionCoverage": condition_coverage(candidate, related),
         "heading": template.heading,
         "actionHypothesis": format!("{}。", template.heading),
         "triggerCondition": template.trigger,

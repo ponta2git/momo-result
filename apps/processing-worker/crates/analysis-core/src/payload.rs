@@ -1458,7 +1458,7 @@ mod tests {
         )));
         let review = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v5.json"
+            "review-payload-v6.json"
         )));
         let drilldown = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
@@ -1503,11 +1503,19 @@ mod tests {
     fn rust_owner_rejects_review_contradictions_accepted_by_the_portable_shape() {
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v5.json"
+            "review-payload-v6.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         for (path, replacement) in [
             ("/primaryCard/targetCount", Value::from(2)),
+            (
+                "/primaryCard/conditionCoverage/distinctMatchCount",
+                Value::from(9),
+            ),
+            (
+                "/primaryCard/conditionCoverage/overlappingMatchCount",
+                Value::from(1),
+            ),
             (
                 "/primaryCard/relatedCategories",
                 serde_json::json!(["accident"]),
@@ -1519,14 +1527,34 @@ mod tests {
             ("/comparisons/0/positive/both", Value::from(12)),
             ("/comparisons/0/split", Value::from("win")),
             ("/comparisons/0/status", Value::from("no_driver")),
+            ("/comparisons/0/sharedWithRepresentative", Value::from(0)),
             ("/comparisons/0/playOrder", Value::from(2)),
             ("/comparisons/0/symptomDifference", Value::from(-0.5)),
             ("/comparisons/0/eventSupport", Value::from("small_group")),
+            // One mixed pair plus a single one-sided event cannot cover both groups of 3 and 5.
+            ("/comparisons/0/eventCount", Value::from(2)),
             (
                 "/comparisons/0/eventSupport",
                 Value::from("event_dependent"),
             ),
             ("/comparisons/0/metrics/0/minimumEffect", Value::from(0.5)),
+            ("/comparisons/0/metrics/0/pairs/tied", Value::from(0)),
+            ("/comparisons/0/metrics/0/withinEventEffect", Value::Null),
+            (
+                "/comparisons/0/metrics/0/eventDirections",
+                serde_json::json!({"total": 1, "favorable": 0, "tied": 1, "unfavorable": 0}),
+            ),
+            // Both changes preserve delta = 0, but these counts must agree across metrics.
+            (
+                "/comparisons/0/metrics/1/pairs",
+                serde_json::json!({"total": 14, "favorable": 0, "tied": 14, "unfavorable": 0}),
+            ),
+            (
+                "/comparisons/0/metrics/1/withinEventPairs",
+                serde_json::json!({"total": 2, "favorable": 0, "tied": 2, "unfavorable": 0}),
+            ),
+            ("/comparisons/0/metrics/1/effectEstimate", Value::from(-0.5)),
+            ("/comparisons/0/examples/counter", Value::Null),
             (
                 "/comparisons/0/examples/supporting/positive/rank",
                 Value::from(4),
@@ -1595,6 +1623,39 @@ mod tests {
         let resources = compute_all(&source);
         let review = overall_resource(&resources, &ComputedResourceKind::Review);
         assert!(validate_with_replacement(&resources, &review).is_ok());
+        // Ginji and accident overlap and share the revenue driver.
+        let mut no_overlap = review.clone();
+        *no_overlap
+            .payload
+            .pointer_mut("/playbookByPlayer/0/primaryCard/conditionCoverage/overlappingMatchCount")
+            .unwrap_or_else(|| panic!("missing coverage")) = Value::from(0);
+        assert!(matches!(
+            validate_computed(&no_overlap),
+            Err(PayloadError::InvalidSchema)
+        ));
+        // The same group sizes and set intersections remain possible in general, but
+        // the Ginji count in the accident group must equal the shared match count.
+        let mut partial = review.clone();
+        let group = partial
+            .payload
+            .pointer_mut("/playbookByPlayer/0/comparisons")
+            .and_then(Value::as_array_mut)
+            .and_then(|items| {
+                items
+                    .iter_mut()
+                    .find(|item| item.get("category").and_then(Value::as_str) == Some("accident"))
+            })
+            .and_then(|comparison| comparison.get_mut("positive"))
+            .unwrap_or_else(|| panic!("missing accident comparison"));
+        assert_eq!(
+            group,
+            &serde_json::json!({"count":3,"ginjiOnly":1,"minusOnly":1,"both":1})
+        );
+        *group = serde_json::json!({"count":3,"ginjiOnly":0,"minusOnly":2,"both":1});
+        assert!(matches!(
+            validate_computed(&partial),
+            Err(PayloadError::InvalidSchema)
+        ));
         for field in ["rank", "value"] {
             let mut changed = review.clone();
             let current = changed

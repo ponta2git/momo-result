@@ -253,10 +253,12 @@ describe("MatchEditPage", () => {
     const submissions: unknown[] = [];
     const operationKeys: Array<string | null> = [];
     let saved = false;
+    const updatedDetail = createDeferred();
     server.use(
-      http.get("/api/matches/match-1", () =>
-        HttpResponse.json(makeMatchDetail({ matchNoInEvent: saved ? 9 : 1 })),
-      ),
+      http.get("/api/matches/match-1", async () => {
+        if (saved) await updatedDetail.promise;
+        return HttpResponse.json(makeMatchDetail({ matchNoInEvent: saved ? 9 : 1 }));
+      }),
       http.put("/api/matches/match-1", async ({ request }) => {
         submissions.push(await request.json());
         operationKeys.push(request.headers.get("Idempotency-Key"));
@@ -304,6 +306,13 @@ describe("MatchEditPage", () => {
     expect(within(executionArea).getByRole("alert")).toHaveTextContent("入力内容は保持しています");
 
     await user.click(retry);
+    try {
+      await waitFor(() => expect(router.state.location.pathname).toBe("/matches/match-1"));
+      expect(await screen.findByLabelText("試合詳細を読み込み中")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "第1試合の結果" })).not.toBeInTheDocument();
+    } finally {
+      updatedDetail.resolve();
+    }
     expect(await screen.findByRole("heading", { name: "第9試合の結果" })).toBeVisible();
     expect(router.state.location.pathname).toBe("/matches/match-1");
     expect(submissions).toHaveLength(2);

@@ -1,6 +1,58 @@
 use std::collections::BTreeMap;
 
-use crate::{model::PlayerMatchInput, numeric::count_as_f64, stats::average};
+use crate::{
+    model::PlayerMatchInput,
+    numeric::count_as_f64,
+    stats::{PairCounts, average, pair_counts},
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct WithinEvent {
+    pub(super) pairs: PairCounts,
+    pub(super) directions: PairCounts,
+}
+
+/// The pooled effect weights pairs. The direction counts give each comparable event one vote.
+/// Both summaries are descriptive and leave the selection and bootstrap unchanged.
+pub(super) fn within_event_pairs(
+    positive: &[&PlayerMatchInput],
+    negative: &[&PlayerMatchInput],
+    positive_values: &[f64],
+    negative_values: &[f64],
+) -> Option<WithinEvent> {
+    let mut by_event = BTreeMap::<&str, (Vec<f64>, Vec<f64>)>::new();
+    for (row, value) in positive.iter().zip(positive_values) {
+        by_event
+            .entry(&row.held_event_id)
+            .or_default()
+            .0
+            .push(*value);
+    }
+    for (row, value) in negative.iter().zip(negative_values) {
+        if let Some((_, values)) = by_event.get_mut(row.held_event_id.as_str()) {
+            values.push(*value);
+        }
+    }
+    let mut result = WithinEvent::default();
+    for (left, right) in by_event
+        .into_values()
+        .filter(|(_, right)| !right.is_empty())
+    {
+        let pairs = pair_counts(&left, &right)?;
+        // Within-event comparisons are a subset of the bounded cross-group product.
+        result.pairs.favorable += pairs.favorable;
+        result.pairs.unfavorable += pairs.unfavorable;
+        result.pairs.tied += pairs.tied;
+        result.pairs.total += pairs.total;
+        result.directions.total += 1;
+        match pairs.favorable.cmp(&pairs.unfavorable) {
+            std::cmp::Ordering::Greater => result.directions.favorable += 1,
+            std::cmp::Ordering::Equal => result.directions.tied += 1,
+            std::cmp::Ordering::Less => result.directions.unfavorable += 1,
+        }
+    }
+    Some(result)
+}
 
 const MINIMUM_TARGET_COUNT: usize = 8;
 const MINIMUM_EVENT_COUNT: usize = 3;
@@ -214,6 +266,38 @@ mod tests {
             revenue_man_yen: 10,
             incidents: IncidentCounts::default(),
         }
+    }
+
+    #[test]
+    fn event_votes_weight_a_large_event_once_and_count_balanced_events_as_neutral() {
+        // First event has four favorable pairs. Two others reverse once each. The fourth
+        // balances a favorable and an unfavorable pair. The last two are one-sided.
+        let positive = [1, 2, 3, 4, 1, 5].map(|e| row(e, e, 1));
+        let negative = [1, 2, 3, 4, 1, 4, 6].map(|e| row(e, e, 4));
+        let counts = within_event_pairs(
+            &positive.iter().collect::<Vec<_>>(),
+            &negative.iter().collect::<Vec<_>>(),
+            &[2., 0., 0., 1., 2., 0.],
+            &[0., 1., 1., 2., 0., 0., 7.],
+        );
+        assert_eq!(
+            counts.map(|v| (v.pairs, v.directions, v.pairs.delta())),
+            Some((
+                PairCounts {
+                    total: 8,
+                    favorable: 5,
+                    tied: 0,
+                    unfavorable: 3
+                },
+                PairCounts {
+                    total: 4,
+                    favorable: 1,
+                    tied: 1,
+                    unfavorable: 2
+                },
+                Some(0.25),
+            ))
+        );
     }
 
     #[test]

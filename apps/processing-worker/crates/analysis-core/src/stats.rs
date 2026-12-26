@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use crate::numeric::{ceil_usize, count_as_f64, floor_usize};
+use crate::numeric::{ceil_usize, count_as_f64, exact_i64_as_f64, floor_usize};
 
 pub(super) const MINIMUM_OK_SAMPLE_SIZE: usize = 3;
 pub(super) const MOMENTUM_OK_SAMPLE_SIZE: usize = 8;
@@ -140,10 +140,38 @@ pub(super) const fn sample_maturity(target_count: usize) -> &'static str {
     }
 }
 
-#[must_use]
-pub(super) fn cliffs_delta(left: &[f64], right: &[f64]) -> f64 {
-    if left.is_empty() || right.is_empty() {
-        return 0.0;
+/// Counts all cross-group comparisons in the chosen direction. Ties stay in the denominator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PairCounts {
+    pub(crate) total: u64,
+    pub(crate) favorable: u64,
+    pub(crate) tied: u64,
+    pub(crate) unfavorable: u64,
+}
+
+impl PairCounts {
+    pub(crate) fn delta(self) -> Option<f64> {
+        if self.total == 0 {
+            return None;
+        }
+        let favorable = i64::try_from(self.favorable).ok()?;
+        let unfavorable = i64::try_from(self.unfavorable).ok()?;
+        Some(
+            exact_i64_as_f64(favorable - unfavorable)?
+                / exact_i64_as_f64(i64::try_from(self.total).ok()?)?,
+        )
+    }
+}
+
+/// Count both strict directions using the same sorted sample as Cliff's delta.
+/// Unordered comparisons (NaN in statistical tests) stay neutral, as before.
+pub(super) fn pair_counts(left: &[f64], right: &[f64]) -> Option<PairCounts> {
+    let total = u64::try_from(left.len())
+        .ok()?
+        .checked_mul(u64::try_from(right.len()).ok()?)?;
+    if total == 0 {
+        return Some(PairCounts::default());
     }
     let mut sorted_right = right
         .iter()
@@ -151,27 +179,31 @@ pub(super) fn cliffs_delta(left: &[f64], right: &[f64]) -> f64 {
         .filter(|value| !value.is_nan())
         .collect::<Vec<_>>();
     sorted_right.sort_by(f64::total_cmp);
-    let mut score = 0.0;
+    let mut favorable = 0_u64;
+    let mut unfavorable = 0_u64;
     for a in left {
         if a.is_nan() {
             continue;
         }
-        let lower_count = sorted_right.partition_point(|value| value < a);
+        let lower = sorted_right.partition_point(|value| value < a);
         let upper = sorted_right.partition_point(|value| value <= a);
-        let greater_count = sorted_right.len().saturating_sub(upper);
-        let Some((lower, greater)) = count_as_f64(lower_count).zip(count_as_f64(greater_count))
-        else {
-            return 0.0;
-        };
-        score += lower - greater;
+        // These disjoint counts sum to at most the checked product.
+        favorable += u64::try_from(lower).ok()?;
+        unfavorable += u64::try_from(sorted_right.len() - upper).ok()?;
     }
-    let Some(pair_count) = count_as_f64(left.len())
-        .zip(count_as_f64(right.len()))
-        .map(|(left_count, right_count)| left_count * right_count)
-    else {
-        return 0.0;
-    };
-    score / pair_count
+    Some(PairCounts {
+        total,
+        favorable,
+        tied: total - favorable - unfavorable,
+        unfavorable,
+    })
+}
+
+#[must_use]
+pub(super) fn cliffs_delta(left: &[f64], right: &[f64]) -> f64 {
+    pair_counts(left, right)
+        .and_then(PairCounts::delta)
+        .unwrap_or_default()
 }
 
 #[must_use]
@@ -221,6 +253,43 @@ mod tests {
     }
 
     #[test]
+    fn counts_exceed_the_single_group_bound_and_keep_ties_in_the_denominator() {
+        let half = crate::model::MAXIMUM_PLAYER_MATCH_ROWS / 8;
+        let high = vec![1.0; half];
+        let low = vec![0.0; half];
+        let all = u64::try_from(half).unwrap_or_default().pow(2);
+        assert!(all > 1_000_000);
+        assert_eq!(
+            pair_counts(&high, &low),
+            Some(PairCounts {
+                total: all,
+                favorable: all,
+                tied: 0,
+                unfavorable: 0
+            })
+        );
+        assert_eq!(
+            pair_counts(&low, &high),
+            Some(PairCounts {
+                total: all,
+                favorable: 0,
+                tied: 0,
+                unfavorable: all
+            })
+        );
+        assert_eq!(
+            pair_counts(&high, &high),
+            Some(PairCounts {
+                total: all,
+                favorable: 0,
+                tied: all,
+                unfavorable: 0
+            })
+        );
+        assert_eq!(pair_counts(&[], &low).and_then(PairCounts::delta), None);
+    }
+
+    #[test]
     fn cliffs_delta_is_zero_when_either_sample_is_empty() {
         assert!(cliffs_delta(&[], &[1.0]).abs() < f64::EPSILON);
         assert!(cliffs_delta(&[1.0], &[]).abs() < f64::EPSILON);
@@ -239,6 +308,18 @@ mod tests {
             let actual = cliffs_delta(&left, &right);
             let expected = reference_cliffs_delta(&left, &right);
             prop_assert!((actual - expected).abs() < f64::EPSILON, "{actual} != {expected}");
+            let mut reference = PairCounts::default();
+            for a in &left {
+                for b in &right {
+                    reference.total += 1;
+                    match a.total_cmp(b) {
+                        std::cmp::Ordering::Greater => reference.favorable += 1,
+                        std::cmp::Ordering::Equal => reference.tied += 1,
+                        std::cmp::Ordering::Less => reference.unfavorable += 1,
+                    }
+                }
+            }
+            proptest::prop_assert_eq!(pair_counts(&left, &right), Some(reference));
         }
     }
 

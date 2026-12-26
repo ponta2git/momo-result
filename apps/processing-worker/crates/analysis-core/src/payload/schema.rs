@@ -236,6 +236,22 @@ const COMPARISON_GROUP: Schema = Schema::Object(&[
     field("minusOnly", &COUNT),
     field("both", &COUNT),
 ]);
+// Four seats per match. A balanced split of all matches maximizes the cross product.
+const MAX_GROUP_SIZE_FOR_PAIRS: usize = crate::model::MAXIMUM_PLAYER_MATCH_ROWS / 8;
+const PAIR_COUNT: Schema = Schema::Count {
+    minimum: 0,
+    maximum: MAX_GROUP_SIZE_FOR_PAIRS * MAX_GROUP_SIZE_FOR_PAIRS,
+};
+const PAIR_COUNTS: Schema = Schema::Object(&[
+    field("total", &PAIR_COUNT),
+    field("favorable", &PAIR_COUNT),
+    field("tied", &PAIR_COUNT),
+    field("unfavorable", &PAIR_COUNT),
+]);
+const DELTA: Schema = Schema::NumberRange {
+    minimum: -1.0,
+    maximum: 1.0,
+};
 const COMPARISON_METRIC: Schema = Schema::Object(&[
     field(
         "metricId",
@@ -248,13 +264,11 @@ const COMPARISON_METRIC: Schema = Schema::Object(&[
     ),
     field("positiveMean", &NON_NEGATIVE_NUMBER),
     field("negativeMean", &NON_NEGATIVE_NUMBER),
-    field(
-        "effectEstimate",
-        &Schema::NumberRange {
-            minimum: -1.0,
-            maximum: 1.0,
-        },
-    ),
+    field("effectEstimate", &DELTA),
+    field("pairs", &PAIR_COUNTS),
+    field("withinEventPairs", &PAIR_COUNTS),
+    field("withinEventEffect", &Schema::Nullable(&DELTA)),
+    field("eventDirections", &PAIR_COUNTS),
     field("minimumEffect", &RATE),
     field(
         "decision",
@@ -291,6 +305,7 @@ const COMPARISON_EXAMPLES: Schema = Schema::Object(&[
 const COMPARISON: Schema = Schema::Object(&[
     field("category", &PLAYBOOK_CATEGORY),
     field("split", &Schema::StringEnum(&["win", "podium"])),
+    field("sharedWithRepresentative", &Schema::Nullable(&COUNT)),
     field("playOrder", &Schema::Nullable(&PLAY_ORDER)),
     field(
         "symptomDifference",
@@ -332,8 +347,13 @@ const COMPARISON: Schema = Schema::Object(&[
     ),
     field("examples", &Schema::Nullable(&COMPARISON_EXAMPLES)),
 ]);
+const CONDITION_COVERAGE: Schema = Schema::Object(&[
+    field("distinctMatchCount", &COUNT),
+    field("overlappingMatchCount", &COUNT),
+]);
 const CARD_FIELDS: &[Field] = &[
     field("cardId", &ID),
+    field("conditionCoverage", &CONDITION_COVERAGE),
     field("classification", &CLASSIFICATION),
     field("category", &PLAYBOOK_CATEGORY),
     field(
@@ -2227,7 +2247,7 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("aggregate fixture is not JSON: {error}"));
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v5.json"
+            "review-payload-v6.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         let drilldown: Value = serde_json::from_str(include_str!(concat!(
@@ -2250,7 +2270,7 @@ mod json_schema_export_tests {
                 .unwrap_or_else(|| panic!("fixture version is required")) = json!(version);
             assert!(validate_aggregate(&obsolete).is_err());
         }
-        for version in [1, 2, 3, 4] {
+        for version in [1, 2, 3, 4, 5] {
             let mut obsolete = review.clone();
             *obsolete
                 .get_mut("schemaVersion")

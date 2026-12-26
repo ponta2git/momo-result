@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "scope": {
     "kind": "overall",
     "matchCount": 12
@@ -61,7 +61,11 @@
         "stabilityBand": "medium",
         "supportCount": 3,
         "actionAdviceScore": 0.123,
-        "relatedCategories": []
+        "relatedCategories": [],
+        "conditionCoverage": {
+          "distinctMatchCount": 8,
+          "overlappingMatchCount": 0
+        }
       },
       "secondaryCards": [],
       "comparisons": [
@@ -93,7 +97,26 @@
               "negativeMean": 2.6,
               "effectEstimate": 0.6666666666666666,
               "minimumEffect": 0.3,
-              "decision": "selected"
+              "decision": "selected",
+              "pairs": {
+                "total": 15,
+                "favorable": 12,
+                "tied": 1,
+                "unfavorable": 2
+              },
+              "withinEventPairs": {
+                "total": 1,
+                "favorable": 0,
+                "tied": 0,
+                "unfavorable": 1
+              },
+              "withinEventEffect": -1,
+              "eventDirections": {
+                "total": 1,
+                "favorable": 0,
+                "tied": 0,
+                "unfavorable": 1
+              }
             },
             {
               "metricId": "playbook.driver.destinationCount",
@@ -101,7 +124,26 @@
               "negativeMean": 0,
               "effectEstimate": 0,
               "minimumEffect": 0.3,
-              "decision": "non_positive"
+              "decision": "non_positive",
+              "pairs": {
+                "total": 15,
+                "favorable": 0,
+                "tied": 15,
+                "unfavorable": 0
+              },
+              "withinEventPairs": {
+                "total": 1,
+                "favorable": 0,
+                "tied": 1,
+                "unfavorable": 0
+              },
+              "withinEventEffect": 0,
+              "eventDirections": {
+                "total": 1,
+                "favorable": 0,
+                "tied": 1,
+                "unfavorable": 0
+              }
             }
           ],
           "examples": {
@@ -137,7 +179,8 @@
                 "value": 1
               }
             }
-          }
+          },
+          "sharedWithRepresentative": null
         }
       ]
     }

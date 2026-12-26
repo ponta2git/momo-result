@@ -1,15 +1,13 @@
+import { useRef } from "react";
+
 import {
   classificationLabel,
-  evidenceStrengthLabel,
-  formatDecimal,
-  formatManYen,
-  formatPercent,
   playbookCategoryLabel,
-  reviewEvidenceLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { SeriesAnalysisSectionLink } from "@/features/seriesComparison/navigation/SeriesAnalysisSectionLink";
+import { SeriesAnalysisReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import { SeriesAnalysisReviewHelpDialog } from "@/features/seriesComparison/page/SeriesAnalysisReviewHelpDialog";
 import {
   purposePanelId,
@@ -19,10 +17,10 @@ import { ReviewSkeleton } from "@/features/seriesComparison/page/SeriesCompariso
 import {
   lowEvidenceStrengthWarningLabel,
   SeriesAnalysisEvidenceStrengthWarning,
-  SeriesAnalysisQualityAdvisory,
 } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
 import type {
   SeriesAnalysisPlaybookCard,
+  SeriesAnalysisPlaybookComparison,
   SeriesComparisonReviewV3,
 } from "@/shared/api/seriesAnalysis";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
@@ -36,11 +34,13 @@ import { compactBadgeClass, badgeToneClass } from "@/shared/ui/status/badgeRecip
 import { contentText } from "@/shared/ui/typography";
 
 export function ReviewView({
+  contentIdentity = "",
   loading,
   onViewChange,
   response,
   showError,
 }: {
+  contentIdentity?: string;
   loading: boolean;
   onViewChange: (view: SeriesAnalysisViewId, options?: { replace?: boolean }) => void;
   response: SeriesComparisonReviewV3 | undefined;
@@ -81,7 +81,7 @@ export function ReviewView({
         <div className="flex flex-wrap items-center justify-end gap-2">
           {response.commonPlaybookTopics.length > 0 ? (
             <h2 className={cn(contentText.heading, "mr-auto")} id="common-playbook-heading">
-              複数人共通の行動仮説
+              複数人に共通する論点
             </h2>
           ) : null}
           <SeriesAnalysisReviewHelpDialog />
@@ -118,7 +118,13 @@ export function ReviewView({
               </MemberSequenceLabel>
             </h2>
             {entry.primaryCard ? (
-              <PlaybookCard card={entry.primaryCard} emphasis />
+              <PlaybookCard
+                card={entry.primaryCard}
+                cardIdentity={`${contentIdentity}:${entry.primaryCard.cardId}`}
+                comparisons={entry.comparisons}
+                emphasis
+                playerName={entry.player.displayName}
+              />
             ) : (
               <div className="flex min-w-0 flex-col items-start justify-between gap-2">
                 <p className={contentText.body}>今回は無理に作戦を変えず、現在の差を確認します。</p>
@@ -131,16 +137,27 @@ export function ReviewView({
               <div className="min-w-0 pt-4">
                 <Disclosure
                   ariaLabel={`${entry.player.displayName}のほかの仮説`}
-                  defaultOpen={navigation?.isMemberExpanded(entry.player.memberId)}
+                  defaultOpen={navigation?.isMemberExpanded(
+                    `${contentIdentity}:${entry.player.memberId}`,
+                  )}
                   onOpenChange={(open) => {
-                    navigation?.rememberMemberExpanded(entry.player.memberId, open);
+                    navigation?.rememberMemberExpanded(
+                      `${contentIdentity}:${entry.player.memberId}`,
+                      open,
+                    );
                   }}
                   panelPadding="sm"
                   summary={`ほかの仮説（${entry.secondaryCards.length}件）`}
                 >
                   <div className="grid gap-6">
                     {entry.secondaryCards.map((card) => (
-                      <PlaybookCard card={card} key={card.cardId} />
+                      <PlaybookCard
+                        card={card}
+                        cardIdentity={`${contentIdentity}:${card.cardId}`}
+                        comparisons={entry.comparisons}
+                        key={card.cardId}
+                        playerName={entry.player.displayName}
+                      />
                     ))}
                   </div>
                 </Disclosure>
@@ -155,11 +172,22 @@ export function ReviewView({
 
 function PlaybookCard({
   card,
+  cardIdentity,
+  comparisons,
   emphasis = false,
+  playerName,
 }: {
   card: SeriesAnalysisPlaybookCard;
+  cardIdentity: string;
+  comparisons: readonly SeriesAnalysisPlaybookComparison[];
   emphasis?: boolean;
+  playerName: string;
 }) {
+  const navigation = useSeriesAnalysisNavigation();
+  const returned =
+    navigation?.returnedMatch?.card === cardIdentity ? navigation.returnedMatch : undefined;
+  const initialFocus = useRef<HTMLAnchorElement>(null);
+  const evidenceTrigger = useRef<HTMLButtonElement>(null);
   return (
     <article className={cn("flex min-w-0 flex-col", emphasis ? "gap-6" : "gap-4 py-1")}>
       <div className="grid gap-2">
@@ -186,15 +214,22 @@ function PlaybookCard({
       />
       <div className="mt-auto grid justify-items-start">
         <Dialog
+          finalFocus={evidenceTrigger}
+          initialFocus={returned ? initialFocus : undefined}
+          open={returned ? true : undefined}
+          onOpenChange={(open) => {
+            if (returned && !open) navigation?.dismissReturnedMatch();
+          }}
           description={[
-            playbookCategoryLabel(card.category),
+            playerName,
+            classificationLabel(card.classification),
             lowEvidenceStrengthWarningLabel(card.evidenceStrength),
           ]
             .filter((entry): entry is string => entry !== null)
             .join("・")}
           title="根拠・注意・試合後の確認"
           trigger={
-            <Button size="sm" variant="quiet">
+            <Button ref={evidenceTrigger} size="sm" variant="quiet">
               根拠・注意・試合後の確認
             </Button>
           }
@@ -208,91 +243,20 @@ function PlaybookCard({
               ]}
               layout="plain"
             />
-            <div>
-              <h3 className={contentText.supporting}>判断材料</h3>
-              <div className="mt-1 grid gap-2">
-                {card.evidence.map((evidence) => {
-                  const countLabel = evidenceCountLabel(evidence, card.targetCount);
-                  const qualityStatus = evidenceQualityStatus(evidence, card.qualityStatus);
-                  return (
-                    <p
-                      className={cn(contentText.body, "tabular-nums")}
-                      key={`${evidence.metricId}:${evidence.label ?? ""}:${evidence.targetCount}:${evidence.value ?? "null"}`}
-                    >
-                      {evidence.label ?? reviewEvidenceLabel(evidence.metricId)}:{" "}
-                      {formatEvidenceValue(evidence.value, evidence.unit)}
-                      {countLabel ? (
-                        <span className={cn(contentText.supporting, "ml-2")}>{countLabel}</span>
-                      ) : null}
-                      {qualityStatus ? (
-                        <span className="ml-2 empty:hidden">
-                          <SeriesAnalysisQualityAdvisory status={qualityStatus} />
-                        </span>
-                      ) : null}
-                      {"method" in evidence && evidence.method ? (
-                        <span className={cn(contentText.supporting, "mt-1 block")}>
-                          開催単位の再標本化（bootstrap）による95%区間:{" "}
-                          {formatDecimal(evidence.confidenceLow)}〜
-                          {formatDecimal(evidence.confidenceHigh)}。
-                        </span>
-                      ) : null}
-                      {"stability" in evidence && evidence.stability !== null ? (
-                        <span className={cn(contentText.supporting, "mt-1 block")}>
-                          開催を一つずつ除いたときの本人基準との差の安定度（0〜1）:{" "}
-                          {formatDecimal(evidence.stability)}
-                        </span>
-                      ) : null}
-                    </p>
-                  );
-                })}
-              </div>
-            </div>
+            <SeriesAnalysisReviewEvidence
+              card={card}
+              comparisons={comparisons}
+              links={{ card: cardIdentity, returned, initialFocus }}
+            />
             <FactList
               ariaLabel="試合後の検証"
               items={[{ id: "check", label: "試合後の検証", value: card.postMatchCheck }]}
               layout="plain"
             />
-            <p className={cn(contentText.supporting, "tabular-nums")}>
-              ぶれにくさ: {evidenceStrengthLabel(card.stabilityBand)}
-            </p>
           </div>
         </Dialog>
         <SeriesAnalysisSectionLink card={card} />
       </div>
     </article>
   );
-}
-
-function evidenceCountLabel(
-  evidence: SeriesAnalysisPlaybookCard["evidence"][number],
-  cardTargetCount: number,
-): string | null {
-  if (evidence.targetCount !== undefined && evidence.targetCount !== cardTargetCount) {
-    return `対象${evidence.targetCount}戦`;
-  }
-  if (
-    evidence.denominator !== undefined &&
-    evidence.denominator !== null &&
-    evidence.denominator !== cardTargetCount
-  ) {
-    return `本人基準${evidence.denominator}戦`;
-  }
-  return null;
-}
-
-function evidenceQualityStatus(
-  evidence: SeriesAnalysisPlaybookCard["evidence"][number],
-  cardQualityStatus: SeriesAnalysisPlaybookCard["qualityStatus"],
-): SeriesAnalysisPlaybookCard["qualityStatus"] | null {
-  const status =
-    evidence.qualityStatus ??
-    (!("status" in evidence) || evidence.status === "hidden" ? cardQualityStatus : evidence.status);
-  return status === cardQualityStatus ? null : status;
-}
-
-function formatEvidenceValue(value: number | null | string, unit: string | undefined): string {
-  if (typeof value === "string") return value;
-  if (unit === "rate") return formatPercent(value);
-  if (unit === "man_yen") return formatManYen(value);
-  return formatDecimal(value);
 }

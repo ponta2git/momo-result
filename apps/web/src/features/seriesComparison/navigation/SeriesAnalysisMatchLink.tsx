@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { Link } from "react-router";
 
 import { cn } from "@/shared/ui/cn";
@@ -9,7 +9,9 @@ export function SeriesAnalysisMatchLink({
   colors,
   focused = false,
   matchId,
+  onNavigate,
   presentation,
+  ref,
   title,
 }: {
   ariaLabel: string;
@@ -17,7 +19,9 @@ export function SeriesAnalysisMatchLink({
   colors?: { background: string; border: string; foreground: string } | undefined;
   focused?: boolean | undefined;
   matchId: string;
+  onNavigate?: (() => void) | undefined;
   presentation: "axis" | "inline" | "rank-cell" | "text";
+  ref?: Ref<HTMLAnchorElement> | undefined;
   title?: string | undefined;
 }) {
   return (
@@ -47,6 +51,18 @@ export function SeriesAnalysisMatchLink({
       }
       title={title}
       to={`/matches/${encodeURIComponent(matchId)}`}
+      ref={ref}
+      onClick={(event) => {
+        if (
+          !event.defaultPrevented &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey
+        )
+          onNavigate?.();
+      }}
     >
       {children}
     </Link>

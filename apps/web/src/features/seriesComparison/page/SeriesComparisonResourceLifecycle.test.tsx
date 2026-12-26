@@ -86,7 +86,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(hypothesis.closest("[inert]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
     expect(
-      within(screen.getByRole("dialog")).getByText(/収益上位時の勝率: 60%/u),
+      within(screen.getByRole("dialog")).getByText(/勝利3戦で平均2.33回、非勝利2戦で平均1回/u),
     ).toBeInTheDocument();
   });
 

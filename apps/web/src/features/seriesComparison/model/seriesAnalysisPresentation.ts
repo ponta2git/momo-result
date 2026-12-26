@@ -201,14 +201,6 @@ export function highlightMetricLabel(metricId: string): string {
   return highlightMetricLabels.get(metricId) ?? "比較上位";
 }
 
-const reviewEvidenceLabels = new Map([
-  ["revenue.topWinRate", "収益上位時の勝率"],
-  ["playbook.driver.destinationCount", "目的地到着数との関係"],
-  ["playbook.driver.revenueRank", "物件収益順位との関係"],
-  ["playbook.driver.incidentAvoidance", "事故回避との関係"],
-  ["playbook.driver.cardShop", "カード売り場との関係"],
-]);
-
 export function formatHighlightValue(metricId: string, value: number): string {
   if (metricId === "assets.average" || metricId === "revenue.average") {
     return formatManYen(value);
@@ -216,10 +208,6 @@ export function formatHighlightValue(metricId: string, value: number): string {
   if (metricId === "podium.rate") return formatPercent(value);
   if (metricId === "rank.average") return `${formatDecimal(value)}位`;
   return formatDecimal(value);
-}
-
-export function reviewEvidenceLabel(metricId: string): string {
-  return reviewEvidenceLabels.get(metricId) ?? "判断材料";
 }
 
 export function playerName(players: SeriesAnalysisPlayer[], memberId: string): string {

@@ -15,13 +15,14 @@ use crate::{
     stats::{average, cliffs_delta, percentile_i32, quality_status, rate, round},
 };
 
+mod examples;
 mod presentation;
 mod statistics;
 mod template;
 
 #[cfg(test)]
-use presentation::conditional_quality_status;
-use presentation::{candidate_json, common_topic_json};
+use presentation::{candidate_json, conditional_quality_status};
+use presentation::{common_topic_json, playbook_json};
 use template::action_connection;
 
 const PRIOR_WEIGHT: f64 = 8.0;
@@ -44,6 +45,36 @@ enum Category {
     Accident,
 }
 
+const CATEGORIES: [Category; 8] = [
+    Category::Revenue,
+    Category::Destination,
+    Category::Assets,
+    Category::PlayOrder,
+    Category::Ginji,
+    Category::Recovery,
+    Category::DestinationPositive,
+    Category::Accident,
+];
+
+pub(crate) fn review_metrics(
+    category: &str,
+    positive: usize,
+    negative: usize,
+) -> impl Iterator<Item = (&'static str, f64)> {
+    CATEGORIES
+        .into_iter()
+        .find(|item| item.code() == category)
+        .into_iter()
+        .flat_map(move |item| {
+            drivers(item).iter().map(move |driver| {
+                (
+                    driver.metric_id(),
+                    minimum_effect(item, *driver, positive, negative),
+                )
+            })
+        })
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Driver {
     RevenueRank,
@@ -58,8 +89,24 @@ enum OutcomeSplit {
     Podium,
 }
 
-#[derive(Clone, Debug)]
+struct Assessment {
+    category: Category,
+    play_order: Option<i32>,
+    raw_symptom: f64,
+    candidate: Option<Candidate>,
+    weak_symptom: bool,
+    positive: Value,
+    negative: Value,
+    event_count: usize,
+    metrics: Vec<DriverContrast>,
+    examples: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct DriverContrast {
+    positive_mean: f64,
+    negative_mean: f64,
+    minimum_effect: f64,
     driver: Driver,
     effect: f64,
     mean_difference: f64,
@@ -71,8 +118,8 @@ struct DriverContrast {
 struct Candidate {
     member_id: String,
     category: Category,
+    play_order: Option<i32>,
     raw_symptom: f64,
-    normalized_symptom: f64,
     shrunk_symptom: f64,
     contrast: DriverContrast,
     confidence_high: Option<f64>,
@@ -105,10 +152,10 @@ pub(super) fn build(
     data_quality: Option<Value>,
 ) -> Value {
     let revenue_ranks = competition_ranks_by_match(rows, |row| row.revenue_man_yen);
-    let mut candidates = players
+    let mut assessments = players
         .iter()
-        .flat_map(|member_id| {
-            player_candidates(
+        .map(|member_id| {
+            player_assessments(
                 member_id,
                 player_matches_by_member
                     .get(member_id)
@@ -117,37 +164,17 @@ pub(super) fn build(
             )
         })
         .collect::<Vec<_>>();
-    let common_topics = apply_peer_selection(&mut candidates, players);
-
+    let common_topics = apply_peer_selection(
+        assessments
+            .iter_mut()
+            .flatten()
+            .filter_map(|item| item.candidate.as_mut()),
+        players,
+    );
     let playbook = players
         .iter()
-        .map(|member_id| {
-            let mut selected = candidates
-                .iter()
-                .filter(|candidate| candidate.member_id == *member_id && candidate.retained)
-                .collect::<Vec<_>>();
-            selected.sort_by(|left, right| {
-                right
-                    .supported_across_events
-                    .cmp(&left.supported_across_events)
-                    .then_with(|| {
-                        right
-                            .action_advice_score
-                            .total_cmp(&left.action_advice_score)
-                    })
-                    .then_with(|| left.category.cmp(&right.category))
-            });
-            let cards = selected
-                .into_iter()
-                .take(3)
-                .map(candidate_json)
-                .collect::<Vec<_>>();
-            json!({
-                "player": { "memberId": member_id },
-                "primaryCard": cards.first().cloned(),
-                "secondaryCards": cards.into_iter().skip(1).collect::<Vec<_>>(),
-            })
-        })
+        .zip(&assessments)
+        .map(|(member_id, items)| playbook_json(member_id, items))
         .collect::<Vec<_>>();
     let match_count = rows
         .iter()
@@ -176,202 +203,107 @@ pub(super) fn build(
     })
 }
 
-fn player_candidates(
+fn player_assessments(
     member_id: &str,
     rows: &[&PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
-) -> Vec<Candidate> {
+) -> Vec<Assessment> {
     if rows.len() < MINIMUM_CONDITIONAL_COUNT {
         return Vec::new();
     }
-    let mut candidates = Vec::new();
-    push_matching_candidate(
-        &mut candidates,
-        CandidateContext::new(
-            member_id,
-            Category::Revenue,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Win,
-        ),
-        |row| revenue_rank_score(revenue_ranks, row).is_some_and(|score| score >= 3.5),
-    );
-    push_matching_candidate(
-        &mut candidates,
-        CandidateContext::new(
-            member_id,
-            Category::Destination,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Podium,
-        ),
-        |row| row.incidents.destination == 0,
-    );
-    push_low_asset_candidate(&mut candidates, member_id, rows, revenue_ranks);
-    push_worst_order_candidate(&mut candidates, member_id, rows, revenue_ranks);
-    push_matching_candidate(
-        &mut candidates,
-        CandidateContext::new(
-            member_id,
-            Category::Ginji,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Podium,
-        ),
-        |row| row.incidents.suri_no_ginji > 0,
-    );
-    let recovery = recovery_rows(rows);
-    push_candidate(
-        &mut candidates,
-        make_candidate(
-            member_id,
-            Category::Recovery,
-            &recovery,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Podium,
-        ),
-    );
-    push_matching_candidate(
-        &mut candidates,
-        CandidateContext::new(
-            member_id,
-            Category::DestinationPositive,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Podium,
-        ),
-        |row| row.incidents.destination > 0,
-    );
-    push_matching_candidate(
-        &mut candidates,
-        CandidateContext::new(
-            member_id,
-            Category::Accident,
-            rows,
-            revenue_ranks,
-            OutcomeSplit::Podium,
-        ),
-        |row| row.incidents.suri_no_ginji > 0 || row.incidents.minus_station > 0,
-    );
-    candidates
-}
-
-#[derive(Clone, Copy)]
-struct CandidateContext<'a> {
-    member_id: &'a str,
-    category: Category,
-    baseline_rows: &'a [&'a PlayerMatchInput],
-    revenue_ranks: &'a CompetitionRanks<'a>,
-    split: OutcomeSplit,
-}
-
-impl<'a> CandidateContext<'a> {
-    const fn new(
-        member_id: &'a str,
-        category: Category,
-        baseline_rows: &'a [&'a PlayerMatchInput],
-        revenue_ranks: &'a CompetitionRanks<'a>,
-        split: OutcomeSplit,
-    ) -> Self {
-        Self {
-            member_id,
-            category,
-            baseline_rows,
-            revenue_ranks,
-            split,
-        }
-    }
-}
-
-fn push_matching_candidate(
-    candidates: &mut Vec<Candidate>,
-    context: CandidateContext<'_>,
-    predicate: impl Fn(&PlayerMatchInput) -> bool,
-) {
-    let target_rows = context
-        .baseline_rows
-        .iter()
-        .copied()
-        .filter(|row| predicate(row))
-        .collect::<Vec<_>>();
-    push_candidate(
-        candidates,
-        make_candidate(
-            context.member_id,
-            context.category,
-            &target_rows,
-            context.baseline_rows,
-            context.revenue_ranks,
-            context.split,
-        ),
-    );
-}
-
-fn push_low_asset_candidate(
-    candidates: &mut Vec<Candidate>,
-    member_id: &str,
-    rows: &[&PlayerMatchInput],
-    revenue_ranks: &CompetitionRanks<'_>,
-) {
     let assets = rows
         .iter()
         .map(|row| row.total_assets_man_yen)
         .collect::<Vec<_>>();
-    if let Some(limit) = percentile_i32(&assets, 0.25) {
-        push_matching_candidate(
-            candidates,
-            CandidateContext::new(
-                member_id,
-                Category::Assets,
-                rows,
-                revenue_ranks,
-                OutcomeSplit::Podium,
-            ),
-            |row| f64::from(row.total_assets_man_yen) <= limit,
-        );
+    let low_assets = percentile_i32(&assets, 0.25);
+    let worst_order = worst_play_order(rows);
+    CATEGORIES
+        .into_iter()
+        .filter_map(|category| {
+            let target =
+                rows.iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(index, row)| {
+                        let relevant = match category {
+                            Category::Revenue => revenue_rank_score(revenue_ranks, row)
+                                .is_some_and(|score| score >= 3.5),
+                            Category::Destination => row.incidents.destination == 0,
+                            Category::Assets => low_assets
+                                .is_some_and(|limit| f64::from(row.total_assets_man_yen) <= limit),
+                            Category::PlayOrder => Some(row.play_order) == worst_order,
+                            Category::Ginji => row.incidents.suri_no_ginji > 0,
+                            Category::Recovery => follows_lower_finish(rows, index),
+                            Category::DestinationPositive => row.incidents.destination > 0,
+                            Category::Accident => {
+                                row.incidents.suri_no_ginji > 0 || row.incidents.minus_station > 0
+                            }
+                        };
+                        relevant.then_some(row)
+                    })
+                    .collect::<Vec<_>>();
+            assess(member_id, category, &target, rows, revenue_ranks)
+        })
+        .collect()
+}
+
+const fn outcome_split(category: Category) -> OutcomeSplit {
+    if matches!(category, Category::Revenue) {
+        OutcomeSplit::Win
+    } else {
+        OutcomeSplit::Podium
     }
 }
 
-fn push_worst_order_candidate(
-    candidates: &mut Vec<Candidate>,
-    member_id: &str,
-    rows: &[&PlayerMatchInput],
-    revenue_ranks: &CompetitionRanks<'_>,
-) {
-    if let Some(worst_order) = worst_play_order(rows) {
-        push_matching_candidate(
-            candidates,
-            CandidateContext::new(
-                member_id,
-                Category::PlayOrder,
-                rows,
-                revenue_ranks,
-                OutcomeSplit::Podium,
-            ),
-            |row| row.play_order == worst_order,
-        );
-    }
+fn outcome_groups<'a>(
+    rows: &[&'a PlayerMatchInput],
+    split: OutcomeSplit,
+) -> (Vec<&'a PlayerMatchInput>, Vec<&'a PlayerMatchInput>) {
+    rows.iter().copied().partition(|row| match split {
+        OutcomeSplit::Win => row.rank == 1,
+        OutcomeSplit::Podium => row.rank <= 2,
+    })
 }
 
-fn push_candidate(candidates: &mut Vec<Candidate>, candidate: Option<Candidate>) {
-    if let Some(candidate) = candidate {
-        candidates.push(candidate);
+fn group_summary(rows: &[&PlayerMatchInput]) -> Value {
+    let mut ginji_only = 0_usize;
+    let mut minus_only = 0_usize;
+    let mut both = 0_usize;
+    for row in rows {
+        match (
+            row.incidents.suri_no_ginji > 0,
+            row.incidents.minus_station > 0,
+        ) {
+            (true, false) => ginji_only += 1,
+            (false, true) => minus_only += 1,
+            (true, true) => both += 1,
+            (false, false) => {}
+        }
     }
+    json!({ "count": rows.len(), "ginjiOnly": ginji_only, "minusOnly": minus_only, "both": both })
 }
 
-fn make_candidate(
+fn assess(
     member_id: &str,
     category: Category,
     target_rows: &[&PlayerMatchInput],
     baseline_rows: &[&PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
-    split: OutcomeSplit,
-) -> Option<Candidate> {
+) -> Option<Assessment> {
     let target_count = target_rows.len();
     if target_count < MINIMUM_CONDITIONAL_COUNT {
         return None;
     }
+    let split = outcome_split(category);
+    let (positive, negative) = outcome_groups(target_rows, split);
+    if positive.is_empty() || negative.is_empty() {
+        return None;
+    }
+    let play_order = if category == Category::PlayOrder {
+        Some(target_rows.first()?.play_order)
+    } else {
+        None
+    };
     let raw_symptom = symptom(category, target_rows, baseline_rows)?;
     let normalized_symptom = if category == Category::Revenue {
         raw_symptom
@@ -379,74 +311,80 @@ fn make_candidate(
         raw_symptom / 3.0
     };
     let shrunk_symptom = shrink(normalized_symptom, target_count);
-    if shrunk_symptom.abs() < MINIMUM_SHRUNK_SYMPTOM {
-        return None;
-    }
-
-    let positive = target_rows
-        .iter()
-        .copied()
-        .filter(|row| match split {
-            OutcomeSplit::Win => row.rank == 1,
-            OutcomeSplit::Podium => row.rank <= 2,
-        })
-        .collect::<Vec<_>>();
-    let negative = target_rows
-        .iter()
-        .copied()
-        .filter(|row| match split {
-            OutcomeSplit::Win => row.rank != 1,
-            OutcomeSplit::Podium => row.rank >= 3,
-        })
-        .collect::<Vec<_>>();
-    if positive.is_empty() || negative.is_empty() {
-        return None;
-    }
-    let contrast = strongest_driver(category, &positive, &negative, revenue_ranks)?;
-    let symptom_events =
-        statistics::event_contrast(target_rows, baseline_rows, raw_symptom, |row| {
-            Some(if category == Category::Revenue {
-                if row.rank == 1 { 1.0 } else { 0.0 }
-            } else {
-                rank_score(row)
+    let weak_symptom = shrunk_symptom.abs() < MINIMUM_SHRUNK_SYMPTOM;
+    let metrics = driver_contrasts(category, &positive, &negative, revenue_ranks);
+    let selected = strongest_driver(&metrics).filter(|_| !weak_symptom);
+    let examples = selected.and_then(|contrast| {
+        examples::pairs(
+            contrast.driver,
+            &positive,
+            &negative,
+            baseline_rows,
+            revenue_ranks,
+        )
+    });
+    let candidate = selected.and_then(|contrast| {
+        let symptom_events =
+            statistics::event_contrast(target_rows, baseline_rows, raw_symptom, |row| {
+                Some(if category == Category::Revenue {
+                    if row.rank == 1 { 1.0 } else { 0.0 }
+                } else {
+                    rank_score(row)
+                })
+            })?;
+        let supported_across_events = positive.len().min(negative.len()) >= 2
+            && symptom_events.consistent
+            && statistics::event_contrast(&positive, &negative, contrast.mean_difference, |row| {
+                driver_value(contrast.driver, row, revenue_ranks)
             })
-        })?;
-    let supported_across_events = positive.len().min(negative.len()) >= 2
-        && symptom_events.consistent
-        && statistics::event_contrast(&positive, &negative, contrast.mean_difference, |row| {
-            driver_value(contrast.driver, row, revenue_ranks)
-        })
-        .is_some_and(|event| event.consistent);
-    let interval = matches!(category, Category::Accident | Category::DestinationPositive)
-        .then(|| {
-            statistics::event_bootstrap_interval(
-                member_id,
-                category.code(),
-                contrast.driver.metric_id(),
-                target_rows,
-                |sampled| driver_effect(contrast.driver, sampled, split, revenue_ranks),
-            )
-        })
-        .flatten();
+            .is_some_and(|event| event.consistent);
+        let interval = matches!(category, Category::Accident | Category::DestinationPositive)
+            .then(|| {
+                statistics::event_bootstrap_interval(
+                    member_id,
+                    category.code(),
+                    contrast.driver.metric_id(),
+                    target_rows,
+                    |sampled| driver_effect(contrast.driver, sampled, split, revenue_ranks),
+                )
+            })
+            .flatten();
 
-    Some(Candidate {
-        member_id: String::from(member_id),
+        Some(Candidate {
+            member_id: String::from(member_id),
+            category,
+            play_order,
+            raw_symptom,
+            shrunk_symptom,
+            contrast,
+            confidence_high: interval.map(|value| value.high),
+            confidence_low: interval.map(|value| value.low),
+            event_stability: symptom_events.stability,
+            supported_across_events,
+            target_count,
+            baseline_count: baseline_rows.len(),
+            action_connection: action_connection(category),
+            peer_distinctiveness: 1.0,
+            commonness_penalty: 1.0,
+            retained: true,
+            action_advice_score: 0.0,
+        })
+    });
+    Some(Assessment {
         category,
+        play_order,
         raw_symptom,
-        normalized_symptom,
-        shrunk_symptom,
-        contrast,
-        confidence_high: interval.map(|value| value.high),
-        confidence_low: interval.map(|value| value.low),
-        event_stability: symptom_events.stability,
-        supported_across_events,
-        target_count,
-        baseline_count: baseline_rows.len(),
-        action_connection: action_connection(category),
-        peer_distinctiveness: 1.0,
-        commonness_penalty: 1.0,
-        retained: true,
-        action_advice_score: 0.0,
+        candidate,
+        weak_symptom,
+        positive: group_summary(&positive),
+        negative: group_summary(&negative),
+        event_count: target_rows
+            .iter()
+            .map(|row| &row.held_event_id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        metrics,
+        examples,
     })
 }
 
@@ -456,22 +394,7 @@ fn driver_effect(
     split: OutcomeSplit,
     revenue_ranks: &CompetitionRanks<'_>,
 ) -> Option<f64> {
-    let positive = rows
-        .iter()
-        .copied()
-        .filter(|row| match split {
-            OutcomeSplit::Win => row.rank == 1,
-            OutcomeSplit::Podium => row.rank <= 2,
-        })
-        .collect::<Vec<_>>();
-    let negative = rows
-        .iter()
-        .copied()
-        .filter(|row| match split {
-            OutcomeSplit::Win => row.rank != 1,
-            OutcomeSplit::Podium => row.rank >= 3,
-        })
-        .collect::<Vec<_>>();
+    let (positive, negative) = outcome_groups(rows, split);
     if positive.is_empty() || negative.is_empty() {
         return None;
     }
@@ -503,14 +426,12 @@ fn symptom(
     }
 }
 
-fn strongest_driver(
+fn driver_contrasts(
     category: Category,
     positive: &[&PlayerMatchInput],
     negative: &[&PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
-) -> Option<DriverContrast> {
-    let target_count = positive.len().saturating_add(negative.len());
-    let early = target_count >= EARLY_CONDITIONAL_COUNT && positive.len().min(negative.len()) >= 2;
+) -> Vec<DriverContrast> {
     drivers(category)
         .iter()
         .filter_map(|driver| {
@@ -520,23 +441,56 @@ fn strongest_driver(
                 return None;
             }
             let effect = cliffs_delta(&positive_values, &negative_values);
-            let mean_difference = average(&positive_values)? - average(&negative_values)?;
-            let minimum = if target_count >= PRIMARY_CONDITIONAL_COUNT
-                || (early && *driver == early_driver(category))
-            {
-                PRIMARY_DRIVER_EFFECT
-            } else {
-                REFERENCE_DRIVER_EFFECT
-            };
-            // Never recommend a direction contradicted by the displayed mean.
-            (effect >= minimum && mean_difference > 0.0).then_some(DriverContrast {
+            let positive_mean = average(&positive_values)?;
+            let negative_mean = average(&negative_values)?;
+            Some(DriverContrast {
+                positive_mean: natural_value(*driver, positive_mean),
+                negative_mean: natural_value(*driver, negative_mean),
+                mean_difference: positive_mean - negative_mean,
+                minimum_effect: minimum_effect(category, *driver, positive.len(), negative.len()),
                 driver: *driver,
                 effect,
-                mean_difference,
                 positive_count: positive.len(),
                 negative_count: negative.len(),
             })
         })
+        .collect()
+}
+
+fn minimum_effect(category: Category, driver: Driver, positive: usize, negative: usize) -> f64 {
+    let target_count = positive.saturating_add(negative);
+    let early = target_count >= EARLY_CONDITIONAL_COUNT && positive.min(negative) >= 2;
+    if target_count >= PRIMARY_CONDITIONAL_COUNT || (early && driver == early_driver(category)) {
+        PRIMARY_DRIVER_EFFECT
+    } else {
+        REFERENCE_DRIVER_EFFECT
+    }
+}
+
+fn natural_value(driver: Driver, score: f64) -> f64 {
+    match driver {
+        Driver::RevenueRank => 5.0 - score,
+        Driver::MinusStationAvoidance => score.abs(),
+        Driver::Destination | Driver::CardShop => score,
+    }
+}
+
+fn rejection_reason(metric: &DriverContrast) -> Option<&'static str> {
+    // Never recommend a direction contradicted by the observed mean.
+    if metric.mean_difference <= 0.0 {
+        Some("non_positive")
+    } else if metric.effect < metric.minimum_effect {
+        Some("below_threshold")
+    } else {
+        None
+    }
+}
+
+fn strongest_driver(metrics: &[DriverContrast]) -> Option<DriverContrast> {
+    metrics
+        .iter()
+        .copied()
+        .filter(|metric| rejection_reason(metric).is_none())
         .max_by(|left, right| {
             left.effect
                 .total_cmp(&right.effect)
@@ -599,71 +553,47 @@ fn driver_value(
     }
 }
 
-fn apply_peer_selection(candidates: &mut [Candidate], players: &[String]) -> Vec<CommonTopic> {
+fn apply_peer_selection<'a>(
+    candidates: impl IntoIterator<Item = &'a mut Candidate>,
+    players: &[String],
+) -> Vec<CommonTopic> {
     let player_position = players
         .iter()
         .enumerate()
         .map(|(index, member_id)| (member_id.as_str(), index))
         .collect::<BTreeMap<_, _>>();
-    let mut indexes_by_category = BTreeMap::<Category, Vec<usize>>::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        indexes_by_category
+    let mut by_category = BTreeMap::<Category, Vec<&mut Candidate>>::new();
+    for candidate in candidates {
+        by_category
             .entry(candidate.category)
             .or_default()
-            .push(index);
+            .push(candidate);
     }
     let mut topics = Vec::new();
-    for (&category, indexes) in &mut indexes_by_category {
-        indexes.sort_by(|left, right| {
-            candidates
-                .get(*right)
-                .zip(candidates.get(*left))
-                .map_or_else(
-                    || left.cmp(right),
-                    |(right_candidate, left_candidate)| {
-                        right_candidate
-                            .supported_across_events
-                            .cmp(&left_candidate.supported_across_events)
-                            .then_with(|| {
-                                candidate_strength(right_candidate)
-                                    .total_cmp(&candidate_strength(left_candidate))
-                            })
-                            .then_with(|| {
-                                player_position
-                                    .get(left_candidate.member_id.as_str())
-                                    .cmp(&player_position.get(right_candidate.member_id.as_str()))
-                            })
-                    },
-                )
-        });
-        if indexes.len() >= 3 {
-            let mut player_ids = indexes
-                .iter()
-                .filter_map(|index| {
-                    candidates
-                        .get(*index)
-                        .map(|candidate| candidate.member_id.clone())
+    for (&category, items) in &mut by_category {
+        items.sort_by(|left, right| {
+            right
+                .supported_across_events
+                .cmp(&left.supported_across_events)
+                .then_with(|| candidate_strength(right).total_cmp(&candidate_strength(left)))
+                .then_with(|| {
+                    player_position
+                        .get(left.member_id.as_str())
+                        .cmp(&player_position.get(right.member_id.as_str()))
                 })
+        });
+        if items.len() >= 3 {
+            let mut player_ids = items
+                .iter()
+                .map(|item| item.member_id.clone())
                 .collect::<Vec<_>>();
-            player_ids.sort_by_key(|member_id| {
-                player_position
-                    .get(member_id.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX)
-            });
+            player_ids.sort_by_key(|member_id| player_position.get(member_id.as_str()));
             topics.push(CommonTopic {
                 category,
                 player_ids,
-                candidate_count: indexes.len(),
-                supported_across_events: indexes.iter().any(|&i| {
-                    candidates
-                        .get(i)
-                        .is_some_and(|item| item.supported_across_events)
-                }),
-                strongest_score: indexes
-                    .first()
-                    .and_then(|index| candidates.get(*index))
-                    .map_or(0.0, candidate_strength),
+                candidate_count: items.len(),
+                supported_across_events: items.iter().any(|item| item.supported_across_events),
+                strongest_score: items.first().map_or(0.0, |item| candidate_strength(item)),
             });
         }
     }
@@ -680,20 +610,33 @@ fn apply_peer_selection(candidates: &mut [Candidate], players: &[String]) -> Vec
             .then_with(|| left.category.cmp(&right.category))
     });
     topics.truncate(2);
-    for (category, indexes) in indexes_by_category {
+    for (category, items) in by_category {
         let shown = topics.iter().any(|topic| topic.category == category);
-        for (position, index) in indexes.into_iter().enumerate() {
-            if let Some(candidate) = candidates.get_mut(index) {
-                candidate.peer_distinctiveness = peer_weight(position);
-                if shown {
-                    candidate.commonness_penalty = if position == 0 { 0.90 } else { 0.75 };
-                    candidate.retained = position < 2;
-                }
-                candidate.action_advice_score = action_advice_score(candidate);
+        for (position, candidate) in items.into_iter().enumerate() {
+            candidate.peer_distinctiveness = peer_weight(position);
+            if shown {
+                candidate.commonness_penalty = if position == 0 { 0.90 } else { 0.75 };
+                candidate.retained = position < 2;
             }
+            candidate.action_advice_score = action_advice_score(candidate);
         }
     }
     topics
+}
+
+pub(crate) fn review_classification(
+    target_count: usize,
+    consistent: bool,
+    effect: f64,
+    symptom: f64,
+) -> &'static str {
+    if target_count < PRIMARY_CONDITIONAL_COUNT || !consistent || effect < REFERENCE_DRIVER_EFFECT {
+        "verify"
+    } else if symptom < 0.0 {
+        "revise"
+    } else {
+        "reproduce"
+    }
 }
 
 fn action_advice_score(candidate: &Candidate) -> f64 {
@@ -758,14 +701,12 @@ fn worst_play_order(rows: &[&PlayerMatchInput]) -> Option<i32> {
     super::signals::compare_play_orders(cells).worst
 }
 
-fn recovery_rows<'a>(rows: &[&'a PlayerMatchInput]) -> Vec<&'a PlayerMatchInput> {
+fn follows_lower_finish(rows: &[&PlayerMatchInput], index: usize) -> bool {
     // Member rows retain the canonical event and match order used by momentum.
-    rows.windows(2)
-        .filter_map(|pair| match pair {
-            [previous, current] if previous.rank >= 3 => Some(*current),
-            _ => None,
-        })
-        .collect()
+    index
+        .checked_sub(1)
+        .and_then(|previous| rows.get(previous))
+        .is_some_and(|row| row.rank >= 3)
 }
 
 fn revenue_rank_score(ranks: &CompetitionRanks<'_>, row: &PlayerMatchInput) -> Option<f64> {
@@ -819,7 +760,8 @@ mod tests {
         let second = row(2, 2, 1);
         first.played_at.clone_from(&second.played_at);
         first.match_id = "z".to_owned();
-        assert_eq!(recovery_rows(&[&first, &second]), vec![&second]);
+        assert!(!follows_lower_finish(&[&first, &second], 0));
+        assert!(follows_lower_finish(&[&first, &second], 1));
         assert_eq!(worst_play_order(&[&first; 3]), None);
         let tied = row(3, 2, 3);
         assert_eq!(
@@ -839,6 +781,10 @@ mod tests {
     }
 
     fn shop_candidate(good: &[i32], bad: &[i32], single_event: bool) -> Option<Candidate> {
+        shop_assessment(good, bad, single_event)?.candidate
+    }
+
+    fn shop_assessment(good: &[i32], bad: &[i32], single_event: bool) -> Option<Assessment> {
         let mut owned = Vec::new();
         for (index, count) in good.iter().chain(bad).enumerate() {
             let mut game = row(
@@ -858,21 +804,14 @@ mod tests {
         let baseline = owned.iter().collect::<Vec<_>>();
         let target = baseline.get(..target_count)?;
         let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-        make_candidate(
-            "member-1",
-            Category::Destination,
-            target,
-            &baseline,
-            &ranks,
-            OutcomeSplit::Podium,
-        )
+        assess("member-1", Category::Destination, target, &baseline, &ranks)
     }
 
     #[test]
     fn early_card_uses_the_preselected_driver_and_matches_all_action_copy() {
         // One win and two ties per podium result give δ = 1/3 for the shop only.
         let card = shop_candidate(&[1, 1], &[0, 1, 1], false)
-            .map(|candidate| candidate_json(&candidate))
+            .map(|candidate| candidate_json(&candidate, &[]))
             .unwrap_or_default();
         assert_eq!(card.get("classification"), Some(&json!("verify")));
         assert_eq!(card.get("supportCount"), Some(&json!(2)));
@@ -910,12 +849,12 @@ mod tests {
         let check = |losing_games: &[PlayerMatchInput]| {
             let positive = good.iter().collect::<Vec<_>>();
             let negative = losing_games.iter().collect::<Vec<_>>();
-            strongest_driver(
+            strongest_driver(&driver_contrasts(
                 Category::Destination,
                 &positive,
                 &negative,
                 &BTreeMap::new(),
-            )
+            ))
         };
         let [first, _, _] = &mut bad;
         first.incidents.minus_station = 1;
@@ -939,7 +878,7 @@ mod tests {
             (vec![1; 2], vec![0, 0, 1, 1, 1, 1], false, "verify"),
         ] {
             let result =
-                shop_candidate(&good, &bad, single_event).map(|value| candidate_json(&value));
+                shop_candidate(&good, &bad, single_event).map(|value| candidate_json(&value, &[]));
             assert_eq!(
                 result.as_ref().and_then(|card| card.get("classification")),
                 Some(&json!(expected))
@@ -1011,10 +950,11 @@ mod tests {
             }
             let baseline = rows.iter().collect::<Vec<_>>();
             let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-            player_candidates("member-1", &baseline, &ranks)
+            player_assessments("member-1", &baseline, &ranks)
                 .iter()
-                .find(|candidate| candidate.category == Category::Destination)
-                .map(candidate_json)
+                .find(|item| item.category == Category::Destination)
+                .and_then(|item| item.candidate.as_ref())
+                .map(|item| candidate_json(item, &[]))
         };
         assert!(
             proposal([0, 2, 2], [0, 0, 0]).is_none(),
@@ -1063,10 +1003,11 @@ mod tests {
         let mut all = baseline.clone();
         all.push(&leader);
         let ranks = competition_ranks_by_match(&all, |game| game.revenue_man_yen);
-        let card = player_candidates("member-1", &baseline, &ranks)
+        let card = player_assessments("member-1", &baseline, &ranks)
             .iter()
-            .find(|candidate| candidate.category == Category::Revenue)
-            .map(candidate_json)
+            .find(|item| item.category == Category::Revenue)
+            .and_then(|item| item.candidate.as_ref())
+            .map(|item| candidate_json(item, &[]))
             .unwrap_or_default();
         assert_eq!(card.get("targetCount"), Some(&json!(3)));
         assert_eq!(card.pointer("/evidence/1/value"), Some(&json!(2.0)));
@@ -1089,14 +1030,279 @@ mod tests {
         other_bad.incidents.minus_station = 1;
         let negative = [&bad, &other_bad];
         assert!(
-            strongest_driver(Category::Accident, &[&good], &negative, &BTreeMap::new()).is_none()
+            strongest_driver(&driver_contrasts(
+                Category::Accident,
+                &[&good],
+                &negative,
+                &BTreeMap::new()
+            ))
+            .is_none()
         );
         good.incidents.destination = 1;
         assert_eq!(
-            strongest_driver(Category::Accident, &[&good], &negative, &BTreeMap::new())
-                .map(|c| c.driver),
+            strongest_driver(&driver_contrasts(
+                Category::Accident,
+                &[&good],
+                &negative,
+                &BTreeMap::new()
+            ))
+            .map(|c| c.driver),
             Some(Driver::Destination)
         );
+    }
+
+    #[test]
+    fn weakest_order_and_event_support_belong_to_each_condition() {
+        let games = [2, 3, 4, 1, 1, 1]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, rank)| {
+                let mut game = row(i32::try_from(i.checked_add(1)?).ok()?, 1, rank);
+                game.play_order = if i < 3 { 3 } else { 1 };
+                Some(game)
+            })
+            .collect::<Vec<_>>();
+        let baseline = games.iter().collect::<Vec<_>>();
+        let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
+        let mut items = player_assessments("member-1", &baseline, &ranks);
+        items.retain(|item| item.category == Category::PlayOrder);
+        let playbook = playbook_json("member-1", &items);
+        assert_eq!(
+            playbook.pointer("/comparisons/0/playOrder"),
+            Some(&json!(3))
+        );
+        assert_eq!(
+            playbook.pointer("/comparisons/0/symptomDifference"),
+            Some(&json!(-1.0))
+        );
+        assert_eq!(
+            playbook.pointer("/comparisons/0/eventSupport"),
+            Some(&json!("small_group"))
+        );
+        assert!(
+            playbook
+                .pointer("/primaryCard/triggerCondition")
+                .and_then(Value::as_str)
+                .is_some_and(|trigger| trigger.contains("3番手"))
+        );
+        for (same_event, support) in [(true, "event_dependent"), (false, "consistent")] {
+            let assessments = shop_assessment(&[1, 1], &[0; 6], same_event)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let compared = playbook_json("member-1", &assessments);
+            assert_eq!(
+                compared.pointer("/comparisons/0/playOrder"),
+                Some(&Value::Null)
+            );
+            assert_eq!(
+                compared.pointer("/comparisons/0/eventSupport"),
+                Some(&json!(support))
+            );
+        }
+    }
+
+    #[test]
+    fn ranking_reserves_slots_for_distinct_actions_without_pooling_matches() {
+        let mut items = Vec::new();
+        for (category, driver, priority, retained) in [
+            (Category::Revenue, Driver::Destination, 0.1, true),
+            (Category::Destination, Driver::CardShop, 0.5, true),
+            (Category::Assets, Driver::RevenueRank, 0.6, true),
+            (Category::PlayOrder, Driver::CardShop, 0.7, true),
+            (Category::Ginji, Driver::RevenueRank, 0.8, false),
+            (Category::Recovery, Driver::MinusStationAvoidance, 0.3, true),
+        ] {
+            let Some(mut item) = shop_assessment(&[2, 2], &[0; 6], false) else {
+                continue;
+            };
+            let Some(candidate) = item.candidate.as_mut() else {
+                continue;
+            };
+            candidate.action_advice_score = priority;
+            candidate.retained = retained;
+            candidate.category = category;
+            candidate.contrast.driver = driver;
+            item.category = category;
+            items.push(item);
+        }
+        let playbook = playbook_json("member-1", &items);
+        assert_eq!(
+            playbook.pointer("/primaryCard/category"),
+            Some(&json!("playOrder"))
+        );
+        assert_eq!(
+            playbook.pointer("/primaryCard/relatedCategories"),
+            Some(&json!(["destination"]))
+        );
+        assert_eq!(
+            playbook.pointer("/primaryCard/targetCount"),
+            Some(&json!(8))
+        );
+        assert_eq!(
+            playbook.pointer("/secondaryCards/0/category"),
+            Some(&json!("assets"))
+        );
+        assert_eq!(
+            playbook.pointer("/secondaryCards/0/relatedCategories"),
+            Some(&json!([]))
+        );
+        assert_eq!(
+            playbook.pointer("/secondaryCards/1/category"),
+            Some(&json!("recovery"))
+        );
+        let statuses = playbook
+            .get("comparisons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("status").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            statuses,
+            [
+                "limit",
+                "related",
+                "secondary",
+                "primary",
+                "common",
+                "secondary"
+            ]
+        );
+    }
+
+    #[test]
+    fn comparisons_keep_weak_and_rejected_signals_separate_from_actions() {
+        let rows = [row(1, 1, 2), row(2, 1, 3), row(3, 1, 4)];
+        let baseline = rows.iter().collect::<Vec<_>>();
+        let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
+        let weak = assess("member-1", Category::Recovery, &baseline, &baseline, &ranks)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let weak_playbook = playbook_json("member-1", &weak);
+        assert_eq!(weak_playbook.get("primaryCard"), Some(&Value::Null));
+        assert_eq!(
+            weak_playbook.pointer("/comparisons/0/status"),
+            Some(&json!("weak_symptom"))
+        );
+        assert_eq!(
+            weak_playbook.pointer("/comparisons/0/examples"),
+            Some(&Value::Null)
+        );
+        for (bad, expected) in [
+            (&[0, 1, 1, 1][..], "below_threshold"),
+            (&[2, 2][..], "non_positive"),
+        ] {
+            let items = shop_assessment(&[1, 1], bad, false)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let playbook = playbook_json("member-1", &items);
+            assert_eq!(
+                playbook.pointer("/comparisons/0/status"),
+                Some(&json!("no_driver"))
+            );
+            assert_eq!(
+                playbook.pointer("/comparisons/0/metrics/2/decision"),
+                Some(&json!(expected))
+            );
+            assert_eq!(
+                playbook.pointer("/comparisons/0/examples"),
+                Some(&Value::Null)
+            );
+        }
+    }
+
+    #[test]
+    fn examples_follow_the_scope_index_and_prefer_medians_over_extremes() {
+        let mut games = (1..=8)
+            .map(|index| row(index, 1, if index % 2 == 1 { 2 } else { 4 }))
+            .collect::<Vec<_>>();
+        for (game, count) in games.iter_mut().zip([9, 1, 3, 5, 3, 1, 1, 0]) {
+            game.incidents.card_shop = count;
+        }
+        let baseline = games.iter().collect::<Vec<_>>();
+        let (positive, negative) = outcome_groups(&baseline, OutcomeSplit::Podium);
+        let pairs = examples::pairs(
+            Driver::CardShop,
+            &positive,
+            &negative,
+            &baseline,
+            &BTreeMap::new(),
+        )
+        .unwrap_or_default();
+        assert_eq!(
+            pairs.pointer("/supporting/positive/matchIndex"),
+            Some(&json!(5))
+        );
+        assert_eq!(
+            pairs.pointer("/supporting/negative/matchIndex"),
+            Some(&json!(6))
+        );
+        assert_eq!(
+            pairs.pointer("/counter/positive/matchIndex"),
+            Some(&json!(5))
+        );
+        assert_eq!(
+            pairs.pointer("/counter/negative/matchIndex"),
+            Some(&json!(4))
+        );
+        let early = shop_assessment(&[1, 1], &[0, 1, 1], false)
+            .and_then(|item| item.examples)
+            .unwrap_or_default();
+        assert_eq!(
+            early.get("counter"),
+            Some(&Value::Null),
+            "ties are not reversals"
+        );
+    }
+
+    #[test]
+    fn natural_units_and_incident_breakdowns_include_unselected_metrics() {
+        let mut games = [
+            row(1, 1, 2),
+            row(2, 1, 2),
+            row(3, 1, 4),
+            row(4, 1, 3),
+            row(5, 1, 1),
+            row(6, 1, 1),
+        ];
+        for (game, (ginji, minus)) in games.iter_mut().zip([(1, 0), (2, 1), (0, 2), (3, 3)]) {
+            game.incidents.suri_no_ginji = ginji;
+            game.incidents.minus_station = minus;
+            game.incidents.destination = 0;
+        }
+        let baseline = games.iter().collect::<Vec<_>>();
+        let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
+        let items = player_assessments("member-1", &baseline, &ranks);
+        let playbook = playbook_json("member-1", &items);
+        let comparison = playbook
+            .get("comparisons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|item| item.get("category") == Some(&json!("destination")));
+        assert_eq!(
+            comparison.and_then(|item| item.get("positive")),
+            Some(&json!({"count":2,"ginjiOnly":1,"minusOnly":0,"both":1}))
+        );
+        assert_eq!(
+            comparison.and_then(|item| item.get("negative")),
+            Some(&json!({"count":2,"ginjiOnly":0,"minusOnly":1,"both":1}))
+        );
+        for (pointer, expected) in [
+            ("/metrics/0/positiveMean", json!(1.0)),
+            ("/metrics/1/positiveMean", json!(0.5)),
+            ("/metrics/1/negativeMean", json!(2.5)),
+            ("/metrics/1/decision", json!("selected")),
+            ("/metrics/2/decision", json!("weaker")),
+            ("/examples/supporting/positive/value", json!(1.0)),
+            ("/examples/supporting/negative/value", json!(3.0)),
+        ] {
+            assert_eq!(
+                comparison.and_then(|item| item.pointer(pointer)),
+                Some(&expected),
+                "{pointer}"
+            );
+        }
     }
 
     #[test]
@@ -1136,6 +1342,11 @@ mod tests {
                 .filter_map(|card| card.get("category").and_then(Value::as_str))
                 .collect::<BTreeSet<_>>();
             assert_eq!(categories.len(), cards.len());
+            let actions = cards
+                .iter()
+                .filter_map(|card| card.pointer("/evidence/1/metricId").and_then(Value::as_str))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(actions.len(), cards.len());
             assert!(cards.iter().all(|card| matches!(
                 card.get("classification").and_then(Value::as_str),
                 Some("reproduce" | "revise" | "verify")
@@ -1166,6 +1377,10 @@ mod tests {
         assert!(
             entries.iter().all(|entry| {
                 entry.get("primaryCard").is_some_and(Value::is_null)
+                    && entry
+                        .get("comparisons")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
                     && entry
                         .get("secondaryCards")
                         .and_then(Value::as_array)

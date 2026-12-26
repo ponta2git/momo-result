@@ -2171,7 +2171,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3538,7 +3538,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3635,7 +3635,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3730,7 +3730,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3826,7 +3826,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3980,7 +3980,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3997,7 +3997,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4088,7 +4088,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4211,7 +4211,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4254,7 +4254,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4289,7 +4289,7 @@ export interface components {
         SeriesAnalysisRecalculationRequest: {
             gameTitleId: string;
         };
-        /** Series Analysis Review Resource v4 */
+        /** Series Analysis Review Resource v5 */
         SeriesAnalysisReviewV3Response: {
             baseline: {
                 matchCount: number;
@@ -4323,6 +4323,75 @@ export interface components {
                 };
             };
             playbookByPlayer: {
+                comparisons: {
+                    /** @enum {string} */
+                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
+                    classification: null | ("reproduce" | "revise" | "verify");
+                    eventCount: number;
+                    eventSupport: null | ("consistent" | "small_group" | "event_dependent");
+                    examples: null | {
+                        counter: null | {
+                            negative: {
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                            };
+                            positive: {
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                            };
+                        };
+                        supporting: {
+                            negative: {
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                            };
+                            positive: {
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                            };
+                        };
+                    };
+                    metrics: {
+                        /** @enum {string} */
+                        decision: "selected" | "weaker" | "below_threshold" | "non_positive" | "weak_symptom";
+                        effectEstimate: number;
+                        /** @enum {string} */
+                        metricId: "playbook.driver.revenueRankScore" | "playbook.driver.destinationCount" | "playbook.driver.minusStationAvoidance" | "playbook.driver.cardShopCount";
+                        minimumEffect: number;
+                        negativeMean: number;
+                        positiveMean: number;
+                    }[];
+                    negative: {
+                        both: number;
+                        count: number;
+                        ginjiOnly: number;
+                        minusOnly: number;
+                    };
+                    playOrder: null | number;
+                    positive: {
+                        both: number;
+                        count: number;
+                        ginjiOnly: number;
+                        minusOnly: number;
+                    };
+                    /** @enum {string} */
+                    split: "win" | "podium";
+                    /** @enum {string} */
+                    status: "primary" | "secondary" | "related" | "common" | "limit" | "weak_symptom" | "no_driver";
+                    symptomDifference: number;
+                }[];
                 player: {
                     memberId: string;
                     displayName: string;
@@ -4379,6 +4448,7 @@ export interface components {
                     /** @enum {string} */
                     qualityStatus: "ok" | "reference" | "no_target";
                     recommendedAction: string;
+                    relatedCategories: ("revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident")[];
                     /** @enum {string} */
                     stabilityBand: "high" | "medium" | "low";
                     supportCount: number;
@@ -4437,6 +4507,7 @@ export interface components {
                     /** @enum {string} */
                     qualityStatus: "ok" | "reference" | "no_target";
                     recommendedAction: string;
+                    relatedCategories: ("revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident")[];
                     /** @enum {string} */
                     stabilityBand: "high" | "medium" | "low";
                     supportCount: number;
@@ -4445,7 +4516,7 @@ export interface components {
                 }[];
             }[];
             /** @constant */
-            schemaVersion: 4;
+            schemaVersion: 5;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -4475,7 +4546,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 13;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;

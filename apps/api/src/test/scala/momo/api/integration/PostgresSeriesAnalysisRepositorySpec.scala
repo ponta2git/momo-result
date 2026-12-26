@@ -49,9 +49,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
   private def seedTitle: IO[Unit] =
     val activateRelease = sql"""
       UPDATE series_analysis_release_state
-      SET algorithm_version = 'series-analysis-v18',
-          artifact_schema_version = 12,
-          validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1',
+      SET algorithm_version = 'series-analysis-v19',
+          artifact_schema_version = 13,
+          validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1',
           updated_at = clock_timestamp()
       WHERE singleton_key = 'current'
     """.update.run.void.transact(transactor)
@@ -161,7 +161,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           status, trigger, requested_at, finished_at
         ) VALUES (
-          'job-status-terminal', $titleId, 0, 'series-analysis-v18', 12,
+          'job-status-terminal', $titleId, 0, 'series-analysis-v19', 13,
           'succeeded', 'match_mutation', $terminalAt, $terminalAt
         )
       """.update.run.transact(transactor)
@@ -171,7 +171,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           status, trigger, accepted_at
         ) VALUES (
-          'request-status-pending', $titleId, 0, 'series-analysis-v18', 12,
+          'request-status-pending', $titleId, 0, 'series-analysis-v19', 13,
           'pending', 'manual', $now
         )
       """.update.run.transact(transactor)
@@ -181,7 +181,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           status, trigger, requested_at
         ) VALUES (
-          'job-status-active', $titleId, 0, 'series-analysis-v18', 12,
+          'job-status-active', $titleId, 0, 'series-analysis-v19', 13,
           'queued', 'algorithm_update', $now
         )
       """.update.run.transact(transactor)
@@ -207,11 +207,11 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           status, trigger, requested_at, finished_at
         ) VALUES
-          ('job-terminal-a', $titleId, 0, 'series-analysis-v18', 12,
+          ('job-terminal-a', $titleId, 0, 'series-analysis-v19', 13,
            'succeeded', 'match_mutation', $now, $now),
-          ('job-terminal-b', $titleId, 0, 'series-analysis-v18', 12,
+          ('job-terminal-b', $titleId, 0, 'series-analysis-v19', 13,
            'failed', 'manual', $now, $now),
-          ('job-terminal-z', $titleId, 0, 'series-analysis-v18', 12,
+          ('job-terminal-z', $titleId, 0, 'series-analysis-v19', 13,
            'timed_out', 'algorithm_update', $now, ${now.minusSeconds(1)})
       """.update.run.transact(transactor)
       repo <- repository
@@ -237,7 +237,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           trigger, status, assigned_job_id, accepted_at
         )
-        SELECT 'audit-coalesced-' || n, $titleId, 0, 'series-analysis-v18', 12,
+        SELECT 'audit-coalesced-' || n, $titleId, 0, 'series-analysis-v19', 13,
                CASE WHEN n = 2001 THEN 'match_mutation' ELSE 'manual' END,
                'pending', $firstJobId, $now
         FROM generate_series(1, 2001) n
@@ -277,7 +277,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
             artifact_schema_version, status, trigger, requested_at, available_at,
             finished_at, result_disposition, created_at
           ) VALUES (
-            $jobId, $jobTitleId, 0, 'series-analysis-v18',
+            $jobId, $jobTitleId, 0, 'series-analysis-v19',
             2, 'succeeded', 'match_mutation', $createdAt, $createdAt,
             ${createdAt.plusSeconds(1)}, 'published', $createdAt
           )
@@ -312,20 +312,20 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           attempt_count, transient_retry_count, lease_owner, lease_attempt_id, lease_fencing_token,
           lease_expires_at
         ) VALUES (
-          'timing-finished', $titleId, 0, 'series-analysis-v18', 12,
+          'timing-finished', $titleId, 0, 'series-analysis-v19', 13,
           'failed', 'manual', $now, ${now.plusSeconds(7)}, ${now.plusSeconds(
           26
         )}, 1234, 2, 1, NULL, NULL, NULL, NULL
         ), (
-          'timing-unstarted', $titleId, 0, 'series-analysis-v18', 12,
+          'timing-unstarted', $titleId, 0, 'series-analysis-v19', 13,
           'failed', 'manual', $now, NULL, ${now.plusSeconds(26)}, 123, 0, 0, NULL, NULL, NULL, NULL
         ), (
-          'timing-running', $titleId, 0, 'series-analysis-v18', 12,
+          'timing-running', $titleId, 0, 'series-analysis-v19', 13,
           'running', 'manual', $now, ${now.plusSeconds(
           9
         )}, NULL, 456, 2, 1, 'timing-worker', 'timing-attempt', 1, ${now.plusSeconds(70)}
         ), (
-          'timing-running-other', $otherTitle, 0, 'series-analysis-v18', 12,
+          'timing-running-other', $otherTitle, 0, 'series-analysis-v19', 13,
           'running', 'manual', $now, $now, NULL, NULL, 1, 0, 'other-worker', 'other-attempt', 1,
           ${now.plusSeconds(70)}
         )
@@ -348,9 +348,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- seedTitle
       _ <- sql"""
         UPDATE series_analysis_title_states
-        SET algorithm_version = 'series-analysis-v18',
-            artifact_schema_version = 12,
-            validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1',
+        SET algorithm_version = 'series-analysis-v19',
+            artifact_schema_version = 13,
+            validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1',
             pending_work = true
         WHERE game_title_id = $titleId
       """.update.run.transact(transactor)
@@ -359,8 +359,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           validation_contract_id, status, trigger, requested_at, available_at
         ) VALUES (
-          $jobId, $titleId, 0, 'series-analysis-v18', 12,
-          'series-analysis-artifact-v12-full-validation-v1', 'queued',
+          $jobId, $titleId, 0, 'series-analysis-v19', 13,
+          'series-analysis-artifact-v13-full-validation-v1', 'queued',
           'validation_contract_update', $now, $now
         )
       """.update.run.transact(transactor)
@@ -369,8 +369,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
           validation_contract_id, trigger, status, assigned_job_id, accepted_at
         ) VALUES (
-          'request-validation-contract-update', $titleId, 0, 'series-analysis-v18', 12,
-          'series-analysis-artifact-v12-full-validation-v1', 'validation_contract_update',
+          'request-validation-contract-update', $titleId, 0, 'series-analysis-v19', 13,
+          'series-analysis-artifact-v13-full-validation-v1', 'validation_contract_update',
           'pending', $jobId, $now
         )
       """.update.run.transact(transactor)
@@ -389,7 +389,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(
         stored,
         List.fill(2)(
-          ("validation_contract_update", Some("series-analysis-artifact-v12-full-validation-v1"))
+          ("validation_contract_update", Some("series-analysis-artifact-v13-full-validation-v1"))
         ),
       )
       val currentStatus = assertRight(status)
@@ -428,9 +428,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- seedTitle
       _ <- sql"""
         UPDATE series_analysis_title_states
-        SET algorithm_version = 'series-analysis-v18',
-            artifact_schema_version = 12,
-            validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1'
+        SET algorithm_version = 'series-analysis-v19',
+            artifact_schema_version = 13,
+            validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1'
         WHERE game_title_id = $titleId
       """.update.run.transact(transactor)
       repo <- repository
@@ -486,8 +486,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
               target.jobId.getOrElse(fail("created job id is missing")),
               "queued",
               "manual",
-              Some("series-analysis-artifact-v12-full-validation-v1"),
-              Some("series-analysis-artifact-v12-full-validation-v1"),
+              Some("series-analysis-artifact-v13-full-validation-v1"),
+              Some("series-analysis-artifact-v13-full-validation-v1"),
             ),
           )
         case None => fail("accepted title recalculation has no target")
@@ -506,14 +506,14 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
           id, game_title_id, input_revision, algorithm_version,
           artifact_schema_version, validation_contract_id, status, trigger
         ) VALUES (
-          $queuedJobId, $titleId, 0, 'series-analysis-v18', 12, NULL, 'queued', 'match_mutation'
+          $queuedJobId, $titleId, 0, 'series-analysis-v19', 13, NULL, 'queued', 'match_mutation'
         )
       """.update.run.transact(transactor)
       _ <- sql"""
         UPDATE series_analysis_title_states
-        SET algorithm_version = 'series-analysis-v18',
-            artifact_schema_version = 12,
-            validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1'
+        SET algorithm_version = 'series-analysis-v19',
+            artifact_schema_version = 13,
+            validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1'
         WHERE game_title_id = $titleId
       """.update.run.transact(transactor)
       repo <- repository
@@ -535,8 +535,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(
         stored,
         (
-          Some("series-analysis-artifact-v12-full-validation-v1"),
-          Some("series-analysis-artifact-v12-full-validation-v1"),
+          Some("series-analysis-artifact-v13-full-validation-v1"),
+          Some("series-analysis-artifact-v13-full-validation-v1"),
           Some(queuedJobId),
         ),
       )
@@ -563,9 +563,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- createTitle(secondId, "分析契約作品2")
       _ <- sql"""
         UPDATE series_analysis_title_states
-        SET algorithm_version = 'series-analysis-v18',
-            artifact_schema_version = 12,
-            validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1'
+        SET algorithm_version = 'series-analysis-v19',
+            artifact_schema_version = 13,
+            validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1'
         WHERE game_title_id IN ($titleId, $secondId)
       """.update.run.transact(transactor)
       repo <- repository
@@ -601,16 +601,16 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(request.target, None)
       assertEquals(request.campaign.map(_.status), Some("expanding"))
       assertEquals(snapshotCounts, (1, 1, 2, 0))
-      assertEquals(campaignContract, Some("series-analysis-artifact-v12-full-validation-v1"))
+      assertEquals(campaignContract, Some("series-analysis-artifact-v13-full-validation-v1"))
       assertEquals(
         snapshots,
         List(titleId.value, secondId.value).sorted.map(id =>
           (
             id,
             0L,
-            "series-analysis-v18",
-            12,
-            Some("series-analysis-artifact-v12-full-validation-v1"),
+            "series-analysis-v19",
+            13,
+            Some("series-analysis-artifact-v13-full-validation-v1"),
             "pending",
             None,
           )
@@ -766,8 +766,8 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
         """.update.run.transact(transactor)
           _ <- sql"""
           UPDATE series_analysis_title_states
-          SET artifact_schema_version = 12,
-              validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1',
+          SET artifact_schema_version = 13,
+              validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1',
               pending_work = true
           WHERE game_title_id = $titleId
         """.update.run.transact(transactor)
@@ -829,7 +829,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       _ <- seedLiveMatch(MatchId.unsafeFromString("match-1"), 1L)
       _ <- sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
           VALUES ('different-season', $titleId, '別年度', 2)""".update.run.transact(transactor)
-      _ <- insertPublishedArtifact(request.artifactId, 12, currentContract, Some(context), None)
+      _ <- insertPublishedArtifact(request.artifactId, 13, currentContract, Some(context), None)
       _ <- pointToArtifacts(request.artifactId, None)
       repo <- repository
       included <- repo.chunk(request)
@@ -914,7 +914,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     for
       _ <- seedTitle
       _ <- seedLiveMatch(matchId, 0L)
-      _ <- insertPublishedArtifact(request.artifactId, 12, currentContract, None, Some(evidence))
+      _ <- insertPublishedArtifact(request.artifactId, 13, currentContract, None, Some(evidence))
       _ <- pointToArtifacts(request.artifactId, None)
       notes = new PostgresMatchNotesRepository[IO](transactor)
       _ <- notes.replace(
@@ -969,7 +969,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
             VALUES ('member_eu', 1), ('member_ponta', 2), ('member_akane_mami', 3), ('member_otaka', 4)
           ) p(id, n)""".update.run).transact(transactor).void
 
-  private def currentContract = Some("series-analysis-artifact-v12-full-validation-v1")
+  private def currentContract = Some("series-analysis-artifact-v13-full-validation-v1")
 
   private def aggregatePayload = Files.readAllBytes(
     repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v8.json")
@@ -988,7 +988,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       .fold(error => fail(s"invalid analysis JSON: $error"), identity)
 
   private def insertPublishedArtifact(artifactId: String): IO[Unit] =
-    insertPublishedArtifact(artifactId, 12, currentContract, None, None)
+    insertPublishedArtifact(artifactId, 13, currentContract, None, None)
 
   private def insertPublishedArtifact(
       artifactId: String,
@@ -999,10 +999,10 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
   ): IO[Unit] =
     val payload = aggregatePayload
     val nestingDepth = jsonDepth(parsePayload(payload))
-    val algorithmVersion = "series-analysis-v18"
+    val algorithmVersion = "series-analysis-v19"
     val length = payload.length
     val checksum = sha256(payload)
-    val outlookInventory = if artifactSchemaVersion == 12 then
+    val outlookInventory = if artifactSchemaVersion == 13 then
       SeriesAnalysisPublicationFixtures.addUnreadOutlookInventory(artifactId)
     else ().pure[doobie.ConnectionIO]
     (sql"""
@@ -1058,9 +1058,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
 
   private def pointToArtifacts(currentId: String, previousId: Option[String]): IO[Unit] = sql"""
       UPDATE series_analysis_title_states
-      SET algorithm_version = 'series-analysis-v18',
-          artifact_schema_version = 12,
-          validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1',
+      SET algorithm_version = 'series-analysis-v19',
+          artifact_schema_version = 13,
+          validation_contract_id = 'series-analysis-artifact-v13-full-validation-v1',
           current_artifact_id = $currentId,
           previous_artifact_id = $previousId,
           pending_work = false

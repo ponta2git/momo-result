@@ -230,10 +230,119 @@ const DRIVER_EVIDENCE_FIELDS: &[Field] = &[
 const DRIVER_EVIDENCE: Schema = Schema::Object(DRIVER_EVIDENCE_FIELDS);
 const CARD_EVIDENCE_ARRAY: Schema = Schema::Tuple(&[&SYMPTOM_EVIDENCE, &DRIVER_EVIDENCE]);
 const CLASSIFICATION: Schema = Schema::StringEnum(&["reproduce", "revise", "verify"]);
+const COMPARISON_GROUP: Schema = Schema::Object(&[
+    field("count", &COUNT),
+    field("ginjiOnly", &COUNT),
+    field("minusOnly", &COUNT),
+    field("both", &COUNT),
+]);
+const COMPARISON_METRIC: Schema = Schema::Object(&[
+    field(
+        "metricId",
+        &Schema::StringEnum(&[
+            "playbook.driver.revenueRankScore",
+            "playbook.driver.destinationCount",
+            "playbook.driver.minusStationAvoidance",
+            "playbook.driver.cardShopCount",
+        ]),
+    ),
+    field("positiveMean", &NON_NEGATIVE_NUMBER),
+    field("negativeMean", &NON_NEGATIVE_NUMBER),
+    field(
+        "effectEstimate",
+        &Schema::NumberRange {
+            minimum: -1.0,
+            maximum: 1.0,
+        },
+    ),
+    field("minimumEffect", &RATE),
+    field(
+        "decision",
+        &Schema::StringEnum(&[
+            "selected",
+            "weaker",
+            "below_threshold",
+            "non_positive",
+            "weak_symptom",
+        ]),
+    ),
+]);
+const COMPARISON_EXAMPLE: Schema = Schema::Object(&[
+    field("matchId", &ID),
+    field(
+        "matchIndex",
+        &Schema::Count {
+            minimum: 1,
+            maximum: MAX_ITEMS,
+        },
+    ),
+    field("playedAt", &ID),
+    field("rank", &RANK),
+    field("value", &NON_NEGATIVE_NUMBER),
+]);
+const EXAMPLE_PAIR: Schema = Schema::Object(&[
+    field("positive", &COMPARISON_EXAMPLE),
+    field("negative", &COMPARISON_EXAMPLE),
+]);
+const COMPARISON_EXAMPLES: Schema = Schema::Object(&[
+    field("supporting", &EXAMPLE_PAIR),
+    field("counter", &Schema::Nullable(&EXAMPLE_PAIR)),
+]);
+const COMPARISON: Schema = Schema::Object(&[
+    field("category", &PLAYBOOK_CATEGORY),
+    field("split", &Schema::StringEnum(&["win", "podium"])),
+    field("playOrder", &Schema::Nullable(&PLAY_ORDER)),
+    field(
+        "symptomDifference",
+        &Schema::NumberRange {
+            minimum: -3.0,
+            maximum: 3.0,
+        },
+    ),
+    field(
+        "eventSupport",
+        &Schema::Nullable(&Schema::StringEnum(&[
+            "consistent",
+            "small_group",
+            "event_dependent",
+        ])),
+    ),
+    field("positive", &COMPARISON_GROUP),
+    field("negative", &COMPARISON_GROUP),
+    field("eventCount", &COUNT),
+    field(
+        "status",
+        &Schema::StringEnum(&[
+            "primary",
+            "secondary",
+            "related",
+            "common",
+            "limit",
+            "weak_symptom",
+            "no_driver",
+        ]),
+    ),
+    field("classification", &Schema::Nullable(&CLASSIFICATION)),
+    field(
+        "metrics",
+        &Schema::Array {
+            item: &COMPARISON_METRIC,
+            maximum: 3,
+        },
+    ),
+    field("examples", &Schema::Nullable(&COMPARISON_EXAMPLES)),
+]);
 const CARD_FIELDS: &[Field] = &[
     field("cardId", &ID),
     field("classification", &CLASSIFICATION),
     field("category", &PLAYBOOK_CATEGORY),
+    field(
+        "relatedCategories",
+        &Schema::Array {
+            item: &PLAYBOOK_CATEGORY,
+            maximum: 7,
+        },
+    ),
     field("heading", &ID),
     field("actionHypothesis", &ID),
     field("triggerCondition", &ID),
@@ -260,6 +369,13 @@ const PLAYBOOK_FIELDS: &[Field] = &[
     field("player", &MEMBER_REF),
     field("primaryCard", &NULLABLE_CARD),
     field("secondaryCards", &CARDS),
+    field(
+        "comparisons",
+        &Schema::Array {
+            item: &COMPARISON,
+            maximum: 8,
+        },
+    ),
 ];
 const PLAYBOOK: Schema = Schema::Object(PLAYBOOK_FIELDS);
 const PLAYBOOKS: Schema = Schema::Array {
@@ -2111,7 +2227,7 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("aggregate fixture is not JSON: {error}"));
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v4.json"
+            "review-payload-v5.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         let drilldown: Value = serde_json::from_str(include_str!(concat!(
@@ -2134,7 +2250,7 @@ mod json_schema_export_tests {
                 .unwrap_or_else(|| panic!("fixture version is required")) = json!(version);
             assert!(validate_aggregate(&obsolete).is_err());
         }
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             let mut obsolete = review.clone();
             *obsolete
                 .get_mut("schemaVersion")

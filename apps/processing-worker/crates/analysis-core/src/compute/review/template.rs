@@ -10,12 +10,19 @@ pub(super) struct Template {
 
 /// The category supplies the observed situation. Keep all actionable copy with
 /// the driver that actually distinguished the two result groups.
-pub(super) fn template(category: Category, driver: Driver) -> Template {
+pub(super) fn template(category: Category, driver: Driver, play_order: Option<i32>) -> Template {
+    let order_text;
     let situation = match category {
         Category::Revenue => "物件収益で先行したら",
         Category::Destination => "目的地にまだ着けていないときは",
         Category::Assets => "総資産が伸び悩んだら",
-        Category::PlayOrder => "平均順位が低い番手では",
+        Category::PlayOrder => {
+            order_text = play_order.map_or_else(
+                || "平均順位が低い番手では".to_owned(),
+                |order| format!("{order}番手では"),
+            );
+            &order_text
+        }
         Category::Ginji => "銀次の被害に遭ったら",
         Category::Recovery => "前戦が下位なら",
         Category::DestinationPositive => "目的地に着いたら",

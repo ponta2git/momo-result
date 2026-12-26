@@ -140,6 +140,33 @@ test("restores review disclosure and keyboard focus after returning from evidenc
   await expect(evidenceLink).toBeInViewport();
 });
 
+test("opens a saved match from the playbook comparison on mobile", async ({ analysis, page }) => {
+  await page.setViewportSize({ height: 844, width: 390 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  const evidenceTrigger = page.getByRole("button", { name: "根拠・注意・試合後の確認" }).first();
+  await evidenceTrigger.click();
+  const reviewUrl = page.url();
+  const dialog = page.getByRole("dialog", { name: "根拠・注意・試合後の確認" });
+  await expect(dialog).toContainText("勝利3戦で平均2.33回、非勝利2戦で平均1回");
+  const metrics = dialog.getByRole("button", { name: "指標の採用理由と確からしさ" });
+  await metrics.click();
+  await dialog.getByRole("button", { name: "根拠と反例の試合" }).press("Enter");
+  await expect(dialog.getByRole("heading", { name: "反例" })).toBeVisible();
+  const matchLink = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
+  await matchLink.click();
+  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(reviewUrl);
+  await expect(matchLink).toBeFocused();
+  await expect(matchLink).toBeInViewport();
+  await expect(metrics).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(evidenceTrigger).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
+});
+
 test("keeps the gap subject and focused match when opening evidence and returning", async ({
   analysis,
   page,

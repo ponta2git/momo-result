@@ -11,49 +11,25 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { useLocation, useNavigationType } from "react-router";
 
+import {
+  useComparisonVisits,
+  Visit,
+} from "@/features/seriesComparison/navigation/useComparisonVisits";
+import type { ReviewMatchOrigin } from "@/features/seriesComparison/navigation/useComparisonVisits";
 import type { SeriesAnalysisDisplayIntent } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
 import { revealPageElement } from "@/shared/ui/layout/revealPageElement";
-
-class Visit {
-  readonly expandedMembers = new Set<string>();
-  position?: { x: number; y: number };
-  originId?: string;
-  cancelled = false;
-  handled = false;
-  begin() {
-    this.cancelled = false;
-    this.handled = false;
-  }
-  cancel() {
-    this.cancelled = true;
-  }
-  consume() {
-    this.handled = true;
-  }
-
-  inheritPosition(saved: { x: number; y: number }) {
-    this.position = saved;
-    this.consume();
-  }
-
-  capture(originId?: string) {
-    if (originId) this.originId = originId;
-    this.position = position();
-  }
-}
 
 type Navigation = {
   arrive: (root: HTMLElement) => void;
   rememberOrigin: (id: string) => void;
+  rememberReviewMatch: (origin: ReviewMatchOrigin) => void;
+  returnedMatch: ReviewMatchOrigin | undefined;
+  dismissReturnedMatch: () => void;
   isMemberExpanded: (memberId: string) => boolean;
   rememberMemberExpanded: (memberId: string, expanded: boolean) => void;
 };
 
 const NavigationContext = createContext<Navigation | null>(null);
-
-function position() {
-  return { x: window.scrollX, y: window.scrollY };
-}
 
 /** Keeps only this page's recent visits; data caches and the application router remain independent. */
 export function SeriesAnalysisNavigation({
@@ -67,7 +43,8 @@ export function SeriesAnalysisNavigation({
 }) {
   const location = useLocation();
   const navigationType = useNavigationType();
-  const [visits] = useState(() => new Map<string, Visit>());
+  const visits = useComparisonVisits();
+  const [returned, setReturned] = useState<{ visit: Visit; origin: ReviewMatchOrigin }>();
   const appliedDisplay = useRef<{ operation: number; visitKey: string } | undefined>(undefined);
   const visitKey = `${location.key}:${location.hash}`;
   const visit = useMemo(() => visits.get(visitKey) ?? new Visit(), [visitKey, visits]);
@@ -102,6 +79,8 @@ export function SeriesAnalysisNavigation({
       if (visit.handled) visit.capture();
     };
     const cancel = () => {
+      // The user can leave again before the lazy body mounts and calls arrive().
+      if (!visit.handled) visit.clearOrigin();
       visit.cancel();
     };
     const initialFocus = document.activeElement;
@@ -173,13 +152,16 @@ export function SeriesAnalysisNavigation({
       if (visit.handled || root.closest("[inert]")) return;
       visit.consume();
       if (visit.cancelled) {
+        visit.clearOrigin();
         visit.capture();
         return;
       }
       if (navigationType === "POP" && visit.position) {
         const saved = visit.position;
         window.scrollTo({ behavior: "instant", left: saved.x, top: saved.y });
-        const origin = visit.originId ? document.getElementById(visit.originId) : null;
+        if (typeof visit.origin === "object") setReturned({ visit, origin: visit.origin });
+        const origin =
+          typeof visit.origin === "string" ? document.getElementById(visit.origin) : null;
         if (origin && root.contains(origin)) {
           origin.focus({ preventScroll: true });
           revealPageElement(origin);
@@ -214,13 +196,21 @@ export function SeriesAnalysisNavigation({
     () => ({
       arrive,
       rememberOrigin,
+      returnedMatch: returned?.visit === visit ? returned.origin : undefined,
+      rememberReviewMatch: (origin: ReviewMatchOrigin) => {
+        visit.capture(origin);
+      },
+      dismissReturnedMatch: () => {
+        visit.clearOrigin();
+        setReturned(undefined);
+      },
       isMemberExpanded: (memberId: string) => visit.expandedMembers.has(memberId),
       rememberMemberExpanded: (memberId: string, expanded: boolean) => {
         if (expanded) visit.expandedMembers.add(memberId);
         else visit.expandedMembers.delete(memberId);
       },
     }),
-    [arrive, rememberOrigin, visit],
+    [arrive, rememberOrigin, returned, visit],
   );
   return <NavigationContext value={navigation}>{children}</NavigationContext>;
 }

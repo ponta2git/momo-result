@@ -5,6 +5,7 @@ export type SeriesComparisonReviewV3 = components["schemas"]["SeriesAnalysisRevi
 type Playbook = SeriesComparisonReviewV3["playbookByPlayer"][number];
 
 export type SeriesAnalysisPlaybookCard = NonNullable<Playbook["primaryCard"]>;
+export type SeriesAnalysisPlaybookComparison = Playbook["comparisons"][number];
 export type SeriesAnalysisPlaybookCategory = SeriesAnalysisPlaybookCard["category"];
 export type SeriesAnalysisPlaybookClassification = SeriesAnalysisPlaybookCard["classification"];
 export type SeriesAnalysisPlaybookEvidenceStrength = SeriesAnalysisPlaybookCard["evidenceStrength"];

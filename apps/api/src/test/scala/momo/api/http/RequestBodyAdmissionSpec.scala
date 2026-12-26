@@ -48,6 +48,26 @@ final class RequestBodyAdmissionSpec extends MomoCatsEffectSuite:
     }
   }
 
+  test("saturated reads spare auth and health while HEAD stays in the read queue") {
+    TestControl.executeEmbed {
+      for
+        admission <- RequestBodyAdmission.create[IO](1L, 1L, 1L, 1L, 1L)
+        app = admission(consumingApp)
+        held <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/api/matches")))
+        auth <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/api/%61uth/me")))
+        _ <- auth.body.compile.drain
+        health <- app.run(Request[IO](Method.GET, Uri.unsafeFromString("/health")))
+        _ <- health.body.compile.drain
+        head <- app.run(archive.withMethod(Method.HEAD))
+        _ <- head.body.compile.drain
+        _ <- held.body.compile.drain
+      yield
+        assertEquals(auth.status, Status.Ok)
+        assertEquals(health.status, Status.Ok)
+        assertEquals(head.status, Status.ServiceUnavailable)
+    }
+  }
+
   test("the JSON read queue rejects excess waiters and cancellation returns its capacity") {
     TestControl.executeEmbed {
       val request = Request[IO](Method.GET, Uri.unsafeFromString("/api/matches"))

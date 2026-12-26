@@ -18,7 +18,8 @@ import momo.api.MomoCatsEffectSuite
 import momo.api.adapters.inmemory.InMemoryMatchDraftsRepository
 import momo.api.domain.ids.*
 import momo.api.domain.{MatchDraft, MatchNoInEvent, ScreenType, StoredImage}
-import momo.api.ports.storage.{ImageStorage, ImageUpload}
+import momo.api.errors.AppError
+import momo.api.ports.storage.{ImageStorage, ImageUpload, SourceImageObjectStorage, VerifiedImage}
 import momo.api.testing.AppErrorAssertions.{assertAppError, assertAppException, assertRight}
 import momo.api.testing.{MatchFixtures, NoReadImageStore, TestImageStorage, TestImages}
 
@@ -162,6 +163,36 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       )
   }
 
+  test("a missing referenced image prevents a silently incomplete ZIP") {
+    val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("available"), 1L)
+    val draft = draftWithTotalAssets(image.imageId).withCommon(_.copy(
+      incidentLogImageId = Some(ImageId.unsafeFromString("unavailable"))
+    ))
+    for
+      service <- serviceFor(draft, NoReadImageStore(image))
+      listed <- service.list(draft.id).map(assertRight)
+      archive <- service.archive(draft.id, accountId, Some(draft.updatedAt))
+    yield
+      assertEquals(listed.map(_.imageId), List(image.imageId))
+      assertAppError(archive, "NOT_FOUND", "source images")
+  }
+
+  test("an image lookup outage is not reported as a missing image") {
+    val image = NoReadImageStore.storedPng(ImageId.unsafeFromString("unreachable"), 1L)
+    val draft = draftWithTotalAssets(image.imageId)
+    val failure = new IOException("lookup unavailable")
+    val delegate = NoReadImageStore(image)
+    val storage = new ImageStorage[IO]:
+      export delegate.{save, findForOcr, readVerified, delete}
+      def find(imageId: ImageId): IO[Option[StoredImage]] =
+        val _ = imageId
+        IO.raiseError(failure)
+    for
+      service <- serviceFor(draft, storage)
+      result <- service.archive(draft.id, accountId, None).attempt
+    yield assertEquals(result.swap.toOption, Some(failure))
+  }
+
   test("an archive entry rejects a descriptor changed after the entries were listed") {
     TestImageStorage.create[IO].flatMap { storage =>
       for
@@ -189,6 +220,44 @@ final class GetMatchDraftSourceImagesSpec extends MomoCatsEffectSuite:
       archive <- service.archive(draft.id, accountId, None).map(assertRight)
       result <- archive.body.compile.drain.attempt
     yield assertAppException(result, "PAYLOAD_TOO_LARGE", "archive is too large")
+  }
+
+  test("the default cap fits three maximum inputs without recompression") {
+    val size = SourceImageObjectStorage.MaxUploadBytes
+    val bytes = Array.fill[Byte](size)(0)
+    val assets = NoReadImageStore.storedPng(ImageId.unsafeFromString("assets"), size.toLong)
+    val draft = draftWithTotalAssets(assets.imageId).withCommon(_.copy(
+      revenueImageId = Some(ImageId.unsafeFromString("revenue")),
+      incidentLogImageId = Some(ImageId.unsafeFromString("incident")),
+    ))
+    val delegate = NoReadImageStore(assets)
+    val storage = new ImageStorage[IO]:
+      export delegate.{save, findForOcr, delete}
+      def find(imageId: ImageId): IO[Option[StoredImage]] =
+        IO.pure(Some(assets.copy(imageId = imageId)))
+      def readVerified(imageId: ImageId): IO[Either[AppError, VerifiedImage]] =
+        IO.pure(Right(VerifiedImage(assets.copy(imageId = imageId), Chunk.array(bytes))))
+    for
+      service <- serviceFor(draft, storage)
+      archive <- service.archive(draft.id, accountId, None).map(assertRight)
+      output <- archive.body.compile.to(Array)
+      custom <- serviceFor(draft, storage, archive.sourceBytes + 512L * 1024L)
+      roomy <- custom.archive(draft.id, accountId, None).map(assertRight)
+      roomyLength <- roomy.body.compile.count
+      tight <- serviceFor(draft, storage, archive.sourceBytes)
+      compressed <- tight.archive(draft.id, accountId, None).map(assertRight)
+      tightLength <- compressed.body.compile.count
+    yield
+      assert(output.length.toLong > archive.sourceBytes)
+      assert(output.length.toLong <= GetMatchDraftSourceImages.DefaultArchiveMaxBytes)
+      assertEquals(roomyLength, output.length.toLong)
+      scala.util.Using.resource(ZipInputStream(ByteArrayInputStream(output))) { zip =>
+        List("01-total-assets.png", "02-revenue.png", "03-incident-log.png").foreach { name =>
+          assertEquals(zip.getNextEntry.getName, name)
+          assert(java.util.Arrays.equals(zip.readAllBytes(), bytes))
+        }
+      }
+      assert(tightLength < archive.sourceBytes)
   }
 
   test("an unconsumed archive opens no source and successful consumption releases it") {

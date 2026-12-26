@@ -1,7 +1,9 @@
 import { normalizeUnknownApiError } from "@/shared/api/problemDetails";
 
-/** Authentication failures need an explicit recovery, not a repeated protected request. */
+/** Leave rejected requests (including rate limits) to explicit recovery. */
 export function retryProtectedQuery(failureCount: number, error: unknown): boolean {
-  const { status } = normalizeUnknownApiError(error);
-  return status !== 401 && status !== 403 && failureCount < 1;
+  const { status, hasRetryAfter } = normalizeUnknownApiError(error);
+  // A fixed retry delay could race the server's requested backoff.
+  if (hasRetryAfter || failureCount > 0) return false;
+  return status === undefined || status === 408 || status >= 500;
 }

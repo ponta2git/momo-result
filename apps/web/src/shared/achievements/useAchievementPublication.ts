@@ -15,12 +15,13 @@ export function useAchievementPublication(gameTitleId: string | undefined) {
   const [accepted, setAccepted] = useState<AchievementResource>();
   if (resource.data && !resource.isPlaceholderData && resource.data !== accepted)
     setAccepted(resource.data);
-  const data = resource.data ?? (accepted?.gameTitleId === gameTitleId ? accepted : undefined);
+  // Disabled queries can keep another title's placeholder indefinitely.
+  const data = artifactId && accepted?.gameTitleId === gameTitleId ? accepted : undefined;
   const { refetch: refetchStatus } = status;
   const { refetch: refetchResource } = resource;
   const refreshPublication = useCallback(async () => {
     const result = await refetchStatus({ cancelRefetch: false });
-    return result.data?.currentArtifact?.artifactId;
+    return result.isSuccess ? result.data.currentArtifact?.artifactId : undefined;
   }, [refetchStatus]);
   const refreshResource = useCallback(async () => {
     await refetchResource();

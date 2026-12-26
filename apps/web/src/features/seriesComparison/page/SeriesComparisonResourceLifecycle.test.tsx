@@ -199,6 +199,26 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     },
   );
 
+  it("does not retry an expired aggregate on a cached publication after status fails", async () => {
+    let statusRequests = 0;
+    let aggregateRequests = 0;
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/status", () => {
+        return ++statusRequests > 1 ? new HttpResponse(null, { status: 503 }) : undefined;
+      }),
+      http.get("/api/analytics/series-comparison/v5/aggregate", () => {
+        aggregateRequests++;
+        return expiredArtifact();
+      }),
+    );
+    const { queryClient } = renderPage("/analytics/series?view=overview");
+    await waitFor(() => {
+      expect(statusRequests).toBe(2);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(aggregateRequests).toBe(1);
+  });
+
   it("does not repeat expired aggregate recovery when switching analysis tabs", async () => {
     const user = userEvent.setup();
     let statusRequests = 0;

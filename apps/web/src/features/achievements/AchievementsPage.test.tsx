@@ -580,6 +580,43 @@ describe("AchievementsPage", () => {
     },
   );
 
+  it("opens catalog records after switching from a published title to an unpublished one", async () => {
+    installRecords();
+    const { router } = renderPage();
+    await screen.findByLabelText("獲得／対象ポイント");
+    const gameTitleId = "other-title";
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/status", () =>
+        HttpResponse.json(
+          makeSeriesAnalysisStatus({
+            gameTitleId,
+            artifactFreshness: "unavailable",
+            currentArtifact: null,
+            calculation: {
+              status: "queued",
+              trigger: "initial_backfill",
+              requestedAt: "2026-08-09T02:00:00.000Z",
+              startedAt: null,
+              finishedAt: null,
+            },
+          }),
+        ),
+      ),
+      http.get("/api/achievements/catalog", () =>
+        HttpResponse.json(
+          makeAchievementCatalog({
+            gameTitleId,
+            items: [makeAchievementItem({ gameTitleId, name: "別作品の実績" })],
+          }),
+        ),
+      ),
+    );
+    await act(() => router.navigate("/achievements?gameTitleId=other-title"));
+    await user.click(await screen.findByRole("button", { name: "別作品の実績の記録を見る" }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(screen.queryByLabelText("獲得／対象ポイント")).not.toBeInTheDocument();
+  });
+
   it("retains the last successful publication when a newly published artifact cannot be fetched", async () => {
     installRecords();
     let advanced = false;

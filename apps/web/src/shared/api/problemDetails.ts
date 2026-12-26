@@ -5,6 +5,7 @@ export type ProblemDetails = components["schemas"]["ProblemDetails"];
 export type NormalizedApiError = {
   kind: "api";
   status?: number;
+  hasRetryAfter?: boolean;
   title: string;
   detail: string;
   code?: string;
@@ -62,15 +63,17 @@ function isProblemDetails(value: unknown): value is ProblemDetails {
 }
 
 export async function normalizeApiErrorResponse(response: Response): Promise<NormalizedApiError> {
+  const retryHint = response.headers.has("retry-after") ? { hasRetryAfter: true } : {};
   const contentType = response.headers.get("content-type") ?? "";
 
   if (contentType.includes("application/json")) {
     const body: unknown = await response.json().catch(() => undefined);
-    if (isProblemDetails(body)) {
+    if (isProblemDetails(body) && body.status === response.status) {
       const category = categorizeProblem(body);
       return {
         kind: "api",
         status: body.status,
+        ...retryHint,
         title: "操作を完了できませんでした",
         detail: displayMessageForProblem(body, category),
         code: body.code,
@@ -84,6 +87,7 @@ export async function normalizeApiErrorResponse(response: Response): Promise<Nor
   return {
     kind: "api",
     status: response.status,
+    ...retryHint,
     title: "通信に失敗しました",
     detail: "応答を受け取れませんでした。",
   };

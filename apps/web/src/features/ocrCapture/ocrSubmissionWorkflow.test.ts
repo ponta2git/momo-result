@@ -192,7 +192,21 @@ describe("runOcrSubmissionWorkflow", () => {
       .fn()
       .mockResolvedValue({ jobId: "accepted-job", draftId: "accepted-ocr", status: "succeeded" });
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    expect(input.getJob).toHaveBeenCalledWith("accepted-job");
+    expect(input.getJob).toHaveBeenCalledWith("accepted-job", "total_assets");
+    expect(input.uploadImage).not.toHaveBeenCalled();
+    expect(input.createJob).not.toHaveBeenCalled();
+  });
+
+  it("does not upload when the receipt belongs to a different draft", async () => {
+    const input = submission();
+    vi.mocked(input.putSubmission).mockResolvedValueOnce({
+      submissionId: input.state.submissionId,
+      matchDraftId: "other",
+      status: "open",
+      admissionDeadline: "2026-02-03T04:15:06.000Z",
+      members: [{ screenType: "total_assets", status: "pending" }],
+    });
+    expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_failed");
     expect(input.uploadImage).not.toHaveBeenCalled();
     expect(input.createJob).not.toHaveBeenCalled();
   });
@@ -263,6 +277,16 @@ describe("runOcrSubmissionWorkflow", () => {
       createdJobCount: 1,
       failedJobCount: 1,
     });
+    vi.mocked(input.putSubmission).mockResolvedValueOnce({
+      submissionId: input.state.submissionId,
+      matchDraftId: "draft-1",
+      status: "open",
+      admissionDeadline: "2026-02-03T04:15:06.000Z",
+      members: [
+        { screenType: "total_assets", status: "registered", jobId: "total_assets.png" },
+        { screenType: "revenue", status: "pending" },
+      ],
+    });
     expect(await runOcrSubmissionWorkflow(input)).toEqual({
       status: "started",
       createdJobCount: 2,
@@ -278,6 +302,16 @@ describe("runOcrSubmissionWorkflow", () => {
     ]);
     expect(jobs[2]).toEqual(jobs[1]);
     expect(jobs[0]?.[1].idempotencyKey).not.toBe(jobs[1]?.[1].idempotencyKey);
+  });
+
+  it("does not claim success or re-upload when a previously accepted job is reported pending", async () => {
+    const input = submission();
+    input.slots = [selectedSlot("total_assets")];
+    expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
+    // The test server still returns pending for the same submission.
+    expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_failed");
+    expect(input.uploadImage).toHaveBeenCalledOnce();
+    expect(input.createJob).toHaveBeenCalledOnce();
   });
 
   it("keeps the upload idempotency key when an upload response is lost", async () => {

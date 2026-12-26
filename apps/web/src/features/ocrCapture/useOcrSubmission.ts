@@ -16,6 +16,7 @@ import { createMatchDraft } from "@/shared/api/matchDrafts";
 import { createOcrJob, getOcrJob, uploadImage } from "@/shared/api/ocrJobs";
 import { putOcrSubmission } from "@/shared/api/ocrSubmissions";
 import { principalRequestSignal } from "@/shared/api/principalRequestScope";
+import { ocrJobKeys } from "@/shared/api/queryKeys";
 
 export type OcrSubmitOptions = Pick<OcrSubmissionWorkflowParams, "onProgress" | "onSlotReceipt"> & {
   plan: OcrSubmissionPlan;
@@ -31,7 +32,8 @@ export type OcrSubmission = {
 export function useOcrSubmission(): OcrSubmission {
   const queryClient = useQueryClient();
   const checkpoints = useRef(new WeakMap<OcrSubmissionPlan, OcrSubmissionState>());
-  const inFlightRef = useRef(false);
+  // Keep files and callbacks out of the longer-lived mutation cache.
+  const inFlightRef = useRef<OcrSubmitOptions | undefined>(undefined);
   const submissionSignal = useRef<AbortSignal | undefined>(undefined);
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -42,7 +44,10 @@ export function useOcrSubmission(): OcrSubmission {
     return () => controller.abort();
   }, [queryClient]);
   const { isPending, mutateAsync } = useMutation({
-    mutationFn: ({ plan, restart, ...params }: OcrSubmitOptions) => {
+    mutationFn: () => {
+      if (!inFlightRef.current) throw new Error("Missing OCR submission");
+      const { plan, restart, ...params } = inFlightRef.current;
+      const signal = submissionSignal.current;
       let state = checkpoints.current.get(plan) ?? createOcrSubmissionState();
       if (restart && state.retryKinds?.length && state.draft) {
         state = {
@@ -57,11 +62,18 @@ export function useOcrSubmission(): OcrSubmission {
         ...plan,
         ...params,
         state,
-        signal: submissionSignal.current,
+        signal,
         createDraft: createMatchDraft,
         uploadImage,
         createJob: createOcrJob,
-        getJob: getOcrJob,
+        getJob: async (id, screenType) => {
+          const job = await getOcrJob(id, signal ? { signal } : {});
+          signal?.throwIfAborted();
+          if (job.jobId !== id || job.requestedScreenType !== screenType)
+            throw new Error("Unexpected OCR job");
+          queryClient.setQueryData(ocrJobKeys.detail(id), job);
+          return job;
+        },
         putSubmission: putOcrSubmission,
       });
     },
@@ -82,9 +94,9 @@ export function useOcrSubmission(): OcrSubmission {
     (params: OcrSubmitOptions) => {
       // Guard synchronous repeat clicks before the pending render commits.
       if (inFlightRef.current) return Promise.resolve(undefined);
-      inFlightRef.current = true;
-      return mutateAsync(params).finally(() => {
-        inFlightRef.current = false;
+      inFlightRef.current = params;
+      return mutateAsync().finally(() => {
+        inFlightRef.current = undefined;
       });
     },
     [mutateAsync],

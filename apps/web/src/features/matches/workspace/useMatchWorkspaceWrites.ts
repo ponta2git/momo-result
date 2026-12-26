@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { invalidateAchievementReads } from "@/shared/api/achievementQueryOptions";
 import { addMatchAchievements } from "@/shared/api/achievements";
@@ -8,11 +8,12 @@ import {
   invalidateAfterMatchConfirmed,
   invalidateAfterMatchUpdated,
 } from "@/shared/api/cacheInvalidation";
+import { matchDetailCacheFilter } from "@/shared/api/detailCache";
 import { runIdempotentMutation } from "@/shared/api/idempotency";
 import { cancelMatchDraft } from "@/shared/api/matchDrafts";
 import { confirmMatch, updateMatch } from "@/shared/api/matches";
 import type { ConfirmMatchRequest, UpdateMatchRequest } from "@/shared/api/matches";
-import { matchDetailPrefetchQueryOptions } from "@/shared/api/queryOptions";
+import { matchKeys } from "@/shared/api/queryKeys";
 import { evictDraftSourceImageBlobs } from "@/shared/api/sourceImageQueries";
 import { useIdempotencyKeyStore } from "@/shared/api/useIdempotencyKeyStore";
 import { assertDefined } from "@/shared/lib/invariant";
@@ -31,7 +32,7 @@ type WriteEvents = {
   failed: (failure: FailedWrite) => void | Promise<void>;
 };
 
-/** Reconciles confirmed writes before notifying the workflow, and awaits failure recovery. */
+/** Retire closed drafts before navigation without waiting on unrelated refreshes. */
 export function useMatchWorkspaceWrites(events: WriteEvents): {
   cancelDraft: (draftId: string) => Promise<void>;
   cancelDraftPending: boolean;
@@ -45,18 +46,30 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
 } {
   const queryClient = useQueryClient();
   const idempotencyKeys = useIdempotencyKeyStore();
+  // Removing an observed review before a slow navigation commits would start it again.
+  const closedDraft = useRef<string | undefined>(undefined);
+  useLayoutEffect(
+    () => () => {
+      if (closedDraft.current)
+        queryClient.removeQueries({ queryKey: matchKeys.draft.review(closedDraft.current) });
+    },
+    [queryClient],
+  );
+  const retireDraft = (draftId: string) => {
+    evictDraftSourceImageBlobs(queryClient, draftId);
+    closedDraft.current = draftId;
+    queryClient.removeQueries({ queryKey: matchKeys.draft.review(draftId), type: "inactive" });
+    queryClient.removeQueries({ queryKey: matchKeys.draft.detail(draftId) });
+  };
   const confirm = useMutation({
     onMutate: () => events.started("confirm"),
     mutationFn: (request: ConfirmMatchRequest) =>
       runIdempotentMutation(idempotencyKeys, "matchWorkspace.confirmMatch", request, (options) =>
         confirmMatch(request, options),
       ),
-    onSuccess: async (response, request) => {
-      if (request.matchDraftId) evictDraftSourceImageBlobs(queryClient, request.matchDraftId);
-      await invalidateAfterMatchConfirmed(queryClient);
-      // Read the confirmed result before leaving, so the detail opens on it rather than a skeleton.
-      // A failed read is not an outcome here; the detail page reads the match again on arrival.
-      await queryClient.prefetchQuery(matchDetailPrefetchQueryOptions(response.matchId));
+    onSuccess: (response, request) => {
+      if (request.matchDraftId) retireDraft(request.matchDraftId);
+      void invalidateAfterMatchConfirmed(queryClient, "none");
       events.saved({ kind: "confirm", matchId: response.matchId });
     },
     onError: (error, request) =>
@@ -96,10 +109,14 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         (options) => updateMatch(matchId, request, options),
       );
     },
-    onSuccess: async (response, { matchId, request, achievementOnly }) => {
+    onSuccess: (response, { matchId, request, achievementOnly }) => {
       assertDefined(matchId, "matchId");
-      if (achievementOnly) await invalidateAchievementReads(queryClient, request.gameTitleId);
-      else await invalidateAfterMatchUpdated(queryClient, matchId);
+      // Do not let a pre-save read make the old version fresh again.
+      void queryClient.cancelQueries(matchDetailCacheFilter(matchId));
+      // The destination owns the fresh detail read, including the public-ID route.
+      if (achievementOnly)
+        void invalidateAchievementReads(queryClient, request.gameTitleId, "none");
+      else void invalidateAfterMatchUpdated(queryClient, matchId, "none");
       events.saved({ kind: "update", matchId: response.matchId, achievementOnly });
     },
     onError: (error) => events.failed({ kind: "update", error }),
@@ -113,9 +130,9 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         { draftId },
         (options) => cancelMatchDraft(draftId, options),
       ),
-    onSuccess: async (_, draftId) => {
-      evictDraftSourceImageBlobs(queryClient, draftId);
-      await invalidateAfterDraftCancelled(queryClient);
+    onSuccess: (_, draftId) => {
+      retireDraft(draftId);
+      void invalidateAfterDraftCancelled(queryClient, "none");
       events.saved({ kind: "cancelDraft" });
     },
     onError: (error) => events.failed({ kind: "cancelDraft", error }),

@@ -275,7 +275,8 @@ describe("DraftReviewPage", () => {
     expect(await screen.findAllByText(confirmedDraftMessages.loadRedirect)).toHaveLength(1);
   });
 
-  it("opens the confirmed result as its moment, and lets a failed early read load normally", async () => {
+  it("retries a transient detail failure on arrival without repeating confirmation", async () => {
+    queryClient = createTestQueryClient("production");
     const confirmedRead = createDeferred<void>();
     let detailReads = 0;
     server.use(
@@ -302,7 +303,7 @@ describe("DraftReviewPage", () => {
     await waitForReviewWorkspaceReady();
     await confirmReview();
 
-    // The failed early read is not left behind as an error for the detail page.
+    // The detail page owns the transient retry and keeps the loading state.
     expect(
       await screen.findByLabelText("試合詳細を読み込み中", undefined, { timeout: 5_000 }),
     ).toBeInTheDocument();
@@ -426,6 +427,34 @@ describe("DraftReviewPage", () => {
         within(executionArea).getByRole("button", { name: "確定前の確認へ進む" }),
       ).toBeEnabled(),
     );
+  });
+
+  it("leaves a cancelled draft without reading its retired review again", async () => {
+    let reads = 0;
+    server.use(
+      http.get("/api/match-drafts/:draftId/review", () => {
+        reads++;
+      }),
+      http.post("/api/match-drafts/:draftId/cancel", () => HttpResponse.json({ cancelled: true })),
+    );
+    const destination = createDeferred();
+    const { router } = mountReview("/review/cancelled", {
+      loader: async () => {
+        await destination.promise;
+        return null;
+      },
+      path: "/held-events/:heldEventId",
+      element: <p>開催に戻りました</p>,
+    });
+    await waitForReviewWorkspaceReady();
+    await user.click(screen.getByRole("button", { name: "確定前の記録を削除" }));
+    await user.click(await screen.findByRole("button", { name: "削除する" }));
+    await waitFor(() => expect(router.state.navigation.state).toBe("loading"));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    destination.resolve();
+    expect(await screen.findByText("開催に戻りました")).toBeVisible();
+    expect(reads).toBe(1);
+    expect(queryClient.getQueryData(matchKeys.draft.review("cancelled"))).toBeUndefined();
   });
 
   it("returns a draft-delete API failure to persistent execution feedback", async () => {

@@ -52,7 +52,7 @@ export function useMatchAnalysis(match: MatchDetailResponse | undefined) {
   }, [refetchContext]);
   const refreshPublication = useCallback(async () => {
     const result = await refetchStatus({ cancelRefetch: false });
-    return result.data?.currentArtifact?.artifactId;
+    return result.isSuccess ? result.data.currentArtifact?.artifactId : undefined;
   }, [refetchStatus]);
   useAnalysisArtifactRecovery({
     artifactId: contextQueryParams?.artifactId,

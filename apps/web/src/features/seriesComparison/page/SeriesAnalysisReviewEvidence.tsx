@@ -8,6 +8,7 @@ import {
   formatDecimal,
   formatInteger,
   playbookConditions as conditions,
+  playbookMetrics as metrics,
   playbookOutcomes as outcomes,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
@@ -43,17 +44,6 @@ type EvidenceNavigation = EvidenceLinks & {
   expanded: ReadonlySet<ReviewPanel>;
   disclosure: (key: ReviewPanel) => { open: boolean; onOpenChange: (open: boolean) => void };
 };
-
-const metrics = {
-  "playbook.driver.revenueRankScore": { label: "物件収益順位", direction: "が良い", unit: "位" },
-  "playbook.driver.destinationCount": { label: "目的地への到着", direction: "が多い", unit: "回" },
-  "playbook.driver.minusStationAvoidance": {
-    label: "マイナス駅への停車",
-    direction: "が少ない",
-    unit: "回",
-  },
-  "playbook.driver.cardShopCount": { label: "カード売り場の利用", direction: "が多い", unit: "回" },
-} satisfies Record<Metric["metricId"], { label: string; direction: string; unit: string }>;
 
 const decisions = {
   selected: "採用",
@@ -232,7 +222,6 @@ function ConditionEvidence({
   const {
     category,
     classification,
-    eventCount,
     eventSupport,
     examples,
     negative,
@@ -280,7 +269,12 @@ function ConditionEvidence({
         {positive.count}戦で平均{means.positive}
         {unit}、{groups.negative}
         {negative.count}戦で平均{means.negative}
-        {unit}（{eventCount}開催）{means.note}
+        {unit}
+        {means.note}
+      </p>
+      <p className={contentText.supporting}>
+        <span className="block">同じ開催内の比較（参考）</span>
+        {eventDirectionSummary(comparison, selected.eventDirections)}
       </p>
       {card ? (
         <p className={contentText.supporting}>
@@ -326,7 +320,7 @@ function ConditionEvidence({
             <p className={contentText.supporting}>{eventSupportLabels[eventSupport]}</p>
           ) : null}
           {card ? <CardEvidence card={card} /> : null}
-          <WithinEventComparison groups={groups} metric={selected} />
+          <WithinEventComparison metric={selected} />
           <div>
             <h4 className={contentText.heading}>銀次の被害かマイナス駅があった試合</h4>
             {(["positive", "negative"] as const).map((side) => (
@@ -405,37 +399,37 @@ function pairBreakdown({ favorable, tied, unfavorable }: Metric["pairs"]) {
   return `傾向に沿う${formatInteger(favorable)}組、同値${formatInteger(tied)}組、逆向き${formatInteger(unfavorable)}組`;
 }
 
-function WithinEventComparison({
-  groups,
-  metric,
-}: {
-  groups: (typeof outcomes)[Comparison["split"]];
-  metric: Metric;
-}) {
-  const { withinEventPairs, withinEventEffect, eventDirections } = metric;
+function eventDirectionSummary(
+  { eventCount, split }: Comparison,
+  { total, favorable, tied, unfavorable }: Metric["eventDirections"],
+) {
+  const groups = outcomes[split];
+  const sides = `${groups.positive}と${groups.negative}`;
+  const events = `対象${formatInteger(eventCount)}開催`;
+  if (total === 0) {
+    return `${events}のいずれも${sides}がそろわず、同じ開催内では比べられません。`;
+  }
+  return `${events}のうち${sides}がそろった${formatInteger(total)}開催で試合の組を比べると、全体と同じ向きが${formatInteger(favorable)}開催、差し引きゼロが${formatInteger(tied)}開催、逆向きが${formatInteger(unfavorable)}開催です。`;
+}
+
+function WithinEventComparison({ metric }: { metric: Metric }) {
+  const { withinEventPairs, withinEventEffect } = metric;
   return (
     <div>
       <h4 className={contentText.heading}>{metrics[metric.metricId].label}を同じ開催内で比較</h4>
       {withinEventEffect === null ? (
-        <p>
-          {groups.positive}と{groups.negative}が両方ある開催がなく、比較できません。
-        </p>
+        <p>同じ開催内の組がないため、Cliffのδは計算できません。</p>
       ) : (
-        <>
-          <p>
-            全{formatInteger(withinEventPairs.total)}組のうち、{pairBreakdown(withinEventPairs)}
-            （Cliffのδ {formatDelta(withinEventEffect)}）
-          </p>
-          <p>
-            比較できた{formatInteger(eventDirections.total)}開催のうち、開催ごとのδが正の開催は
-            {formatInteger(eventDirections.favorable)}件、ゼロは
-            {formatInteger(eventDirections.tied)}件、負は
-            {formatInteger(eventDirections.unfavorable)}件です。
-          </p>
-        </>
+        <p>
+          全{formatInteger(withinEventPairs.total)}組のうち、{pairBreakdown(withinEventPairs)}
+          （Cliffのδ {formatDelta(withinEventEffect)}）
+        </p>
       )}
       <p className={contentText.supporting}>
-        同じ開催内での比較は参考情報です。開催を一つずつ除いて傾向を確かめる判定には使いません。
+        {withinEventEffect === null
+          ? null
+          : "各開催で傾向に沿う組と逆向きの組が同数なら、差し引きゼロです。"}
+        同じ開催内での比較は、開催を一つずつ除いて傾向を確かめる判定には使いません。
       </p>
     </div>
   );

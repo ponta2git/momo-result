@@ -110,6 +110,20 @@ export const playbookConditions = {
   accident: "銀次の被害またはマイナス駅あり",
 } satisfies Record<SeriesAnalysisPlaybookCategory, string>;
 
+export const playbookMetrics = {
+  "playbook.driver.revenueRankScore": { label: "物件収益順位", direction: "が良い", unit: "位" },
+  "playbook.driver.destinationCount": { label: "目的地への到着", direction: "が多い", unit: "回" },
+  "playbook.driver.minusStationAvoidance": {
+    label: "マイナス駅への停車",
+    direction: "が少ない",
+    unit: "回",
+  },
+  "playbook.driver.cardShopCount": { label: "カード売り場の利用", direction: "が多い", unit: "回" },
+} satisfies Record<
+  SeriesAnalysisPlaybookComparison["metrics"][number]["metricId"],
+  { label: string; direction: string; unit: string }
+>;
+
 export const playbookOutcomes = {
   win: { positive: "勝利", negative: "非勝利" },
   podium: { positive: "入賞", negative: "下位" },

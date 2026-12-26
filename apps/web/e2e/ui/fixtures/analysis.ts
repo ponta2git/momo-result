@@ -67,9 +67,13 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
-  const expandedReviewHypothesis = reviewFixture.playbookByPlayer[0]?.secondaryCards[0];
-  if (!expandedReviewHypothesis)
-    throw new Error("review navigation fixture requires a secondary card");
+  const firstReview = reviewFixture.playbookByPlayer[0];
+  const expandedReviewHypothesis = firstReview?.secondaryCards[0];
+  const example = firstReview?.comparisons.find((comparison) => comparison.status === "primary")
+    ?.examples?.supporting.positive;
+  if (!expandedReviewHypothesis || !example)
+    throw new Error("review navigation fixture requires a secondary card and an example match");
+  Object.assign(example, { matchId, matchIndex: 1 });
   const matchContextFixture = makeSeriesAnalysisMatchContext();
   matchContextFixture.artifact = artifact;
   matchContextFixture.matchId = matchId;

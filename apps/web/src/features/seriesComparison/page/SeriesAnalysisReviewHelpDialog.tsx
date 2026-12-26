@@ -33,7 +33,7 @@ export function SeriesAnalysisReviewHelpDialog() {
                 {
                   id: "review",
                   label: "見直す",
-                  value: "成績が崩れた条件を避けるため、行動を変える候補です。",
+                  value: "成績が崩れた条件で、次に試す行動を変える候補です。",
                 },
                 {
                   id: "verify",
@@ -45,9 +45,15 @@ export function SeriesAnalysisReviewHelpDialog() {
           </div>
         </section>
         <section>
+          <h4 className={contentText.heading}>比較する試合</h4>
+          <p className={cn(contentText.body, "mt-2")}>
+            物件収益が上位のときは勝利と非勝利、それ以外の条件では入賞（1・2位）と下位（3・4位）を比べます。共通の論点があっても、試す行動は人によって異なる場合があります。
+          </p>
+        </section>
+        <section>
           <h4 className={contentText.heading}>信頼度が低い場合</h4>
           <p className={cn(contentText.body, "mt-2")}>
-            対象試合が多くても、入賞と下位のどちらかに試合が偏ったり、特定の開催を除くと傾向が変わったりする場合は「信頼度低め」と表示します。次の開催でも同じ差が出るかを確かめてください。
+            対象試合が多くても、比較する一方に試合が偏ったり、特定の開催を除くと傾向が変わったりする場合は「信頼度低め」と表示します。次の開催でも同じ差が出るかを確かめてください。
           </p>
         </section>
         <FactList

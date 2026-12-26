@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { Button } from "@/shared/ui/actions/Button";
@@ -7,6 +8,18 @@ import { AlertDialog, Dialog } from "@/shared/ui/feedback/Dialog";
 import { createDeferred } from "@/test/deferred";
 
 describe("Dialog", () => {
+  it("can focus an explicit return target instead of the first control", async () => {
+    const target = createRef<HTMLAnchorElement>();
+    render(
+      <Dialog initialFocus={target} open title="根拠の試合">
+        <a href="#example" ref={target}>
+          試合を開く
+        </a>
+      </Dialog>,
+    );
+    await waitFor(() => expect(screen.getByRole("link", { name: "試合を開く" })).toHaveFocus());
+  });
+
   it("announces its context, closes, and restores focus", async () => {
     const user = userEvent.setup();
     render(

@@ -213,6 +213,7 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
         >
           <ReviewView
             key={contentIdentity}
+            contentIdentity={contentIdentity}
             loading={bundle.kind !== "review"}
             response={bundle.kind === "review" ? bundle.review : undefined}
             showError={false}

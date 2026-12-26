@@ -20,7 +20,7 @@ import matchContextFixture from "../../../../../docs/schemas/fixtures/series-ana
 import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v4.json";
 
 const artifact = {
-  algorithmVersion: "series-analysis-v17",
+  algorithmVersion: "series-analysis-v18",
   artifactId: "artifact-1",
   artifactSchemaVersion: 12,
   gameTitleId: "title-1",

@@ -437,13 +437,21 @@ describe("DraftReviewPage", () => {
       }),
       http.post("/api/match-drafts/:draftId/cancel", () => HttpResponse.json({ cancelled: true })),
     );
-    mountReview("/review/cancelled", {
+    const destination = createDeferred();
+    const { router } = mountReview("/review/cancelled", {
+      loader: async () => {
+        await destination.promise;
+        return null;
+      },
       path: "/held-events/:heldEventId",
       element: <p>開催に戻りました</p>,
     });
     await waitForReviewWorkspaceReady();
     await user.click(screen.getByRole("button", { name: "確定前の記録を削除" }));
     await user.click(await screen.findByRole("button", { name: "削除する" }));
+    await waitFor(() => expect(router.state.navigation.state).toBe("loading"));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    destination.resolve();
     expect(await screen.findByText("開催に戻りました")).toBeVisible();
     expect(reads).toBe(1);
     expect(queryClient.getQueryData(matchKeys.draft.review("cancelled"))).toBeUndefined();

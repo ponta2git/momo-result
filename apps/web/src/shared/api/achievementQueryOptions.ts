@@ -42,7 +42,11 @@ export function achievementResourceQueryOptions(
 }
 
 /** Invalidate metadata and publication status without assembling unpublished scores in the client. */
-export async function invalidateAchievementReads(queryClient: QueryClient, gameTitleId: string) {
+export async function invalidateAchievementReads(
+  queryClient: QueryClient,
+  gameTitleId: string,
+  detailRefetch: "active" | "none" = "active",
+) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: achievementKeys.catalog(gameTitleId) }),
     queryClient.invalidateQueries({ queryKey: achievementKeys.publications() }),
@@ -50,6 +54,7 @@ export async function invalidateAchievementReads(queryClient: QueryClient, gameT
     queryClient.invalidateQueries({ queryKey: seriesAnalysisKeys.adminRoot() }),
     queryClient.invalidateQueries({
       queryKey: matchKeys.detailRoot(),
+      refetchType: detailRefetch,
       predicate: ({ queryKey }) => queryKey.at(-1) === "read-result",
     }),
   ]);

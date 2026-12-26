@@ -253,10 +253,14 @@ describe("MatchEditPage", () => {
     const submissions: unknown[] = [];
     const operationKeys: Array<string | null> = [];
     let saved = false;
+    let afterSaveReads = 0;
     const updatedDetail = createDeferred();
     server.use(
       http.get("/api/matches/match-1", async () => {
-        if (saved) await updatedDetail.promise;
+        if (saved) {
+          afterSaveReads++;
+          await updatedDetail.promise;
+        }
         return HttpResponse.json(makeMatchDetail({ matchNoInEvent: saved ? 9 : 1 }));
       }),
       http.put("/api/matches/match-1", async ({ request }) => {
@@ -315,6 +319,7 @@ describe("MatchEditPage", () => {
     }
     expect(await screen.findByRole("heading", { name: "第9試合の結果" })).toBeVisible();
     expect(router.state.location.pathname).toBe("/matches/match-1");
+    expect(afterSaveReads).toBe(1);
     expect(submissions).toHaveLength(2);
     expect(submissions[1]).toEqual(submissions[0]);
     expect(operationKeys[0]).toMatch(uuidV4);

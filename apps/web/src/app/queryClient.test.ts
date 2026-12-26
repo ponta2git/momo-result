@@ -3,6 +3,7 @@ import { focusManager, onlineManager, QueryObserver } from "@tanstack/react-quer
 import { describe, expect, it, vi } from "vitest";
 
 import { queryClient } from "@/app/queryClient";
+import { normalizeApiErrorResponse } from "@/shared/api/problemDetails";
 import { retryProtectedQuery } from "@/shared/api/queryRetry";
 
 describe("app queryClient", () => {
@@ -26,6 +27,43 @@ describe("app queryClient", () => {
       expect(retryProtectedQuery(0, { kind: "api", status })).toBe(true);
       expect(retryProtectedQuery(1, { kind: "api", status })).toBe(false);
     }
+  });
+
+  it("does not automatically repeat a busy read before the server's requested delay", async () => {
+    const options = { status: 503, headers: { "Retry-After": "30" } };
+    for (const response of [
+      new Response("busy", options),
+      Response.json(
+        {
+          type: "about:blank",
+          title: "Busy",
+          status: 503,
+          code: "ANALYSIS_READ_BUSY",
+          detail: "Retry later",
+        },
+        options,
+      ),
+    ]) {
+      const error = await normalizeApiErrorResponse(response);
+      expect(retryProtectedQuery(0, error)).toBe(false);
+    }
+  });
+
+  it("does not let an inconsistent problem body override an HTTP rate limit", async () => {
+    const error = await normalizeApiErrorResponse(
+      Response.json(
+        {
+          type: "about:blank",
+          title: "Busy",
+          status: 503,
+          code: "SERVICE_UNAVAILABLE",
+          detail: "Busy",
+        },
+        { status: 429 },
+      ),
+    );
+    expect(error.status).toBe(429);
+    expect(retryProtectedQuery(0, error)).toBe(false);
   });
 
   it("keeps stale results unchanged on focus and reconnect until the user refreshes", async () => {

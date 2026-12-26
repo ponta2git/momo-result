@@ -325,14 +325,20 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
     fields.size == 2 && fields.contains("mapMasterId") && fields.contains("matchCount")
 
   private[postgres] def radarMapIds(value: Json): List[String] =
-    def collect(json: Json): List[String] = json.arrayOrObject(
-      Nil,
-      _.toList.flatMap(collect),
-      fields =>
-        if isRadarMapCount(fields) then fields("mapMasterId").flatMap(_.asString).toList
-        else fields.values.toList.flatMap(collect)
-    )
-    value.hcursor.downField("playerRadar").focus.toList.flatMap(collect).distinct
+    value.asObject.flatMap(_("playerRadar")).fold(List.empty[String]) { radar =>
+      val ids = mutable.LinkedHashSet.empty[String]
+      def collect(json: Json): Unit = json.asObject match
+        case Some(fields) if isRadarMapCount(fields) =>
+          fields("mapMasterId").flatMap(_.asString).foreach { id =>
+            val _ = ids.add(id)
+          }
+        case Some(fields) => fields.values.foreach(collect)
+        case None => json.asArray match
+            case Some(values) => values.foreach(collect)
+            case None => ()
+      collect(radar)
+      ids.toList
+    }
 
   private def validateUtf8(payload: Array[Byte]): Either[AppError, Unit] = Either.cond(
     isValidUtf8(payload),
@@ -501,11 +507,18 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       else index += 1
     valid
 
-  private[postgres] def jsonNodeCount(value: Json): Int = value.arrayOrObject(
-    1,
-    values => 1 + values.map(jsonNodeCount).sum,
-    fields => 1 + fields.values.map(jsonNodeCount).sum,
-  )
+  // Only bounded projections and the fixed exclusion response reach this traversal.
+  private[postgres] def jsonNodeCount(value: Json): Int =
+    var count = 0
+    def visit(node: Json): Unit =
+      count += 1
+      node.asArray match
+        case Some(values) => values.foreach(visit)
+        case None => node.asObject match
+            case Some(fields) => fields.values.foreach(visit)
+            case None => ()
+    visit(value)
+    count
 
   private def validateDecodedJson(
       json: Json,

@@ -3,7 +3,7 @@ package momo.api.usecases.matchdrafts
 import java.io.ByteArrayOutputStream
 import java.time.format.DateTimeFormatter
 import java.time.{Instant, ZoneId}
-import java.util.zip.{ZipEntry, ZipOutputStream}
+import java.util.zip.{Deflater, ZipEntry, ZipOutputStream}
 
 import cats.data.EitherT
 import cats.effect.{Async, Resource}
@@ -108,7 +108,12 @@ final class GetMatchDraftSourceImages[F[_]: Async](
       AppError.Conflict("Draft changed. Reload it before downloading source images."),
     )
     sources <- EitherT.liftF(archiveSources(draft))
-    _ <- EitherT.cond[F](sources.nonEmpty, (), AppError.NotFound("source images", draftId.value))
+    // Empty slots are valid. Never pass off a missing referenced image as an empty slot.
+    _ <- EitherT.cond[F](
+      sources.nonEmpty && sources.size == draft.sourceImageIds.size,
+      (),
+      AppError.NotFound("source images", draftId.value),
+    )
     totalSourceBytes = sources.foldMap(_.image.sizeBytes)
     allowed <- EitherT.liftF(Async[F].delay {
       val allowed = totalSourceBytes <= sourceImageArchiveMaxBytes
@@ -127,7 +132,7 @@ final class GetMatchDraftSourceImages[F[_]: Async](
   yield MatchDraftSourceImageArchive(
     contentType = "application/zip",
     fileName = archiveFileName(draft),
-    body = archiveBody(sources, accountId, draftId),
+    body = archiveBody(sources, totalSourceBytes, accountId, draftId),
     sourceBytes = totalSourceBytes,
     imageCount = sources.size,
   )).value
@@ -160,10 +165,22 @@ final class GetMatchDraftSourceImages[F[_]: Async](
       )
     })
 
-  private def zipStream(sources: List[ArchiveSource]): Stream[F, Byte] =
+  private def zipStream(
+      sources: List[ArchiveSource],
+      headroom: Long,
+  ): Stream[F, Byte] =
     val chunkSize = 32 * 1024
     Stream.eval(Async[F].delay(ByteArrayOutputStream(chunkSize))).flatMap { output =>
-      Stream.resource(Resource.fromAutoCloseable(Async[F].delay(ZipOutputStream(output))))
+      // Keep streaming DEFLATE descriptors. Reserve one chunk per image for ZIP headers
+      // and stored-block framing (a few KiB per 3 MiB image). Tight caps may require
+      // compression. The output byte limit is enforced independently in either mode.
+      val openZip = Async[F].delay {
+        val zip = ZipOutputStream(output)
+        if headroom >= chunkSize.toLong * sources.size then
+          zip.setLevel(Deflater.NO_COMPRESSION)
+        zip
+      }
+      Stream.resource(Resource.fromAutoCloseable(openZip))
         .flatMap { zip =>
           // Drain after each bounded input chunk. No response-sized buffer or background pipe
           // survives the body, and cleanup never waits for a stopped downstream reader.
@@ -191,9 +208,13 @@ final class GetMatchDraftSourceImages[F[_]: Async](
 
   private def archiveBody(
       sources: List[ArchiveSource],
+      totalSourceBytes: Long,
       accountId: AccountId,
       draftId: MatchDraftId,
-  ): Stream[F, Byte] = zipStream(sources).chunks.evalMapAccumulate(0L) { (seen, chunk) =>
+  ): Stream[F, Byte] = zipStream(
+    sources,
+    sourceImageArchiveMaxBytes - totalSourceBytes
+  ).chunks.evalMapAccumulate(0L) { (seen, chunk) =>
     if chunk.size.toLong > sourceImageArchiveMaxBytes - seen then
       Async[F].raiseError[(Long, Chunk[Byte])](AppException(
         archiveTooLarge(accountId, draftId, seen + chunk.size, sources.size)

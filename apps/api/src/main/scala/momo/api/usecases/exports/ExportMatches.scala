@@ -27,9 +27,9 @@ final class ExportMatches[F[_]: Functor](
       scope: MatchExportScope,
       rows: List[MatchExportRow],
   ): Either[AppError, MatchExportFile] =
-    if rows.length > limits.maxRows then
+    if rows.lengthCompare(limits.maxRows) > 0 then
       Left(AppError.PayloadTooLarge(
-        s"Match export has ${rows.length} rows, exceeding the configured limit of ${limits.maxRows} rows. Narrow the export scope."
+        s"Match export exceeds the configured limit of ${limits.maxRows} rows. Narrow the export scope."
       ))
     else
       MatchExportRenderer.render(format, rows, limits.maxBytes)
@@ -45,7 +45,8 @@ final class ExportMatches[F[_]: Functor](
         )
 
   private def scopeToSelection(scope: MatchExportScope): MatchExportsRepository.Selection =
-    val limit = ((limits.maxRows + 3) / 4) + 1
+    // Four rows per match. One match beyond the last full group proves overflow.
+    val limit = limits.maxRows / 4 + 1
     scope match
       case MatchExportScope.All => MatchExportsRepository.Selection(limit = limit)
       case MatchExportScope.Season(id) =>

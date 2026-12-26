@@ -28,7 +28,9 @@ private[postgres] object PostgresSeriesAnalysisOutlookProjection:
             for
               count <- chunk.payload.hcursor.downField("source").get[Int]("titleMatchCount")
                 .leftMap(_ => error)
-              windows <- chunk.payload.hcursor.get[Vector[Json]]("bestWindows").leftMap(_ => error)
+              windows <- chunk.payload.hcursor.downField(
+                "bestWindows"
+              ).focus.flatMap(_.asArray).toRight(error)
               window <- if size > count then Option.empty[Json].asRight[AppError]
               else
                 windows.find(_.hcursor.get[Int]("windowSize").contains(size))

@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 use crate::{
     competition_rank::{CompetitionRanks, rank_for as competition_rank_for},
     model::PlayerMatchInput,
-    stats::{average, median_i32, population_stddev, quality_status, rate},
+    stats::{MINIMUM_OK_SAMPLE_SIZE, average, median_i32, population_stddev, quality_status, rate},
 };
 
 use super::{
     grouping::MatchGroup,
-    signals::{play_order_spread_signal, relative_intensity},
+    signals::{compare_play_orders, relative_intensity},
 };
 
 pub(crate) const RECENT_RANK_WINDOW: usize = 20;
@@ -430,16 +430,13 @@ pub(super) fn play_order_comparison(
                 let rank_average = average(target.iter().map(|row| f64::from(row.rank)));
                 cells.push((order, rank_average, target.len(), target));
             }
-            let available = cells.iter().filter_map(|(order, rank, _, _)| rank.map(|rank| (*order, rank))).collect::<Vec<_>>();
-            let best = available.iter().min_by(|left, right| left.1.total_cmp(&right.1)).copied();
-            let worst = available.iter().max_by(|left, right| left.1.total_cmp(&right.1)).copied();
-            let spread = best.zip(worst).map(|(best, worst)| worst.1 - best.1);
+            let comparison = compare_play_orders(cells.iter().map(|(order, rank, count, _)| (*order, *rank, *count)));
             json!({
                 "memberId": member_id,
-                "bestPlayOrder": best.map(|value| value.0),
-                "worstPlayOrder": worst.map(|value| value.0),
-                "spread": spread,
-                "signal": play_order_spread_signal(spread, rows.len()),
+                "bestPlayOrder": comparison.best,
+                "worstPlayOrder": comparison.worst,
+                "spread": comparison.spread,
+                "signal": comparison.signal,
                 "cells": cells.into_iter().map(|(order, rank_average, count, target)| json!({
                     "itemId": format!("play-order:{member_id}:{order}"),
                     "playOrder": order,
@@ -447,7 +444,7 @@ pub(super) fn play_order_comparison(
                     "rankAverage": rank_average,
                     "podiumRate": rate(target.iter().filter(|row| row.rank <= 2).count(), count),
                     "qualityStatus": quality_status(count),
-                    "relativeIntensity": relative_intensity(rank_average.zip(best.map(|value| value.1)).map(|(value, best)| value - best)),
+                    "relativeIntensity": relative_intensity(rank_average.filter(|_| count >= MINIMUM_OK_SAMPLE_SIZE).zip(comparison.best_average).map(|(value, best)| value - best)),
                 })).collect::<Vec<_>>(),
             })
         })

@@ -99,7 +99,7 @@ describe("MatchCreatePage", () => {
       const requests: unknown[] = [];
       const operationKeys: Array<string | null> = [];
       const reads: string[] = [];
-      const readFrom: string[] = [];
+      const detailGate = createDeferred();
       server.use(
         http.post("/api/matches", async ({ request }) => {
           requests.push(await request.json());
@@ -111,9 +111,9 @@ describe("MatchCreatePage", () => {
             matchNoInEvent: savedMatch.matchNoInEvent,
           });
         }),
-        http.get("/api/matches/:matchId", ({ params }) => {
+        http.get("/api/matches/:matchId", async ({ params }) => {
           reads.push(String(params["matchId"]));
-          readFrom.push(router.state.location.pathname);
+          await detailGate.promise;
           return HttpResponse.json(savedMatch);
         }),
       );
@@ -152,11 +152,9 @@ describe("MatchCreatePage", () => {
       expect(within(confirmation).getByRole("cell", { name: "1,234" })).toBeVisible();
       await user.click(within(confirmation).getByRole("button", { name: "確定する" }));
 
-      // Confirming now reads the saved match before leaving, so arrival takes one more round trip.
-      expect(
-        await screen.findByRole("heading", { name: "第7試合の結果" }, { timeout: 5_000 }),
-      ).toBeVisible();
-      expect(router.state.location.pathname).toBe("/matches/match-manual-created");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/matches/match-manual-created"),
+      );
       expect(requests).toEqual([expectedRequest]);
       expect(
         window.sessionStorage.getItem(
@@ -168,9 +166,9 @@ describe("MatchCreatePage", () => {
         ),
       ).toBeNull();
       expect(operationKeys[0]).toMatch(uuidV4);
-      expect(new Set(reads)).toEqual(new Set(["match-manual-created"]));
-      // The confirmed result is read before leaving, so the detail opens on it.
-      expect(readFrom[0]).toBe("/matches/new");
+      detailGate.resolve();
+      expect(await screen.findByRole("heading", { name: "第7試合の結果" })).toBeVisible();
+      expect(reads).toEqual(["match-manual-created"]);
       // Recorded by hand, so the next match starts the same way in the same event.
       expect(screen.getByRole("link", { name: "次の試合を記録" })).toHaveAttribute(
         "href",

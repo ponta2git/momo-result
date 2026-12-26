@@ -1,93 +1,67 @@
 use super::{Category, Driver};
 
 pub(super) struct Template {
-    pub(super) heading: &'static str,
-    pub(super) hypothesis: &'static str,
-    pub(super) trigger: &'static str,
+    pub(super) heading: String,
+    pub(super) trigger: String,
     pub(super) recommended: &'static str,
     pub(super) avoid: &'static str,
-    pub(super) post_match: &'static str,
+    pub(super) post_match: String,
 }
 
-pub(super) const fn template(category: Category, driver: Driver) -> Template {
-    match category {
-        Category::Revenue => Template {
-            heading: "収益先行後の目的地を優先する",
-            hypothesis: "収益先行時は目的地0回で終えない。",
-            trigger: "中盤以降、物件収益で上位だが目的地到着がないとき。",
-            recommended: "追加収益より、目的地周辺への位置取り、到着、下位回避を優先する。",
-            avoid: "収益トップだから安全と見て、目的地0回のまま終盤へ入ること。",
-            post_match: "収益で上位だった試合について、目的地0回で終えたか、入賞できたかを振り返る。",
-        },
-        Category::Destination => Template {
-            heading: "目的地なしの展開で収益順位を戻す",
-            hypothesis: "目的地なしの展開では、収益下位のまま終盤へ入らない。",
-            trigger: "目的地到着がないまま中盤を過ぎ、物件収益順位も下がっているとき。",
-            recommended: "目的地だけの一発逆転を待つ前に、物件収益順位を2位圏へ戻す。",
-            avoid: "目的地を取れないまま、収益順位も下げた状態で終盤へ入ること。",
-            post_match: "目的地0回だった試合で、物件収益順位を戻せたか、4位を避けられたかを振り返る。",
-        },
-        Category::Assets => Template {
-            heading: "低資産に沈む前に収益順位を戻す",
-            hypothesis: "低資産に沈む前に収益順位を戻す。",
-            trigger: "総資産が伸びず、物件収益順位も下がっているとき。",
-            recommended: "目的地だけを追う前に、物件収益順位を2位圏へ戻す進行へ寄せる。",
-            avoid: "収益下位のまま、目的地か上振れだけで巻き返そうとすること。",
-            post_match: "低資産帯に入った試合で、収益順位を戻せたか、下位を避けられたかを振り返る。",
-        },
-        Category::PlayOrder => Template {
-            heading: "苦手番手の遅れを早めに補正する",
-            hypothesis: "苦手番手では収益順位の遅れを早めに補正する。",
-            trigger: "苦手番手に入り、物件収益順位が下がったまま中盤へ入るとき。",
-            recommended: "目的地を急ぐ前に、物件収益順位を2位圏へ戻す進行を優先する。",
-            avoid: "番手差を無視して、収益下位のまま普段通りの優先順位で進め続けること。",
-            post_match: "該当番手の試合で、中盤までに収益順位を補正できたかを振り返る。",
-        },
-        Category::Ginji => Template {
-            heading: "銀次被害後に入賞圏を守る",
-            hypothesis: "銀次被害後は収益順位を戻して入賞圏を守る。",
-            trigger: "スリの銀次被害を受け、物件収益順位も下がっているとき。",
-            recommended: "1位狙いを続ける前に、物件収益順位を2位圏へ戻して下位化を止める。",
-            avoid: "被害前と同じ勝ち切り方に固執して、収益下位のまま終盤へ入ること。",
-            post_match: "銀次被害があった試合で、収益順位を戻せたか、入賞圏を守れたかを振り返る。",
-        },
-        Category::Recovery => Template {
-            heading: "前戦下位から2位圏へ戻す",
-            hypothesis: "前戦下位の次戦は、下位連鎖を止める。",
-            trigger: "前戦が3位以下で、次戦も中盤まで順位を戻せていないとき。",
-            recommended: recovery_action(driver),
-            avoid: "前戦の負けを一度に取り返そうとして、終盤の一発逆転だけを待つこと。",
-            post_match: "前戦下位の次戦で、選んだ立て直し方により2位圏へ戻れたかを振り返る。",
-        },
-        Category::DestinationPositive => Template {
-            heading: "目的地到着後も収益順位を守る",
-            hypothesis: "目的地到着後も、収益下位のまま終盤へ入らない。",
-            trigger: "目的地へ到着した後、物件収益順位が下がっているとき。",
-            recommended: "到着直後の上振れだけに頼らず、物件収益順位を2位圏へ戻す進行を優先する。",
-            avoid: "目的地へ着いたことで安全と見て、収益下位のまま終盤へ入ること。",
-            post_match: "目的地へ到着した試合で、その後も収益順位と入賞圏を守れたかを振り返る。",
-        },
-        Category::Accident => Template {
-            heading: "事故後は入賞圏の維持へ切り替える",
-            hypothesis: "事故後は収益順位を戻して入賞圏を守る。",
-            trigger: "銀次被害やマイナス駅の後、収益順位または目的地順位が下がったとき。",
-            recommended: "勝ち切りを追い続ける前に、収益順位か目的地到着で2位圏へ戻す。",
-            avoid: "事故前と同じ1位狙いに固執して、資産をさらに削る展開を続けること。",
-            post_match: "事故があった試合で、収益順位または目的地を戻し、入賞圏を守れたかを振り返る。",
-        },
-    }
-}
-
-const fn recovery_action(driver: Driver) -> &'static str {
-    match driver {
-        Driver::Destination => {
-            "1位狙いを続ける前に、目的地周辺への位置取りと1回到着で2位圏へ戻す。"
-        }
-        Driver::RevenueRank => "目的地だけを追い続ける前に、物件収益順位を2位圏へ戻す。",
-        Driver::IncidentAvoidance => {
-            "勝ち切りより、事故後に資産を残して入賞圏へ戻す進行を優先する。"
-        }
-        Driver::CardShop => "一発逆転を待つ前に、売り場経由を含む立て直しで2位圏へ戻す。",
+/// The category supplies the observed situation. Keep all actionable copy with
+/// the driver that actually distinguished the two result groups.
+pub(super) fn template(category: Category, driver: Driver) -> Template {
+    let situation = match category {
+        Category::Revenue => "物件収益で先行したら",
+        Category::Destination => "目的地にまだ着けていないときは",
+        Category::Assets => "総資産が伸び悩んだら",
+        Category::PlayOrder => "平均順位が低い番手では",
+        Category::Ginji => "銀次の被害に遭ったら",
+        Category::Recovery => "前戦が下位なら",
+        Category::DestinationPositive => "目的地に着いたら",
+        Category::Accident => "銀次やマイナス駅で損失が出たら",
+    };
+    let (action, trigger, recommended, avoid, metric) = match driver {
+        Driver::RevenueRank => (
+            "物件購入で収益順位を守る",
+            "物件を買える駅に止まったとき",
+            "手持ちの範囲で、収益の増加が大きい物件を優先して買う。",
+            "先を急いで、収益を伸ばせる物件を毎回見送ること。",
+            "物件収益順位",
+        ),
+        Driver::Destination => (
+            "目的地への到着を優先する",
+            "目的地へ近づける経路を選べるとき",
+            "寄り道を減らし、目的地に近づける経路を選ぶ。",
+            "到着を狙える場面で、遠回りを重ねること。",
+            "目的地到着回数",
+        ),
+        Driver::IncidentAvoidance => (
+            "損失を抑える経路を選ぶ",
+            "マイナス駅を避ける経路も選べるとき",
+            "マイナス駅を避けて手持ちを残す経路を試す。",
+            "移動距離だけを優先してマイナス駅に止まること。",
+            "銀次の被害とマイナス駅の合計回数",
+        ),
+        Driver::CardShop => (
+            "カード売り場を経由する",
+            "近くのカード売り場に寄れるとき",
+            "カード売り場に立ち寄り、次の移動に備える。",
+            "目先の移動距離だけで売り場を通り過ぎること。",
+            "カード売り場の利用回数",
+        ),
+    };
+    let outcome = if category == Category::Revenue {
+        "勝てたか"
+    } else {
+        "入賞できたか"
+    };
+    Template {
+        heading: format!("{situation}、{action}"),
+        trigger: format!("{situation}、{trigger}に試す。"),
+        recommended,
+        avoid,
+        post_match: format!("該当した試合の{metric}と、{outcome}を振り返る。"),
     }
 }
 
@@ -120,13 +94,13 @@ impl Category {
 
     pub(super) const fn common_heading(self) -> &'static str {
         match self {
-            Self::Revenue => "収益先行後の目的地到着",
-            Self::Destination => "目的地なしの展開での収益順位",
-            Self::Assets => "低資産へ沈む前の収益順位",
-            Self::PlayOrder => "苦手番手での序盤補正",
+            Self::Revenue => "収益先行時の勝ち切り方",
+            Self::Destination => "目的地に着けないときの立ち回り",
+            Self::Assets => "総資産が伸び悩むときの立て直し",
+            Self::PlayOrder => "平均順位が低い番手での立ち回り",
             Self::Ginji => "銀次被害後の入賞圏維持",
             Self::Recovery => "前戦下位からの戻し方",
-            Self::DestinationPositive => "目的地到着後の収益順位",
+            Self::DestinationPositive => "目的地到着後の入賞圏維持",
             Self::Accident => "事故後の入賞圏維持",
         }
     }

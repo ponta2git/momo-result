@@ -24,13 +24,7 @@ final class RequestBodyAdmission[F[_]: Async] private (
   private given CanEqual[Resource.ExitCase, Resource.ExitCase] = CanEqual.derived
 
   def apply(http: HttpApp[F]): HttpApp[F] = Kleisli { request =>
-    if isImageDownload(request) then
-      responseLifetime(downloads.tryPermit, http, request)
-    else if isExport(request) then responseLifetime(exports.tryPermit, http, request)
-    else if !HttpMethodPredicates.isMutating(request.method) then
-      if isDataRead(request) then read(http, request)
-      else http.run(request)
-    else
+    if HttpMethodPredicates.isMutating(request.method) then
       val semaphore =
         if HttpRequestPaths.isImageUpload(request) then uploads else mutations
       // Resource masks the acquisition/release boundary. Rejected requests never enter the
@@ -41,6 +35,18 @@ final class RequestBodyAdmission[F[_]: Async] private (
         case true => http.run(request)
         case false => Async[F].pure(busy)
       }
+    else
+      val isGet = request.method.name == Method.GET.name
+      HttpRequestPaths.segments(request) match
+        case List("api", "match-drafts", _, "source-images", _) |
+            List("api", "match-drafts", _, "source-images.zip") if isGet =>
+          responseLifetime(downloads.tryPermit, http, request)
+        case List("api", "exports", "matches") if isGet =>
+          responseLifetime(exports.tryPermit, http, request)
+        // Authentication must remain usable during data pressure.
+        case "api" :: "auth" :: _ => http.run(request)
+        case "api" :: _ => read(http, request)
+        case _ => http.run(request)
   }
 
   private def read(http: HttpApp[F], request: Request[F]): F[Response[F]] =
@@ -76,23 +82,6 @@ final class RequestBodyAdmission[F[_]: Async] private (
           response.withBodyStream(response.body.onFinalize(release))
         )
     }
-
-  private def isImageDownload(request: Request[F]): Boolean =
-    request.method.name == Method.GET.name &&
-      (HttpRequestPaths.segments(request) match
-        case List("api", "match-drafts", _, "source-images", _) => true
-        case List("api", "match-drafts", _, "source-images.zip") => true
-        case _ => false)
-
-  private def isExport(request: Request[F]): Boolean =
-    request.method.name == Method.GET.name &&
-      HttpRequestPaths.segments(request) == List("api", "exports", "matches")
-
-  private def isDataRead(request: Request[F]): Boolean = HttpRequestPaths.segments(request) match
-    // Authentication has bounded, small responses and must remain usable during data pressure.
-    case "api" :: "auth" :: _ => false
-    case "api" :: _ => true
-    case _ => false
 
   private def busy: Response[F] = HttpProblemResponse.fromError[F](AppError.ServiceUnavailable(
     "Request capacity is temporarily busy. Try again shortly."

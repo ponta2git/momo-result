@@ -219,12 +219,13 @@ export function HeadToHeadMatrix({
                   candidate.opponentMemberId === opponent.memberId,
               );
               const self = subject.memberId === opponent.memberId;
+              const record = headToHeadRecord(entry);
               return (
                 <MatrixCell
                   aria-label={
                     self
                       ? `${subject.displayName}本人`
-                      : `${subject.displayName}対${opponent.displayName}、上位率${formatPercent(entry?.betterRankRate)}、${headToHeadSignalLabel(entry?.signal)}、${entry?.matchCount ?? 0}戦中${entry?.betterRankCount ?? 0}戦上位、平均順位差${formatDecimal(entry?.averageRankDiff)}`
+                      : `${subject.displayName}対${opponent.displayName}、上位率${formatPercent(entry?.betterRankRate)}、${headToHeadSignalLabel(entry?.signal)}、${record}、平均順位差${formatDecimal(entry?.averageRankDiff)}`
                   }
                   className="h-20 rounded-xs border px-2 py-2 text-center"
                   key={opponent.memberId}
@@ -248,8 +249,8 @@ export function HeadToHeadMatrix({
                         {headToHeadSignalLabel(entry?.signal)}
                       </p>
                       <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
-                        {entry?.betterRankCount ?? 0}/{entry?.matchCount ?? 0}戦・順位差
-                        {formatDecimal(entry?.averageRankDiff)}
+                        {record}
+                        <span className="block">順位差{formatDecimal(entry?.averageRankDiff)}</span>
                       </p>
                     </>
                   )}
@@ -261,6 +262,18 @@ export function HeadToHeadMatrix({
       </tbody>
     </AnalysisMatrix>
   );
+}
+
+function headToHeadRecord(
+  entry: SeriesComparisonAggregate["headToHead"]["entries"][number] | undefined,
+): string {
+  if (!entry || entry.matchCount === 0) return "—";
+  const wins = entry.betterRankCount;
+  const losses = entry.matchCount - wins;
+  const record = `${wins}勝${losses}敗`;
+  if (entry.signal !== "neutral" || wins === losses) return record;
+  const margin = wins > losses ? `${wins - losses}勝リード` : `${losses - wins}勝ビハインド`;
+  return `${record}・${margin}`;
 }
 
 export function headToHeadCellStyle(

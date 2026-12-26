@@ -272,6 +272,69 @@ final class SourceImageObjectReconcilerSpec extends IntegrationSuite:
         case SourceImageReservationResult.Reserved(image) => assertEquals(image.id, next.id)
         case other => fail(s"expected quota to be released after deletion, got $other")
 
+  test("a slow inspection does not consume the purge lease before deletion starts"):
+    val candidate = reservation("delayed-purge", old)
+    val repository = PostgresSourceImagesRepository[IO](transactor)
+    val later = now.plusSeconds(120)
+    for
+      objects <- RecordingSourceImageObjectStorage.create
+      _ <- repository.reserveWithinQuota(candidate, quota)
+      _ <- repository.markUploadFailed(candidate.id, SourceImageFailureCode.ObjectMissing, old)
+      _ <- objects.failNextDelete(SourceImageObjectFailure.Unavailable)
+      clock <- Ref.of[IO, Instant](now)
+      inspected <- Deferred[IO, Unit]
+      resume <- Deferred[IO, Unit]
+      gated = gateAfterFirstGet(objects, inspected, resume)
+      sweep <- SourceImageObjectReconciler.create[IO](repository, gated, config, clock.get)
+      _ <- IO.both(sweep.runOnce, inspected.get *> clock.set(later) *> resume.complete(()))
+      stored <- repository.find(candidate.id)
+    yield assertEquals(stored.flatMap(_.deletePendingAt), Some(later))
+
+  test("an interrupted FAILED purge fences late valid bytes until the claim expires"):
+    val candidate = reservation("late-after-claim", old)
+    val recoverable = reservation("late-unclaimed", old)
+    val repository = PostgresSourceImagesRepository[IO](transactor)
+    for
+      objects <- RecordingSourceImageObjectStorage.create
+      _ <- List(candidate, recoverable).traverse_ { image =>
+        repository.reserveWithinQuota(image, quota) *>
+          repository.markUploadFailed(image.id, SourceImageFailureCode.ObjectMissing, old)
+      }
+      claim <- repository.claimFailedPurge(
+        candidate.id,
+        now.minusSeconds(3600),
+        now.minusSeconds(60),
+        now
+      )
+      _ = assert(claim.nonEmpty)
+      _ <- List(candidate, recoverable).traverse_ { image =>
+        objects.put(image.objectKey, TestImages.validatedUpload(bytes))
+      }
+      guarded = new SourceImageObjectStorage[IO]:
+        export objects.{put, head, delete}
+        def get(key: SourceImageObjectKey) =
+          if key == candidate.objectKey then IO.raiseError(new AssertionError("claimed image read"))
+          else objects.get(key)
+      first <- reconciler(repository, guarded).flatMap(_.runOnce)
+      retained <- objects.contains(candidate.objectKey)
+      available <- repository.find(recoverable.id)
+      restarted <- SourceImageObjectReconciler.create[IO](
+        repository,
+        guarded,
+        config,
+        IO.pure(now.plusMillis(config.staleStateAge.toMillis))
+      )
+      second <- restarted.runOnce
+      removed <- repository.find(candidate.id)
+      remains <- objects.contains(candidate.objectKey)
+    yield
+      assertEquals(first.deferred, 1)
+      assert(retained)
+      assertEquals(available.map(_.status), Some(SourceImageStatus.Available))
+      assertEquals(second.purgedFailed, 1)
+      assertEquals(removed, None)
+      assert(!remains)
+
   test("a retry that wins after FAILED inspection prevents deletion of the replacement object"):
     val candidate = reservation("source-reconcile-retry-race", old)
     val repository = PostgresSourceImagesRepository[IO](transactor)

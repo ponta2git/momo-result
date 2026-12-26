@@ -118,6 +118,12 @@ final class SourceImageObjectReconciler[F[_]: Async] private (
       failedPurgeCutoff: Instant,
   ): F[SourceImageObjectReconciliationStats] = record.status match
     case SourceImageStatus.Reserved => reconcileReserved(record, timestamp)
+    // Once claimed, retryFailed is fenced even if a late upload becomes readable.
+    // Only the database may renew an expired claim after checking references again.
+    case SourceImageStatus.Failed if record.deletePendingAt.exists(_.isAfter(staleCutoff)) =>
+      Async[F].pure(Deferred)
+    case SourceImageStatus.Failed if record.deletePendingAt.nonEmpty =>
+      claimAndDeleteFailed(record, staleCutoff, failedPurgeCutoff)
     case SourceImageStatus.Failed =>
       reconcileFailed(record, timestamp, staleCutoff, failedPurgeCutoff)
     case SourceImageStatus.DeletePending => finishDelete(record, timestamp)
@@ -146,9 +152,9 @@ final class SourceImageObjectReconciler[F[_]: Async] private (
     case Right(sourceObject) if SourceImageIntegrity.matches(record, sourceObject) =>
       recoverFailed(record, sourceObject.metadata.etag, timestamp)
     case Right(_) | Left(SourceImageObjectFailure.IntegrityViolation) =>
-      claimAndDeleteFailed(record, timestamp, staleCutoff, failedPurgeCutoff)
+      claimAndDeleteFailed(record, staleCutoff, failedPurgeCutoff)
     case Left(SourceImageObjectFailure.NotFound) =>
-      claimAndDeleteFailed(record, timestamp, staleCutoff, failedPurgeCutoff)
+      claimAndDeleteFailed(record, staleCutoff, failedPurgeCutoff)
     case Left(_) => Async[F].pure(Deferred)
   }
 
@@ -165,25 +171,25 @@ final class SourceImageObjectReconciler[F[_]: Async] private (
 
   private def claimAndDeleteFailed(
       record: SourceImageRecord,
-      timestamp: Instant,
       staleCutoff: Instant,
       failedPurgeCutoff: Instant,
   ): F[SourceImageObjectReconciliationStats] =
     if record.updatedAt.isAfter(failedPurgeCutoff) then Async[F].pure(Skipped)
     else
-      sourceImages.claimFailedPurge(
-        record.id,
-        failedPurgeCutoff,
-        staleCutoff,
-        timestamp,
-      ).flatMap {
-        case None => Async[F].pure(Deferred)
-        case Some(claimed) => objects.delete(claimed.objectKey).flatMap {
-            case Right(_) | Left(SourceImageObjectFailure.NotFound) =>
-              sourceImages.purgeClaimedFailed(claimed.id, timestamp)
-                .map(if _ then PurgedFailed else Deferred)
-            case Left(_) => Async[F].pure(Deferred)
-          }
+      // Keep the sweep cutoffs fixed, but do not backdate a new lease by the time
+      // spent processing earlier rows or waiting for the object store.
+      now.flatMap { claimedAt =>
+        sourceImages.claimFailedPurge(record.id, failedPurgeCutoff, staleCutoff, claimedAt)
+      }.flatMap { claim =>
+        claim.flatMap(row => row.deletePendingAt.map(row -> _)) match
+          case Some((claimed, lease)) =>
+            objects.delete(claimed.objectKey).flatMap {
+              case Right(_) | Left(SourceImageObjectFailure.NotFound) =>
+                sourceImages.purgeClaimedFailed(claimed.id, lease)
+                  .map(if _ then PurgedFailed else Deferred)
+              case Left(_) => Async[F].pure(Deferred)
+            }
+          case None => Async[F].pure(Deferred)
       }
 
   private def markFailed(

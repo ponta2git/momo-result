@@ -47,7 +47,7 @@ export function SeriesAnalysisReviewHelpDialog() {
         <section>
           <h4 className={contentText.heading}>信頼度が低い場合</h4>
           <p className={cn(contentText.body, "mt-2")}>
-            「信頼度低め」と警告された候補は結論ではなく、試す価値のある仮説として扱います。
+            対象試合が多くても、入賞と下位のどちらかに試合が偏ったり、特定の開催を除くと傾向が変わったりする場合は「信頼度低め」と表示します。次の開催でも同じ差が出るかを確かめてください。
           </p>
         </section>
         <FactList

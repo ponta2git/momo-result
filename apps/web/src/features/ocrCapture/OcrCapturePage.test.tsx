@@ -633,6 +633,43 @@ describe("OcrCapturePage", () => {
     },
   );
 
+  it("rejects a mismatched registered job and recovers without uploading or reading twice", async () => {
+    const uploads = vi.fn();
+    let reads = 0;
+    server.use(
+      http.put("/api/ocr-submissions/:submissionId", async ({ params, request }) => {
+        const body = (await request.json()) as PutOcrSubmissionRequest;
+        return HttpResponse.json({
+          submissionId: params["submissionId"],
+          matchDraftId: body.matchDraftId,
+          status: "settled",
+          admissionDeadline: "2026-01-01T00:10:00.000Z",
+          members: [{ screenType: "total_assets", status: "registered", jobId: "accepted" }],
+        });
+      }),
+      http.get("/api/ocr-jobs/accepted", () =>
+        HttpResponse.json({
+          jobId: ++reads === 1 ? "unrelated" : "accepted",
+          draftId: "draft-1",
+          requestedScreenType: "total_assets",
+          status: "queued",
+        }),
+      ),
+      http.post("/api/uploads/images", uploads),
+    );
+    renderCaptureRoute();
+    await waitForSetup();
+    await uploadImage();
+    await startOcrAllowingPartialTray();
+    const retry = await screen.findByRole("dialog", {
+      name: "読み取りの受付を確認できませんでした",
+    });
+    await user.click(within(retry).getByRole("button", { name: "もう一度試す" }));
+    expect(await screen.findByText("drafts-page")).toBeInTheDocument();
+    expect(reads).toBe(2);
+    expect(uploads).not.toHaveBeenCalled();
+  });
+
   it("preserves the draft when OCR acceptance cannot be confirmed", async () => {
     const cancel = vi.fn(() => HttpResponse.error());
     const jobKeys: Array<string | null> = [];

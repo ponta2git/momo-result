@@ -55,7 +55,10 @@ describe("ReviewView", () => {
     expect(within(detailDialog).getByText("収益だけで安全と見ない。")).toBeInTheDocument();
     expect(within(detailDialog).getByText("ぶれにくさ: 高め")).toBeInTheDocument();
     expect(within(detailDialog).getByText(/開催単位の再標本化/u)).toHaveTextContent(
-      "95%区間: 0.31〜0.82。開催を変えても傾向が残った割合: 74%。",
+      "95%区間: 0.31〜0.82。",
+    );
+    expect(within(detailDialog).getByText(/本人基準との差の安定度/u)).toHaveTextContent(
+      "安定度（0〜1）: 0.74",
     );
     expect(within(detailDialog).queryByText("対象5戦")).not.toBeInTheDocument();
   });

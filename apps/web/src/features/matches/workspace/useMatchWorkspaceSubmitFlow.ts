@@ -100,7 +100,9 @@ export function useMatchWorkspaceSubmitFlow({
         });
         return;
       }
-      navigateAfterSuccess(matchDetailHref(result.matchId, matchPublicId));
+      navigateAfterSuccess(matchDetailHref(result.matchId, matchPublicId), {
+        state: { updatedMatchId: result.matchId },
+      });
     },
     failed: async (failure) => {
       if (!activeRef.current) return;

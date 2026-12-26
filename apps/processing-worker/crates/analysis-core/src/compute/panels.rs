@@ -99,7 +99,7 @@ struct AssetStyleRows<'a> {
 
 use super::{
     metrics::revenue_asset_rate,
-    signals::{head_to_head_signal, momentum_signal_delta, relative_intensity, signal_intensity},
+    signals::{head_to_head_signal, momentum_signal, relative_intensity, signal_intensity},
 };
 
 mod card_shop;
@@ -140,7 +140,7 @@ pub(super) fn head_to_head(players: &[String], rows: &[&PlayerMatchInput]) -> Va
                 let better = pairs.iter().filter(|(left, right)| left.rank < right.rank).count();
                 let better_rate = rate(better, pairs.len());
                 let rank_diff = average(pairs.iter().map(|(left, right)| f64::from(right.rank - left.rank)));
-                let signal = head_to_head_signal(pairs.len(), better_rate, rank_diff);
+                let signal = head_to_head_signal(pairs.len(), better);
                 json!({
                     "itemId": format!("head-to-head:{subject}:{opponent}"),
                     "subjectMemberId": subject,
@@ -202,14 +202,13 @@ pub(super) fn momentum_switch(
             }
             let podium_baseline = rate(rows.iter().filter(|row| row.rank <= 2).count(), rows.len());
             let lower_baseline = rate(rows.iter().filter(|row| row.rank >= 3).count(), rows.len());
-            let signal_delta = momentum_signal_delta(rows.len());
             json!({
                 "memberId": member_id,
                 "denominator": rows.len(),
                 "transitionCount": transitions.len(),
-                "afterLower": momentum_rate(&transitions, |row| row.rank >= 3, |row| row.rank <= 2, podium_baseline, false, signal_delta),
-                "afterFourth": momentum_rate(&transitions, |row| row.rank == 4, |row| row.rank <= 2, podium_baseline, false, signal_delta),
-                "afterPodium": momentum_rate(&transitions, |row| row.rank <= 2, |row| row.rank >= 3, lower_baseline, true, signal_delta),
+                "afterLower": momentum_rate(rows.len(), &transitions, |row| row.rank >= 3, |row| row.rank <= 2, podium_baseline, false),
+                "afterFourth": momentum_rate(rows.len(), &transitions, |row| row.rank == 4, |row| row.rank <= 2, podium_baseline, false),
+                "afterPodium": momentum_rate(rows.len(), &transitions, |row| row.rank <= 2, |row| row.rank >= 3, lower_baseline, true),
                 "cells": cells,
             })
         })
@@ -217,12 +216,12 @@ pub(super) fn momentum_switch(
 }
 
 fn momentum_rate(
+    total: usize,
     transitions: &[(&PlayerMatchInput, &PlayerMatchInput)],
     previous: impl Fn(&PlayerMatchInput) -> bool,
     current: impl Fn(&PlayerMatchInput) -> bool,
     baseline: Option<f64>,
     inverse: bool,
-    signal_delta: f64,
 ) -> Value {
     let target = transitions
         .iter()
@@ -234,27 +233,7 @@ fn momentum_rate(
         .zip(baseline)
         .map(|(value, baseline)| value - baseline);
     let status = momentum_status(target.len());
-    let signal = if status != "ok" {
-        "none"
-    } else if delta.is_some_and(|value| {
-        if inverse {
-            value <= -signal_delta
-        } else {
-            value >= signal_delta
-        }
-    }) {
-        "strength"
-    } else if delta.is_some_and(|value| {
-        if inverse {
-            value >= signal_delta
-        } else {
-            value <= -signal_delta
-        }
-    }) {
-        "risk"
-    } else {
-        "none"
-    };
+    let signal = momentum_signal(total, target.len(), baseline, delta, inverse);
     json!({
         "targetCount": target.len(),
         "successCount": success,

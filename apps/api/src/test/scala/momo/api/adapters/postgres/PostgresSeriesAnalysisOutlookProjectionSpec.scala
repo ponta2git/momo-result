@@ -79,6 +79,11 @@ final class PostgresSeriesAnalysisOutlookProjectionSpec extends FunSuite with Js
       missing,
       SeriesAnalysisChunkProjection.OutlookWindow(1)
     ).isLeft)
+    val malformed = decoded.copy(payload = payload.mapObject(_.add("bestWindows", Json.Null)))
+    assert(PostgresSeriesAnalysisOutlookProjection(
+      malformed,
+      SeriesAnalysisChunkProjection.OutlookWindow(total + 1)
+    ).isLeft)
     val wrongMember = request(payload, SeriesAnalysisChunkKind.OutlookReference)
       .copy(memberId = Some(MemberId.unsafeFromString("other-member")))
     assert(!SeriesAnalysisPayloadValidator.validate(
@@ -137,7 +142,7 @@ final class PostgresSeriesAnalysisOutlookProjectionSpec extends FunSuite with Js
       "artifact-outlook",
       read.gameTitleId,
       1,
-      "series-analysis-v16",
+      "series-analysis-v17",
       SeriesAnalysisArtifactContract.ArtifactSchemaVersion,
       Some(SeriesAnalysisArtifactContract.ValidationContractId),
       Instant.parse("2026-01-01T00:00:00Z"),

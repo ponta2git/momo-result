@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
+import { useLocation } from "react-router";
 
 import type {
   MatchNoteCommit,
@@ -21,9 +22,27 @@ import { useIdempotencyKeyStore } from "@/shared/api/useIdempotencyKeyStore";
 export function useMatchDetailResource(legacyId: string, publicId?: string) {
   const queryClient = useQueryClient();
   const idempotencyKeys = useIdempotencyKeyStore();
-  const detailQuery = useQuery(matchRouteDetailQueryOptions(legacyId, publicId));
+  const detailOptions = matchRouteDetailQueryOptions(legacyId, publicId);
+  const detailQuery = useQuery(detailOptions);
+  // Only the edited match must hide its pre-save snapshot. Neighbouring results
+  // can still show their scores while their navigation is revalidated.
+  const arrival: unknown = useLocation().state;
+  const invalidated = queryClient.getQueryState(detailOptions.queryKey)?.isInvalidated === true;
+  const [awaitingSavedDetail, setAwaitingSavedDetail] = useState(
+    () =>
+      invalidated &&
+      detailQuery.data?.kind === "found" &&
+      typeof arrival === "object" &&
+      arrival !== null &&
+      "updatedMatchId" in arrival &&
+      arrival.updatedMatchId === detailQuery.data.detail.matchId,
+  );
+  if (awaitingSavedDetail && !invalidated) setAwaitingSavedDetail(false);
   const { refetch, isFetching, isPaused, isPending } = detailQuery;
-  const detailRead = readDetailQuery(detailQuery);
+  const detailRead = readDetailQuery({
+    data: awaitingSavedDetail ? undefined : detailQuery.data,
+    error: detailQuery.error,
+  });
   const matchId = detailRead.detail?.matchId ?? legacyId;
   const noteWrite = useMutation({
     mutationFn: async ({ body, expectedVersion }: MatchNoteIntent) => {
@@ -92,7 +111,7 @@ export function useMatchDetailResource(legacyId: string, publicId?: string) {
   };
   return {
     ...detailRead,
-    initialPending: isPending,
+    initialPending: isPending || (awaitingSavedDetail && (isFetching || isPaused)),
     pending: isFetching || isPaused,
     noteSource,
     refresh: { pending: isFetching || isPaused, run: refresh },

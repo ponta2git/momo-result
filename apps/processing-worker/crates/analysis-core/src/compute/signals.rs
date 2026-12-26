@@ -1,129 +1,201 @@
-//! Classifies metric changes and comparison strength into contract signal vocabulary.
-//!
-//! Rank-based signals are calibrated against chance: the same statistic computed when every
-//! match assigns ranks 1-4 to the four players uniformly at random. A weaker label requires a
-//! value that chance reaches in about one of four scopes (P75), a stronger label one that chance
-//! reaches in about one of ten (P90), and `flat` covers the lower half (P50). Each sample band
-//! uses the quantiles at its reference size, 20 matches for early scopes and 50 (the mature
-//! boundary) for mature scopes, so smaller scopes in a band are treated more permissively than
-//! the reference and larger scopes more strictly.
+//! Each rank is sampled without replacement within a four-player match. The cut points
+//! below describe chance differences in that model, not probabilities of future wins.
 
-use crate::stats::sample_maturity;
-
-/// Chance-level cut points of one statistic for the early and mature sample bands.
-#[derive(Clone, Copy)]
-struct BandCuts<const N: usize> {
-    early: [f64; N],
-    mature: [f64; N],
-}
-
-impl<const N: usize> BandCuts<N> {
-    fn for_count(self, match_count: usize) -> [f64; N] {
-        if sample_maturity(match_count) == "mature" {
-            self.mature
-        } else {
-            self.early
-        }
-    }
-}
-
-/// Spread between the best and worst average rank: P50, P75 and P90 under chance.
-const RANK_SPREAD_CUTS: BandCuts<3> = BandCuts {
-    early: [0.55, 0.75, 0.95],
-    mature: [0.36, 0.48, 0.60],
+use crate::{
+    numeric::count_as_f64,
+    stats::{MINIMUM_OK_SAMPLE_SIZE, MOMENTUM_OK_SAMPLE_SIZE},
 };
 
-/// Distance of the head-to-head better-rank rate from one half: P75 and P90 under chance.
-const HEAD_TO_HEAD_RATE_CUTS: BandCuts<2> = BandCuts {
-    early: [0.15, 0.20],
-    mature: [0.08, 0.12],
-};
-
-/// Mature average rank difference that is strong even when the better-rank rate is neutral
-/// (P90 under chance).
-const HEAD_TO_HEAD_MATURE_RANK_DIFF: f64 = 0.42;
-
-/// Spread between the best and worst play-order average rank: P75 and P90 under chance.
-const PLAY_ORDER_SPREAD_CUTS: BandCuts<2> = BandCuts {
-    early: [1.2, 1.6],
-    mature: [0.85, 1.0],
-};
-
-/// Distance of a momentum rate from the player's own baseline: P90 under chance.
-const MOMENTUM_DELTA_CUTS: BandCuts<1> = BandCuts {
-    early: [0.19],
-    mature: [0.12],
-};
+// P50/P75/P90 of the range of k independent standard normals. These are the roots of
+// k ∫ φ(x)[Φ(x+q)−Φ(x)]^(k−1) dx = p, with φ and Φ the standard density and CDF.
+const FOUR_WAY_RANGE: [f64; 3] = [1.97832, 2.61621, 3.24046];
 
 pub(super) fn rank_spread_signal(spread: Option<f64>, match_count: usize) -> &'static str {
-    let Some(spread) = spread else {
+    let (Some(value), Some(n)) = (spread, count_as_f64(match_count)) else {
         return "insufficient";
     };
-    let [flat, small, large] = RANK_SPREAD_CUTS.for_count(match_count);
-    if spread < flat {
-        "flat"
-    } else if spread < small {
-        "small"
-    } else if spread < large {
-        "visible"
-    } else {
+    if match_count < MINIMUM_OK_SAMPLE_SIZE {
+        return "insufficient";
+    }
+    // Each rank has variance 5/4 and pairwise covariance -5/12. Subtracting a shared
+    // mean from four independent variables of variance 5/3 gives the same covariance
+    // matrix and leaves their range unchanged. Compare on the integer rank-sum grid.
+    let scale = (5.0 * n / 3.0).sqrt();
+    let [small, visible, large] = FOUR_WAY_RANGE.map(|q| (q * scale).round());
+    let gap = (value * n).round();
+    if gap >= large {
         "large"
+    } else if gap >= visible {
+        "visible"
+    } else if gap >= small {
+        "small"
+    } else {
+        "flat"
     }
 }
 
-pub(super) fn head_to_head_signal(
-    match_count: usize,
-    better_rate: Option<f64>,
-    rank_diff: Option<f64>,
-) -> &'static str {
+/// First majority win counts whose two-sided fair-coin tail probabilities are closest
+/// to 25% and 10%. Use probabilities relative to the central bin so even very long
+/// scopes never need to compute 2^-n or a factorial.
+fn majority_cuts(n: u32) -> (u32, u32) {
+    let weights = || {
+        let mut mass = 1.0;
+        (n.div_ceil(2)..=n).map(move |k| {
+            let weight = if k == n - k { 0.5 } else { mass };
+            mass *= f64::from(n - k) / (f64::from(k) + 1.0);
+            (k, weight)
+        })
+    };
+    let total = weights()
+        .map(|(_, weight)| weight)
+        .take_while(|weight| *weight >= f64::EPSILON)
+        .sum::<f64>();
+    let mut slight = None;
+    let mut cumulative = 0.0;
+    for (wins, weight) in weights() {
+        // The midpoint of successive tail probabilities selects the nearest cutoff.
+        let middle = 0.5_f64.mul_add(weight, cumulative);
+        if middle >= 0.75 * total {
+            slight.get_or_insert(wins);
+        }
+        if middle >= 0.90 * total {
+            return (slight.unwrap_or(wins), wins);
+        }
+        cumulative += weight;
+    }
+    (slight.unwrap_or(n), n)
+}
+
+pub(super) fn head_to_head_signal(match_count: usize, better_count: usize) -> &'static str {
     if match_count == 0 {
         return "no_target";
     }
-    if match_count <= 2 {
+    let (Ok(n), Ok(wins)) = (u32::try_from(match_count), u32::try_from(better_count)) else {
+        return "reference";
+    };
+    if match_count < MINIMUM_OK_SAMPLE_SIZE || wins > n {
         return "reference";
     }
-    let mature = sample_maturity(match_count) == "mature";
-    let [slight, strong] = HEAD_TO_HEAD_RATE_CUTS.for_count(match_count);
-    let (slight_up, strong_up, slight_down, strong_down) =
-        (0.5 + slight, 0.5 + strong, 0.5 - slight, 0.5 - strong);
-    if better_rate.is_some_and(|value| value >= strong_up) {
-        "strong_advantage"
-    } else if better_rate.is_some_and(|value| value >= slight_up) {
-        "slight_advantage"
-    } else if better_rate.is_some_and(|value| value <= strong_down) {
-        "strong_disadvantage"
-    } else if better_rate.is_some_and(|value| value <= slight_down) {
-        "slight_disadvantage"
-    } else if mature && rank_diff.is_some_and(|value| value.abs() >= HEAD_TO_HEAD_MATURE_RANK_DIFF)
-    {
-        if rank_diff.unwrap_or(0.0) > 0.0 {
-            "strong_advantage"
-        } else {
-            "strong_disadvantage"
-        }
-    } else {
+    // Only the observed majority determines the direction. The separate average rank
+    // difference can describe asymmetric margins but cannot reverse that majority.
+    let losses = n - wins;
+    let majority = wins.max(losses);
+    let (slight, strong) = majority_cuts(n);
+    if majority < slight || wins == losses {
         "neutral"
+    } else {
+        match (wins > losses, majority >= strong && majority > slight) {
+            (true, true) => "strong_advantage",
+            (true, false) => "slight_advantage",
+            (false, true) => "strong_disadvantage",
+            (false, false) => "slight_disadvantage",
+        }
     }
 }
 
-pub(super) fn play_order_spread_signal(spread: Option<f64>, match_count: usize) -> &'static str {
-    let Some(spread) = spread else {
-        return "no_target";
+pub(super) struct PlayOrderComparison {
+    pub(super) best: Option<i32>,
+    pub(super) best_average: Option<f64>,
+    pub(super) worst: Option<i32>,
+    pub(super) worst_average: Option<f64>,
+    pub(super) spread: Option<f64>,
+    pub(super) signal: &'static str,
+}
+
+pub(super) fn compare_play_orders(
+    cells: impl Iterator<Item = (i32, Option<f64>, usize)>,
+) -> PlayOrderComparison {
+    let mut observed = false;
+    let mut ranks = cells
+        .filter_map(|(order, average, count)| {
+            observed |= count > 0;
+            (count >= MINIMUM_OK_SAMPLE_SIZE).then_some((order, average?, count_as_f64(count)?))
+        })
+        .collect::<Vec<_>>();
+    // The least supported tied extreme sets the conservative comparison scale.
+    ranks.sort_by(|left, right| left.1.total_cmp(&right.1));
+    let [first, .., last] = ranks.as_slice() else {
+        return PlayOrderComparison {
+            best: None,
+            best_average: None,
+            worst: None,
+            worst_average: None,
+            spread: None,
+            signal: if observed {
+                "insufficient"
+            } else {
+                "no_target"
+            },
+        };
     };
-    let [visible, large] = PLAY_ORDER_SPREAD_CUTS.for_count(match_count);
-    if spread >= large {
+    let extreme = |entry: &(i32, f64, f64)| {
+        let mut tied = ranks.iter().filter(|row| row.1.total_cmp(&entry.1).is_eq());
+        let minimum = tied.clone().map(|row| row.2).fold(entry.2, f64::min);
+        let unique = tied.nth(1).is_none().then_some(entry.0);
+        (unique, minimum)
+    };
+    let (best, best_count) = extreme(first);
+    let (worst, worst_count) = extreme(last);
+    let spread = last.1 - first.1;
+    // The two extreme order means have independent samples. Use their harmonic
+    // sample size to account for imbalance, and the actual number of eligible orders.
+    let scale = (1.25 * f64::midpoint(best_count.recip(), worst_count.recip())).sqrt();
+    let [hint, visible, large] = match ranks.len() {
+        2 => [0.95388, 1.62684, 2.32617],
+        3 => [1.58779, 2.24838, 2.90238],
+        _ => FOUR_WAY_RANGE,
+    };
+    let signal = if spread >= large * scale {
         "large"
-    } else if spread >= visible {
+    } else if spread >= visible * scale {
         "visible"
+    } else if spread >= hint * scale {
+        "hint"
     } else {
         "flat"
+    };
+    PlayOrderComparison {
+        best,
+        best_average: Some(first.1),
+        worst,
+        worst_average: Some(last.1),
+        spread: Some(spread),
+        signal,
     }
 }
 
-/// Minimum distance from the baseline rate for a momentum strength or risk.
-pub(super) fn momentum_signal_delta(match_count: usize) -> f64 {
-    let [delta] = MOMENTUM_DELTA_CUTS.for_count(match_count);
-    delta
+pub(super) fn momentum_signal(
+    total: usize,
+    target: usize,
+    baseline: Option<f64>,
+    delta: Option<f64>,
+    inverse: bool,
+) -> &'static str {
+    if target == 0 {
+        return "none";
+    }
+    let (Some(n), Some(k), Some(p), Some(difference)) =
+        (count_as_f64(total), count_as_f64(target), baseline, delta)
+    else {
+        return "insufficient";
+    };
+    if target < 4 || target >= total {
+        return "insufficient";
+    }
+    // Approximate the target as a subset of the player's matches. The finite-population
+    // correction accounts for its overlap with the baseline. Require the two-sided
+    // P90 distance and at least one outcome of separation from the expected count.
+    let error = (p * (1.0 - p) * (n - k) / (k * (n - 1.0))).sqrt();
+    let hint = target < MOMENTUM_OK_SAMPLE_SIZE;
+    if difference.abs() + 1e-12 < (1.645 * error).max(k.recip()) {
+        return if hint { "insufficient" } else { "none" };
+    }
+    match ((difference > 0.0) != inverse, hint) {
+        (true, true) => "strength_hint",
+        (false, true) => "risk_hint",
+        (true, false) => "strength",
+        (false, false) => "risk",
+    }
 }
 
 pub(super) fn signal_intensity(signal: &str) -> &'static str {
@@ -166,63 +238,116 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rank_signal_cut_points_switch_at_the_mature_boundary() {
+    fn spread_uses_rank_sum_ticks_for_each_scope() {
         assert_eq!(rank_spread_signal(None, 50), "insufficient");
-        for (spread, count, expected) in [
-            (0.54, 49, "flat"),
-            (0.55, 49, "small"),
-            (0.75, 49, "visible"),
-            (0.95, 49, "large"),
-            (0.35, 50, "flat"),
-            (0.36, 50, "small"),
-            (0.48, 50, "visible"),
-            (0.60, 50, "large"),
+        assert_eq!(rank_spread_signal(Some(3.0), 2), "insufficient");
+        for (n, small, visible, large) in [
+            (20, 11, 15, 19),
+            (30, 14, 18, 23),
+            (40, 16, 21, 26),
+            (49, 18, 24, 29),
+            (50, 18, 24, 30),
+        ] {
+            for (sum, expected) in [
+                (small - 1, "flat"),
+                (small, "small"),
+                (visible - 1, "small"),
+                (visible, "visible"),
+                (large - 1, "visible"),
+                (large, "large"),
+            ] {
+                let spread = 2.0_f64 + f64::from(sum) / f64::from(n) - 2.0;
+                assert_eq!(
+                    rank_spread_signal(Some(spread), usize::try_from(n).unwrap_or_default()),
+                    expected,
+                    "{sum} / {n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fair_coin_boundaries_are_symmetric_and_use_actual_win_counts() {
+        assert_eq!(head_to_head_signal(0, 0), "no_target");
+        assert_eq!(head_to_head_signal(2, 2), "reference");
+        assert_eq!(head_to_head_signal(3, 3), "slight_advantage");
+        assert_eq!(head_to_head_signal(50, 25), "neutral");
+        // A shared cutoff is weak at the boundary, not for the entire tail.
+        assert_eq!(head_to_head_signal(12, 9), "slight_advantage");
+        assert_eq!(head_to_head_signal(12, 10), "strong_advantage");
+        assert_eq!(head_to_head_signal(12, 2), "strong_disadvantage");
+        // Exact two-sided binomial tails closest to 25% and 10%, respectively.
+        for (n, slight, strong) in [
+            (20, 13, 14),
+            (30, 19, 20),
+            (40, 24, 26),
+            (49, 29, 31),
+            (50, 30, 31),
+            (100, 56, 59),
+        ] {
+            assert_eq!(head_to_head_signal(n, slight - 1), "neutral");
+            assert_eq!(head_to_head_signal(n, slight), "slight_advantage");
+            assert_eq!(head_to_head_signal(n, n - slight), "slight_disadvantage");
+            assert_eq!(head_to_head_signal(n, strong - 1), "slight_advantage");
+            assert_eq!(head_to_head_signal(n, strong), "strong_advantage");
+            assert_eq!(head_to_head_signal(n, n - strong), "strong_disadvantage");
+        }
+        assert_eq!(head_to_head_signal(1_000_000, 500_001), "neutral");
+        assert_eq!(head_to_head_signal(1_000_000, 501_000), "strong_advantage");
+    }
+
+    #[test]
+    fn order_extremes_exclude_rare_orders_and_never_break_ties_by_position() {
+        let compare =
+            |rows: &[(i32, Option<f64>, usize)]| compare_play_orders(rows.iter().copied());
+        assert_eq!(compare(&[(1, None, 0)]).signal, "no_target");
+        let rare = (1, Some(1.0), 1);
+        let normal = (2, Some(2.0), 10);
+        let tied = (3, Some(2.0), 10);
+        let worse = (4, Some(3.0), 10);
+        let incomplete = compare(&[rare, normal]);
+        assert_eq!(incomplete.signal, "insufficient");
+        assert_eq!(incomplete.spread, None);
+        let flat = compare(&[normal, tied]);
+        assert_eq!(
+            (flat.best, flat.worst, flat.spread),
+            (None, None, Some(0.0))
+        );
+        assert_eq!(flat.signal, "flat");
+        let partial = compare(&[rare, normal, tied, worse]);
+        assert_eq!((partial.best, partial.worst), (None, Some(4)));
+        assert_eq!(partial.signal, "visible");
+        assert_eq!(
+            (partial.best_average, partial.worst_average),
+            (Some(2.0), Some(3.0))
+        );
+        assert_eq!(compare(&[normal, worse]).signal, "large");
+        assert_eq!(compare(&[normal, (4, Some(2.5), 4)]).signal, "hint");
+    }
+
+    #[test]
+    fn switching_separates_insufficient_from_none_and_inverts_post_podium_risk() {
+        for (k, delta, inverse, expected) in [
+            (0, 0.0, false, "none"),
+            (3, 0.5, false, "insufficient"),
+            (4, 0.25, false, "insufficient"),
+            (4, 0.50, false, "strength_hint"),
+            (4, 0.50, true, "risk_hint"),
+            (7, -0.5, true, "strength_hint"),
+            (8, -0.25, false, "risk"),
+            (8, 0.125, false, "none"),
+            (8, -0.25, true, "strength"),
         ] {
             assert_eq!(
-                rank_spread_signal(Some(spread), count),
+                momentum_signal(20, k, Some(0.5), Some(delta), inverse),
                 expected,
-                "{spread} / {count}"
+                "{k} / {delta}"
             );
         }
-
-        for (count, rate, rank_diff, expected) in [
-            (2, Some(1.0), Some(3.0), "reference"),
-            (49, Some(0.64), None, "neutral"),
-            (49, Some(0.65), None, "slight_advantage"),
-            (49, Some(0.70), None, "strong_advantage"),
-            (49, Some(0.30), None, "strong_disadvantage"),
-            (49, Some(0.50), Some(1.0), "neutral"),
-            (50, Some(0.57), None, "neutral"),
-            (50, Some(0.58), None, "slight_advantage"),
-            (50, Some(0.42), None, "slight_disadvantage"),
-            (50, Some(0.62), None, "strong_advantage"),
-            (50, Some(0.50), Some(0.41), "neutral"),
-            (50, Some(0.50), Some(-0.42), "strong_disadvantage"),
-        ] {
-            assert_eq!(
-                head_to_head_signal(count, rate, rank_diff),
-                expected,
-                "{count} / {rate:?} / {rank_diff:?}"
-            );
-        }
-
-        assert_eq!(play_order_spread_signal(None, 50), "no_target");
-        for (spread, count, expected) in [
-            (1.19, 49, "flat"),
-            (1.2, 49, "visible"),
-            (1.6, 49, "large"),
-            (0.84, 50, "flat"),
-            (0.85, 50, "visible"),
-            (1.0, 50, "large"),
-        ] {
-            assert_eq!(
-                play_order_spread_signal(Some(spread), count),
-                expected,
-                "{spread} / {count}"
-            );
-        }
-
-        assert!((momentum_signal_delta(49) - 0.19).abs() < f64::EPSILON);
-        assert!((momentum_signal_delta(50) - 0.12).abs() < f64::EPSILON);
+        // With a low baseline the one-outcome minimum still blocks a small blip.
+        assert_eq!(
+            momentum_signal(100, 5, Some(0.01), Some(0.19), false),
+            "insufficient"
+        );
     }
 }

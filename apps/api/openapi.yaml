@@ -10964,7 +10964,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -14742,7 +14742,10 @@
                       "enum" : [
                         "strength",
                         "risk",
-                        "none"
+                        "none",
+                        "insufficient",
+                        "strength_hint",
+                        "risk_hint"
                       ],
                       "type" : "string"
                     },
@@ -14824,7 +14827,10 @@
                       "enum" : [
                         "strength",
                         "risk",
-                        "none"
+                        "none",
+                        "insufficient",
+                        "strength_hint",
+                        "risk_hint"
                       ],
                       "type" : "string"
                     },
@@ -14906,7 +14912,10 @@
                       "enum" : [
                         "strength",
                         "risk",
-                        "none"
+                        "none",
+                        "insufficient",
+                        "strength_hint",
+                        "risk_hint"
                       ],
                       "type" : "string"
                     },
@@ -15609,7 +15618,9 @@
                 "signal" : {
                   "enum" : [
                     "no_target",
+                    "insufficient",
                     "flat",
+                    "hint",
                     "visible",
                     "large"
                   ],
@@ -20191,7 +20202,7 @@
             "type" : "array"
           },
           "schemaVersion" : {
-            "const" : 7,
+            "const" : 8,
             "minimum" : 0,
             "type" : "integer",
             "x-momo-integerToken" : true
@@ -20647,7 +20658,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -20735,7 +20746,7 @@
           "trends",
           "artifact"
         ],
-        "title" : "Series Analysis Aggregate Resource v7",
+        "title" : "Series Analysis Aggregate Resource v8",
         "type" : "object",
         "x-momo-series-analysis-resource-kind" : "aggregateV5"
       },
@@ -21287,7 +21298,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 11,
+                    "const" : 12,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -21950,7 +21961,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 11,
+                    "const" : 12,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -22542,7 +22553,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 11,
+                    "const" : 12,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23358,7 +23369,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 11,
+                    "const" : 12,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23465,7 +23476,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 11,
+                    "const" : 12,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23931,7 +23942,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -24664,7 +24675,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -24919,7 +24930,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -26195,7 +26206,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 11,
+                "const" : 12,
                 "type" : "integer"
               },
               "gameTitleId" : {

@@ -10,10 +10,13 @@ import {
   seriesPlayerRadarKeys,
 } from "@/shared/api/queryKeys";
 
-async function invalidateMatchCollections(queryClient: QueryClient): Promise<void> {
+async function invalidateMatchCollections(
+  queryClient: QueryClient,
+  draftRefetch: "active" | "none" = "active",
+): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: matchKeys.collections() }),
-    queryClient.invalidateQueries({ queryKey: matchKeys.draft.all() }),
+    queryClient.invalidateQueries({ queryKey: matchKeys.draft.all(), refetchType: draftRefetch }),
     queryClient.invalidateQueries({ queryKey: ocrDraftKeys.all() }),
   ]);
 }
@@ -29,9 +32,12 @@ async function invalidateAnalysisState(queryClient: QueryClient): Promise<void> 
   ]);
 }
 
-export async function invalidateAfterMatchConfirmed(queryClient: QueryClient): Promise<void> {
+export async function invalidateAfterMatchConfirmed(
+  queryClient: QueryClient,
+  draftRefetch: "active" | "none" = "active",
+): Promise<void> {
   await Promise.all([
-    invalidateMatchCollections(queryClient),
+    invalidateMatchCollections(queryClient, draftRefetch),
     invalidateAnalysisState(queryClient),
     queryClient.invalidateQueries({
       queryKey: matchKeys.detailRoot(),
@@ -64,9 +70,12 @@ export function evictDeletedMatchDetail(queryClient: QueryClient, matchId: strin
   queryClient.removeQueries(matchDetailCacheFilter(matchId));
 }
 
-export async function invalidateAfterDraftCancelled(queryClient: QueryClient): Promise<void> {
+export async function invalidateAfterDraftCancelled(
+  queryClient: QueryClient,
+  draftRefetch: "active" | "none" = "active",
+): Promise<void> {
   await Promise.all([
-    invalidateMatchCollections(queryClient),
+    invalidateMatchCollections(queryClient, draftRefetch),
     queryClient.invalidateQueries({ queryKey: heldEventKeys.all() }),
   ]);
 }
@@ -81,10 +90,12 @@ export async function invalidateAfterOcrSubmissionStarted(queryClient: QueryClie
 export async function invalidateAfterMatchUpdated(
   queryClient: QueryClient,
   matchId: string,
+  detailRefetch: "active" | "none" = "active",
 ): Promise<void> {
   await Promise.all([
     queryClient.invalidateQueries({
       queryKey: matchKeys.detailRoot(),
+      refetchType: detailRefetch,
       predicate: ({ queryKey }) => queryKey.at(-1) === "read-result",
     }),
     queryClient.invalidateQueries({ queryKey: matchKeys.collections() }),

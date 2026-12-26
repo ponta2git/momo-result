@@ -4,6 +4,7 @@ import type {
   SeriesAnalysisPlaybookCategory,
   SeriesAnalysisPlaybookClassification,
   SeriesAnalysisPlaybookEvidenceStrength,
+  SeriesComparisonAggregate,
 } from "@/shared/api/seriesAnalysis";
 import { formatDateTimeLong } from "@/shared/lib/dateTime";
 import { formatDecimal, formatManYen as formatStoredManYen } from "@/shared/lib/formatters";
@@ -40,6 +41,28 @@ export function formatHistogramManYenBin({
 
 export function formatPercent(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : percentFormatter.format(value);
+}
+
+export function rankSpreadLabel(
+  signal:
+    | SeriesComparisonAggregate["summary"]["rankSpreadSignal"]
+    | SeriesComparisonAggregate["playOrderComparison"][number]["signal"],
+): string {
+  switch (signal) {
+    case "no_target":
+      return "対象なし";
+    case "insufficient":
+      return "判定保留";
+    case "flat":
+      return "目立つ差なし";
+    case "small":
+    case "hint":
+      return "差の兆し";
+    case "visible":
+      return "差あり";
+    case "large":
+      return "大きな差";
+  }
 }
 
 export function formatDateTime(value: string | null | undefined): string {

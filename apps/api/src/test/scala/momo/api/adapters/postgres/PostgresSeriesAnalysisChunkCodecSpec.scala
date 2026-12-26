@@ -233,6 +233,22 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     assertInternal(hydrate(Map("member-ponta" -> ""), "総合"), missing)
     assertInternal(hydrate(names, ""), missing)
 
+  test("radar IDs keep first occurrence order while node counts include duplicates"):
+    def count(id: String): Json = Json.obj(
+      "mapMasterId" -> Json.fromString(id),
+      "matchCount" -> Json.fromInt(1)
+    )
+    val payload = Json.obj(
+      "other" -> count("ignored"),
+      "playerRadar" -> Json.arr(
+        count("west"),
+        Json.obj("nested" -> Json.arr(count("east"), count("west"))),
+        Json.Null
+      )
+    )
+    assertEquals(PostgresSeriesAnalysisChunkCodec.radarMapIds(payload), List("west", "east"))
+    assertEquals(PostgresSeriesAnalysisChunkCodec.jsonNodeCount(payload), 17)
+
   test("radar map names retain numeric counts and explicitly tolerate deleted historical masters"):
     val counts = Json.arr(
       Json.obj("mapMasterId" -> Json.fromString("east"), "matchCount" -> Json.fromInt(20)),
@@ -350,7 +366,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     }
 
   checkResponseSchema(
-    "aggregate-payload-v7.json",
+    "aggregate-payload-v8.json",
     SeriesAnalysisResponseSchemas.aggregateV5,
     request,
     itemCount = 0,
@@ -485,8 +501,8 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v16",
-    11,
+    "series-analysis-v17",
+    12,
     Instant.parse("2026-08-09T00:00:00Z"),
   )
 

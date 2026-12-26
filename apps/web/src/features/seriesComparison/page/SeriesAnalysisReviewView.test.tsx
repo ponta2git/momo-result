@@ -29,10 +29,13 @@ describe("ReviewView", () => {
     renderReview(makeCommonTopicSeriesAnalysisReview());
     const secondary = screen.getByRole("button", { name: "いーゆーのほかの仮説" });
     await user.click(secondary);
-    const name = "いーゆーの比較できなかった条件";
+    const name = "いーゆーの仮説に含まれない条件";
     const trigger = screen.getByRole("button", { name });
+    expect(trigger).toHaveAccessibleDescription("未比較4件");
     await user.click(trigger);
     const dialog = within(await screen.findByRole("dialog", { name }));
+    expect(dialog.getByRole("heading", { name: "比較できなかった条件（4件）" })).toBeVisible();
+    expect(dialog.getAllByRole("term")).toHaveLength(4);
     expect(dialog.getByText("総資産が本人の下位25%相当")).toBeVisible();
     expect(dialog.getByText("入賞0戦、下位3戦。結果が一方のグループに限られます。")).toBeVisible();
     expect(dialog.getByText("銀次の被害あり")).toBeVisible();
@@ -73,13 +76,23 @@ describe("ReviewView", () => {
     );
     renderReview(response);
     expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "ぽんたの比較できなかった条件" }));
+    const trigger = screen.getByRole("button", { name: "ぽんたの仮説に含まれない条件" });
+    expect(trigger).toHaveAccessibleDescription("見送り1件・未比較7件");
+    await user.click(trigger);
     const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getAllByRole("term")).toHaveLength(8);
+    expect(dialog.getByRole("heading", { name: "比較して見送った条件（1件）" })).toBeVisible();
+    expect(dialog.getByText("目的地への到着が0回")).toBeVisible();
+    expect(
+      dialog.getByText(
+        /入賞2戦、下位4戦。試合数を考慮すると、選択範囲全体での本人の順位スコアとの差が小さい/u,
+      ),
+    ).toBeVisible();
     expect(dialog.getByText("物件収益順位が1.5位以内")).toBeVisible();
     expect(dialog.getByText(/勝利0戦、非勝利5戦/u)).toBeVisible();
     expect(dialog.getByText("該当する試合は0戦です。")).toBeVisible();
     expect(dialog.getByText(/3戦以上ある番手が2つに満たず/u)).toBeVisible();
-    expect(dialog.queryByText(/目的地への到着が0回|不明|—|null/u)).not.toBeInTheDocument();
+    expect(dialog.queryByText(/不明|—|null/u)).not.toBeInTheDocument();
   });
 
   it("distinguishes tied play orders from an identified order with no podiums", async () => {
@@ -97,20 +110,104 @@ describe("ReviewView", () => {
       negativeCount: 4,
     });
     renderReview(response);
-    await user.click(screen.getByRole("button", { name: "いーゆーの比較できなかった条件" }));
+    await user.click(screen.getByRole("button", { name: "いーゆーの仮説に含まれない条件" }));
     const firstDialog = await screen.findByRole("dialog");
     expect(firstDialog).toHaveTextContent("平均順位が最も悪い番手が複数あります");
     expect(firstDialog).not.toHaveTextContent(/プレー順|本人の平均順位が最も悪い番手|—|null/u);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(firstDialog).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", { name: "ぽんたの比較できなかった条件" }));
+    await user.click(screen.getByRole("button", { name: "ぽんたの仮説に含まれない条件" }));
     const secondDialog = await screen.findByRole("dialog");
     expect(secondDialog).toHaveTextContent("プレー順3");
     expect(secondDialog).toHaveTextContent("3戦以上の番手のうち、本人の平均順位が最も悪い番手");
     expect(secondDialog).toHaveTextContent("入賞0戦、下位4戦");
   });
 
-  it("omits the trigger when all conditions have comparisons", () => {
+  it("distinguishes a comparison without an eligible metric from an unavailable comparison", async () => {
+    const user = userEvent.setup();
+    const response = makeSeriesAnalysisReview();
+    const entry = response.playbookByPlayer[0];
+    const skipped = entry?.comparisons.find(({ status }) => status === "weak_symptom");
+    if (!entry || !skipped) throw new Error("missing weak symptom fixture");
+    skipped.status = "no_driver";
+    skipped.symptomDifference = -2 / 3;
+    for (const metric of skipped.metrics) {
+      metric.positiveMean = metric.negativeMean;
+      metric.decision = "non_positive";
+      metric.effectEstimate = 0;
+      metric.pairs = { total: 8, favorable: 0, tied: 8, unfavorable: 0 };
+      metric.withinEventPairs = { total: 1, favorable: 0, tied: 1, unfavorable: 0 };
+      metric.withinEventEffect = 0;
+      metric.eventDirections = { total: 1, favorable: 0, tied: 1, unfavorable: 0 };
+    }
+    renderReview(response);
+    const trigger = screen.getByRole("button", { name: "ぽんたの仮説に含まれない条件" });
+    expect(trigger).toHaveAccessibleDescription("見送り1件・未比較5件");
+    await user.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/入賞2戦、下位4戦。平均差の向きと効果量の両方/u)).toBeVisible();
+    expect(dialog.queryByText(/差が小さい|差がない|採用指標/u)).not.toBeInTheDocument();
+    expect(dialog.getAllByRole("term")).toHaveLength(6);
+  });
+
+  it("separates a fourth accepted action from rejections and unavailable conditions", async () => {
+    const user = userEvent.setup();
+    const response = makeFourPlayerSeriesAnalysisReview();
+    const first = response.playbookByPlayer[0];
+    const order = makeCommonTopicSeriesAnalysisReview().playbookByPlayer[2]?.comparisons.find(
+      ({ category }) => category === "playOrder",
+    );
+    if (!first || !order) throw new Error("missing selected shop metric");
+    first.uncompared = first.uncompared.filter(({ category }) => category !== "playOrder");
+    first.comparisons.push({ ...order, status: "limit" });
+    renderReview(response);
+    const trigger = screen.getByRole("button", { name: "いーゆーの仮説に含まれない条件" });
+    expect(trigger).toHaveAccessibleDescription("上限外1件・未比較3件");
+    await user.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByRole("heading", { name: /採用したが個人欄の上限を超えた条件（1件）/u }),
+    ).toBeVisible();
+    expect(dialog.getByText(/入賞5戦、下位3戦。カード売り場の利用を採用（見直す）/u)).toBeVisible();
+    expect(dialog.queryByText(/見送った|銀次の被害またはマイナス駅あり/u)).not.toBeInTheDocument();
+    expect(dialog.getAllByRole("term")).toHaveLength(4);
+  });
+
+  it("leaves a fourth action in its common topic only for the players named there", async () => {
+    const user = userEvent.setup();
+    const response = makeFourPlayerSeriesAnalysisReview();
+    const source = makeCommonTopicSeriesAnalysisReview();
+    const topic = source.commonPlaybookTopics.find(({ category }) => category === "playOrder");
+    const order = source.playbookByPlayer[2]?.comparisons.find(
+      ({ category }) => category === "playOrder",
+    );
+    if (!order || !topic) throw new Error("missing shared play order");
+    response.commonPlaybookTopics = [topic];
+    for (const [index, entry] of response.playbookByPlayer.entries()) {
+      entry.uncompared = entry.uncompared.filter(({ category }) => category !== "playOrder");
+      entry.comparisons.push({ ...order, status: index === 2 ? "common" : "limit" });
+    }
+    renderReview(response);
+    const trigger = screen.getByRole("button", { name: "いーゆーの仮説に含まれない条件" });
+    expect(trigger).toHaveAccessibleDescription("未比較3件");
+    expect(
+      screen.getByRole("button", { name: "おーたかの仮説に含まれない条件" }),
+    ).toHaveAccessibleDescription("上限外1件・未比較3件");
+    await user.click(trigger);
+    const detail = await screen.findByRole("dialog");
+    expect(detail).not.toHaveTextContent(/上限|番手/u);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await user.click(screen.getByRole("button", { name: /番手.*の内訳を見る/u }));
+    const common = within(await screen.findByRole("dialog"));
+    expect(common.getByRole("region", { name: "いーゆー" })).toHaveTextContent(
+      "個人欄の件数上限外",
+    );
+    expect(common.queryByRole("region", { name: "おーたか" })).not.toBeInTheDocument();
+  });
+
+  it("keeps comparisons accessible when every condition could be compared", async () => {
+    const user = userEvent.setup();
     const response = makeSeriesAnalysisReview();
     const entry = response.playbookByPlayer[0];
     const skipped = entry?.comparisons.find(({ status }) => status === "weak_symptom");
@@ -123,8 +220,45 @@ describe("ReviewView", () => {
       });
     }
     entry.uncompared = [];
+    entry.primaryCard = null;
+    for (const item of entry.comparisons) {
+      item.status = "weak_symptom";
+      item.examples = null;
+      item.eventSupport = null;
+      item.classification = null;
+      item.sharedWithRepresentative = null;
+      item.symptomDifference = 0;
+      for (const metric of item.metrics) metric.decision = "weak_symptom";
+    }
     renderReview(response);
-    expect(screen.queryByRole("button", { name: /比較できなかった条件/u })).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "ぽんたの仮説に含まれない条件" });
+    expect(trigger).toHaveAccessibleDescription("見送り8件");
+    await user.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByText(/比較できなかった条件/u)).not.toBeInTheDocument();
+    expect(
+      dialog.getByText(/勝利3戦、非勝利2戦。試合数を考慮すると.*勝率との差が小さい/u),
+    ).toBeVisible();
+    expect(dialog.getAllByRole("term")).toHaveLength(8);
+  });
+
+  it("omits the dialog when the individual and common sections already cover all eight conditions", () => {
+    const response = makeCommonTopicSeriesAnalysisReview();
+    const entry = response.playbookByPlayer[2];
+    const card = entry?.primaryCard;
+    const related = response.playbookByPlayer[0]?.comparisons.find(
+      ({ status }) => status === "related",
+    );
+    if (!entry || !related || !card) throw new Error("missing shared topic fixture");
+    for (const { category } of entry.uncompared) {
+      entry.comparisons.push({ ...related, category });
+      card.relatedCategories.push(category);
+    }
+    entry.uncompared = [];
+    renderReview(response);
+    expect(
+      screen.queryByRole("button", { name: "あかねまみの仮説に含まれない条件" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps each player's order, classification and evidence distinct in a shared topic", async () => {
@@ -144,16 +278,22 @@ describe("ReviewView", () => {
     expect(first).toHaveTextContent("プレー順4");
     expect(first).toHaveTextContent("ほかの仮説にも掲載");
     expect(first).toHaveTextContent("マイナス駅への停車");
+    expect(first).toHaveTextContent(
+      "対象3開催のいずれも入賞と下位がそろわず、同じ開催内では比べられません。",
+    );
     expect(second).toHaveTextContent("プレー順2");
     expect(second).toHaveTextContent("最優先の仮説にも掲載");
     expect(second).toHaveTextContent("物件収益順位");
     expect(second).toHaveTextContent("入賞2戦で平均2.5位、下位4戦で平均3.25位");
+    expect(second).toHaveTextContent("対象4開催のうち入賞と下位がそろった1開催");
     expect(second).toHaveTextContent("検証する");
     expect(third).toHaveTextContent("プレー順3");
     expect(third).toHaveTextContent("共通欄のみ");
     expect(third).toHaveTextContent("見直す");
     expect(third).toHaveTextContent("カード売り場の利用");
     expect(third).toHaveTextContent("入賞5戦で平均1.8回、下位3戦で平均0回");
+    expect(third).toHaveTextContent("対象4開催のうち入賞と下位がそろった3開催");
+    expect(third).toHaveTextContent("全体と同じ向きが2開催、差し引きゼロが1開催、逆向きが0開催");
     expect(third).toHaveTextContent("本人基準との差 順位スコア-0.21");
 
     const sharedOnly = within(third);
@@ -171,6 +311,7 @@ describe("ReviewView", () => {
       sharedOnly.getByRole("heading", { name: "カード売り場の利用を同じ開催内で比較" }),
     ).toBeVisible();
     expect(sharedOnly.getByText(/傾向に沿う3組、同値1組、逆向き0組/u)).toBeVisible();
+    expect(sharedOnly.getAllByText(/全体と同じ向き/u)).toHaveLength(1);
     expect(within(second).queryByText(/同じ開催内で比較/u)).not.toBeInTheDocument();
   });
 
@@ -191,12 +332,23 @@ describe("ReviewView", () => {
 
   it("shows both groups and explains the supplied metric decisions, including a tie", async () => {
     const user = userEvent.setup();
-    renderReview();
+    const response = makeSeriesAnalysisReview();
+    const primary = response.playbookByPlayer[0]?.comparisons.find(
+      ({ status }) => status === "primary",
+    );
+    expect(primary?.eventSupport).toBe("consistent");
+    renderReview(response);
+    expect(screen.queryByText(/全体と同じ向き/u)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
     const detail = within(await screen.findByRole("dialog", { name: "根拠・注意・試合後の確認" }));
     expect(detail.getByText("ぽんた・検証する・信頼度低め")).toBeVisible();
     expect(detail.getByText("収益だけで安全と見ない。")).toBeVisible();
-    expect(detail.getByText("勝利3戦で平均2.33回、非勝利2戦で平均1回（3開催）")).toBeVisible();
+    expect(detail.getByText("勝利3戦で平均2.33回、非勝利2戦で平均1回")).toBeVisible();
+    expect(
+      detail.getByText(
+        "対象3開催のうち勝利と非勝利がそろった2開催で試合の組を比べると、全体と同じ向きが1開催、差し引きゼロが0開催、逆向きが1開催です。",
+      ),
+    ).toBeVisible();
     expect(detail.getByText(/行動の順序や勝敗の原因までは分かりません/u)).toBeVisible();
     expect(detail.queryByText(/Cliffのδ/u)).not.toBeInTheDocument();
 
@@ -214,11 +366,37 @@ describe("ReviewView", () => {
     expect(
       detail.getByText("全2組のうち、傾向に沿う1組、同値0組、逆向き1組（Cliffのδ 0）"),
     ).toBeVisible();
-    expect(detail.getByText(/比較できた2開催.*正の開催は1件、ゼロは0件、負は1件/u)).toBeVisible();
+    expect(detail.getAllByText(/全体と同じ向き/u)).toHaveLength(1);
+    expect(detail.getByText(/傾向に沿う組と逆向きの組が同数なら、差し引きゼロ/u)).toBeVisible();
     expect(detail.getByText(/開催を一つずつ除いて傾向を確かめる判定には使いません/u)).toBeVisible();
     expect(detail.getByText("勝利・銀次のみ0戦、マイナス駅のみ3戦、両方0戦")).toBeVisible();
     expect(detail.getByText("銀次の被害は行動を選ぶ指標に含めていません。")).toBeVisible();
     expect(detail.queryByText(/95%区間|対象5戦|playbook\./u)).not.toBeInTheDocument();
+  });
+
+  it("distinguishes wins and non-wins in separate events from a zero within-event effect", async () => {
+    const user = userEvent.setup();
+    const response = makeSeriesAnalysisReview();
+    const primary = response.playbookByPlayer[0]?.comparisons.find(
+      ({ status }) => status === "primary",
+    );
+    if (!primary) throw new Error("primary comparison missing");
+    primary.eventCount = 4;
+    for (const metric of primary.metrics) {
+      metric.eventDirections = { total: 0, favorable: 0, tied: 0, unfavorable: 0 };
+      metric.withinEventPairs = { total: 0, favorable: 0, tied: 0, unfavorable: 0 };
+      metric.withinEventEffect = null;
+    }
+    renderReview(response);
+    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
+    const detail = within(await screen.findByRole("dialog"));
+    expect(
+      detail.getByText("対象4開催のいずれも勝利と非勝利がそろわず、同じ開催内では比べられません。"),
+    ).toBeVisible();
+    expect(detail.queryByText(/差し引きゼロ|逆向きが/u)).not.toBeInTheDocument();
+    await user.click(detail.getByRole("button", { name: "指標の採用理由と確からしさ" }));
+    expect(detail.getByText("同じ開催内の組がないため、Cliffのδは計算できません。")).toBeVisible();
+    expect(detail.queryByText(/全0組|Cliffのδ 0）|差し引きゼロ/u)).not.toBeInTheDocument();
   });
 
   it("explains different decisions when rounding hides differences in means or effects", async () => {
@@ -284,6 +462,11 @@ describe("ReviewView", () => {
       other.decision = delta > 0 ? "below_threshold" : "non_positive";
       renderReview(response);
       await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
+      expect(screen.getByText(/勝利と非勝利がそろった1開催/u)).toHaveTextContent(
+        delta > 0
+          ? "全体と同じ向きが1開催、差し引きゼロが0開催、逆向きが0開催"
+          : "全体と同じ向きが0開催、差し引きゼロが0開催、逆向きが1開催",
+      );
       await user.click(screen.getByRole("button", { name: "指標の採用理由と確からしさ" }));
       expect(screen.getByText(/全201組のうち/u)).toHaveTextContent(`Cliffのδ ${label}`);
       expect(screen.getByText(/下限未満・|平均差なし・/u)).toHaveTextContent(`Cliffのδ ${label}`);
@@ -320,7 +503,10 @@ describe("ReviewView", () => {
     const related = within(detail.getByRole("region", { name: "銀次の被害またはマイナス駅あり" }));
     expect(related.getByRole("heading", { name: /再現する/u })).toBeVisible();
     expect(related.getByText("代表条件と重なる試合は5戦です。")).toBeVisible();
-    expect(related.getByText("入賞5戦で平均1.8回、下位3戦で平均0回（4開催）")).toBeVisible();
+    expect(related.getByText("入賞5戦で平均1.8回、下位3戦で平均0回")).toBeVisible();
+    expect(related.getByText(/対象4開催のうち入賞と下位がそろった3開催/u)).toHaveTextContent(
+      "全体と同じ向きが2開催、差し引きゼロが1開催、逆向きが0開催",
+    );
     expect(related.getByText(/本人基準との差 順位スコア＋0.21/u)).toBeVisible();
     expect(related.getByText(/開催を一つずつ除いても.*向きは変わりませんでした/u)).toBeVisible();
     await user.click(related.getByRole("button", { name: "根拠と反例の試合" }));
@@ -335,7 +521,7 @@ describe("ReviewView", () => {
     expect(
       related.getByText(/全4組のうち、傾向に沿う3組、同値1組、逆向き0組（Cliffのδ 0.75）/u),
     ).toBeVisible();
-    expect(related.getByText(/比較できた3開催.*正の開催は2件、ゼロは1件、負は0件/u)).toBeVisible();
+    expect(related.getAllByText(/全体と同じ向き/u)).toHaveLength(1);
   });
 
   it.each([
@@ -392,19 +578,21 @@ describe("ReviewView", () => {
   it.each([
     [
       "ぽんたの補助仮説1。",
-      "入賞2戦で平均2.5位、下位4戦で平均3.25位（4開催）",
+      "入賞2戦で平均2.5位、下位4戦で平均3.25位",
+      "対象4開催のうち入賞と下位がそろった1開催で試合の組を比べると、全体と同じ向きが1開催、差し引きゼロが0開催、逆向きが0開催です。",
       "結果4位・物件収益順位4位",
       "全1組のうち、傾向に沿う1組、同値0組、逆向き0組（Cliffのδ 1）",
     ],
     [
       "ぽんたの補助仮説2。",
-      "入賞3戦で平均0.33回、下位1戦で平均1回（3開催）",
+      "入賞3戦で平均0.33回、下位1戦で平均1回",
+      "対象3開催のいずれも入賞と下位がそろわず、同じ開催内では比べられません。",
       "結果2位・マイナス駅への停車0回",
-      "入賞と下位が両方ある開催がなく、比較できません。",
+      "同じ開催内の組がないため、Cliffのδは計算できません。",
     ],
   ])(
     "shows the natural units of %s for ranks and minus stops",
-    async (heading, means, actual, withinEvent) => {
+    async (heading, means, directions, actual, withinEvent) => {
       const user = userEvent.setup();
       renderReview(makeFourPlayerSeriesAnalysisReview());
       await user.click(screen.getByRole("button", { name: "ぽんたのほかの仮説" }));
@@ -413,6 +601,7 @@ describe("ReviewView", () => {
       await user.click(within(article).getByRole("button", { name: "根拠・注意・試合後の確認" }));
       const detail = within(await screen.findByRole("dialog"));
       expect(detail.getByText(means)).toBeVisible();
+      expect(detail.getByText(directions)).toBeVisible();
       expect(detail.queryByRole("button", { name: /同じ行動/u })).not.toBeInTheDocument();
       await user.click(detail.getByRole("button", { name: "根拠と反例の試合" }));
       expect(detail.getByText(actual)).toBeVisible();

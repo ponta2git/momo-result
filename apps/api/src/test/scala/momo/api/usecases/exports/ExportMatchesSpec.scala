@@ -87,9 +87,19 @@ final class ExportMatchesSpec extends MomoCatsEffectSuite:
   test("rejects an export when rendered rows exceed the configured row limit"):
     val nextMatch = matchRows.map(_.copy(seasonNo = 3, gameTitleMatchNo = 5))
     val usecase =
-      withProjection(Selection(limit = 3), matchRows ++ nextMatch, limits.copy(maxRows = 5))
+      withProjection(Selection(limit = 2), matchRows ++ nextMatch, limits.copy(maxRows = 5))
     usecase.run(MatchExportFormat.Csv, MatchExportScope.All).map { result =>
-      assertAppError(result, "PAYLOAD_TOO_LARGE", "exceeding the configured limit of 5 rows")
+      assertAppError(result, "PAYLOAD_TOO_LARGE", "exceeds the configured limit of 5 rows")
+    }
+
+  test("the largest supported row limit still requests a positive overflow sentinel"):
+    val usecase = withProjection(
+      Selection(limit = 536870912),
+      matchRows,
+      limits.copy(maxRows = Int.MaxValue)
+    )
+    usecase.run(MatchExportFormat.Csv, MatchExportScope.All).map { result =>
+      assertEquals(assertRight(result).body.linesIterator.drop(1).size, 4)
     }
 
   test("rejects an export when rendered bytes exceed the configured byte limit"):

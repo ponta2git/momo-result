@@ -47,8 +47,8 @@ final class MatchExportRendererSpec extends FunSuite:
   test("TSV escapes structural tabs, backslashes and newlines"):
     assertRow(
       MatchExportFormat.Tsv,
-      row.copy(seasonName = "春\t大会", playerName = "A\\B\nC"),
-      "春\\t大会\t2\tぽん\"た\t東日本編\t2024-01-02\t7\t1\tA\\\\B\\nC\t3\t12000\t-3000\t5\t2\t1\t3\t4\t0",
+      row.copy(seasonName = "春\t大会", playerName = "A\\B\r\n🌸C"),
+      "春\\t大会\t2\tぽん\"た\t東日本編\t2024-01-02\t7\t1\tA\\\\B\\n\\n🌸C\t3\t12000\t-3000\t5\t2\t1\t3\t4\t0",
     )
 
   test("CSV neutralizes formulas in text cells while keeping negative numbers numeric"):

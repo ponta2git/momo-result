@@ -43,7 +43,9 @@ object MatchExportRenderer:
     val renderField: String => String = format match
       case MatchExportFormat.Csv => csvField
       case MatchExportFormat.Tsv => tsvField
-    val lines = Iterator.single(Header) ++ rows.iterator.map(fields)
+    val separatorBytes = Utf8.length(format.delimiter)
+    val renderText = spreadsheetSafeText.andThen(renderField)
+    val lines = Iterator.single(Header.map(renderField)) ++ rows.iterator.map(fields(_, renderText))
 
     @tailrec
     def appendLines(written: Long): Option[Rendered] =
@@ -52,7 +54,7 @@ object MatchExportRenderer:
         appendLine(
           output,
           format.delimiter,
-          renderField,
+          separatorBytes,
           lines.next(),
           maximumBytes - written
         ) match
@@ -61,15 +63,15 @@ object MatchExportRenderer:
 
     appendLines(0L)
 
-  private def fields(row: MatchExportRow): Array[String] = Array(
-    spreadsheetSafeText(row.seasonName),
+  private def fields(row: MatchExportRow, renderText: String => String): Array[String] = Array(
+    renderText(row.seasonName),
     row.seasonNo.toString,
-    spreadsheetSafeText(row.ownerName),
-    spreadsheetSafeText(row.mapName),
+    renderText(row.ownerName),
+    renderText(row.mapName),
     DateFormatter.format(row.playedAt.atZone(Jst).toLocalDate),
     row.gameTitleMatchNo.toString,
     row.playOrder.toString,
-    spreadsheetSafeText(row.playerName),
+    renderText(row.playerName),
     row.rank.toString,
     row.totalAssetsManYen.toString,
     row.revenueManYen.toString,
@@ -84,7 +86,7 @@ object MatchExportRenderer:
   private def appendLine(
       output: StringBuilder,
       delimiter: String,
-      renderField: String => String,
+      separatorBytes: Long,
       fields: Array[String],
       maximumBytes: Long,
   ): Option[Long] =
@@ -96,8 +98,8 @@ object MatchExportRenderer:
           output.append("\r\n")
           Some(written + 2)
       else
-        val field = renderField(fields(index))
-        val separatorSize = if index > 0 then Utf8.length(delimiter) else 0L
+        val field = fields(index)
+        val separatorSize = if index > 0 then separatorBytes else 0L
         val size = separatorSize + Utf8.length(field)
         if size > maximumBytes - written then None
         else
@@ -122,10 +124,4 @@ object MatchExportRenderer:
     val requiresEscaping = value.exists(ch => ch == '\\' || ch == '\t' || ch == '\r' || ch == '\n')
     if !requiresEscaping then value
     else
-      value.flatMap {
-        case '\\' => "\\\\"
-        case '\t' => "\\t"
-        case '\r' => "\\n"
-        case '\n' => "\\n"
-        case ch => ch.toString
-      }
+      value.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\n").replace("\n", "\\n")

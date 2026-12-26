@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 5,
+  "scope": {
+    "kind": "overall",
+    "matchCount": 12
+  },
+  "baseline": {
+    "matchCount": 12,
+    "playerCount": 1,
+    "qualityStatus": "ok"
+  },
+  "commonPlaybookTopics": [],
+  "playbookByPlayer": [
+    {
+      "player": {
+        "memberId": "member-1"
+      },
+      "primaryCard": {
+        "cardId": "playbook:member-1:accident",
+        "classification": "revise",
+        "category": "accident",
+        "heading": "事故後の戻し方",
+        "actionHypothesis": "事故後の戻し方を確かめる。",
+        "triggerCondition": "事故があったとき。",
+        "recommendedAction": "収益と目的地を確認する。",
+        "avoidAction": "単発で断定しない。",
+        "dataReason": "開催単位で再標本化した。",
+        "postMatchCheck": "次戦後に再確認する。",
+        "plainReason": "入賞側と下位側に差がある候補です。",
+        "evidenceStrength": "medium",
+        "targetCount": 8,
+        "evidence": [
+          {
+            "metricId": "playbook.accident.rankScoreDifference",
+            "label": "条件内と本人基準の差",
+            "unit": "score",
+            "value": -0.25,
+            "denominator": 12,
+            "targetCount": 8,
+            "qualityStatus": "ok",
+            "stabilityBand": "medium"
+          },
+          {
+            "metricId": "playbook.driver.revenueRankScore",
+            "label": "物件収益順位スコア差",
+            "unit": "score",
+            "value": 0.933333,
+            "effectEstimate": 0.666667,
+            "method": "event_cluster_bootstrap_v1",
+            "confidenceLow": 0.2,
+            "confidenceHigh": 0.9,
+            "stability": 0.75,
+            "denominator": 8,
+            "targetCount": 8,
+            "supportCount": 3,
+            "qualityStatus": "ok",
+            "stabilityBand": "medium"
+          }
+        ],
+        "qualityStatus": "ok",
+        "stabilityBand": "medium",
+        "supportCount": 3,
+        "actionAdviceScore": 0.123,
+        "relatedCategories": []
+      },
+      "secondaryCards": [],
+      "comparisons": [
+        {
+          "category": "accident",
+          "split": "podium",
+          "playOrder": null,
+          "symptomDifference": -0.25,
+          "eventSupport": "consistent",
+          "positive": {
+            "count": 3,
+            "ginjiOnly": 3,
+            "minusOnly": 0,
+            "both": 0
+          },
+          "negative": {
+            "count": 5,
+            "ginjiOnly": 0,
+            "minusOnly": 5,
+            "both": 0
+          },
+          "eventCount": 4,
+          "status": "primary",
+          "classification": "revise",
+          "metrics": [
+            {
+              "metricId": "playbook.driver.revenueRankScore",
+              "positiveMean": 1.6666666666666667,
+              "negativeMean": 2.6,
+              "effectEstimate": 0.6666666666666666,
+              "minimumEffect": 0.3,
+              "decision": "selected"
+            },
+            {
+              "metricId": "playbook.driver.destinationCount",
+              "positiveMean": 0,
+              "negativeMean": 0,
+              "effectEstimate": 0,
+              "minimumEffect": 0.3,
+              "decision": "non_positive"
+            }
+          ],
+          "examples": {
+            "supporting": {
+              "positive": {
+                "matchId": "match-3",
+                "matchIndex": 3,
+                "playedAt": "2026-01-03T00:00:00.000000Z",
+                "rank": 2,
+                "value": 2
+              },
+              "negative": {
+                "matchId": "match-8",
+                "matchIndex": 8,
+                "playedAt": "2026-01-08T00:00:00.000000Z",
+                "rank": 4,
+                "value": 3
+              }
+            },
+            "counter": {
+              "positive": {
+                "matchId": "match-3",
+                "matchIndex": 3,
+                "playedAt": "2026-01-03T00:00:00.000000Z",
+                "rank": 2,
+                "value": 2
+              },
+              "negative": {
+                "matchId": "match-4",
+                "matchIndex": 4,
+                "playedAt": "2026-01-04T00:00:00.000000Z",
+                "rank": 3,
+                "value": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "dataQuality": {
+    "items": [],
+    "summary": {
+      "okCount": 0,
+      "referenceCount": 0,
+      "noTargetCount": 0
+    }
+  }
+}

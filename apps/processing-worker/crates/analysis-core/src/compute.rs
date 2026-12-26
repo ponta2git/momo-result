@@ -33,6 +33,7 @@ use grouping::{MatchGroup, group_player_matches};
 use match_context::{AggregateItemIds, MatchContextIndex, build as build_match_context};
 pub(crate) use metrics::RECENT_RANK_WINDOW;
 use review::build as build_review;
+pub(crate) use review::{review_classification, review_metrics};
 use trends::AssetGapThresholds;
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{PayloadError, array, required_string, required_u64};
+use super::{EvidenceReference, PayloadError, array, required_string, required_u64};
 use crate::{
     expected_rank_gap::{
         EVIDENCE_LIMIT, Item, JUDGED_MATCH_COUNT, MAXIMUM_LEVEL_COUNT, MINIMUM_CELL_COUNT,
@@ -416,13 +416,6 @@ pub(super) fn validate_evidence(
     ensure(required_string(summary.get("status"))? != "no_target" || listed == 0)
 }
 
-/// At most ten references per player survive until the scope's match contexts are consumed.
-pub(super) struct EvidenceReference {
-    pub(super) match_id: String,
-    pub(super) sequence: u64,
-    pub(super) played_at: String,
-}
-
 pub(super) struct EvidenceReferences {
     pub(super) status: String,
     pub(super) match_count: u64,
@@ -431,17 +424,15 @@ pub(super) struct EvidenceReferences {
 
 pub(super) fn evidence_references(
     detail: &Map<String, Value>,
+    member_id: &str,
 ) -> Result<EvidenceReferences, PayloadError> {
     let summary = detail.get("summary").ok_or(PayloadError::InvalidSchema)?;
     let rows = array(detail.get("above"))?
         .iter()
         .chain(array(detail.get("below"))?)
         .map(|row| {
-            Ok(EvidenceReference {
-                match_id: required_string(row.get("matchId"))?.into(),
-                sequence: required_u64(row.get("matchIndex"))?,
-                played_at: required_string(row.get("playedAt"))?.into(),
-            })
+            // Gap layers use competition ranks, unlike the average ranks in the match context.
+            EvidenceReference::from_row(row, member_id, required_u64(row.get("actualRank"))?, None)
         })
         .collect::<Result<_, PayloadError>>()?;
     Ok(EvidenceReferences {

@@ -1,14 +1,136 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use crate::stats::round;
 
 use super::{
-    Candidate, Category, CommonTopic, PRIMARY_CONDITIONAL_COUNT, REFERENCE_DRIVER_EFFECT,
+    Assessment, Candidate, Category, CommonTopic, DriverContrast, OutcomeSplit,
+    PRIMARY_CONDITIONAL_COUNT, REFERENCE_DRIVER_EFFECT, outcome_split,
     template::{symptom_metric, template},
 };
 
-pub(super) fn candidate_json(candidate: &Candidate) -> Value {
-    let template = template(candidate.category, candidate.contrast.driver);
+pub(super) fn playbook_json(member_id: &str, items: &[Assessment]) -> Value {
+    let mut ranked = items
+        .iter()
+        .filter_map(|item| item.candidate.as_ref())
+        .filter(|candidate| candidate.retained)
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| {
+        right
+            .supported_across_events
+            .cmp(&left.supported_across_events)
+            .then_with(|| {
+                right
+                    .action_advice_score
+                    .total_cmp(&left.action_advice_score)
+            })
+            .then_with(|| left.category.cmp(&right.category))
+    });
+    // Rank conditions first. An overlapping condition provides context, never extra weight.
+    let mut seen = BTreeSet::new();
+    let shown = ranked
+        .iter()
+        .copied()
+        .filter(|candidate| seen.insert(candidate.contrast.driver))
+        .take(3)
+        .collect::<Vec<_>>();
+    let cards = shown
+        .iter()
+        .map(|candidate| {
+            let related = ranked
+                .iter()
+                .filter(|item| {
+                    item.contrast.driver == candidate.contrast.driver
+                        && item.category != candidate.category
+                })
+                .map(|item| item.category.code())
+                .collect::<Vec<_>>();
+            candidate_json(candidate, &related)
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "player": { "memberId": member_id },
+        "primaryCard": cards.first(),
+        "secondaryCards": cards.iter().skip(1).collect::<Vec<_>>(),
+        "comparisons": items.iter().map(|item| comparison_json(item, &shown)).collect::<Vec<_>>(),
+    })
+}
+
+fn status(item: &Assessment, shown: &[&Candidate]) -> &'static str {
+    let Some(candidate) = &item.candidate else {
+        return if item.weak_symptom {
+            "weak_symptom"
+        } else {
+            "no_driver"
+        };
+    };
+    if !candidate.retained {
+        return "common";
+    }
+    match shown
+        .iter()
+        .enumerate()
+        .find(|(_, card)| card.contrast.driver == candidate.contrast.driver)
+    {
+        None => "limit",
+        Some((_, card)) if card.category != item.category => "related",
+        Some((0, _)) => "primary",
+        Some(_) => "secondary",
+    }
+}
+
+fn comparison_json(item: &Assessment, shown: &[&Candidate]) -> Value {
+    let split = match outcome_split(item.category) {
+        OutcomeSplit::Win => "win",
+        OutcomeSplit::Podium => "podium",
+    };
+    json!({
+        "category": item.category.code(),
+        "split": split,
+        "playOrder": item.play_order,
+        "symptomDifference": item.raw_symptom,
+        "eventSupport": item.candidate.as_ref().map(event_support),
+        "positive": item.positive,
+        "negative": item.negative,
+        "eventCount": item.event_count,
+        "status": status(item, shown),
+        "classification": item.candidate.as_ref().map(classification),
+        "metrics": item.metrics.iter().map(|metric| metric_json(item, metric)).collect::<Vec<_>>(),
+        "examples": item.examples,
+    })
+}
+
+fn metric_json(item: &Assessment, metric: &DriverContrast) -> Value {
+    let decision = if item.weak_symptom {
+        "weak_symptom"
+    } else if let Some(reason) = super::rejection_reason(metric) {
+        reason
+    } else if item
+        .candidate
+        .as_ref()
+        .is_some_and(|candidate| candidate.contrast.driver == metric.driver)
+    {
+        "selected"
+    } else {
+        "weaker"
+    };
+    json!({
+        "metricId": metric.driver.metric_id(),
+        "positiveMean": metric.positive_mean,
+        "negativeMean": metric.negative_mean,
+        "effectEstimate": metric.effect,
+        "minimumEffect": metric.minimum_effect,
+        "decision": decision,
+    })
+}
+
+pub(super) fn candidate_json(candidate: &Candidate, related: &[&str]) -> Value {
+    let template = template(
+        candidate.category,
+        candidate.contrast.driver,
+        candidate.play_order,
+    );
     let quality = conditional_quality_status(candidate.target_count);
     let strength = if candidate.supported_across_events {
         evidence_strength(candidate.target_count)
@@ -34,7 +156,7 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
         "入賞時と下位時"
     };
     let data_reason = if candidate.supported_across_events {
-        "開催を一つずつ除いても、本人の通常時との差と両グループの平均差の向きは変わりませんでした。"
+        "開催を一つずつ除いても、本人の全試合平均との差と両グループの平均差の向きは変わりませんでした。"
     } else {
         "少数の試合や一度の開催に左右される可能性があります。次の開催で試す候補です。"
     };
@@ -42,6 +164,7 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
         "cardId": format!("playbook:{}:{}", candidate.member_id, candidate.category.code()),
         "classification": classification,
         "category": candidate.category.code(),
+        "relatedCategories": related,
         "heading": template.heading,
         "actionHypothesis": format!("{}。", template.heading),
         "triggerCondition": template.trigger,
@@ -92,21 +215,32 @@ pub(super) fn common_topic_json(topic: &CommonTopic) -> Value {
         "topicId": format!("common:{}", topic.category.code()),
         "category": topic.category.code(),
         "heading": topic.category.common_heading(),
-        "detail": format!("{}人に共通する行動仮説です。", topic.player_ids.len()),
+        "detail": format!("{}人に共通する場面です。試す行動は人によって異なる場合があります。", topic.player_ids.len()),
         "playerIds": topic.player_ids,
     })
 }
 
 fn classification(candidate: &Candidate) -> &'static str {
-    if candidate.target_count < PRIMARY_CONDITIONAL_COUNT
-        || !candidate.supported_across_events
-        || candidate.contrast.effect < REFERENCE_DRIVER_EFFECT
+    super::review_classification(
+        candidate.target_count,
+        candidate.supported_across_events,
+        candidate.contrast.effect,
+        candidate.raw_symptom,
+    )
+}
+
+fn event_support(candidate: &Candidate) -> &'static str {
+    if candidate.supported_across_events {
+        "consistent"
+    } else if candidate
+        .contrast
+        .positive_count
+        .min(candidate.contrast.negative_count)
+        < 2
     {
-        "verify"
-    } else if candidate.normalized_symptom < 0.0 {
-        "revise"
+        "small_group"
     } else {
-        "reproduce"
+        "event_dependent"
     }
 }
 

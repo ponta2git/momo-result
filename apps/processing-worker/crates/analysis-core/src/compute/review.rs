@@ -85,10 +85,38 @@ enum Driver {
     CardShop,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum OutcomeSplit {
     Win,
     Podium,
+}
+
+#[derive(Default)]
+struct PlayerAssessments {
+    compared: Vec<Assessment>,
+    uncompared: Vec<Uncompared>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum UncomparedReason {
+    NoMatches,
+    TooFew,
+    OneSided,
+    InsufficientOrders,
+    TiedOrders,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Uncompared {
+    category: &'static str,
+    split: OutcomeSplit,
+    play_order: Option<i32>,
+    positive_count: Option<usize>,
+    negative_count: Option<usize>,
+    reason: UncomparedReason,
 }
 
 struct Assessment {
@@ -172,14 +200,14 @@ pub(super) fn build(
     let common_topics = apply_peer_selection(
         assessments
             .iter_mut()
-            .flatten()
+            .flat_map(|player| &mut player.compared)
             .filter_map(|item| item.candidate.as_mut()),
         players,
     );
     let playbook = players
         .iter()
         .zip(&assessments)
-        .map(|(member_id, items)| playbook_json(member_id, items))
+        .map(|(member_id, player)| playbook_json(member_id, &player.compared, &player.uncompared))
         .collect::<Vec<_>>();
     let match_count = rows
         .iter()
@@ -212,44 +240,77 @@ fn player_assessments(
     member_id: &str,
     rows: &[&PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
-) -> Vec<Assessment> {
-    if rows.len() < MINIMUM_CONDITIONAL_COUNT {
-        return Vec::new();
-    }
+) -> PlayerAssessments {
+    let mut result = PlayerAssessments::default();
     let assets = rows
         .iter()
         .map(|row| row.total_assets_man_yen)
         .collect::<Vec<_>>();
     let low_assets = percentile_i32(&assets, 0.25);
-    let worst_order = worst_play_order(rows);
-    CATEGORIES
-        .into_iter()
-        .filter_map(|category| {
-            let target =
-                rows.iter()
-                    .copied()
-                    .enumerate()
-                    .filter_map(|(index, row)| {
-                        let relevant = match category {
-                            Category::Revenue => revenue_rank_score(revenue_ranks, row)
-                                .is_some_and(|score| score >= 3.5),
-                            Category::Destination => row.incidents.destination == 0,
-                            Category::Assets => low_assets
-                                .is_some_and(|limit| f64::from(row.total_assets_man_yen) <= limit),
-                            Category::PlayOrder => Some(row.play_order) == worst_order,
-                            Category::Ginji => row.incidents.suri_no_ginji > 0,
-                            Category::Recovery => follows_lower_finish(rows, index),
-                            Category::DestinationPositive => row.incidents.destination > 0,
-                            Category::Accident => {
-                                row.incidents.suri_no_ginji > 0 || row.incidents.minus_station > 0
-                            }
-                        };
-                        relevant.then_some(row)
-                    })
-                    .collect::<Vec<_>>();
-            assess(member_id, category, &target, rows, revenue_ranks)
-        })
-        .collect()
+    let orders = play_order_comparison(rows);
+    for category in CATEGORIES {
+        let split = outcome_split(category);
+        let play_order = if category == Category::PlayOrder {
+            let Some(order) = orders.worst else {
+                // The target set itself is undefined. Its size is not zero.
+                result.uncompared.push(Uncompared {
+                    category: category.code(),
+                    split,
+                    play_order: None,
+                    positive_count: None,
+                    negative_count: None,
+                    reason: if orders.worst_average.is_some() {
+                        UncomparedReason::TiedOrders
+                    } else {
+                        UncomparedReason::InsufficientOrders
+                    },
+                });
+                continue;
+            };
+            Some(order)
+        } else {
+            None
+        };
+        let target =
+            rows.iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let relevant = match category {
+                        Category::Revenue => {
+                            revenue_rank_score(revenue_ranks, row).is_some_and(|score| score >= 3.5)
+                        }
+                        Category::Destination => row.incidents.destination == 0,
+                        Category::Assets => low_assets
+                            .is_some_and(|limit| f64::from(row.total_assets_man_yen) <= limit),
+                        Category::PlayOrder => Some(row.play_order) == play_order,
+                        Category::Ginji => row.incidents.suri_no_ginji > 0,
+                        Category::Recovery => follows_lower_finish(rows, index),
+                        Category::DestinationPositive => row.incidents.destination > 0,
+                        Category::Accident => {
+                            row.incidents.suri_no_ginji > 0 || row.incidents.minus_station > 0
+                        }
+                    };
+                    relevant.then_some(row)
+                })
+                .collect::<Vec<_>>();
+        let groups = outcome_groups(&target, split);
+        if let Some(reason) = groups.uncompared_reason() {
+            result.uncompared.push(Uncompared {
+                category: category.code(),
+                split,
+                play_order,
+                positive_count: Some(groups.positive.len()),
+                negative_count: Some(groups.negative.len()),
+                reason,
+            });
+        } else if let Some(item) =
+            assess(member_id, category, &target, rows, revenue_ranks, &groups)
+        {
+            result.compared.push(item);
+        }
+    }
+    result
 }
 
 const fn outcome_split(category: Category) -> OutcomeSplit {
@@ -260,14 +321,30 @@ const fn outcome_split(category: Category) -> OutcomeSplit {
     }
 }
 
-fn outcome_groups<'a>(
-    rows: &[&'a PlayerMatchInput],
-    split: OutcomeSplit,
-) -> (Vec<&'a PlayerMatchInput>, Vec<&'a PlayerMatchInput>) {
-    rows.iter().copied().partition(|row| match split {
+struct OutcomeGroups<'a> {
+    positive: Vec<&'a PlayerMatchInput>,
+    negative: Vec<&'a PlayerMatchInput>,
+}
+
+impl OutcomeGroups<'_> {
+    const fn uncompared_reason(&self) -> Option<UncomparedReason> {
+        match self.positive.len() + self.negative.len() {
+            0 => Some(UncomparedReason::NoMatches),
+            n if n < MINIMUM_CONDITIONAL_COUNT => Some(UncomparedReason::TooFew),
+            _ if self.positive.is_empty() || self.negative.is_empty() => {
+                Some(UncomparedReason::OneSided)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn outcome_groups<'a>(rows: &[&'a PlayerMatchInput], split: OutcomeSplit) -> OutcomeGroups<'a> {
+    let (positive, negative) = rows.iter().copied().partition(|row| match split {
         OutcomeSplit::Win => row.rank == 1,
         OutcomeSplit::Podium => row.rank <= 2,
-    })
+    });
+    OutcomeGroups { positive, negative }
 }
 
 fn group_summary(rows: &[&PlayerMatchInput]) -> Value {
@@ -310,16 +387,11 @@ fn assess(
     target_rows: &[&PlayerMatchInput],
     baseline_rows: &[&PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
+    groups: &OutcomeGroups<'_>,
 ) -> Option<Assessment> {
+    let OutcomeGroups { positive, negative } = groups;
     let target_count = target_rows.len();
-    if target_count < MINIMUM_CONDITIONAL_COUNT {
-        return None;
-    }
     let split = outcome_split(category);
-    let (positive, negative) = outcome_groups(target_rows, split);
-    if positive.is_empty() || negative.is_empty() {
-        return None;
-    }
     let play_order = if category == Category::PlayOrder {
         Some(target_rows.first()?.play_order)
     } else {
@@ -333,13 +405,13 @@ fn assess(
     };
     let shrunk_symptom = shrink(normalized_symptom, target_count);
     let weak_symptom = shrunk_symptom.abs() < MINIMUM_SHRUNK_SYMPTOM;
-    let metrics = driver_contrasts(category, &positive, &negative, revenue_ranks);
+    let metrics = driver_contrasts(category, positive, negative, revenue_ranks);
     let selected = strongest_driver(&metrics).filter(|_| !weak_symptom);
     let examples = selected.and_then(|contrast| {
         examples::pairs(
             contrast.driver,
-            &positive,
-            &negative,
+            positive,
+            negative,
             baseline_rows,
             revenue_ranks,
         )
@@ -355,7 +427,7 @@ fn assess(
             })?;
         let supported_across_events = positive.len().min(negative.len()) >= 2
             && symptom_events.consistent
-            && statistics::event_contrast(&positive, &negative, contrast.mean_difference, |row| {
+            && statistics::event_contrast(positive, negative, contrast.mean_difference, |row| {
                 driver_value(contrast.driver, row, revenue_ranks)
             })
             .is_some_and(|event| event.consistent);
@@ -398,8 +470,8 @@ fn assess(
         raw_symptom,
         candidate,
         weak_symptom,
-        positive: group_summary(&positive),
-        negative: group_summary(&negative),
+        positive: group_summary(positive),
+        negative: group_summary(negative),
         event_count: target_rows
             .iter()
             .map(|row| &row.held_event_id)
@@ -416,7 +488,7 @@ fn driver_effect(
     split: OutcomeSplit,
     revenue_ranks: &CompetitionRanks<'_>,
 ) -> Option<f64> {
-    let (positive, negative) = outcome_groups(rows, split);
+    let OutcomeGroups { positive, negative } = outcome_groups(rows, split);
     if positive.is_empty() || negative.is_empty() {
         return None;
     }
@@ -522,10 +594,13 @@ fn strongest_driver(metrics: &[DriverContrast]) -> Option<DriverContrast> {
         .iter()
         .copied()
         .filter(|metric| rejection_reason(metric).is_none())
-        .max_by(|left, right| {
-            left.effect
-                .total_cmp(&right.effect)
-                .then_with(|| right.driver.cmp(&left.driver))
+        // Keep the first maximum in drivers(category) order, also used for validation.
+        .reduce(|best, metric| {
+            if metric.effect > best.effect {
+                metric
+            } else {
+                best
+            }
         })
 }
 
@@ -720,7 +795,7 @@ fn rank_score(row: &PlayerMatchInput) -> f64 {
     f64::from(5 - row.rank)
 }
 
-fn worst_play_order(rows: &[&PlayerMatchInput]) -> Option<i32> {
+fn play_order_comparison(rows: &[&PlayerMatchInput]) -> super::signals::PlayOrderComparison {
     let cells = (1..=4).map(|order| {
         let ranks = rows
             .iter()
@@ -729,7 +804,7 @@ fn worst_play_order(rows: &[&PlayerMatchInput]) -> Option<i32> {
         let count = ranks.clone().count();
         (order, average(ranks), count)
     });
-    super::signals::compare_play_orders(cells).worst
+    super::signals::compare_play_orders(cells)
 }
 
 fn follows_lower_finish(rows: &[&PlayerMatchInput], index: usize) -> bool {
@@ -793,10 +868,10 @@ mod tests {
         first.match_id = "z".to_owned();
         assert!(!follows_lower_finish(&[&first, &second], 0));
         assert!(follows_lower_finish(&[&first, &second], 1));
-        assert_eq!(worst_play_order(&[&first; 3]), None);
+        assert_eq!(play_order_comparison(&[&first; 3]).worst, None);
         let tied = row(3, 2, 3);
         assert_eq!(
-            worst_play_order(&[&first, &first, &first, &tied, &tied, &tied]),
+            play_order_comparison(&[&first, &first, &first, &tied, &tied, &tied]).worst,
             None
         );
     }
@@ -835,7 +910,14 @@ mod tests {
         let baseline = owned.iter().collect::<Vec<_>>();
         let target = baseline.get(..target_count)?;
         let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-        assess("member-1", Category::Destination, target, &baseline, &ranks)
+        assess(
+            "member-1",
+            Category::Destination,
+            target,
+            &baseline,
+            &ranks,
+            &outcome_groups(target, OutcomeSplit::Podium),
+        )
     }
 
     #[test]
@@ -982,6 +1064,7 @@ mod tests {
             let baseline = rows.iter().collect::<Vec<_>>();
             let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
             player_assessments("member-1", &baseline, &ranks)
+                .compared
                 .iter()
                 .find(|item| item.category == Category::Destination)
                 .and_then(|item| item.candidate.as_ref())
@@ -1035,6 +1118,7 @@ mod tests {
         all.push(&leader);
         let ranks = competition_ranks_by_match(&all, |game| game.revenue_man_yen);
         let card = player_assessments("member-1", &baseline, &ranks)
+            .compared
             .iter()
             .find(|item| item.category == Category::Revenue)
             .and_then(|item| item.candidate.as_ref())
@@ -1095,9 +1179,9 @@ mod tests {
             .collect::<Vec<_>>();
         let baseline = games.iter().collect::<Vec<_>>();
         let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-        let mut items = player_assessments("member-1", &baseline, &ranks);
+        let mut items = player_assessments("member-1", &baseline, &ranks).compared;
         items.retain(|item| item.category == Category::PlayOrder);
-        let playbook = playbook_json("member-1", &items);
+        let playbook = playbook_json("member-1", &items, &[]);
         assert_eq!(
             playbook.pointer("/comparisons/0/playOrder"),
             Some(&json!(3))
@@ -1120,7 +1204,7 @@ mod tests {
             let assessments = shop_assessment(&[1, 1], &[0; 6], same_event)
                 .into_iter()
                 .collect::<Vec<_>>();
-            let compared = playbook_json("member-1", &assessments);
+            let compared = playbook_json("member-1", &assessments, &[]);
             assert_eq!(
                 compared.pointer("/comparisons/0/playOrder"),
                 Some(&Value::Null)
@@ -1156,7 +1240,7 @@ mod tests {
             item.category = category;
             items.push(item);
         }
-        let playbook = playbook_json("member-1", &items);
+        let playbook = playbook_json("member-1", &items, &[]);
         assert_eq!(
             playbook.pointer("/primaryCard/category"),
             Some(&json!("playOrder"))
@@ -1231,14 +1315,17 @@ mod tests {
                 .copied()
                 .filter(|game| numbers.contains(&game.match_no_in_event))
                 .collect::<Vec<_>>();
-            if let Some(mut item) = assess("member-1", category, &target, &baseline, &ranks) {
+            let groups = outcome_groups(&target, outcome_split(category));
+            if let Some(mut item) =
+                assess("member-1", category, &target, &baseline, &ranks, &groups)
+            {
                 if let Some(candidate) = &mut item.candidate {
                     candidate.action_advice_score = priority;
                 }
                 items.push(item);
             }
         }
-        let playbook = playbook_json("member-1", &items);
+        let playbook = playbook_json("member-1", &items, &[]);
         // Match 1 is in all three, match 3 is shared with the representative and match 4
         // is shared only between the related conditions.
         assert_eq!(
@@ -1258,10 +1345,17 @@ mod tests {
         let rows = [row(1, 1, 2), row(2, 1, 3), row(3, 1, 4)];
         let baseline = rows.iter().collect::<Vec<_>>();
         let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-        let weak = assess("member-1", Category::Recovery, &baseline, &baseline, &ranks)
-            .into_iter()
-            .collect::<Vec<_>>();
-        let weak_playbook = playbook_json("member-1", &weak);
+        let weak = assess(
+            "member-1",
+            Category::Recovery,
+            &baseline,
+            &baseline,
+            &ranks,
+            &outcome_groups(&baseline, OutcomeSplit::Podium),
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
+        let weak_playbook = playbook_json("member-1", &weak, &[]);
         assert_eq!(weak_playbook.get("primaryCard"), Some(&Value::Null));
         assert_eq!(
             weak_playbook.pointer("/comparisons/0/status"),
@@ -1278,7 +1372,7 @@ mod tests {
             let items = shop_assessment(&[1, 1], bad, false)
                 .into_iter()
                 .collect::<Vec<_>>();
-            let playbook = playbook_json("member-1", &items);
+            let playbook = playbook_json("member-1", &items, &[]);
             assert_eq!(
                 playbook.pointer("/comparisons/0/status"),
                 Some(&json!("no_driver"))
@@ -1303,7 +1397,7 @@ mod tests {
             game.incidents.card_shop = count;
         }
         let baseline = games.iter().collect::<Vec<_>>();
-        let (positive, negative) = outcome_groups(&baseline, OutcomeSplit::Podium);
+        let OutcomeGroups { positive, negative } = outcome_groups(&baseline, OutcomeSplit::Podium);
         let pairs = examples::pairs(
             Driver::CardShop,
             &positive,
@@ -1355,8 +1449,8 @@ mod tests {
         }
         let baseline = games.iter().collect::<Vec<_>>();
         let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
-        let items = player_assessments("member-1", &baseline, &ranks);
-        let playbook = playbook_json("member-1", &items);
+        let items = player_assessments("member-1", &baseline, &ranks).compared;
+        let playbook = playbook_json("member-1", &items, &[]);
         let comparison = playbook
             .get("comparisons")
             .and_then(Value::as_array)
@@ -1381,7 +1475,8 @@ mod tests {
             ("/metrics/1/eventDirections/total", json!(0)),
             ("/metrics/1/withinEventEffect", Value::Null),
             ("/metrics/1/decision", json!("selected")),
-            ("/metrics/2/decision", json!("weaker")),
+            ("/metrics/2/pairs/favorable", json!(4)),
+            ("/metrics/2/decision", json!("tie_break")),
             ("/examples/supporting/positive/value", json!(1.0)),
             ("/examples/supporting/negative/value", json!(3.0)),
         ] {
@@ -1443,6 +1538,65 @@ mod tests {
         assert!(card_count > 0, "card assertions must not pass vacuously");
     }
 
+    fn by_category<'a>(book: &'a Value, section: &str, category: &str) -> Option<&'a Value> {
+        book.get(section)?
+            .as_array()?
+            .iter()
+            .find(|item| item.get("category").and_then(Value::as_str) == Some(category))
+    }
+
+    #[test]
+    fn every_condition_has_a_comparison_or_an_explicit_reason_for_its_absence() {
+        let mut games = (1..=6)
+            .map(|i| {
+                let mut game = row(i, 1, if i <= 3 { 2 } else { 4 });
+                game.play_order = if i <= 3 { 1 } else { 2 };
+                game.incidents.suri_no_ginji = i32::from(i <= 2);
+                game
+            })
+            .collect::<Vec<_>>();
+        let evaluate = |inputs: &[PlayerMatchInput]| {
+            let rows = inputs.iter().collect::<Vec<_>>();
+            let ranks = competition_ranks_by_match(&rows, |game| game.revenue_man_yen);
+            let player = player_assessments("member-1", &rows, &ranks);
+            playbook_json("member-1", &player.compared, &player.uncompared)
+        };
+        let book = evaluate(&games);
+        for (category, split, positive, negative, order, reason) in [
+            ("revenue", "win", 0, 6, None, "one_sided"),
+            ("destination", "podium", 0, 3, None, "one_sided"),
+            ("destinationPositive", "podium", 3, 0, None, "one_sided"),
+            ("playOrder", "podium", 0, 3, Some(2), "one_sided"),
+            ("ginji", "podium", 2, 0, None, "too_few"),
+        ] {
+            assert_eq!(
+                by_category(&book, "uncompared", category),
+                Some(&json!({
+                    "category":category,"split":split,"positiveCount":positive,"negativeCount":negative,
+                    "playOrder":order,"reason":reason
+                }))
+            );
+        }
+        for (index, game) in games.iter_mut().enumerate() {
+            game.rank = if index % 3 == 0 { 2 } else { 3 };
+            game.incidents.suri_no_ginji = i32::from(index < 3);
+        }
+        let tied = evaluate(&games);
+        // With both outcome groups, even a weak symptom belongs to the compared set.
+        assert_eq!(by_category(&tied, "uncompared", "ginji"), None);
+        assert_eq!(
+            by_category(&tied, "comparisons", "ginji").and_then(|item| item.get("status")),
+            Some(&json!("weak_symptom"))
+        );
+        assert_eq!(
+            by_category(&tied, "uncompared", "playOrder"),
+            Some(&json!({
+                "category":"playOrder","split":"podium","playOrder":null,
+                "positiveCount":null,"negativeCount":null,"reason":"tied_orders"
+            }))
+        );
+    }
+
     #[test]
     fn fewer_than_three_matches_produces_an_empty_playbook() {
         let owned = (1..=2)
@@ -1455,6 +1609,33 @@ mod tests {
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         assert_eq!(entries.len(), 4);
+        for entry in entries {
+            assert_eq!(
+                entry
+                    .get("uncompared")
+                    .and_then(Value::as_array)
+                    .map(Vec::len),
+                Some(8)
+            );
+            assert_eq!(
+                by_category(entry, "uncompared", "playOrder").and_then(|item| item.get("reason")),
+                Some(&json!("insufficient_orders"))
+            );
+            assert_eq!(
+                by_category(entry, "uncompared", "playOrder")
+                    .and_then(|item| item.get("positiveCount")),
+                Some(&Value::Null)
+            );
+            assert_eq!(
+                by_category(entry, "uncompared", "ginji").and_then(|item| item.get("reason")),
+                Some(&json!("no_matches"))
+            );
+            assert_eq!(
+                by_category(entry, "uncompared", "ginji")
+                    .and_then(|item| item.get("positiveCount")),
+                Some(&json!(0))
+            );
+        }
         assert_eq!(
             entries
                 .iter()

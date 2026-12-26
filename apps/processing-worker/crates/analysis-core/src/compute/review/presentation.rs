@@ -5,12 +5,16 @@ use serde_json::{Value, json};
 use crate::stats::round;
 
 use super::{
-    Assessment, Candidate, Category, CommonTopic, DriverContrast, OutcomeSplit,
-    PRIMARY_CONDITIONAL_COUNT, REFERENCE_DRIVER_EFFECT, outcome_split,
+    Assessment, Candidate, Category, CommonTopic, DriverContrast, PRIMARY_CONDITIONAL_COUNT,
+    REFERENCE_DRIVER_EFFECT, Uncompared, outcome_split,
     template::{symptom_metric, template},
 };
 
-pub(super) fn playbook_json(member_id: &str, items: &[Assessment]) -> Value {
+pub(super) fn playbook_json(
+    member_id: &str,
+    items: &[Assessment],
+    uncompared: &[Uncompared],
+) -> Value {
     let mut ranked = items
         .iter()
         .filter_map(|item| item.candidate.as_ref())
@@ -53,6 +57,7 @@ pub(super) fn playbook_json(member_id: &str, items: &[Assessment]) -> Value {
         "player": { "memberId": member_id },
         "primaryCard": cards.first(),
         "secondaryCards": cards.iter().skip(1).collect::<Vec<_>>(),
+        "uncompared": uncompared,
         "comparisons": items.iter().map(|item| comparison_json(item, &shown)).collect::<Vec<_>>(),
     })
 }
@@ -90,10 +95,7 @@ fn placement(item: &Assessment, shown: &[&Candidate]) -> (&'static str, Option<u
 }
 
 fn comparison_json(item: &Assessment, shown: &[&Candidate]) -> Value {
-    let split = match outcome_split(item.category) {
-        OutcomeSplit::Win => "win",
-        OutcomeSplit::Podium => "podium",
-    };
+    let split = outcome_split(item.category);
     let (status, shared) = placement(item, shown);
     json!({
         "sharedWithRepresentative": shared,
@@ -117,14 +119,12 @@ fn metric_json(item: &Assessment, metric: &DriverContrast) -> Value {
         "weak_symptom"
     } else if let Some(reason) = super::rejection_reason(metric) {
         reason
-    } else if item
-        .candidate
-        .as_ref()
-        .is_some_and(|candidate| candidate.contrast.driver == metric.driver)
-    {
-        "selected"
     } else {
-        "weaker"
+        match item.candidate.as_ref().map(|candidate| candidate.contrast) {
+            Some(chosen) if chosen.driver == metric.driver => "selected",
+            Some(chosen) if chosen.effect.total_cmp(&metric.effect).is_eq() => "tie_break",
+            _ => "weaker",
+        }
     };
     json!({
         "metricId": metric.driver.metric_id(),

@@ -145,7 +145,7 @@ fn builds_and_stream_validates_a_complete_artifact() {
     assert_eq!(manifest.algorithm_version, "series-analysis-v1");
     assert_eq!(
         manifest.root_checksum,
-        "sha256:cac7117af35c1de2468f236b396064ea0c2953cbd9e4b25548f57de0a6ebe77a"
+        "sha256:5b1dc76ea171b341335022421acf281f8b2f1e7d4bd535f41bbf8c0673e9277a"
     );
     let resource_counts = manifest.resources.iter().fold(
         (0_usize, 0_usize, 0_usize, 0_usize),

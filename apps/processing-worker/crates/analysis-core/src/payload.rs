@@ -1458,7 +1458,7 @@ mod tests {
         )));
         let review = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v6.json"
+            "review-payload-v7.json"
         )));
         let drilldown = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
@@ -1499,14 +1499,71 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rust_owner_rejects_review_contradictions_accepted_by_the_portable_shape() {
+    fn assert_invalid_review_fields(replacements: impl IntoIterator<Item = (&'static str, Value)>) {
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v6.json"
+            "review-payload-v7.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
-        for (path, replacement) in [
+        for (path, replacement) in replacements {
+            let mut changed = review.clone();
+            *changed
+                .pointer_mut(&format!("/playbookByPlayer/0{path}"))
+                .unwrap_or_else(|| panic!("missing review field {path}")) = replacement;
+            assert!(
+                schema::validate_review(&changed).is_ok(),
+                "portable shape: {path}"
+            );
+            assert!(
+                matches!(
+                    validate_review(&changed, &ScopeRef::Overall, 1),
+                    Err(PayloadError::InvalidSchema)
+                ),
+                "review contradiction: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_conditions_must_agree_on_the_players_finish_groups() {
+        // The two destination categories imply seven podium finishes and five lower finishes.
+        assert_invalid_review_fields([
+            (
+                "/uncompared/0",
+                serde_json::json!({
+                    "category":"revenue", "split":"win", "playOrder":null,
+                    "positiveCount":8, "negativeCount":0, "reason":"one_sided"
+                }),
+            ),
+            ("/uncompared/2/negativeCount", Value::from(6)),
+            ("/uncompared/5/positiveCount", Value::from(3)),
+            ("/uncompared/5/positiveCount", Value::from(6)),
+            // The accident group still totals three but only two now involve Ginji.
+            (
+                "/comparisons/0/positive",
+                serde_json::json!({"count":3,"ginjiOnly":2,"minusOnly":1,"both":0}),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn rust_owner_rejects_review_contradictions_accepted_by_the_portable_shape() {
+        assert_invalid_review_fields([
+            ("/uncompared", serde_json::json!([])),
+            ("/uncompared/0/split", Value::from("podium")),
+            ("/uncompared/0/reason", Value::from("one_sided")),
+            ("/uncompared/0/negativeCount", Value::from(0)),
+            // The two destination categories must cover all 12 matches.
+            ("/uncompared/1/positiveCount", Value::from(6)),
+            ("/uncompared/2/positiveCount", Value::from(1)),
+            ("/uncompared/2/negativeCount", Value::from(13)),
+            ("/uncompared/2/negativeCount", Value::Null),
+            ("/uncompared/2/category", Value::from("accident")),
+            ("/uncompared/2/category", Value::from("ginji")),
+            ("/uncompared/3/playOrder", Value::from(1)),
+            ("/uncompared/3/positiveCount", Value::from(0)),
+            ("/uncompared/3/reason", Value::from("no_matches")),
+            ("/uncompared/5/positiveCount", Value::from(12)),
             ("/primaryCard/targetCount", Value::from(2)),
             (
                 "/primaryCard/conditionCoverage/distinctMatchCount",
@@ -1544,14 +1601,14 @@ mod tests {
                 "/comparisons/0/metrics/0/eventDirections",
                 serde_json::json!({"total": 1, "favorable": 0, "tied": 1, "unfavorable": 0}),
             ),
-            // Both changes preserve delta = 0, but these counts must agree across metrics.
+            // Both changes preserve delta = -1, but these counts must agree across metrics.
             (
                 "/comparisons/0/metrics/1/pairs",
-                serde_json::json!({"total": 14, "favorable": 0, "tied": 14, "unfavorable": 0}),
+                serde_json::json!({"total": 14, "favorable": 0, "tied": 0, "unfavorable": 14}),
             ),
             (
                 "/comparisons/0/metrics/1/withinEventPairs",
-                serde_json::json!({"total": 2, "favorable": 0, "tied": 2, "unfavorable": 0}),
+                serde_json::json!({"total": 2, "favorable": 0, "tied": 0, "unfavorable": 2}),
             ),
             ("/comparisons/0/metrics/1/effectEstimate", Value::from(-0.5)),
             ("/comparisons/0/examples/counter", Value::Null),
@@ -1568,23 +1625,7 @@ mod tests {
                 "/comparisons/0/examples/counter/positive/value",
                 Value::from(2.5),
             ),
-        ] {
-            let mut changed = review.clone();
-            *changed
-                .pointer_mut(&format!("/playbookByPlayer/0{path}"))
-                .unwrap_or_else(|| panic!("missing review field {path}")) = replacement;
-            assert!(
-                schema::validate_review(&changed).is_ok(),
-                "portable shape: {path}"
-            );
-            assert!(
-                matches!(
-                    validate_review(&changed, &ScopeRef::Overall, 1),
-                    Err(PayloadError::InvalidSchema)
-                ),
-                "review contradiction: {path}"
-            );
-        }
+        ]);
     }
 
     fn validate_with_replacement(

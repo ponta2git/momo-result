@@ -1,6 +1,6 @@
 {
   "$comment": "Generated from apps/processing-worker/crates/analysis-core/src/payload/schema.rs; do not edit by hand. Draft 2020-12 keywords describe the portable shape, type, and bounds subset. x-momo-maxUtf8Bytes, x-momo-finiteF64, and x-momo-integerToken record constraints additionally enforced by the Rust owner validator; generic JSON Schema validation that ignores these annotations is not fully equivalent.",
-  "$id": "https://momo-result.local/schemas/series-analysis-review-v6.schema.json",
+  "$id": "https://momo-result.local/schemas/series-analysis-review-v7.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -465,6 +465,7 @@
                       "decision": {
                         "enum": [
                           "selected",
+                          "tie_break",
                           "weaker",
                           "below_threshold",
                           "non_positive",
@@ -1609,13 +1610,101 @@
             },
             "maxItems": 2,
             "type": "array"
+          },
+          "uncompared": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "category": {
+                  "enum": [
+                    "revenue",
+                    "destination",
+                    "assets",
+                    "playOrder",
+                    "ginji",
+                    "recovery",
+                    "destinationPositive",
+                    "accident"
+                  ],
+                  "type": "string"
+                },
+                "negativeCount": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "playOrder": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 4,
+                      "minimum": 1,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "positiveCount": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "no_matches",
+                    "too_few",
+                    "one_sided",
+                    "insufficient_orders",
+                    "tied_orders"
+                  ],
+                  "type": "string"
+                },
+                "split": {
+                  "enum": [
+                    "win",
+                    "podium"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category",
+                "negativeCount",
+                "playOrder",
+                "positiveCount",
+                "reason",
+                "split"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
           }
         },
         "required": [
           "comparisons",
           "player",
           "primaryCard",
-          "secondaryCards"
+          "secondaryCards",
+          "uncompared"
         ],
         "type": "object"
       },
@@ -1623,7 +1712,7 @@
       "type": "array"
     },
     "schemaVersion": {
-      "const": 6,
+      "const": 7,
       "minimum": 0,
       "type": "integer",
       "x-momo-integerToken": true
@@ -1749,6 +1838,6 @@
     "schemaVersion",
     "scope"
   ],
-  "title": "Series Analysis Review Resource v6",
+  "title": "Series Analysis Review Resource v7",
   "type": "object"
 }

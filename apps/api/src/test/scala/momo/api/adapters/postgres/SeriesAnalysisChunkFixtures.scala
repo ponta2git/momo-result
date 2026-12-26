@@ -23,7 +23,7 @@ private[postgres] trait SeriesAnalysisChunkFixtures extends JsonSchemaAssertions
 
   protected lazy val aggregateFixture =
     Files.readString(
-      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v7.json")
+      repositoryFile("docs/schemas/fixtures/series-analysis/aggregate-payload-v8.json")
     )
 
   protected def nestingDepth(text: String)(using munit.Location): Int =
@@ -46,8 +46,8 @@ private[postgres] trait SeriesAnalysisChunkFixtures extends JsonSchemaAssertions
     artifactGameTitleId = gameTitleId,
     inputRevision = 0,
     algorithmVersion = "series-analysis-v1",
-    artifactSchemaVersion = 11,
-    validationContractId = Some("series-analysis-artifact-v11-full-validation-v3"),
+    artifactSchemaVersion = 12,
+    validationContractId = Some("series-analysis-artifact-v12-full-validation-v1"),
     publishedAt = Instant.parse("2026-08-09T00:00:00Z"),
     scopeKind = Some(scope.kind),
     payload = Some(payload),

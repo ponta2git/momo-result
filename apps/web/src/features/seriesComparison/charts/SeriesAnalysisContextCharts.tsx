@@ -17,6 +17,7 @@ import {
   formatDecimal,
   formatManYen,
   formatPercent,
+  rankSpreadLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { RelativeIntensity, SeriesComparisonAggregate } from "@/shared/api/seriesAnalysis";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
@@ -50,16 +51,21 @@ export function PlayOrderMatrix({
       <tbody>
         {entries.map((entry) => {
           const cellByPlayOrder = new Map(entry.cells.map((cell) => [cell.playOrder, cell]));
+          const showExtremes = entry.signal === "visible" || entry.signal === "large";
           return (
             <tr key={entry.memberId}>
               <MatrixRowHeader>
                 <MemberSequenceLabel accent={false} memberId={entry.memberId}>
                   {entry.displayName}
                 </MemberSequenceLabel>
+                <span className={cn(contentText.supporting, "mt-1 block tabular-nums")}>
+                  {rankSpreadLabel(entry.signal)}
+                  {entry.spread === null ? null : `（${formatDecimal(entry.spread)}位）`}
+                </span>
               </MatrixRowHeader>
               {PLAY_ORDERS.map((playOrder) => {
                 const cell = cellByPlayOrder.get(playOrder);
-                if (!cell) {
+                if (!cell || cell.qualityStatus === "no_target") {
                   return (
                     <MatrixCell
                       aria-label={`${entry.displayName}、${playOrder}番手、対象なし`}
@@ -72,15 +78,17 @@ export function PlayOrderMatrix({
                 }
                 const focused = focusedItemIds.includes(cell.itemId);
                 const presentation = playOrderCellPresentation({
-                  bestPlayOrder: entry.bestPlayOrder,
+                  bestPlayOrder: showExtremes ? entry.bestPlayOrder : null,
                   playOrder: cell.playOrder,
                   relativeIntensity: cell.relativeIntensity,
                   targetCount: cell.targetCount,
-                  worstPlayOrder: entry.worstPlayOrder,
+                  worstPlayOrder: showExtremes ? entry.worstPlayOrder : null,
                 });
+                const average =
+                  cell.rankAverage === null ? "—" : `${formatDecimal(cell.rankAverage)}位`;
                 return (
                   <MatrixCell
-                    aria-label={`${entry.displayName}、${cell.playOrder}番手、平均${formatDecimal(cell.rankAverage)}位、${cell.targetCount}戦${presentation.label ? `、${presentation.label}` : ""}${focused ? "、この試合" : ""}`}
+                    aria-label={`${entry.displayName}、${cell.playOrder}番手、平均${average}、${cell.targetCount}戦${cell.qualityStatus === "reference" ? "、参考値" : ""}${presentation.label ? `、${presentation.label}` : ""}${focused ? "、この試合" : ""}`}
                     className={cn(
                       "rounded-xs border px-2 py-2 text-center",
                       focused && focusedMetricRingClass,
@@ -90,11 +98,14 @@ export function PlayOrderMatrix({
                     style={presentation.style}
                   >
                     <strong className={cn(contentText.compactPrimary, "tabular-nums")}>
-                      {formatDecimal(cell.rankAverage)}位
+                      {average}
                     </strong>
                     <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
                       {cell.targetCount}戦・入賞{formatPercent(cell.podiumRate)}
                     </p>
+                    {cell.qualityStatus === "reference" ? (
+                      <p className={contentText.supporting}>参考値</p>
+                    ) : null}
                     {presentation.label ? (
                       <p
                         className={cn(contentText.body, "mt-1")}

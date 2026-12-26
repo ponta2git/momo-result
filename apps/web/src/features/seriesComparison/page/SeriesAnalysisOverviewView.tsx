@@ -11,6 +11,7 @@ import {
   formatDecimal,
   formatManYen,
   formatPercent,
+  rankSpreadLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { AnalysisViewProps } from "@/features/seriesComparison/model/seriesAnalysisViewTypes";
 import { AchievementRadarSection } from "@/features/seriesComparison/page/AchievementRadarSection";
@@ -86,7 +87,13 @@ export const OverviewView = memo(function OverviewView({
             <div className="sm:text-right">
               <dt className={contentText.supporting}>先頭と最後尾の差</dt>
               <dd className={cn(contentText.primary, "mt-1 tabular-nums")}>
-                {formatDecimal(response.summary.averageRankSpread)}位
+                {response.summary.averageRankSpread === null
+                  ? "—"
+                  : `${formatDecimal(response.summary.averageRankSpread)}位`}
+                <span className={cn(contentText.supporting, "mt-1 block")}>
+                  {response.scope.matchCount}戦・
+                  {rankSpreadLabel(response.summary.rankSpreadSignal)}
+                </span>
               </dd>
             </div>
           </dl>

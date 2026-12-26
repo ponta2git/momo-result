@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { MatchNoInEventMatrix } from "@/features/seriesComparison/charts/SeriesAnalysisMatchNoMatrix";
-import { CrownShareBars } from "@/features/seriesComparison/charts/SeriesAnalysisOverviewCharts";
+import {
+  CrownShareBars,
+  HeadToHeadMatrix,
+} from "@/features/seriesComparison/charts/SeriesAnalysisOverviewCharts";
 import { makeSeriesAnalysisAggregate } from "@/test/msw/seriesAnalysisFixtures";
 
 const reversedCanonicalPlayers = [
@@ -15,6 +18,35 @@ const reversedCanonicalPlayers = [
 ];
 
 describe("series artifact presentation", () => {
+  it("shows observed wins and losses without upgrading a neutral head-to-head signal", () => {
+    const players = reversedCanonicalPlayers.slice(0, 2);
+    render(
+      <HeadToHeadMatrix
+        players={players}
+        entries={players.map(({ memberId }, index) => ({
+          averageAssetsDiff: null,
+          averageRankDiff: index === 0 ? 0.2 : -0.2,
+          betterRankCount: index === 0 ? 12 : 8,
+          betterRankRate: index === 0 ? 0.6 : 0.4,
+          itemId: `head-to-head:${memberId}`,
+          matchCount: 20,
+          opponentMemberId: players[1 - index]!.memberId,
+          qualityStatus: "ok",
+          relativeIntensity: "low",
+          sampleMaturity: "early",
+          signal: "neutral",
+          subjectMemberId: memberId,
+        }))}
+      />,
+    );
+    expect(
+      screen.getByRole("cell", { name: /おーたか対あかねまみ、上位率60%、互角、12勝8敗/u }),
+    ).toHaveTextContent("12勝8敗・4勝リード");
+    expect(
+      screen.getByRole("cell", { name: /あかねまみ対おーたか、上位率40%、互角、8勝12敗/u }),
+    ).toHaveTextContent("8勝12敗・4勝ビハインド");
+  });
+
   it("preserves the player order supplied by the artifact", () => {
     render(
       <CrownShareBars

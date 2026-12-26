@@ -179,7 +179,7 @@ lazy val root = (project in file("."))
     Compile / resourceGenerators += Def.task {
       Def.uncached {
         val schemaNames = Seq(
-          "series-analysis-aggregate-v7.schema.json",
+          "series-analysis-aggregate-v8.schema.json",
           "series-player-radar-basis-v1.schema.json",
           "series-player-radar-evaluation-v1.schema.json",
           "series-player-radar-candidate-v1.schema.json",

@@ -12,9 +12,9 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v16",
+  algorithmVersion: "series-analysis-v17",
   artifactId: "artifact-current",
-  artifactSchemaVersion: 11,
+  artifactSchemaVersion: 12,
   gameTitleId: "gt_momotetsu_2",
   inputRevision: "12",
   publishedAt: "2026-08-09T01:02:03.000Z",
@@ -68,7 +68,7 @@ export function makeSeriesAnalysisStatus(
     currentArtifact: analysisArtifact,
     desired: {
       algorithmVersion: analysisArtifact.algorithmVersion,
-      artifactSchemaVersion: 11,
+      artifactSchemaVersion: 12,
       inputRevision: analysisArtifact.inputRevision,
     },
     gameTitleId: analysisArtifact.gameTitleId,
@@ -524,7 +524,7 @@ export function makeSeriesAnalysisAggregate(
         memberId: player.memberId,
       },
     ],
-    schemaVersion: 7,
+    schemaVersion: 8,
     scope,
     source: { gameTitleId: artifact.gameTitleId },
     strategyScatter: {
@@ -965,7 +965,7 @@ export function makeSeriesAnalysisAdminOverview(): SeriesAnalysisAdminOverview {
     },
     recentJobs: [
       {
-        algorithmVersion: "series-analysis-v16",
+        algorithmVersion: "series-analysis-v17",
         attemptCount: 1,
         coalescedTriggers: [],
         elapsedMilliseconds: 1234,

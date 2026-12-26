@@ -517,7 +517,7 @@ fn play_order_drilldown_compares_member_against_whole_scope_baseline() {
     );
     assert_eq!(
         drilldown.and_then(|payload| payload.pointer("/payload/summary/bestPlayOrder")),
-        Some(&json!(1))
+        Some(&json!(null))
     );
 }
 

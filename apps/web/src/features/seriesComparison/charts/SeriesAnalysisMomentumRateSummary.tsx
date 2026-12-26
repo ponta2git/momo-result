@@ -1,4 +1,7 @@
-import { formatPercent } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
+import {
+  formatDecimal,
+  formatPercent,
+} from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import {
   qualityAdvisoryLabel,
   SeriesAnalysisQualityAdvisory,
@@ -14,6 +17,10 @@ export function momentumRateFact(
   rate: SeriesAnalysisMomentumRate,
 ): FactListItem {
   const qualityAdvisory = qualityAdvisoryLabel(rate.qualityStatus);
+  if (rate.qualityStatus === "no_target") {
+    return { id, label, value: <SeriesAnalysisQualityAdvisory status={rate.qualityStatus} /> };
+  }
+  const delta = rate.deltaFromBaseline;
   return {
     id,
     label,
@@ -23,7 +30,8 @@ export function momentumRateFact(
           {rate.successCount}/{rate.targetCount}戦・{formatPercent(rate.rate)}
         </span>
         <span>
-          通常 {formatPercent(rate.baselineRate)}・差 {formatPercent(rate.deltaFromBaseline)}・
+          通常 {formatPercent(rate.baselineRate)}
+          {delta === null ? null : `（${delta > 0 ? "+" : ""}${formatDecimal(delta * 100)}pt）`}・
           {momentumSignalLabel(rate.signal)}
         </span>
         {qualityAdvisory ? (
@@ -42,6 +50,12 @@ function momentumSignalLabel(signal: SeriesAnalysisMomentumRate["signal"]): stri
       return "強み候補";
     case "risk":
       return "注意候補";
+    case "strength_hint":
+      return "強みの兆し";
+    case "risk_hint":
+      return "注意の兆し";
+    case "insufficient":
+      return "判定保留";
     case "none":
       return "目立つ差なし";
   }

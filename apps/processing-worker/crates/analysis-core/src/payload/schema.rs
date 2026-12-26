@@ -888,7 +888,14 @@ const STRATEGY_POINTS: Schema = Schema::Array {
 const STRATEGY_SCATTER_FIELDS: &[Field] = &[field("points", &STRATEGY_POINTS)];
 const STRATEGY_SCATTER: Schema = Schema::Object(STRATEGY_SCATTER_FIELDS);
 
-const PLAY_ORDER_SIGNAL: Schema = Schema::StringEnum(&["no_target", "flat", "visible", "large"]);
+const PLAY_ORDER_SIGNAL: Schema = Schema::StringEnum(&[
+    "no_target",
+    "insufficient",
+    "flat",
+    "hint",
+    "visible",
+    "large",
+]);
 const PLAY_ORDER_COMPARISON_CELL_FIELDS: &[Field] = &[
     field("itemId", &ID),
     field("playOrder", &PLAY_ORDER),
@@ -1045,7 +1052,14 @@ const HEAD_ENTRIES: Schema = Schema::Array {
 const HEAD_TO_HEAD_FIELDS: &[Field] = &[field("entries", &HEAD_ENTRIES)];
 const HEAD_TO_HEAD: Schema = Schema::Object(HEAD_TO_HEAD_FIELDS);
 
-const MOMENTUM_SIGNAL: Schema = Schema::StringEnum(&["strength", "risk", "none"]);
+const MOMENTUM_SIGNAL: Schema = Schema::StringEnum(&[
+    "strength",
+    "risk",
+    "none",
+    "insufficient",
+    "strength_hint",
+    "risk_hint",
+]);
 const MOMENTUM_RATE_FIELDS: &[Field] = &[
     field("targetCount", &COUNT),
     field("successCount", &COUNT),
@@ -2092,7 +2106,7 @@ mod json_schema_export_tests {
     fn shared_normal_fixtures_and_invalid_mutations_follow_owner_descriptor() {
         let aggregate: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "aggregate-payload-v7.json"
+            "aggregate-payload-v8.json"
         )))
         .unwrap_or_else(|error| panic!("aggregate fixture is not JSON: {error}"));
         let review: Value = serde_json::from_str(include_str!(concat!(

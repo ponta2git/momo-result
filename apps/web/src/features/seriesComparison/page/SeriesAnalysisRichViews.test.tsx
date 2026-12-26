@@ -16,6 +16,7 @@ import { createTestQueryClient } from "@/test/queryClient";
 describe("rich series analysis views", () => {
   it("keeps rank counts and crown evidence tied to the displayed data", () => {
     const response = makeSeriesAnalysisAggregate();
+    response.summary.rankSpreadSignal = "small";
     const client = createTestQueryClient();
     client.setQueryData(
       achievementKeys.publication(response.artifact.gameTitleId, response.artifact.artifactId),
@@ -32,6 +33,7 @@ describe("rich series analysis views", () => {
       { wrapper: MemoryRouter },
     );
 
+    expect(screen.getByLabelText("現在の順位差")).toHaveTextContent("12戦・差の兆し");
     expect(screen.getByLabelText(/1位 6回 50%、この試合/u)).toBeInTheDocument();
     expect(screen.getByLabelText("ぽんたの順位回数")).toHaveTextContent(
       "1位 6回（この試合）・2位 2回・3位 2回・4位 2回",
@@ -117,17 +119,24 @@ describe("rich series analysis views", () => {
   });
 
   it("uses readable condition names for focused contextual evidence", () => {
+    const response = makeSeriesAnalysisAggregate();
+    const [entry] = response.playOrderComparison;
+    if (!entry) throw new Error("play order fixture is required");
+    entry.signal = "hint";
     render(
       <ContextView
         ownerMetric="rank.average"
         onOwnerMetricChange={undefined}
         focusedItemIds={["card-shop:member_ponta:destination_with_shop"]}
-        response={makeSeriesAnalysisAggregate()}
+        response={response}
         onDrilldown={vi.fn()}
       />,
       { wrapper: MemoryRouter },
     );
 
+    const playOrder = screen.getByRole("table", { name: "番手別成績" });
+    expect(playOrder).toHaveTextContent("差の兆し（0.5位）");
+    expect(playOrder).not.toHaveTextContent(/得意|苦手/u);
     expect(screen.getByText("目的地あり・売り場あり・この試合")).toBeInTheDocument();
     expect(screen.getByText(/売り場あり 5\/12戦・目的地なし20%/u)).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("destination_with_shop");
@@ -135,6 +144,19 @@ describe("rich series analysis views", () => {
 
   it("restores match-axis strips and the event-position matrix with result links", () => {
     const response = makeSeriesAnalysisAggregate();
+    const [momentum] = response.momentumSwitch;
+    if (!momentum) throw new Error("momentum fixture is required");
+    momentum.afterFourth.signal = "insufficient";
+    momentum.afterFourth.qualityStatus = "reference";
+    momentum.afterLower = {
+      ...momentum.afterLower,
+      deltaFromBaseline: 0.3,
+      qualityStatus: "reference",
+      rate: 0.8,
+      signal: "strength_hint",
+      successCount: 4,
+      targetCount: 5,
+    };
     const latestDigestMatch = response.matchDigest.recent[0];
     if (!latestDigestMatch) throw new Error("match digest fixture is required");
     response.matchDigest.recent = [
@@ -203,7 +225,12 @@ describe("rich series analysis views", () => {
       screen.getByRole("link", { name: /ぽんた、第11戦、3位.*試合結果を見る/u }),
     ).toBeInTheDocument();
     expect(screen.getByText(/連勝 1・連続入賞 2・連続下位 0/u)).toBeInTheDocument();
-    expect(screen.getByText(/2\/4戦・50%/u)).toBeInTheDocument();
+    const rates = within(screen.getByLabelText("ぽんたの切り替わりの割合")).getAllByRole(
+      "definition",
+    );
+    expect(rates[0]).toHaveTextContent(/4\/5戦・80%.*通常 50%（\+30pt）・強みの兆し.*参考値/u);
+    expect(rates[1]).toHaveTextContent(/判定保留.*参考値/u);
+    expect(rates[2]).toHaveTextContent("目立つ差なし");
     const matchNoMatrix = screen.getByRole("table", {
       name: "通常試合の開催内順別傾向",
     });

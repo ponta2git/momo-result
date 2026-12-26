@@ -192,7 +192,21 @@ describe("runOcrSubmissionWorkflow", () => {
       .fn()
       .mockResolvedValue({ jobId: "accepted-job", draftId: "accepted-ocr", status: "succeeded" });
     expect((await runOcrSubmissionWorkflow(input)).status).toBe("started");
-    expect(input.getJob).toHaveBeenCalledWith("accepted-job");
+    expect(input.getJob).toHaveBeenCalledWith("accepted-job", "total_assets");
+    expect(input.uploadImage).not.toHaveBeenCalled();
+    expect(input.createJob).not.toHaveBeenCalled();
+  });
+
+  it("does not upload when the receipt belongs to a different draft", async () => {
+    const input = submission();
+    vi.mocked(input.putSubmission).mockResolvedValueOnce({
+      submissionId: input.state.submissionId,
+      matchDraftId: "other",
+      status: "open",
+      admissionDeadline: "2026-02-03T04:15:06.000Z",
+      members: [{ screenType: "total_assets", status: "pending" }],
+    });
+    expect((await runOcrSubmissionWorkflow(input)).status).toBe("submission_failed");
     expect(input.uploadImage).not.toHaveBeenCalled();
     expect(input.createJob).not.toHaveBeenCalled();
   });

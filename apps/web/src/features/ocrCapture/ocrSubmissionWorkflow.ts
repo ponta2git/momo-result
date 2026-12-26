@@ -79,7 +79,7 @@ export type OcrSubmissionWorkflowParams = OcrSubmissionInput & {
   ) => Promise<CreateOcrJobResponse>;
   uploadImage: (file: File, options: IdempotencyRequestOptions) => Promise<{ imageId: string }>;
   putSubmission: (id: string, request: PutOcrSubmissionRequest) => Promise<OcrSubmissionResponse>;
-  getJob: (id: string) => Promise<OcrJobResponse>;
+  getJob: (id: string, screenType: string) => Promise<OcrJobResponse>;
   hints: OcrJobHintsRequest;
   playedAt: string;
   signal?: AbortSignal | undefined;
@@ -215,6 +215,8 @@ export async function runOcrSubmissionWorkflow({
     return { matchDraftId, status: "submission_failed" };
   }
   signal?.throwIfAborted();
+  if (submission.submissionId !== state.submissionId || submission.matchDraftId !== matchDraftId)
+    return { matchDraftId, status: "submission_failed" };
   const unregistered = targetSlots.filter((slot) =>
     submission.members?.some(
       (member) =>
@@ -248,15 +250,20 @@ export async function runOcrSubmissionWorkflow({
       const accepted = submission.members?.find(
         (member) => member.screenType === requestedScreenTypeForSlot(slot),
       );
-      if (accepted?.jobId && !checkpoint.job) {
-        const recovered = await getJob(accepted.jobId);
+      if (accepted?.status === "registered") {
+        if (!accepted.jobId || (checkpoint.job && checkpoint.job.jobId !== accepted.jobId))
+          throw new Error("Inconsistent OCR registration");
+      } else if (accepted?.status !== "pending" || accepted.jobId || submission.status !== "open") {
+        throw new Error("Image admission unavailable");
+      }
+      if (accepted.jobId && !checkpoint.job) {
+        const recovered = await getJob(accepted.jobId, accepted.screenType);
         checkpoint.job = {
           jobId: recovered.jobId,
           draftId: recovered.draftId,
           status: recovered.status,
         };
       }
-      if (accepted?.status === "failed") throw new Error("image admission closed");
       if (!checkpoint.job) {
         const upload = (checkpoint.upload ??= await uploadImage(slot.file, options));
         signal?.throwIfAborted();

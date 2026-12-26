@@ -3,6 +3,7 @@ import type {
   SeriesAnalysisPlayer,
   SeriesAnalysisPlaybookCategory,
   SeriesAnalysisPlaybookClassification,
+  SeriesAnalysisPlaybookComparison,
   SeriesAnalysisPlaybookEvidenceStrength,
   SeriesComparisonAggregate,
 } from "@/shared/api/seriesAnalysis";
@@ -97,6 +98,25 @@ const headToHeadSignalLabels = new Map([
 export function headToHeadSignalLabel(signal: string | undefined): string {
   return headToHeadSignalLabels.get(signal ?? "") ?? "—";
 }
+
+export const playbookConditions = {
+  revenue: "物件収益順位が1.5位以内",
+  destination: "目的地への到着が0回",
+  assets: "総資産が本人の下位25%相当",
+  playOrder: "3戦以上の番手のうち、本人の平均順位が最も悪い番手",
+  ginji: "銀次の被害あり",
+  recovery: "前戦が3・4位",
+  destinationPositive: "目的地に1回以上到着",
+  accident: "銀次の被害またはマイナス駅あり",
+} satisfies Record<SeriesAnalysisPlaybookCategory, string>;
+
+export const playbookOutcomes = {
+  win: { positive: "勝利", negative: "非勝利" },
+  podium: { positive: "入賞", negative: "下位" },
+} satisfies Record<
+  SeriesAnalysisPlaybookComparison["split"],
+  { positive: string; negative: string }
+>;
 
 export function playbookCategoryLabel(category: SeriesAnalysisPlaybookCategory): string {
   switch (category) {

@@ -7,6 +7,8 @@ import {
   formatDateTime,
   formatDecimal,
   formatInteger,
+  playbookConditions as conditions,
+  playbookOutcomes as outcomes,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
@@ -42,17 +44,6 @@ type EvidenceNavigation = EvidenceLinks & {
   disclosure: (key: ReviewPanel) => { open: boolean; onOpenChange: (open: boolean) => void };
 };
 
-const conditions = {
-  revenue: "物件収益順位が1.5位以内",
-  destination: "目的地への到着が0回",
-  assets: "総資産が本人の下位25%相当",
-  playOrder: "3戦以上の番手のうち、本人の平均順位が最も悪い番手",
-  ginji: "銀次の被害あり",
-  recovery: "前戦が3・4位",
-  destinationPositive: "目的地に1回以上到着",
-  accident: "銀次の被害またはマイナス駅あり",
-} satisfies Record<Comparison["category"], string>;
-
 const metrics = {
   "playbook.driver.revenueRankScore": { label: "物件収益順位", direction: "が良い", unit: "位" },
   "playbook.driver.destinationCount": { label: "目的地への到着", direction: "が多い", unit: "回" },
@@ -66,16 +57,12 @@ const metrics = {
 
 const decisions = {
   selected: "採用",
-  weaker: "ほかの指標を優先（同率を含む）",
+  tie_break: "効果量が同率のため、固定順でほかの指標を優先",
+  weaker: "採用した指標より効果量が小さい",
   below_threshold: "効果量が下限未満",
   non_positive: "想定した向きの平均差なし",
   weak_symptom: "本人基準との差が小さい",
 } satisfies Record<Metric["decision"], string>;
-
-const outcomes = {
-  win: { positive: "勝利", negative: "非勝利" },
-  podium: { positive: "入賞", negative: "下位" },
-} satisfies Record<Comparison["split"], Record<keyof Pair, string>>;
 
 const eventSupportLabels = {
   consistent:
@@ -327,7 +314,7 @@ function ConditionEvidence({
       >
         <div className="grid gap-3">
           <p>
-            次の観点で平均差があり、効果量（Cliffのδ）が下限を満たす指標のうち、効果量が最大のものを選びます。
+            次の観点で平均差があり、効果量（Cliffのδ）が下限以上の指標から、効果量が最大のものを選びます。表示が同じでも、効果量は丸める前の値で比べます。
           </p>
           <p className={contentText.supporting}>
             δは両グループの試合を1戦ずつ組み合わせたとき、想定した向きの組の割合から逆向きの組の割合を引いた値です。

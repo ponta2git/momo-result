@@ -30,7 +30,7 @@ type WriteEvents = {
   failed: (failure: FailedWrite) => void | Promise<void>;
 };
 
-/** Start invalidation synchronously, but never gate a committed write on follow-up reads. */
+/** Refresh existing records before navigation. A new match has no old detail to reconcile. */
 export function useMatchWorkspaceWrites(events: WriteEvents): {
   cancelDraft: (draftId: string) => Promise<void>;
   cancelDraftPending: boolean;
@@ -92,10 +92,10 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         (options) => updateMatch(matchId, request, options),
       );
     },
-    onSuccess: (response, { matchId, request, achievementOnly }) => {
+    onSuccess: async (response, { matchId, request, achievementOnly }) => {
       assertDefined(matchId, "matchId");
-      if (achievementOnly) void invalidateAchievementReads(queryClient, request.gameTitleId);
-      else void invalidateAfterMatchUpdated(queryClient, matchId);
+      if (achievementOnly) await invalidateAchievementReads(queryClient, request.gameTitleId);
+      else await invalidateAfterMatchUpdated(queryClient, matchId);
       events.saved({ kind: "update", matchId: response.matchId, achievementOnly });
     },
     onError: (error) => events.failed({ kind: "update", error }),
@@ -109,9 +109,9 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         { draftId },
         (options) => cancelMatchDraft(draftId, options),
       ),
-    onSuccess: (_, draftId) => {
+    onSuccess: async (_, draftId) => {
       evictDraftSourceImageBlobs(queryClient, draftId);
-      void invalidateAfterDraftCancelled(queryClient);
+      await invalidateAfterDraftCancelled(queryClient);
       events.saved({ kind: "cancelDraft" });
     },
     onError: (error) => events.failed({ kind: "cancelDraft", error }),

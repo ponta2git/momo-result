@@ -253,7 +253,12 @@ export async function runOcrSubmissionWorkflow({
       if (accepted?.status === "registered") {
         if (!accepted.jobId || (checkpoint.job && checkpoint.job.jobId !== accepted.jobId))
           throw new Error("Inconsistent OCR registration");
-      } else if (accepted?.status !== "pending" || accepted.jobId || submission.status !== "open") {
+      } else if (
+        accepted?.status !== "pending" ||
+        accepted.jobId ||
+        checkpoint.job ||
+        submission.status !== "open"
+      ) {
         throw new Error("Image admission unavailable");
       }
       if (accepted.jobId && !checkpoint.job) {

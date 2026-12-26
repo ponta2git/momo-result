@@ -12,7 +12,6 @@ import { runIdempotentMutation } from "@/shared/api/idempotency";
 import { cancelMatchDraft } from "@/shared/api/matchDrafts";
 import { confirmMatch, updateMatch } from "@/shared/api/matches";
 import type { ConfirmMatchRequest, UpdateMatchRequest } from "@/shared/api/matches";
-import { matchDetailPrefetchQueryOptions } from "@/shared/api/queryOptions";
 import { evictDraftSourceImageBlobs } from "@/shared/api/sourceImageQueries";
 import { useIdempotencyKeyStore } from "@/shared/api/useIdempotencyKeyStore";
 import { assertDefined } from "@/shared/lib/invariant";
@@ -31,7 +30,7 @@ type WriteEvents = {
   failed: (failure: FailedWrite) => void | Promise<void>;
 };
 
-/** Reconciles confirmed writes before notifying the workflow, and awaits failure recovery. */
+/** Start invalidation synchronously, but never gate a committed write on follow-up reads. */
 export function useMatchWorkspaceWrites(events: WriteEvents): {
   cancelDraft: (draftId: string) => Promise<void>;
   cancelDraftPending: boolean;
@@ -51,12 +50,9 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
       runIdempotentMutation(idempotencyKeys, "matchWorkspace.confirmMatch", request, (options) =>
         confirmMatch(request, options),
       ),
-    onSuccess: async (response, request) => {
+    onSuccess: (response, request) => {
       if (request.matchDraftId) evictDraftSourceImageBlobs(queryClient, request.matchDraftId);
-      await invalidateAfterMatchConfirmed(queryClient);
-      // Read the confirmed result before leaving, so the detail opens on it rather than a skeleton.
-      // A failed read is not an outcome here; the detail page reads the match again on arrival.
-      await queryClient.prefetchQuery(matchDetailPrefetchQueryOptions(response.matchId));
+      void invalidateAfterMatchConfirmed(queryClient);
       events.saved({ kind: "confirm", matchId: response.matchId });
     },
     onError: (error, request) =>
@@ -96,10 +92,10 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         (options) => updateMatch(matchId, request, options),
       );
     },
-    onSuccess: async (response, { matchId, request, achievementOnly }) => {
+    onSuccess: (response, { matchId, request, achievementOnly }) => {
       assertDefined(matchId, "matchId");
-      if (achievementOnly) await invalidateAchievementReads(queryClient, request.gameTitleId);
-      else await invalidateAfterMatchUpdated(queryClient, matchId);
+      if (achievementOnly) void invalidateAchievementReads(queryClient, request.gameTitleId);
+      else void invalidateAfterMatchUpdated(queryClient, matchId);
       events.saved({ kind: "update", matchId: response.matchId, achievementOnly });
     },
     onError: (error) => events.failed({ kind: "update", error }),
@@ -113,9 +109,9 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
         { draftId },
         (options) => cancelMatchDraft(draftId, options),
       ),
-    onSuccess: async (_, draftId) => {
+    onSuccess: (_, draftId) => {
       evictDraftSourceImageBlobs(queryClient, draftId);
-      await invalidateAfterDraftCancelled(queryClient);
+      void invalidateAfterDraftCancelled(queryClient);
       events.saved({ kind: "cancelDraft" });
     },
     onError: (error) => events.failed({ kind: "cancelDraft", error }),

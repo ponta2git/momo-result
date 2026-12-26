@@ -275,7 +275,8 @@ describe("DraftReviewPage", () => {
     expect(await screen.findAllByText(confirmedDraftMessages.loadRedirect)).toHaveLength(1);
   });
 
-  it("opens the confirmed result as its moment, and lets a failed early read load normally", async () => {
+  it("retries a transient detail failure on arrival without repeating confirmation", async () => {
+    queryClient = createTestQueryClient("production");
     const confirmedRead = createDeferred<void>();
     let detailReads = 0;
     server.use(
@@ -302,7 +303,7 @@ describe("DraftReviewPage", () => {
     await waitForReviewWorkspaceReady();
     await confirmReview();
 
-    // The failed early read is not left behind as an error for the detail page.
+    // The detail page owns the transient retry and keeps the loading state.
     expect(
       await screen.findByLabelText("試合詳細を読み込み中", undefined, { timeout: 5_000 }),
     ).toBeInTheDocument();

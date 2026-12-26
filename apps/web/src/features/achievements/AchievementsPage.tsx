@@ -23,7 +23,6 @@ import { Skeleton } from "@/shared/ui/feedback/Skeleton";
 import { SelectField } from "@/shared/ui/forms/SelectField";
 import { PageContentSurface } from "@/shared/ui/layout/PageContentSurface";
 import { PageFrame } from "@/shared/ui/layout/PageFrame";
-import { StaleShield } from "@/shared/ui/motion/StaleShield";
 import { badgeToneClass } from "@/shared/ui/status/badgeRecipes";
 import { contentText } from "@/shared/ui/typography";
 
@@ -52,7 +51,6 @@ export function AchievementsPage() {
     catalogLoading,
     catalogFailed,
     data,
-    titleChanged,
     summary,
     items,
     maps,
@@ -129,108 +127,106 @@ export function AchievementsPage() {
           />
         ) : null}
         {data || catalog || initialLoading ? (
-          <StaleShield active={titleChanged} strategy="preserve-inert" fallback={null}>
-            <div aria-busy={initialLoading || undefined} className="grid min-w-0 gap-6">
-              <section aria-label="集めたポイント" className="grid min-w-0 gap-2">
-                <h2 className={contentText.heading}>集めたポイント</h2>
-                {summary ? (
-                  <AchievementPointsSummary summary={summary} />
-                ) : publicationPending ? (
-                  <AchievementPointsSkeleton />
-                ) : (
-                  <p className={contentText.body}>ポイントはまだ取得できていません。</p>
-                )}
-              </section>
-              <section aria-label="実績リスト" className="grid min-w-0 gap-2">
-                <h2 className={contentText.heading}>達成状況</h2>
-                {initialLoading ? (
-                  <Skeleton className="h-64" />
-                ) : (
-                  <DataTable
-                    caption={{ content: "実績と4人の達成状況" }}
-                    columns={[
-                      {
-                        key: "achievement",
-                        header: "実績",
-                        rowHeader: true,
-                        minWidth: "8rem",
-                        renderCell: (item) => (
-                          <div className="grid gap-1">
-                            <p className={cn(contentText.body, "text-pretty")}>{item.name}</p>
-                            <p className={contentText.supporting}>
-                              {item.common
-                                ? "全マップ共通"
-                                : item.mapMasterIds
-                                    .map(
-                                      (id) =>
-                                        maps.find((map) => map.mapMasterId === id)?.displayName ??
-                                        "マップ",
-                                    )
-                                    .join("・")}
-                            </p>
-                          </div>
-                        ),
-                      },
-                      {
-                        key: "difficulty",
-                        header: "難易度",
-                        minWidth: "7.5rem",
-                        renderCell: (item) => <AchievementDifficulty stars={item.stars} />,
-                      },
-                      ...canonicalResultMembers.map((member) => ({
-                        key: member.memberId,
-                        header: (
-                          <MemberSequenceLabel memberId={member.memberId}>
-                            {member.displayName}
-                          </MemberSequenceLabel>
-                        ),
-                        minWidth: "7rem",
-                        renderCell: (item: (typeof items)[number]) => {
-                          const player = item.players.find(
-                            (value) => value.memberId === member.memberId,
+          <div aria-busy={initialLoading || undefined} className="grid min-w-0 gap-6">
+            <section aria-label="集めたポイント" className="grid min-w-0 gap-2">
+              <h2 className={contentText.heading}>集めたポイント</h2>
+              {summary ? (
+                <AchievementPointsSummary summary={summary} />
+              ) : publicationPending ? (
+                <AchievementPointsSkeleton />
+              ) : (
+                <p className={contentText.body}>ポイントはまだ取得できていません。</p>
+              )}
+            </section>
+            <section aria-label="実績リスト" className="grid min-w-0 gap-2">
+              <h2 className={contentText.heading}>達成状況</h2>
+              {initialLoading ? (
+                <Skeleton className="h-64" />
+              ) : (
+                <DataTable
+                  caption={{ content: "実績と4人の達成状況" }}
+                  columns={[
+                    {
+                      key: "achievement",
+                      header: "実績",
+                      rowHeader: true,
+                      minWidth: "8rem",
+                      renderCell: (item) => (
+                        <div className="grid gap-1">
+                          <p className={cn(contentText.body, "text-pretty")}>{item.name}</p>
+                          <p className={contentText.supporting}>
+                            {item.common
+                              ? "全マップ共通"
+                              : item.mapMasterIds
+                                  .map(
+                                    (id) =>
+                                      maps.find((map) => map.mapMasterId === id)?.displayName ??
+                                      "マップ",
+                                  )
+                                  .join("・")}
+                          </p>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: "difficulty",
+                      header: "難易度",
+                      minWidth: "7.5rem",
+                      renderCell: (item) => <AchievementDifficulty stars={item.stars} />,
+                    },
+                    ...canonicalResultMembers.map((member) => ({
+                      key: member.memberId,
+                      header: (
+                        <MemberSequenceLabel memberId={member.memberId}>
+                          {member.displayName}
+                        </MemberSequenceLabel>
+                      ),
+                      minWidth: "7rem",
+                      renderCell: (item: (typeof items)[number]) => {
+                        const player = item.players.find(
+                          (value) => value.memberId === member.memberId,
+                        );
+                        if (!player && publicationPending)
+                          return (
+                            <Skeleton as="span" className="inline-block h-5 w-16 align-middle" />
                           );
-                          if (!player && publicationPending)
-                            return (
-                              <Skeleton as="span" className="inline-block h-5 w-16 align-middle" />
-                            );
-                          return player?.status === "achieved" ? (
-                            <span className={achievedStampClass}>
-                              <Award aria-hidden="true" className="size-4 text-success" />
-                              {achievementStatusLabel(player.status)}
-                            </span>
-                          ) : (
-                            <span className={cn(contentText.body, "whitespace-nowrap")}>
-                              {player ? achievementStatusLabel(player.status) : "未取得"}
-                            </span>
-                          );
-                        },
-                      })),
-                      {
-                        key: "records",
-                        header: "記録",
-                        minWidth: "9rem",
-                        renderCell: (item) => (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={<BookOpen />}
-                            aria-label={`${item.name}の記録を見る`}
-                            onClick={() => openDetails(item.achievementId)}
-                          >
-                            記録を見る
-                          </Button>
-                        ),
+                        return player?.status === "achieved" ? (
+                          <span className={achievedStampClass}>
+                            <Award aria-hidden="true" className="size-4 text-success" />
+                            {achievementStatusLabel(player.status)}
+                          </span>
+                        ) : (
+                          <span className={cn(contentText.body, "whitespace-nowrap")}>
+                            {player ? achievementStatusLabel(player.status) : "未取得"}
+                          </span>
+                        );
                       },
-                    ]}
-                    rows={items}
-                    getRowKey={(item) => item.achievementId}
-                    stickyRowHeader
-                    emptyState={<p>対象の実績はありません。</p>}
-                  />
-                )}
-              </section>
-            </div>
-          </StaleShield>
+                    })),
+                    {
+                      key: "records",
+                      header: "記録",
+                      minWidth: "9rem",
+                      renderCell: (item) => (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={<BookOpen />}
+                          aria-label={`${item.name}の記録を見る`}
+                          onClick={() => openDetails(item.achievementId)}
+                        >
+                          記録を見る
+                        </Button>
+                      ),
+                    },
+                  ]}
+                  rows={items}
+                  getRowKey={(item) => item.achievementId}
+                  stickyRowHeader
+                  emptyState={<p>対象の実績はありません。</p>}
+                />
+              )}
+            </section>
+          </div>
         ) : null}
       </PageContentSurface>
       {selectedItem && selectedMember && !editor ? (

@@ -22,7 +22,6 @@ export function useAchievementsPage() {
   const publication = useAchievementPublication(gameTitleId);
   const catalog = useQuery(achievementCatalogQueryOptions(gameTitleId));
   const data = publication.data;
-  const titleChanged = Boolean(data && data.gameTitleId !== gameTitleId);
   const summary = data?.summaries.find((entry) => entry.mapMasterId === null);
   // Published definitions keep their points and stars in sync. Catalog-only items
   // remain reachable for corrections without inventing an unpublished result.
@@ -117,7 +116,6 @@ export function useAchievementsPage() {
     catalogLoading: catalog.isLoading,
     catalogFailed: catalog.isError,
     data,
-    titleChanged,
     summary,
     items,
     maps,

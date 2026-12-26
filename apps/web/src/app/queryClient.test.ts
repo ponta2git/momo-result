@@ -18,6 +18,16 @@ describe("app queryClient", () => {
     });
   });
 
+  it("leaves rejected reads to the user and bounds transient retries", () => {
+    for (const status of [400, 401, 403, 404, 409, 410, 422, 429]) {
+      expect(retryProtectedQuery(0, { kind: "api", status })).toBe(false);
+    }
+    for (const status of [undefined, 408, 503]) {
+      expect(retryProtectedQuery(0, { kind: "api", status })).toBe(true);
+      expect(retryProtectedQuery(1, { kind: "api", status })).toBe(false);
+    }
+  });
+
   it("keeps stale results unchanged on focus and reconnect until the user refreshes", async () => {
     vi.useFakeTimers();
     let version = 0;

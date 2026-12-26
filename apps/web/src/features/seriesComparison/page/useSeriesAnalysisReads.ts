@@ -156,7 +156,7 @@ export function useSeriesAnalysisReads({
   }, [refetchMatchContext]);
   const refreshPublication = useCallback(async () => {
     const result = await refetchStatus({ cancelRefetch: false });
-    return result.data?.currentArtifact?.artifactId;
+    return result.isSuccess ? result.data.currentArtifact?.artifactId : undefined;
   }, [refetchStatus]);
 
   useAnalysisArtifactRecovery({

@@ -4,6 +4,7 @@ import type {
   SeriesAnalysisMatchContextV3,
   SeriesAnalysisOptionsResponse,
   SeriesAnalysisPlaybookComparison,
+  SeriesAnalysisPlaybookUncompared,
   SeriesAnalysisStatusResponse,
   SeriesComparisonAggregate,
   SeriesComparisonReviewV3,
@@ -13,9 +14,9 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v20",
+  algorithmVersion: "series-analysis-v21",
   artifactId: "artifact-current",
-  artifactSchemaVersion: 14,
+  artifactSchemaVersion: 15,
   gameTitleId: "gt_momotetsu_2",
   inputRevision: "12",
   publishedAt: "2026-08-09T01:02:03.000Z",
@@ -636,6 +637,36 @@ function reviewCounts(favorable: number, tied: number, unfavorable: number) {
   return { favorable, tied, unfavorable, total: favorable + tied + unfavorable };
 }
 
+function missingPodiumComparison(
+  category: SeriesAnalysisPlaybookUncompared["category"],
+  reason: SeriesAnalysisPlaybookUncompared["reason"],
+  positiveCount: number | null,
+  negativeCount: number | null,
+): SeriesAnalysisPlaybookUncompared {
+  return { category, split: "podium", playOrder: null, positiveCount, negativeCount, reason };
+}
+
+function reviewUncompared(comparisons: readonly SeriesAnalysisPlaybookComparison[] = []) {
+  return [
+    missingPodiumComparison("assets", "one_sided", 0, 3),
+    missingPodiumComparison("playOrder", "insufficient_orders", null, null),
+    missingPodiumComparison("ginji", "too_few", 1, 1),
+    missingPodiumComparison("recovery", "one_sided", 3, 0),
+    missingPodiumComparison("destinationPositive", "one_sided", 6, 0),
+  ].filter(({ category }) => !comparisons.some((comparison) => comparison.category === category));
+}
+
+function weakDestinationComparison(): SeriesAnalysisPlaybookComparison {
+  const comparison = secondaryComparison("destination");
+  comparison.status = "weak_symptom";
+  comparison.symptomDifference = 0;
+  comparison.classification = null;
+  comparison.eventSupport = null;
+  comparison.examples = null;
+  for (const metric of comparison.metrics) metric.decision = "weak_symptom";
+  return comparison;
+}
+
 export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
   return {
     artifact: analysisArtifact,
@@ -668,7 +699,7 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
                 withinEventPairs: reviewCounts(1, 0, 1),
               },
               {
-                decision: "weaker",
+                decision: "tie_break",
                 effectEstimate: 0.5,
                 eventDirections: reviewCounts(1, 1, 0),
                 metricId: "playbook.driver.minusStationAvoidance",
@@ -692,9 +723,9 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
                 withinEventPairs: reviewCounts(0, 1, 1),
               },
             ],
-            negative: { count: 2, ginjiOnly: 0, minusOnly: 1, both: 1 },
+            negative: { count: 2, ginjiOnly: 0, minusOnly: 2, both: 0 },
             playOrder: null,
-            positive: { count: 3, ginjiOnly: 0, minusOnly: 2, both: 1 },
+            positive: { count: 3, ginjiOnly: 0, minusOnly: 3, both: 0 },
             sharedWithRepresentative: null,
             split: "win",
             status: "primary",
@@ -735,15 +766,17 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
                 withinEventPairs: reviewCounts(3, 1, 0),
               },
             ],
-            negative: { count: 3, ginjiOnly: 1, minusOnly: 1, both: 1 },
+            negative: { count: 3, ginjiOnly: 1, minusOnly: 2, both: 0 },
             playOrder: null,
-            positive: { count: 5, ginjiOnly: 1, minusOnly: 2, both: 2 },
+            positive: { count: 5, ginjiOnly: 1, minusOnly: 4, both: 0 },
             sharedWithRepresentative: 5,
             split: "podium",
             status: "related",
             symptomDifference: 5 / 24,
           },
+          weakDestinationComparison(),
         ],
+        uncompared: reviewUncompared(),
         player,
         primaryCard: {
           actionAdviceScore: 0.64,
@@ -797,7 +830,7 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
         secondaryCards: [],
       },
     ],
-    schemaVersion: 6,
+    schemaVersion: 7,
     scope,
   };
 }
@@ -840,7 +873,7 @@ function secondaryComparison(
         withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
       },
       {
-        decision: useRank ? "weaker" : "selected",
+        decision: useRank ? "tie_break" : "selected",
         effectEstimate: useRank ? 0.5 : 2 / 3,
         eventDirections: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
         metricId: "playbook.driver.minusStationAvoidance",
@@ -852,7 +885,7 @@ function secondaryComparison(
         withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
       },
       {
-        decision: useRank ? "below_threshold" : "weaker",
+        decision: useRank ? "below_threshold" : "tie_break",
         effectEstimate: useRank ? 0.25 : 2 / 3,
         eventDirections: useRank ? reviewCounts(0, 1, 0) : reviewCounts(0, 0, 0),
         metricId: "playbook.driver.cardShopCount",
@@ -865,7 +898,7 @@ function secondaryComparison(
       },
     ],
     negative: useRank
-      ? { count: 4, ginjiOnly: 1, minusOnly: 1, both: 1 }
+      ? { count: 4, ginjiOnly: 1, minusOnly: 2, both: 0 }
       : { count: 1, ginjiOnly: 0, minusOnly: 1, both: 0 },
     playOrder: null,
     positive: useRank
@@ -889,7 +922,9 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
     const { displayName, memberId } = fixturePlayer;
     const primaryCard = structuredClone(sourceCard);
     primaryCard.cardId = `playbook:${memberId}:primary`;
-    const comparisons = structuredClone(sourceEntry.comparisons);
+    const comparisons = structuredClone(
+      sourceEntry.comparisons.filter((item) => item.category !== "destination"),
+    );
     const secondaryCards = secondaryReviewCategories.map((category, index) => {
       const comparison = secondaryComparison(category);
       comparisons.push(comparison);
@@ -931,7 +966,13 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
       };
       return card;
     });
-    return { comparisons, player: { displayName, memberId }, primaryCard, secondaryCards };
+    return {
+      comparisons,
+      player: { displayName, memberId },
+      primaryCard,
+      secondaryCards,
+      uncompared: reviewUncompared(comparisons),
+    };
   });
   return response;
 }
@@ -984,7 +1025,9 @@ export function makeCommonTopicSeriesAnalysisReview(): SeriesComparisonReviewV3 
         comparison.status = "primary";
         entry.primaryCard = card;
         secondaryCards[0] = primaryCard;
+        comparisons.push(weakDestinationComparison());
       }
+      entry.uncompared = reviewUncompared(comparisons);
       continue;
     }
 
@@ -1027,6 +1070,7 @@ export function makeCommonTopicSeriesAnalysisReview(): SeriesComparisonReviewV3 
           { ...visits, metricId: "playbook.driver.cardShopCount" },
         ],
       });
+      entry.uncompared = reviewUncompared(comparisons);
     }
   }
   return response;

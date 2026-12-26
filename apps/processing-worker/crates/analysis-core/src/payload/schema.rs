@@ -274,6 +274,7 @@ const COMPARISON_METRIC: Schema = Schema::Object(&[
         "decision",
         &Schema::StringEnum(&[
             "selected",
+            "tie_break",
             "weaker",
             "below_threshold",
             "non_positive",
@@ -302,9 +303,27 @@ const COMPARISON_EXAMPLES: Schema = Schema::Object(&[
     field("supporting", &EXAMPLE_PAIR),
     field("counter", &Schema::Nullable(&EXAMPLE_PAIR)),
 ]);
+const OUTCOME_SPLIT: Schema = Schema::StringEnum(&["win", "podium"]);
+const UNCOMPARED: Schema = Schema::Object(&[
+    field("category", &PLAYBOOK_CATEGORY),
+    field("split", &OUTCOME_SPLIT),
+    field("playOrder", &Schema::Nullable(&PLAY_ORDER)),
+    field("positiveCount", &Schema::Nullable(&COUNT)),
+    field("negativeCount", &Schema::Nullable(&COUNT)),
+    field(
+        "reason",
+        &Schema::StringEnum(&[
+            "no_matches",
+            "too_few",
+            "one_sided",
+            "insufficient_orders",
+            "tied_orders",
+        ]),
+    ),
+]);
 const COMPARISON: Schema = Schema::Object(&[
     field("category", &PLAYBOOK_CATEGORY),
-    field("split", &Schema::StringEnum(&["win", "podium"])),
+    field("split", &OUTCOME_SPLIT),
     field("sharedWithRepresentative", &Schema::Nullable(&COUNT)),
     field("playOrder", &Schema::Nullable(&PLAY_ORDER)),
     field(
@@ -393,6 +412,13 @@ const PLAYBOOK_FIELDS: &[Field] = &[
         "comparisons",
         &Schema::Array {
             item: &COMPARISON,
+            maximum: 8,
+        },
+    ),
+    field(
+        "uncompared",
+        &Schema::Array {
+            item: &UNCOMPARED,
             maximum: 8,
         },
     ),
@@ -2247,7 +2273,7 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("aggregate fixture is not JSON: {error}"));
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v6.json"
+            "review-payload-v7.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         let drilldown: Value = serde_json::from_str(include_str!(concat!(
@@ -2270,7 +2296,7 @@ mod json_schema_export_tests {
                 .unwrap_or_else(|| panic!("fixture version is required")) = json!(version);
             assert!(validate_aggregate(&obsolete).is_err());
         }
-        for version in [1, 2, 3, 4, 5] {
+        for version in [1, 2, 3, 4, 5, 6] {
             let mut obsolete = review.clone();
             *obsolete
                 .get_mut("schemaVersion")

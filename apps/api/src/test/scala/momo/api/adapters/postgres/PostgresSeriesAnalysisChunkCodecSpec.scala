@@ -373,7 +373,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     sourceMatchRevision = None,
   )
   checkResponseSchema(
-    "review-payload-v6.json",
+    "review-payload-v7.json",
     SeriesAnalysisResponseSchemas.reviewV3,
     request.copy(kind = SeriesAnalysisChunkKind.Review),
     itemCount = 1,
@@ -501,8 +501,8 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v20",
-    14,
+    "series-analysis-v21",
+    15,
     Instant.parse("2026-08-09T00:00:00Z"),
   )
 

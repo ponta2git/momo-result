@@ -144,6 +144,13 @@ test("opens a saved match from the playbook comparison on mobile", async ({ anal
   await page.setViewportSize({ height: 844, width: 390 });
   await openAnalysis(page, analysis);
   await page.getByRole("tab", { name: "次戦に備える" }).click();
+  const notCompared = page.getByRole("button", { name: "いーゆーの比較できなかった条件" });
+  await notCompared.click();
+  const reasons = page.getByRole("dialog", { name: "いーゆーの比較できなかった条件" });
+  await expect(reasons).toContainText("総資産が本人の下位25%相当");
+  await expect(reasons).toContainText("入賞0戦、下位3戦");
+  await page.keyboard.press("Escape");
+  await expect(notCompared).toBeFocused();
   const evidenceTrigger = page.getByRole("button", { name: "根拠・注意・試合後の確認" }).first();
   await evidenceTrigger.click();
   const reviewUrl = page.url();

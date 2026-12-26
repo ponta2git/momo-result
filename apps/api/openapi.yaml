@@ -10964,7 +10964,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -20658,7 +20658,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -21298,7 +21298,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 14,
+                    "const" : 15,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -21961,7 +21961,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 14,
+                    "const" : 15,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -22553,7 +22553,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 14,
+                    "const" : 15,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23369,7 +23369,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 14,
+                    "const" : 15,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23476,7 +23476,7 @@
                     "x-momo-maxUtf8Bytes" : 4096
                   },
                   "artifactSchemaVersion" : {
-                    "const" : 14,
+                    "const" : 15,
                     "type" : "integer"
                   },
                   "gameTitleId" : {
@@ -23942,7 +23942,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -24675,7 +24675,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -24930,7 +24930,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -25572,6 +25572,7 @@
                             "decision" : {
                               "enum" : [
                                 "selected",
+                                "tie_break",
                                 "weaker",
                                 "below_threshold",
                                 "non_positive",
@@ -26721,13 +26722,101 @@
                   },
                   "maxItems" : 2,
                   "type" : "array"
+                },
+                "uncompared" : {
+                  "items" : {
+                    "additionalProperties" : false,
+                    "properties" : {
+                      "category" : {
+                        "enum" : [
+                          "revenue",
+                          "destination",
+                          "assets",
+                          "playOrder",
+                          "ginji",
+                          "recovery",
+                          "destinationPositive",
+                          "accident"
+                        ],
+                        "type" : "string"
+                      },
+                      "negativeCount" : {
+                        "anyOf" : [
+                          {
+                            "type" : "null"
+                          },
+                          {
+                            "maximum" : 1000000,
+                            "minimum" : 0,
+                            "type" : "integer",
+                            "x-momo-integerToken" : true
+                          }
+                        ]
+                      },
+                      "playOrder" : {
+                        "anyOf" : [
+                          {
+                            "type" : "null"
+                          },
+                          {
+                            "maximum" : 4,
+                            "minimum" : 1,
+                            "type" : "integer",
+                            "x-momo-integerToken" : true
+                          }
+                        ]
+                      },
+                      "positiveCount" : {
+                        "anyOf" : [
+                          {
+                            "type" : "null"
+                          },
+                          {
+                            "maximum" : 1000000,
+                            "minimum" : 0,
+                            "type" : "integer",
+                            "x-momo-integerToken" : true
+                          }
+                        ]
+                      },
+                      "reason" : {
+                        "enum" : [
+                          "no_matches",
+                          "too_few",
+                          "one_sided",
+                          "insufficient_orders",
+                          "tied_orders"
+                        ],
+                        "type" : "string"
+                      },
+                      "split" : {
+                        "enum" : [
+                          "win",
+                          "podium"
+                        ],
+                        "type" : "string"
+                      }
+                    },
+                    "required" : [
+                      "category",
+                      "negativeCount",
+                      "playOrder",
+                      "positiveCount",
+                      "reason",
+                      "split"
+                    ],
+                    "type" : "object"
+                  },
+                  "maxItems" : 8,
+                  "type" : "array"
                 }
               },
               "required" : [
                 "comparisons",
                 "player",
                 "primaryCard",
-                "secondaryCards"
+                "secondaryCards",
+                "uncompared"
               ],
               "type" : "object"
             },
@@ -26735,7 +26824,7 @@
             "type" : "array"
           },
           "schemaVersion" : {
-            "const" : 6,
+            "const" : 7,
             "minimum" : 0,
             "type" : "integer",
             "x-momo-integerToken" : true
@@ -26888,7 +26977,7 @@
                 "x-momo-maxUtf8Bytes" : 4096
               },
               "artifactSchemaVersion" : {
-                "const" : 14,
+                "const" : 15,
                 "type" : "integer"
               },
               "gameTitleId" : {
@@ -26956,7 +27045,7 @@
           "scope",
           "artifact"
         ],
-        "title" : "Series Analysis Review Resource v6",
+        "title" : "Series Analysis Review Resource v7",
         "type" : "object",
         "x-momo-series-analysis-resource-kind" : "reviewV3"
       },

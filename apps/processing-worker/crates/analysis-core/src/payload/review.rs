@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{
-    EvidenceReference, PayloadError, array, collect_unique_ids, required_string, required_u64,
-};
+use super::{EvidenceReference, PayloadError, array, required_string, required_u64};
 use crate::{
     compute::{review_classification, review_metrics},
     stats::PairCounts,
@@ -70,8 +68,8 @@ fn counts(metric: &Value, key: &str) -> Result<PairCounts, PayloadError> {
     Ok(counts)
 }
 
-fn validate_effect(value: &Value, pairs: PairCounts) -> Result<(), PayloadError> {
-    ensure(pairs.delta().map_or_else(
+fn validate_effect(value: &Value, effect: Option<f64>) -> Result<(), PayloadError> {
+    ensure(effect.map_or_else(
         || value.is_null(),
         |delta| {
             value
@@ -115,7 +113,7 @@ fn validate_pair_counts(
     comparison: &Value,
     positive: u64,
     negative: u64,
-) -> Result<(u64, u64), PayloadError> {
+) -> Result<(f64, (u64, u64)), PayloadError> {
     let all = counts(metric, "pairs")?;
     let within = counts(metric, "withinEventPairs")?;
     let votes = counts(metric, "eventDirections")?;
@@ -127,8 +125,9 @@ fn validate_pair_counts(
             && within.unfavorable <= all.unfavorable
             && (within.total == all.total) == (events == 1),
     )?;
-    validate_effect(field(metric, "effectEstimate")?, all)?;
-    validate_effect(field(metric, "withinEventEffect")?, within)?;
+    let effect = all.delta().ok_or(PayloadError::InvalidSchema)?;
+    validate_effect(field(metric, "effectEstimate")?, Some(effect))?;
+    validate_effect(field(metric, "withinEventEffect")?, within.delta())?;
     // A tied event without a tied pair must contain at least one pair in each direction.
     let balanced = votes.tied.saturating_sub(within.tied);
     ensure(
@@ -152,47 +151,52 @@ fn validate_pair_counts(
                 == (all.unfavorable > 0),
         )?;
     }
-    Ok((within.total, votes.total))
+    Ok((effect, (within.total, votes.total)))
 }
 
-struct Driver<'a> {
-    id: &'a str,
+struct Driver {
+    id: &'static str,
     difference: f64,
     effect: f64,
 }
 
-fn selected_driver<'a>(
-    comparison: &'a Value,
+fn selected_driver(
+    comparison: &Value,
     category: &str,
     status: &str,
     positive: u64,
     negative: u64,
-) -> Result<Option<Driver<'a>>, PayloadError> {
-    let mut expected = review_metrics(
+) -> Result<Option<Driver>, PayloadError> {
+    let metrics = array(comparison.get("metrics"))?;
+    let mut checked = 0;
+    let mut selected: Option<Driver> = None;
+    let mut runner_up = 0.0_f64;
+    let mut event_totals = None;
+    // The fixed priority comes from the driver definitions, not the order on the wire.
+    // The same groups give each metric the same denominator, so equal pair margins
+    // yield identical deltas even if a serialized estimate is off by a final digit.
+    for (id, minimum) in review_metrics(
         category,
         usize::try_from(positive)?,
         usize::try_from(negative)?,
-    )
-    .collect::<BTreeMap<_, _>>();
-    let mut selected = None;
-    let mut runner_up = 0.0_f64;
-    let mut event_totals = None;
-    for metric in array(comparison.get("metrics"))? {
-        let totals = validate_pair_counts(metric, comparison, positive, negative)?;
+    ) {
+        let metric = metrics
+            .iter()
+            .find(|item| item.get("metricId").and_then(Value::as_str) == Some(id))
+            .ok_or(PayloadError::InvalidSchema)?;
+        checked += 1;
+        let (effect, totals) = validate_pair_counts(metric, comparison, positive, negative)?;
         ensure(
             event_totals
                 .replace(totals)
                 .is_none_or(|previous| previous == totals),
         )?;
-        let id = required_string(metric.get("metricId"))?;
-        let minimum = expected.remove(id).ok_or(PayloadError::InvalidSchema)?;
         ensure((minimum - number(metric, "minimumEffect")?).abs() < f64::EPSILON)?;
         let difference = difference(
             id,
             number(metric, "positiveMean")?,
             number(metric, "negativeMean")?,
         )?;
-        let effect = number(metric, "effectEstimate")?;
         let decision = required_string(metric.get("decision"))?;
         if status == "weak_symptom" {
             ensure(decision == "weak_symptom")?;
@@ -202,6 +206,12 @@ fn selected_driver<'a>(
             ensure(decision == "below_threshold")?;
         } else if decision == "weaker" {
             runner_up = runner_up.max(effect);
+        } else if decision == "tie_break" {
+            ensure(
+                selected
+                    .as_ref()
+                    .is_some_and(|winner| winner.effect.total_cmp(&effect).is_eq()),
+            )?;
         } else {
             ensure(decision == "selected" && selected.is_none())?;
             selected = Some(Driver {
@@ -211,10 +221,15 @@ fn selected_driver<'a>(
             });
         }
     }
-    ensure(expected.is_empty())?;
+    ensure(checked == metrics.len())?;
     let (pairs, mixed) = event_totals.ok_or(PayloadError::InvalidSchema)?;
     validate_event_totals(comparison, positive, negative, pairs, mixed)?;
-    ensure(selected.as_ref().map_or(0.0, |driver| driver.effect) >= runner_up)?;
+    ensure(
+        runner_up <= 0.0
+            || selected
+                .as_ref()
+                .is_some_and(|winner| winner.effect > runner_up),
+    )?;
     let accepted = !matches!(status, "weak_symptom" | "no_driver");
     ensure(
         selected.is_some() == accepted
@@ -271,7 +286,7 @@ struct Selection<'a> {
     category: &'a str,
     status: &'a str,
     classification: &'a str,
-    driver: Driver<'a>,
+    driver: Driver,
     symptom: f64,
     count: u64,
     support: u64,
@@ -294,9 +309,107 @@ impl Selection<'_> {
     }
 }
 
+fn validate_target(
+    item: &Value,
+    category: &str,
+    count: u64,
+    match_count: u64,
+) -> Result<(), PayloadError> {
+    let order = field(item, "playOrder")?;
+    if category == "playOrder" {
+        // A determined order requires another order with at least three matches.
+        ensure(order.is_u64() && count >= 3 && count + 3 <= match_count)
+    } else {
+        // The first match in the scope has no previous finish.
+        let maximum = match_count.saturating_sub(u64::from(category == "recovery"));
+        ensure(order.is_null() && count <= maximum)
+    }
+}
+
+fn condition_category(item: &Value) -> Result<&str, PayloadError> {
+    let category = required_string(item.get("category"))?;
+    let split = required_string(item.get("split"))?;
+    ensure((split == "win") == (category == "revenue"))?;
+    Ok(category)
+}
+
+fn validate_uncompared(
+    item: &Value,
+    category: &str,
+    match_count: u64,
+) -> Result<Option<[u64; 2]>, PayloadError> {
+    let reason = required_string(item.get("reason"))?;
+    if matches!(reason, "insufficient_orders" | "tied_orders") {
+        // Without a unique target order the two group counts are undefined.
+        ensure(
+            category == "playOrder"
+                && field(item, "playOrder")?.is_null()
+                && field(item, "positiveCount")?.is_null()
+                && field(item, "negativeCount")?.is_null()
+                && (reason != "tied_orders" || match_count >= 6),
+        )?;
+        return Ok(None);
+    }
+    let positive = required_u64(item.get("positiveCount"))?;
+    let negative = required_u64(item.get("negativeCount"))?;
+    let count = positive + negative;
+    validate_target(item, category, count, match_count)?;
+    ensure(match count {
+        0 => reason == "no_matches",
+        1 | 2 => reason == "too_few",
+        _ => reason == "one_sided" && (positive == 0 || negative == 0),
+    })?;
+    Ok(Some([positive, negative]))
+}
+
+fn validate_condition_counts(
+    groups: &BTreeMap<&str, Option<[u64; 2]>>,
+    ginji_in_accident: Option<[u64; 2]>,
+    match_count: u64,
+) -> Result<(), PayloadError> {
+    // The portable schema restricts both arrays to the same eight categories.
+    ensure(groups.len() == 8)?;
+    let counts = |category: &str| {
+        groups
+            .get(category)
+            .copied()
+            .flatten()
+            .ok_or(PayloadError::InvalidSchema)
+    };
+    // Matches with and without destination visits partition each finish group.
+    let [positive, negative] = counts("destination")?;
+    let [visited_positive, visited_negative] = counts("destinationPositive")?;
+    let podium = positive + visited_positive;
+    let lower = negative + visited_negative;
+    ensure(podium + lower == match_count)?;
+    for (&category, &outcome) in groups {
+        if let Some([good, bad]) = outcome {
+            // Revenue uses wins vs. all other ranks, including second place.
+            ensure(good <= podium && (category == "revenue" || bad <= lower))?;
+        }
+    }
+    // Only the last finish has no following match. The first lower finish
+    // cannot itself follow another lower finish.
+    let [recovered, stayed_lower] = counts("recovery")?;
+    let preceding_lower = lower.saturating_sub(1);
+    ensure(
+        (preceding_lower..=lower).contains(&(recovered + stayed_lower))
+            && stayed_lower <= preceding_lower,
+    )?;
+    // Ties at the quartile can add matches.
+    let [low_positive, low_negative] = counts("assets")?;
+    ensure(low_positive + low_negative >= match_count.div_ceil(4))?;
+    let [ginji_positive, ginji_negative] = counts("ginji")?;
+    let [accident_positive, accident_negative] = counts("accident")?;
+    ensure(ginji_positive <= accident_positive && ginji_negative <= accident_negative)?;
+    ensure(ginji_in_accident.is_none_or(|reported| reported == [ginji_positive, ginji_negative]))
+}
+
 fn validate_comparison<'a>(
     comparison: &'a Value,
     category: &'a str,
+    positive: &GroupCounts,
+    negative: &GroupCounts,
     match_count: u64,
 ) -> Result<Option<Selection<'a>>, PayloadError> {
     let status = required_string(comparison.get("status"))?;
@@ -304,14 +417,11 @@ fn validate_comparison<'a>(
     ensure(shared.is_some() == (status == "related"))?;
     let win = category == "revenue";
     let symptom = number(comparison, "symptomDifference")?;
-    ensure((required_string(comparison.get("split"))? == "win") == win)?;
     ensure(!win || symptom.abs() <= 1.0)?;
-    ensure(field(comparison, "playOrder")?.is_u64() == (category == "playOrder"))?;
-    let positive = group_counts(field(comparison, "positive")?, category)?;
-    let negative = group_counts(field(comparison, "negative")?, category)?;
     let count = positive.count + negative.count;
     let events = required_u64(comparison.get("eventCount"))?;
-    ensure((3..=match_count).contains(&count) && (1..=count).contains(&events))?;
+    validate_target(comparison, category, count, match_count)?;
+    ensure(count >= 3 && (1..=count).contains(&events))?;
     let Some(driver) =
         selected_driver(comparison, category, status, positive.count, negative.count)?
     else {
@@ -434,12 +544,28 @@ pub(super) fn validate_playbook(
     evidence: &mut Vec<EvidenceReference>,
 ) -> Result<(), PayloadError> {
     let comparisons = array(playbook.get("comparisons"))?;
-    collect_unique_ids(comparisons, "category")?;
+    let uncompared = array(playbook.get("uncompared"))?;
+    let mut groups = BTreeMap::new();
+    let mut ginji_in_accident = None;
+    for item in uncompared {
+        let category = condition_category(item)?;
+        let outcome = validate_uncompared(item, category, match_count)?;
+        ensure(groups.insert(category, outcome).is_none())?;
+    }
     let mut selections = BTreeMap::new();
     let mut observed = BTreeMap::new();
     for comparison in comparisons {
-        let category = required_string(comparison.get("category"))?;
-        let Some(selection) = validate_comparison(comparison, category, match_count)? else {
+        let category = condition_category(comparison)?;
+        let positive = group_counts(field(comparison, "positive")?, category)?;
+        let negative = group_counts(field(comparison, "negative")?, category)?;
+        let outcome = Some([positive.count, negative.count]);
+        ensure(groups.insert(category, outcome).is_none())?;
+        if category == "accident" {
+            ginji_in_accident = Some([positive.ginji, negative.ginji]);
+        }
+        let Some(selection) =
+            validate_comparison(comparison, category, &positive, &negative, match_count)?
+        else {
             continue;
         };
         let examples = field(comparison, "examples")?;
@@ -458,6 +584,7 @@ pub(super) fn validate_playbook(
         }
         selections.insert(category, selection);
     }
+    validate_condition_counts(&groups, ginji_in_accident, match_count)?;
     let mut common = BTreeSet::new();
     for topic in topics {
         if array(topic.get("playerIds"))?
@@ -483,4 +610,83 @@ pub(super) fn validate_playbook(
             && !actions.contains(selection.driver.id))
             || (selection.status == "common" && common.contains(category))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn one_sided_conditions_still_constrain_ginji_and_low_assets() {
+        let accepted = |ginji, assets, recovery| {
+            let groups = BTreeMap::from([
+                ("destination", Some([5, 0])),
+                ("destinationPositive", Some([0, 4])),
+                ("revenue", Some([0, 5])),
+                ("playOrder", None),
+                ("recovery", Some(recovery)),
+                ("accident", Some([3, 0])),
+                ("ginji", Some(ginji)),
+                ("assets", Some([0, assets])),
+            ]);
+            validate_condition_counts(&groups, None, 9).is_ok()
+        };
+        // The last match was a lower finish, so only three matches follow lower finishes.
+        assert!(accepted([3, 0], 3, [3, 0]));
+        assert!(!accepted([0, 3], 3, [3, 0]));
+        assert!(!accepted([3, 0], 2, [3, 0]));
+        // Four consecutive lower finishes make three lower-to-lower transitions.
+        assert!(accepted([3, 0], 3, [0, 3]));
+        assert!(!accepted([3, 0], 3, [0, 4]));
+    }
+
+    #[test]
+    fn an_unresolved_order_has_no_group_counts_and_a_tie_requires_two_orders() {
+        let unresolved = json!({
+            "reason": "tied_orders", "playOrder": null,
+            "positiveCount": null, "negativeCount": null
+        });
+        assert!(validate_uncompared(&unresolved, "playOrder", 5).is_err());
+        assert!(validate_uncompared(&unresolved, "playOrder", 6).is_ok());
+        assert!(validate_uncompared(&unresolved, "ginji", 6).is_err());
+        let determined = json!({
+            "reason": "one_sided", "playOrder": 2,
+            "positiveCount": 0, "negativeCount": 3
+        });
+        assert!(validate_uncompared(&determined, "playOrder", 5).is_err());
+        assert!(validate_uncompared(&determined, "playOrder", 6).is_ok());
+    }
+
+    #[test]
+    fn fixed_priority_breaks_exact_ties_even_in_reverse_wire_order() {
+        let accepted = |rank: &str, visits: &str, tied_pairs: u32| {
+            let metric = |id: &str, decision: &str, positive: f64, negative: f64, tied: u32| {
+                let counts = json!({"total":400,"favorable":400-tied,"tied":tied,"unfavorable":0});
+                let effect = f64::from(400 - tied) / 400.0;
+                json!({
+                    "metricId":id, "decision":decision, "minimumEffect":0.3,
+                    "positiveMean":positive, "negativeMean":negative,
+                    "effectEstimate":effect, "withinEventEffect":effect,
+                    "pairs":counts, "withinEventPairs":counts,
+                    "eventDirections":{"total":1,"favorable":1,"tied":0,"unfavorable":0}
+                })
+            };
+            let comparison = json!({
+                "eventCount":1, "eventSupport":"event_dependent", "classification":"verify",
+                "examples":{"counter":null},
+                "metrics":[
+                    metric("playbook.driver.destinationCount", visits, 2.0 - f64::from(tied_pairs) / 20.0, 0.05, tied_pairs),
+                    metric(REVENUE_RANK, rank, 1.0, 2.0, 0)
+                ]
+            });
+            selected_driver(&comparison, "accident", "primary", 20, 20).is_ok()
+        };
+        assert!(accepted("selected", "tie_break", 0));
+        assert!(!accepted("tie_break", "selected", 0));
+        assert!(!accepted("selected", "weaker", 0));
+        // 399 / 400 rounds to the same displayed value as 400 / 400.
+        assert!(accepted("selected", "weaker", 1));
+        assert!(!accepted("selected", "tie_break", 1));
+    }
 }

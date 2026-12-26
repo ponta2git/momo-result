@@ -2,7 +2,10 @@ import { useRef } from "react";
 
 import {
   classificationLabel,
+  formatInteger,
   playbookCategoryLabel,
+  playbookConditions,
+  playbookOutcomes,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
@@ -24,9 +27,11 @@ import {
 import type {
   SeriesAnalysisPlaybookCard,
   SeriesAnalysisPlaybookComparison,
+  SeriesAnalysisPlaybookUncompared,
   SeriesComparisonReviewV3,
 } from "@/shared/api/seriesAnalysis";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
+import { PlayOrderMark } from "@/shared/matches/PlayOrderMark";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { Disclosure } from "@/shared/ui/data/Collapsible";
@@ -134,40 +139,111 @@ export function ReviewView({
                 </Button>
               </div>
             )}
-            {entry.secondaryCards.length > 0 ? (
-              <div className="min-w-0 pt-4">
-                <Disclosure
-                  ariaLabel={`${entry.player.displayName}のほかの仮説`}
-                  defaultOpen={navigation?.isMemberExpanded(
-                    `${contentIdentity}:${entry.player.memberId}`,
-                  )}
-                  onOpenChange={(open) => {
-                    navigation?.rememberMemberExpanded(
+            {entry.secondaryCards.length > 0 || entry.uncompared.length > 0 ? (
+              <div className="grid min-w-0 content-start gap-1 pt-4">
+                {entry.secondaryCards.length > 0 ? (
+                  <Disclosure
+                    ariaLabel={`${entry.player.displayName}のほかの仮説`}
+                    defaultOpen={navigation?.isMemberExpanded(
                       `${contentIdentity}:${entry.player.memberId}`,
-                      open,
-                    );
-                  }}
-                  panelPadding="sm"
-                  summary={`ほかの仮説（${entry.secondaryCards.length}件）`}
-                >
-                  <div className="grid gap-6">
-                    {entry.secondaryCards.map((card) => (
-                      <PlaybookCard
-                        card={card}
-                        cardIdentity={`${contentIdentity}:${card.cardId}`}
-                        comparisons={entry.comparisons}
-                        key={card.cardId}
-                        playerName={entry.player.displayName}
-                      />
-                    ))}
-                  </div>
-                </Disclosure>
+                    )}
+                    onOpenChange={(open) => {
+                      navigation?.rememberMemberExpanded(
+                        `${contentIdentity}:${entry.player.memberId}`,
+                        open,
+                      );
+                    }}
+                    panelPadding="sm"
+                    summary={`ほかの仮説（${entry.secondaryCards.length}件）`}
+                  >
+                    <div className="grid gap-6">
+                      {entry.secondaryCards.map((card) => (
+                        <PlaybookCard
+                          card={card}
+                          cardIdentity={`${contentIdentity}:${card.cardId}`}
+                          comparisons={entry.comparisons}
+                          key={card.cardId}
+                          playerName={entry.player.displayName}
+                        />
+                      ))}
+                    </div>
+                  </Disclosure>
+                ) : null}
+                {entry.uncompared.length > 0 ? (
+                  <UncomparedConditionsDialog
+                    key={contentIdentity}
+                    conditions={entry.uncompared}
+                    playerName={entry.player.displayName}
+                  />
+                ) : null}
               </div>
             ) : null}
           </section>
         ))}
       </div>
     </section>
+  );
+}
+
+const uncomparedReasons = {
+  no_matches: "該当する試合は0戦です。",
+  too_few: "比較には3戦以上必要です。",
+  one_sided: "結果が一方のグループに限られます。",
+  insufficient_orders: "3戦以上ある番手が2つに満たず、番手を比べられません。",
+  tied_orders: "3戦以上ある番手のうち、平均順位が最も悪い番手が複数あります。",
+} satisfies Record<SeriesAnalysisPlaybookUncompared["reason"], string>;
+
+function uncomparedFact({
+  category,
+  split,
+  playOrder,
+  positiveCount,
+  negativeCount,
+  reason,
+}: SeriesAnalysisPlaybookUncompared) {
+  const groups = playbookOutcomes[split];
+  const counts =
+    positiveCount === null || negativeCount === null || reason === "no_matches"
+      ? ""
+      : `${groups.positive}${formatInteger(positiveCount)}戦、${groups.negative}${formatInteger(negativeCount)}戦。`;
+  const label = category === "playOrder" ? "番手" : playbookConditions[category];
+  return {
+    id: category,
+    label:
+      playOrder === null ? (
+        label
+      ) : (
+        <span className="inline-flex flex-wrap items-center gap-x-2">
+          <PlayOrderMark playOrder={playOrder} />
+          <span>{playbookConditions.playOrder}</span>
+        </span>
+      ),
+    value: counts + uncomparedReasons[reason],
+  };
+}
+
+function UncomparedConditionsDialog({
+  conditions,
+  playerName,
+}: {
+  conditions: readonly SeriesAnalysisPlaybookUncompared[];
+  playerName: string;
+}) {
+  const title = `${playerName}の比較できなかった条件`;
+  return (
+    <div className="justify-self-start">
+      <Dialog
+        title={title}
+        description="試合数や番手の条件がそろわず、成績による違いを判断できなかった項目です。"
+        trigger={
+          <Button aria-label={title} size="sm" variant="quiet">
+            比較できなかった条件
+          </Button>
+        }
+      >
+        <FactList ariaLabel="条件と比較できなかった理由" items={conditions.map(uncomparedFact)} />
+      </Dialog>
+    </div>
   );
 }
 

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "scope": {
     "kind": "overall",
     "matchCount": 12
@@ -121,28 +121,28 @@
             {
               "metricId": "playbook.driver.destinationCount",
               "positiveMean": 0,
-              "negativeMean": 0,
-              "effectEstimate": 0,
+              "negativeMean": 1,
+              "effectEstimate": -1,
               "minimumEffect": 0.3,
               "decision": "non_positive",
               "pairs": {
                 "total": 15,
                 "favorable": 0,
-                "tied": 15,
-                "unfavorable": 0
+                "tied": 0,
+                "unfavorable": 15
               },
               "withinEventPairs": {
                 "total": 1,
                 "favorable": 0,
-                "tied": 1,
-                "unfavorable": 0
+                "tied": 0,
+                "unfavorable": 1
               },
-              "withinEventEffect": 0,
+              "withinEventEffect": -1,
               "eventDirections": {
                 "total": 1,
                 "favorable": 0,
-                "tied": 1,
-                "unfavorable": 0
+                "tied": 0,
+                "unfavorable": 1
               }
             }
           ],
@@ -181,6 +181,64 @@
             }
           },
           "sharedWithRepresentative": null
+        }
+      ],
+      "uncompared": [
+        {
+          "category": "revenue",
+          "split": "win",
+          "playOrder": null,
+          "positiveCount": 0,
+          "negativeCount": 2,
+          "reason": "too_few"
+        },
+        {
+          "category": "destination",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": 7,
+          "negativeCount": 0,
+          "reason": "one_sided"
+        },
+        {
+          "category": "assets",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": 0,
+          "negativeCount": 3,
+          "reason": "one_sided"
+        },
+        {
+          "category": "playOrder",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": null,
+          "negativeCount": null,
+          "reason": "insufficient_orders"
+        },
+        {
+          "category": "ginji",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": 3,
+          "negativeCount": 0,
+          "reason": "one_sided"
+        },
+        {
+          "category": "recovery",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": 5,
+          "negativeCount": 0,
+          "reason": "one_sided"
+        },
+        {
+          "category": "destinationPositive",
+          "split": "podium",
+          "playOrder": null,
+          "positiveCount": 0,
+          "negativeCount": 5,
+          "reason": "one_sided"
         }
       ]
     }

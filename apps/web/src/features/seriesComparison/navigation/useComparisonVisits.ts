@@ -4,11 +4,13 @@ import { useLayoutEffect, useMemo } from "react";
 import { principalRequestSignal } from "@/shared/api/principalRequestScope";
 import type { SeriesAnalysisPlaybookCategory } from "@/shared/api/seriesAnalysis";
 
-export type ReviewPanel = "related" | `${"matches" | "metrics"}:${SeriesAnalysisPlaybookCategory}`;
+// One card can span several conditions. A common topic compares several players in one condition.
+export type ReviewSection = SeriesAnalysisPlaybookCategory | `member:${string}`;
+export type ReviewPanel = "related" | `${"matches" | "metrics"}:${ReviewSection}`;
 
 export type ReviewMatchOrigin = {
-  card: string;
-  category: SeriesAnalysisPlaybookCategory;
+  dialog: string;
+  section: ReviewSection;
   expanded: ReadonlySet<ReviewPanel>;
   pair: "supporting" | "counter";
   side: "positive" | "negative";

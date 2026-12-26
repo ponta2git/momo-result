@@ -7,7 +7,10 @@ import {
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { SeriesAnalysisSectionLink } from "@/features/seriesComparison/navigation/SeriesAnalysisSectionLink";
-import { SeriesAnalysisReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
+import {
+  CommonTopicEvidence,
+  SeriesAnalysisReviewEvidence,
+} from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import { SeriesAnalysisReviewHelpDialog } from "@/features/seriesComparison/page/SeriesAnalysisReviewHelpDialog";
 import {
   purposePanelId,
@@ -89,16 +92,14 @@ export function ReviewView({
         {response.commonPlaybookTopics.length > 0 ? (
           <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
             {response.commonPlaybookTopics.map((topic) => (
-              <article className="grid content-start gap-1" key={topic.topicId}>
-                <h3 className={contentText.compactPrimary}>{topic.heading}</h3>
-                <span className={contentText.supporting}>{topic.playerIds.length}人</span>
-                <p className={contentText.supporting}>
-                  {playbookByPlayer
-                    .filter((entry) => topic.playerIds.includes(entry.player.memberId))
-                    .map((entry) => entry.player.displayName)
-                    .join("、")}
-                </p>
-              </article>
+              <CommonTopic
+                key={topic.topicId}
+                identity={`${contentIdentity}:${topic.topicId}`}
+                topic={topic}
+                entries={playbookByPlayer.filter(({ player }) =>
+                  topic.playerIds.includes(player.memberId),
+                )}
+              />
             ))}
           </div>
         ) : null}
@@ -170,6 +171,66 @@ export function ReviewView({
   );
 }
 
+function useEvidenceDialog(identity: string) {
+  const navigation = useSeriesAnalysisNavigation();
+  const returned =
+    navigation?.returnedMatch?.dialog === identity ? navigation.returnedMatch : undefined;
+  const initialFocus = useRef<HTMLAnchorElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return {
+    trigger,
+    links: { dialog: identity, returned, initialFocus },
+    dialog: {
+      finalFocus: trigger,
+      initialFocus: returned ? initialFocus : undefined,
+      open: returned ? true : undefined,
+      onOpenChange: (open: boolean) => {
+        if (returned && !open) navigation?.dismissReturnedMatch();
+      },
+    },
+  };
+}
+
+function CommonTopic({
+  entries,
+  identity,
+  topic,
+}: {
+  entries: SeriesComparisonReviewV3["playbookByPlayer"];
+  identity: string;
+  topic: SeriesComparisonReviewV3["commonPlaybookTopics"][number];
+}) {
+  const { dialog, trigger, links } = useEvidenceDialog(identity);
+  return (
+    <article className="grid min-w-0 content-start justify-items-start gap-1">
+      <h3 className={cn(contentText.compactPrimary, "flex flex-wrap items-baseline gap-x-2")}>
+        {topic.heading}
+        <span className={contentText.supporting}>{topic.playerIds.length}人</span>
+      </h3>
+      <p className={contentText.supporting}>
+        {entries.map(({ player }) => player.displayName).join("、")}
+      </p>
+      <Dialog
+        {...dialog}
+        title={topic.heading}
+        description={topic.detail}
+        trigger={
+          <Button
+            aria-label={`${topic.heading}の内訳を見る`}
+            ref={trigger}
+            size="sm"
+            variant="quiet"
+          >
+            内訳を見る
+          </Button>
+        }
+      >
+        <CommonTopicEvidence category={topic.category} entries={entries} links={links} />
+      </Dialog>
+    </article>
+  );
+}
+
 function PlaybookCard({
   card,
   cardIdentity,
@@ -183,11 +244,7 @@ function PlaybookCard({
   emphasis?: boolean;
   playerName: string;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
-  const returned =
-    navigation?.returnedMatch?.card === cardIdentity ? navigation.returnedMatch : undefined;
-  const initialFocus = useRef<HTMLAnchorElement>(null);
-  const evidenceTrigger = useRef<HTMLButtonElement>(null);
+  const { dialog, trigger, links } = useEvidenceDialog(cardIdentity);
   return (
     <article className={cn("flex min-w-0 flex-col", emphasis ? "gap-6" : "gap-4 py-1")}>
       <div className="grid gap-2">
@@ -214,12 +271,7 @@ function PlaybookCard({
       />
       <div className="mt-auto grid justify-items-start">
         <Dialog
-          finalFocus={evidenceTrigger}
-          initialFocus={returned ? initialFocus : undefined}
-          open={returned ? true : undefined}
-          onOpenChange={(open) => {
-            if (returned && !open) navigation?.dismissReturnedMatch();
-          }}
+          {...dialog}
           description={[
             playerName,
             classificationLabel(card.classification),
@@ -229,7 +281,7 @@ function PlaybookCard({
             .join("・")}
           title="根拠・注意・試合後の確認"
           trigger={
-            <Button ref={evidenceTrigger} size="sm" variant="quiet">
+            <Button ref={trigger} size="sm" variant="quiet">
               根拠・注意・試合後の確認
             </Button>
           }
@@ -243,11 +295,7 @@ function PlaybookCard({
               ]}
               layout="plain"
             />
-            <SeriesAnalysisReviewEvidence
-              card={card}
-              comparisons={comparisons}
-              links={{ card: cardIdentity, returned, initialFocus }}
-            />
+            <SeriesAnalysisReviewEvidence card={card} comparisons={comparisons} links={links} />
             <FactList
               ariaLabel="試合後の検証"
               items={[{ id: "check", label: "試合後の検証", value: card.postMatchCheck }]}

@@ -169,6 +169,38 @@ test("opens a saved match from the playbook comparison on mobile", async ({ anal
   await expect(page.getByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
 });
 
+test("restores the same player and open panels in a common topic on mobile", async ({
+  analysis,
+  page,
+}) => {
+  await page.setViewportSize({ height: 812, width: 375 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  const reviewUrl = page.url();
+  const trigger = page.getByRole("button", { name: /番手.*の内訳を見る/u });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: /番手/u });
+  const first = dialog.getByRole("region", { name: "いーゆー" });
+  const second = dialog.getByRole("region", { name: "ぽんた" });
+  const third = dialog.getByRole("region", { name: "あかねまみ" });
+  const matches = { name: /の根拠と反例の試合/u };
+  await first.getByRole("button", matches).click();
+  await expect(third).toContainText("共通欄のみ");
+  await third.getByRole("button", matches).press("Enter");
+  const link = third.getByRole("link", { name: "あかねまみの第1戦の試合結果を開く" });
+  await link.click();
+  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(reviewUrl);
+  await expect(link).toBeFocused();
+  await expect(link).toBeInViewport();
+  await expect(first.getByRole("button", matches)).toHaveAttribute("aria-expanded", "true");
+  await expect(second.getByRole("button", matches)).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
 test("keeps the gap subject and focused match when opening evidence and returning", async ({
   analysis,
   page,

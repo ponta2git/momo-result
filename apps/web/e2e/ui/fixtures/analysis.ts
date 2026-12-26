@@ -2,7 +2,7 @@ import type { Page, Route } from "@playwright/test";
 
 import {
   analysisArtifact,
-  makeFourPlayerSeriesAnalysisReview,
+  makeCommonTopicSeriesAnalysisReview,
   makeSeriesAnalysisAggregate,
   makeSeriesAnalysisDrilldown,
   makeSeriesAnalysisMatchContext,
@@ -21,7 +21,7 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     gameTitleId,
     inputRevision: "1",
   };
-  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
+  const reviewFixture = makeCommonTopicSeriesAnalysisReview();
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
@@ -71,9 +71,13 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   const expandedReviewHypothesis = firstReview?.secondaryCards[0];
   const example = firstReview?.comparisons.find((comparison) => comparison.status === "primary")
     ?.examples?.supporting.positive;
-  if (!expandedReviewHypothesis || !example)
+  const commonExample = reviewFixture.playbookByPlayer[2]?.comparisons.find(
+    (comparison) => comparison.category === "playOrder" && comparison.status === "common",
+  )?.examples?.supporting.positive;
+  if (!expandedReviewHypothesis || !example || !commonExample)
     throw new Error("review navigation fixture requires a secondary card and an example match");
   Object.assign(example, { matchId, matchIndex: 1 });
+  Object.assign(commonExample, { matchId, matchIndex: 1, playedAt: example.playedAt });
   const matchContextFixture = makeSeriesAnalysisMatchContext();
   matchContextFixture.artifact = artifact;
   matchContextFixture.matchId = matchId;

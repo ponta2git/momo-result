@@ -13,13 +13,17 @@ import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigat
 import type {
   ReviewMatchOrigin,
   ReviewPanel,
+  ReviewSection,
 } from "@/features/seriesComparison/navigation/useComparisonVisits";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
 import type {
   SeriesAnalysisPlaybookCard,
   SeriesAnalysisPlaybookComparison as Comparison,
+  SeriesComparisonReviewV3,
 } from "@/shared/api/seriesAnalysis";
 import { formatSeriesMatchIndex } from "@/shared/domain/matchLabels";
+import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
+import { PlayOrderMark } from "@/shared/matches/PlayOrderMark";
 import { cn } from "@/shared/ui/cn";
 import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { contentText } from "@/shared/ui/typography";
@@ -27,8 +31,9 @@ import { contentText } from "@/shared/ui/typography";
 type Evidence = SeriesAnalysisPlaybookCard["evidence"][number];
 type Metric = Comparison["metrics"][number];
 type Pair = NonNullable<Comparison["examples"]>["supporting"];
+type EvidenceSection = { key: ReviewSection; prefix: string };
 type EvidenceLinks = {
-  card: string;
+  dialog: string;
   returned: ReviewMatchOrigin | undefined;
   initialFocus: RefObject<HTMLAnchorElement | null>;
 };
@@ -41,7 +46,7 @@ const conditions = {
   revenue: "物件収益順位が1.5位以内",
   destination: "目的地への到着が0回",
   assets: "総資産が本人の下位25%相当",
-  playOrder: "平均順位が最も低い番手",
+  playOrder: "3戦以上の番手のうち、本人の平均順位が最も悪い番手",
   ginji: "銀次の被害あり",
   recovery: "前戦が3・4位",
   destinationPositive: "目的地に1回以上到着",
@@ -113,19 +118,11 @@ function effectLabel(metric: Metric) {
   return `Cliffのδ ${effect}（下限 ${minimum}）`;
 }
 
-export function SeriesAnalysisReviewEvidence({
-  card,
-  comparisons,
-  links,
-}: {
-  card: SeriesAnalysisPlaybookCard;
-  comparisons: readonly Comparison[];
-  links: EvidenceLinks;
-}) {
+function useEvidenceNavigation(links: EvidenceLinks): EvidenceNavigation {
   const [expanded, setExpanded] = useState<ReadonlySet<ReviewPanel>>(
     () => links.returned?.expanded ?? new Set(),
   );
-  const navigation: EvidenceNavigation = {
+  return {
     ...links,
     expanded,
     disclosure: (key) => ({
@@ -140,6 +137,58 @@ export function SeriesAnalysisReviewEvidence({
       },
     }),
   };
+}
+
+type PlayerEntry = SeriesComparisonReviewV3["playbookByPlayer"][number];
+
+const placements = {
+  primary: "最優先の仮説にも掲載",
+  secondary: "ほかの仮説にも掲載",
+  related: "個人の仮説の関連条件",
+  common: "共通欄のみ",
+  limit: "個人欄の件数上限外",
+} satisfies Record<Exclude<Comparison["status"], "weak_symptom" | "no_driver">, string>;
+
+export function CommonTopicEvidence({
+  category,
+  entries,
+  links,
+}: {
+  category: Comparison["category"];
+  entries: readonly PlayerEntry[];
+  links: EvidenceLinks;
+}) {
+  const navigation = useEvidenceNavigation(links);
+  return (
+    <div className={cn(contentText.body, "grid min-w-0 gap-5 tabular-nums")}>
+      <div>
+        <p>比較条件　{conditions[category]}</p>
+        <p className={contentText.supporting}>
+          試合全体の記録です。行動の順序や勝敗の原因までは分かりません。
+        </p>
+      </div>
+      {entries.map(({ player, comparisons }) => (
+        <ConditionEvidence
+          comparison={comparisons.find((item) => item.category === category)}
+          key={player.memberId}
+          links={navigation}
+          player={player}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function SeriesAnalysisReviewEvidence({
+  card,
+  comparisons,
+  links,
+}: {
+  card: SeriesAnalysisPlaybookCard;
+  comparisons: readonly Comparison[];
+  links: EvidenceLinks;
+}) {
+  const navigation = useEvidenceNavigation(links);
   const comparisonFor = (category: Comparison["category"]) =>
     comparisons.find((comparison) => comparison.category === category);
   return (
@@ -176,13 +225,23 @@ function ConditionEvidence({
   card,
   comparison,
   links,
+  player,
 }: {
   card?: SeriesAnalysisPlaybookCard;
+  player?: PlayerEntry["player"];
   comparison: Comparison | undefined;
   links: EvidenceNavigation;
 }) {
   const selected = comparison?.metrics.find((metric) => metric.decision === "selected");
-  if (!comparison?.examples || !selected) return <p>条件別の比較を表示できません。</p>;
+  if (
+    !comparison?.examples ||
+    !selected ||
+    !comparison.classification ||
+    comparison.status === "no_driver" ||
+    comparison.status === "weak_symptom"
+  ) {
+    return <p>{player ? `${player.displayName}の` : ""}条件別の比較を表示できません。</p>;
+  }
   const {
     category,
     classification,
@@ -202,13 +261,29 @@ function ConditionEvidence({
   const groups = outcomes[split];
   const { direction, label, unit } = metrics[selected.metricId];
   const means = formatMeans(selected);
+  const section: EvidenceSection = player
+    ? { key: `member:${player.memberId}`, prefix: `${player.displayName}の` }
+    : { key: category, prefix: "" };
   return (
-    <section aria-label={condition} className="grid min-w-0 gap-1">
-      <h3 className={contentText.heading}>
-        {card?.relatedCategories.length ? "代表条件・" : null}
-        {condition}
-        {!card && classification ? `・${classificationLabel(classification)}` : null}
-      </h3>
+    <section aria-label={player?.displayName ?? condition} className="grid min-w-0 gap-1">
+      {player ? (
+        <>
+          <h3 className={cn(contentText.heading, "flex flex-wrap items-center gap-x-2")}>
+            <MemberSequenceLabel memberId={player.memberId} accent={playOrder === null}>
+              {player.displayName}
+            </MemberSequenceLabel>
+            {playOrder === null ? null : <PlayOrderMark playOrder={playOrder} />}
+            <span>{classificationLabel(classification)}</span>
+          </h3>
+          <p className={contentText.supporting}>{placements[comparison.status]}</p>
+        </>
+      ) : (
+        <h3 className={contentText.heading}>
+          {card?.relatedCategories.length ? "代表条件・" : null}
+          {condition}
+          {card ? null : `・${classificationLabel(classification)}`}
+        </h3>
+      )}
       <p>
         {groups.positive}した試合の方が{label}
         {direction}傾向がありました。
@@ -226,58 +301,27 @@ function ConditionEvidence({
         </p>
       ) : (
         <>
-          {sharedWithRepresentative === null ? null : (
+          {player || sharedWithRepresentative === null ? null : (
             <p className={contentText.supporting}>
               代表条件と重なる試合は{formatInteger(sharedWithRepresentative)}戦です。
             </p>
           )}
           <p>本人基準との差 {symptomDifference(comparison.symptomDifference, split === "win")}</p>
-          {eventSupport ? (
+          {eventSupport && !player ? (
             <p className={contentText.supporting}>{eventSupportLabels[eventSupport]}</p>
           ) : null}
         </>
       )}
+      <ExampleDisclosure
+        examples={examples}
+        groups={groups}
+        links={links}
+        section={section}
+        selected={selected}
+      />
       <Disclosure
-        {...links.disclosure(`matches:${category}`)}
-        panelPadding="xs"
-        summary="根拠と反例の試合"
-      >
-        <div className="grid gap-3">
-          <div>
-            <h4 className={contentText.heading}>
-              {label}を比べた全{formatInteger(selected.pairs.total)}組
-            </h4>
-            <p>{pairBreakdown(selected.pairs)}</p>
-            <p className={contentText.supporting}>
-              {groups.positive}と{groups.negative}
-              から1戦ずつ選んだ全組です。同じ試合が複数の組に入ることがあります。
-            </p>
-          </div>
-          <MatchPair
-            category={category}
-            kind="supporting"
-            links={links}
-            metric={selected}
-            pair={examples.supporting}
-          />
-          {examples.counter ? (
-            <MatchPair
-              category={category}
-              kind="counter"
-              links={links}
-              metric={selected}
-              pair={examples.counter}
-            />
-          ) : (
-            <p>この条件で差が逆向きになる試合の組はありません。</p>
-          )}
-          <p className={contentText.supporting}>
-            それぞれの組は、両グループの中央値に近い試合から選んでいます。
-          </p>
-        </div>
-      </Disclosure>
-      <Disclosure
-        {...links.disclosure(`metrics:${category}`)}
+        {...links.disclosure(`metrics:${section.key}`)}
+        ariaLabel={`${section.prefix}指標の採用理由と確からしさ`}
         panelPadding="xs"
         summary="指標の採用理由と確からしさ"
       >
@@ -291,6 +335,9 @@ function ConditionEvidence({
           {comparison.metrics.map((metric) => (
             <MetricDecision groups={groups} key={metric.metricId} metric={metric} />
           ))}
+          {player && eventSupport ? (
+            <p className={contentText.supporting}>{eventSupportLabels[eventSupport]}</p>
+          ) : null}
           {card ? <CardEvidence card={card} /> : null}
           <WithinEventComparison groups={groups} metric={selected} />
           <div>
@@ -306,6 +353,64 @@ function ConditionEvidence({
         </div>
       </Disclosure>
     </section>
+  );
+}
+
+function ExampleDisclosure({
+  examples,
+  groups,
+  links,
+  section,
+  selected,
+}: {
+  examples: NonNullable<Comparison["examples"]>;
+  groups: (typeof outcomes)[Comparison["split"]];
+  links: EvidenceNavigation;
+  section: EvidenceSection;
+  selected: Metric;
+}) {
+  const { label } = metrics[selected.metricId];
+  return (
+    <Disclosure
+      {...links.disclosure(`matches:${section.key}`)}
+      ariaLabel={`${section.prefix}根拠と反例の試合`}
+      panelPadding="xs"
+      summary="根拠と反例の試合"
+    >
+      <div className="grid gap-3">
+        <div>
+          <h4 className={contentText.heading}>
+            {label}を比べた全{formatInteger(selected.pairs.total)}組
+          </h4>
+          <p>{pairBreakdown(selected.pairs)}</p>
+          <p className={contentText.supporting}>
+            {groups.positive}と{groups.negative}
+            から1戦ずつ選んだ全組です。同じ試合が複数の組に入ることがあります。
+          </p>
+        </div>
+        <MatchPair
+          section={section}
+          kind="supporting"
+          links={links}
+          metric={selected}
+          pair={examples.supporting}
+        />
+        {examples.counter ? (
+          <MatchPair
+            section={section}
+            kind="counter"
+            links={links}
+            metric={selected}
+            pair={examples.counter}
+          />
+        ) : (
+          <p>この条件で差が逆向きになる試合の組はありません。</p>
+        )}
+        <p className={contentText.supporting}>
+          それぞれの組は、両グループの中央値に近い試合から選んでいます。
+        </p>
+      </div>
+    </Disclosure>
   );
 }
 
@@ -380,13 +485,13 @@ function MetricDecision({
 }
 
 function MatchPair({
-  category,
+  section,
   kind,
   links,
   metric,
   pair,
 }: {
-  category: Comparison["category"];
+  section: EvidenceSection;
   kind: ReviewMatchOrigin["pair"];
   links: EvidenceNavigation;
   metric: Metric;
@@ -401,19 +506,19 @@ function MatchPair({
       {(["positive", "negative"] as const).map((side) => {
         const example = pair[side];
         const restore =
-          returned?.category === category && returned.pair === kind && returned.side === side;
+          returned?.section === section.key && returned.pair === kind && returned.side === side;
         const match = formatSeriesMatchIndex(example.matchIndex);
         return (
           <div className="flex items-center gap-3" key={example.matchId}>
             <SeriesAnalysisMatchLink
-              ariaLabel={`${match}の試合結果を開く`}
+              ariaLabel={`${section.prefix}${match}の試合結果を開く`}
               matchId={example.matchId}
               presentation="text"
               ref={restore ? links.initialFocus : undefined}
               onNavigate={() =>
                 navigation?.rememberReviewMatch({
-                  card: links.card,
-                  category,
+                  dialog: links.dialog,
+                  section: section.key,
                   pair: kind,
                   side,
                   expanded: links.expanded,

@@ -936,6 +936,102 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
   return response;
 }
 
+export function makeCommonTopicSeriesAnalysisReview(): SeriesComparisonReviewV3 {
+  const response = makeFourPlayerSeriesAnalysisReview();
+  const playerIds = response.playbookByPlayer.map((entry) => entry.player.memberId);
+  response.commonPlaybookTopics = [
+    {
+      category: "playOrder",
+      detail: "3人に共通する場面です。試す行動は人によって異なる場合があります。",
+      heading: "平均順位が低い番手での立ち回り",
+      playerIds: playerIds.slice(0, 3),
+      topicId: "common:playOrder",
+    },
+    {
+      category: "accident",
+      detail: "4人に共通する場面です。試す行動は人によって異なる場合があります。",
+      heading: "事故後の入賞圏維持",
+      playerIds,
+      topicId: "common:accident",
+    },
+  ];
+  for (const [index, entry] of response.playbookByPlayer.entries()) {
+    const { primaryCard, secondaryCards, comparisons } = entry;
+    const accident = comparisons.find((item) => item.category === "accident");
+    if (!primaryCard || !accident) throw new Error("missing accident fixture");
+    if (index < 2) {
+      // Reuse two different actions already present in the individual cards.
+      const category = index === 0 ? "recovery" : "destination";
+      const card = secondaryCards.find((item) => item.category === category);
+      const comparison = comparisons.find((item) => item.category === category);
+      if (!card || !comparison) throw new Error("missing secondary fixture");
+      comparison.category = "playOrder";
+      comparison.playOrder = index === 0 ? 4 : 2;
+      comparison.symptomDifference = index === 0 ? -0.25 : -2 / 3;
+      card.category = "playOrder";
+      card.heading =
+        index === 0
+          ? "4番手では、マイナス駅を避ける経路を選ぶ"
+          : "2番手では、物件購入で収益順位を守る";
+      card.actionHypothesis = card.heading;
+      card.triggerCondition = `${comparison.playOrder}番手で始まったとき。`;
+      card.evidence[0].metricId = "playbook.playOrder.rankScoreDifference";
+      card.evidence[0].value = comparison.symptomDifference;
+      if (index === 1) {
+        const revenue = comparisons.find((item) => item.category === "revenue");
+        if (!revenue) throw new Error("missing revenue fixture");
+        revenue.status = "secondary";
+        comparison.status = "primary";
+        entry.primaryCard = card;
+        secondaryCards[0] = primaryCard;
+      }
+      continue;
+    }
+
+    accident.status = "common";
+    accident.sharedWithRepresentative = null;
+    primaryCard.relatedCategories = [];
+    primaryCard.conditionCoverage = {
+      distinctMatchCount: primaryCard.targetCount,
+      overlappingMatchCount: 0,
+    };
+    if (index === 2) {
+      // The eight-game comparison also models a third action available only in the common topic.
+      const order = structuredClone(accident);
+      const [rank, visits] = order.metrics;
+      if (!rank || !visits) throw new Error("missing accident metrics");
+      comparisons.push({
+        ...order,
+        category: "playOrder",
+        classification: "revise",
+        playOrder: 3,
+        symptomDifference: -5 / 24,
+        examples: {
+          supporting: { positive: reviewMatch(8, 2, 2), negative: reviewMatch(5, 3, 0) },
+          counter: null,
+        },
+        metrics: [
+          rank,
+          {
+            decision: "non_positive",
+            effectEstimate: -4 / 15,
+            eventDirections: reviewCounts(1, 1, 1),
+            metricId: "playbook.driver.minusStationAvoidance",
+            minimumEffect: 0.3,
+            negativeMean: 2 / 3,
+            pairs: reviewCounts(2, 7, 6),
+            positiveMean: 1,
+            withinEventEffect: -0.25,
+            withinEventPairs: reviewCounts(1, 1, 2),
+          },
+          { ...visits, metricId: "playbook.driver.cardShopCount" },
+        ],
+      });
+    }
+  }
+  return response;
+}
+
 export function makeSeriesAnalysisDrilldown(metricId: string): SeriesAnalysisDrilldownV3 {
   const common = { artifact: analysisArtifact, player, schemaVersion: 4 as const, scope };
   if (metricId === "playOrder.rankHistory") {

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { ReviewView } from "@/features/seriesComparison/page/SeriesAnalysisReviewView";
 import {
+  makeCommonTopicSeriesAnalysisReview,
   makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisReview,
   reviewMatch,
@@ -23,23 +24,66 @@ function renderReview(response = makeSeriesAnalysisReview()) {
 }
 
 describe("ReviewView", () => {
-  it("identifies the players sharing a topic without claiming they share an action", () => {
-    const response = makeFourPlayerSeriesAnalysisReview();
-    response.commonPlaybookTopics = [
-      {
-        category: "revenue",
-        detail: "共通の根拠",
-        heading: "収益先行後の詰め方",
-        playerIds: response.playbookByPlayer.slice(0, 3).map((entry) => entry.player.memberId),
-        topicId: "common:revenue",
-      },
-    ];
+  it("keeps each player's order, classification and evidence distinct in a shared topic", async () => {
+    const user = userEvent.setup();
+    const response = makeCommonTopicSeriesAnalysisReview();
+    for (const entry of response.playbookByPlayer) entry.comparisons.reverse();
     renderReview(response);
-    const common = screen.getByRole("region", { name: "複数人に共通する論点" });
-    expect(within(common).getByText("3人")).toBeInTheDocument();
-    expect(within(common).getByText("いーゆー、ぽんた、あかねまみ")).toBeInTheDocument();
-    expect(within(common).queryByText("おーたか")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "いーゆー" })).toBeInTheDocument();
+    const common = within(screen.getByRole("region", { name: "複数人に共通する論点" }));
+    expect(common.getByRole("heading", { level: 3, name: /番手.*3人/u })).toBeVisible();
+    expect(common.getByText("いーゆー、ぽんた、あかねまみ")).toBeVisible();
+    await user.click(common.getByRole("button", { name: /番手.*の内訳を見る/u }));
+    const detail = within(await screen.findByRole("dialog", { name: /番手/u }));
+    expect(detail.queryByRole("region", { name: "おーたか" })).not.toBeInTheDocument();
+    const first = detail.getByRole("region", { name: "いーゆー" });
+    const second = detail.getByRole("region", { name: "ぽんた" });
+    const third = detail.getByRole("region", { name: "あかねまみ" });
+    expect(first).toHaveTextContent("プレー順4");
+    expect(first).toHaveTextContent("ほかの仮説にも掲載");
+    expect(first).toHaveTextContent("マイナス駅への停車");
+    expect(second).toHaveTextContent("プレー順2");
+    expect(second).toHaveTextContent("最優先の仮説にも掲載");
+    expect(second).toHaveTextContent("物件収益順位");
+    expect(second).toHaveTextContent("入賞2戦で平均2.5位、下位4戦で平均3.25位");
+    expect(second).toHaveTextContent("検証する");
+    expect(third).toHaveTextContent("プレー順3");
+    expect(third).toHaveTextContent("共通欄のみ");
+    expect(third).toHaveTextContent("見直す");
+    expect(third).toHaveTextContent("カード売り場の利用");
+    expect(third).toHaveTextContent("入賞5戦で平均1.8回、下位3戦で平均0回");
+    expect(third).toHaveTextContent("本人基準との差 順位スコア-0.21");
+
+    const sharedOnly = within(third);
+    await user.click(sharedOnly.getByRole("button", { name: "あかねまみの根拠と反例の試合" }));
+    expect(
+      sharedOnly.getByRole("link", { name: "あかねまみの第8戦の試合結果を開く" }),
+    ).toHaveAttribute("href", "/matches/match-8");
+    expect(sharedOnly.getByText("結果2位・カード売り場の利用2回")).toBeVisible();
+    expect(sharedOnly.getByText(/逆向きになる試合の組はありません/u)).toBeVisible();
+    expect(within(first).queryByRole("link")).not.toBeInTheDocument();
+    await user.click(
+      sharedOnly.getByRole("button", { name: "あかねまみの指標の採用理由と確からしさ" }),
+    );
+    expect(
+      sharedOnly.getByRole("heading", { name: "カード売り場の利用を同じ開催内で比較" }),
+    ).toBeVisible();
+    expect(sharedOnly.getByText(/傾向に沿う3組、同値1組、逆向き0組/u)).toBeVisible();
+    expect(within(second).queryByText(/同じ開催内で比較/u)).not.toBeInTheDocument();
+  });
+
+  it("shows all four members of the other topic and distinguishes related conditions", async () => {
+    const user = userEvent.setup();
+    renderReview(makeCommonTopicSeriesAnalysisReview());
+    expect(screen.getByRole("heading", { level: 3, name: /事故.*4人/u })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /事故.*の内訳を見る/u }));
+    const detail = within(await screen.findByRole("dialog", { name: /事故/u }));
+    expect(detail.getAllByRole("region")).toHaveLength(4);
+    expect(detail.getByText(/試す行動は人によって異なる場合があります/u)).toBeVisible();
+    expect(detail.getByRole("region", { name: "いーゆー" })).toHaveTextContent(
+      "個人の仮説の関連条件",
+    );
+    expect(detail.getByRole("region", { name: "おーたか" })).toHaveTextContent("共通欄のみ");
+    expect(detail.queryByText(/番手/u)).not.toBeInTheDocument();
   });
 
   it("shows both groups and explains the supplied metric decisions, including a tie", async () => {

@@ -791,9 +791,12 @@ describe("HeldEventsPage", () => {
 
     await user.click(within(listRegion()).getByRole("button", { name: "条件をすべて解除" }));
     await waitFor(() => expect(router.state.location.search).toBe("?sort=held_asc"));
-    expect(await screen.findByRole("link", { name: /の開催詳細$/u })).toHaveAttribute(
-      "href",
-      "/held-events/held-1",
+    // The previous results remain visible with navigation disabled during the switch.
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /の開催詳細$/u })).toHaveAttribute(
+        "href",
+        "/held-events/held-1",
+      ),
     );
   });
 

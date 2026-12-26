@@ -2171,7 +2171,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -2211,7 +2211,7 @@ export interface components {
             /** Format: int64 */
             confirmedMatchCount: number;
         };
-        /** Series Analysis Aggregate Resource v7 */
+        /** Series Analysis Aggregate Resource v8 */
         SeriesAnalysisAggregateV5Response: {
             assetStyleProfiles: {
                 blowoutWinThreshold: null | number;
@@ -2653,7 +2653,7 @@ export interface components {
                     qualityStatus: "ok" | "reference" | "no_target";
                     rate: null | number;
                     /** @enum {string} */
-                    signal: "strength" | "risk" | "none";
+                    signal: "strength" | "risk" | "none" | "insufficient" | "strength_hint" | "risk_hint";
                     successCount: number;
                     targetCount: number;
                 };
@@ -2664,7 +2664,7 @@ export interface components {
                     qualityStatus: "ok" | "reference" | "no_target";
                     rate: null | number;
                     /** @enum {string} */
-                    signal: "strength" | "risk" | "none";
+                    signal: "strength" | "risk" | "none" | "insufficient" | "strength_hint" | "risk_hint";
                     successCount: number;
                     targetCount: number;
                 };
@@ -2675,7 +2675,7 @@ export interface components {
                     qualityStatus: "ok" | "reference" | "no_target";
                     rate: null | number;
                     /** @enum {string} */
-                    signal: "strength" | "risk" | "none";
+                    signal: "strength" | "risk" | "none" | "insufficient" | "strength_hint" | "risk_hint";
                     successCount: number;
                     targetCount: number;
                 };
@@ -2768,7 +2768,7 @@ export interface components {
                 }[];
                 memberId: string;
                 /** @enum {string} */
-                signal: "no_target" | "flat" | "visible" | "large";
+                signal: "no_target" | "insufficient" | "flat" | "hint" | "visible" | "large";
                 spread: null | number;
                 worstPlayOrder: null | number;
                 displayName: string;
@@ -3464,7 +3464,7 @@ export interface components {
                 displayName: string;
             }[];
             /** @constant */
-            schemaVersion: 7;
+            schemaVersion: 8;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -3538,7 +3538,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3635,7 +3635,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3730,7 +3730,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3826,7 +3826,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3980,7 +3980,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3997,7 +3997,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4088,7 +4088,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4211,7 +4211,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4254,7 +4254,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4475,7 +4475,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 11;
+                artifactSchemaVersion: 12;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;

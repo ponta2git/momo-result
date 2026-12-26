@@ -233,12 +233,13 @@ function PlaybookCard({
                         <span className={cn(contentText.supporting, "mt-1 block")}>
                           開催単位の再標本化（bootstrap）による95%区間:{" "}
                           {formatDecimal(evidence.confidenceLow)}〜
-                          {formatDecimal(evidence.confidenceHigh)}。開催を変えても傾向が残った割合:{" "}
-                          {formatPercent(evidence.stability)}。
+                          {formatDecimal(evidence.confidenceHigh)}。
                         </span>
-                      ) : "stability" in evidence && evidence.stability !== null ? (
+                      ) : null}
+                      {"stability" in evidence && evidence.stability !== null ? (
                         <span className={cn(contentText.supporting, "mt-1 block")}>
-                          開催を変えても傾向が残った割合: {formatPercent(evidence.stability)}。
+                          開催を一つずつ除いたときの本人基準との差の安定度（0〜1）:{" "}
+                          {formatDecimal(evidence.stability)}
                         </span>
                       ) : null}
                     </p>

@@ -10,22 +10,26 @@ import munit.FunSuite
 import momo.api.testing.JsonSchemaAssertions
 
 final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAssertions:
-  private val versions = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99)
+  private val versions = List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99)
   private val registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12)
 
   List(
-    (SeriesAnalysisResponseSchemas.aggregateV5, "aggregate-payload-v7.json", List(2, 3, 4, 5, 6)),
+    (
+      SeriesAnalysisResponseSchemas.aggregateV5,
+      "aggregate-payload-v8.json",
+      List(2, 3, 4, 5, 6, 7)
+    ),
     (SeriesAnalysisResponseSchemas.reviewV3, "review-payload-v4.json", List(2, 3)),
   ).foreach { case (resource, file, obsoletePayloadVersions) =>
     test(s"${resource.kind} accepts only the current artifact and payload pair"):
       val schema = compiled(resource)
       val payload = fixture(file)
-      versions.foreach(version => assertResponse(schema, payload, version, version == 11))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 12))
       obsoletePayloadVersions.foreach(version =>
         assertResponse(
           schema,
           payload.mapObject(_.add("schemaVersion", Json.fromInt(version))),
-          11,
+          12,
           false
         )
       )
@@ -34,19 +38,19 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
   test("shared drilldown shapes accept only the current artifact generation"):
     val schema = compiled(SeriesAnalysisResponseSchemas.drilldown)
     List(fixture("drilldown-payload-v4.json"), evidenceWithNotes).foreach { payload =>
-      versions.foreach(version => assertResponse(schema, payload, version, version == 11))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 12))
     }
 
   test("evidence rows require the API-attached note and bound its length"):
     val schema = compiled(SeriesAnalysisResponseSchemas.drilldown)
-    assertResponse(schema, evidenceWithNotes, 11, true)
+    assertResponse(schema, evidenceWithNotes, 12, true)
     assertResponse(
       schema,
       fixture("expected-rank-gap-evidence-drilldown-payload-v4.json"),
-      11,
+      12,
       false
     )
-    assertResponse(schema, evidenceWith(Json.fromString("あ" * 151)), 11, false)
+    assertResponse(schema, evidenceWith(Json.fromString("あ" * 151)), 12, false)
 
   private def evidenceWith(note: Json): Json =
     val stored = fixture("expected-rank-gap-evidence-drilldown-payload-v4.json")
@@ -93,12 +97,12 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
         fields("match").get.mapObject(_.remove("ownerMemberId"))
       )
     )
-    assertResponse(schema, missingOwner, 11, false)
+    assertResponse(schema, missingOwner, 12, false)
     val extraOwnerOnExcluded =
       excluded.mapObject(_.add("ownerMemberId", Json.fromString("member-1")))
-    assertResponse(schema, extraOwnerOnExcluded, 11, false)
+    assertResponse(schema, extraOwnerOnExcluded, 12, false)
     List(included, excluded).foreach { payload =>
-      versions.foreach(version => assertResponse(schema, payload, version, version == 11))
+      versions.foreach(version => assertResponse(schema, payload, version, version == 12))
     }
 
   private def compiled(resource: SeriesAnalysisResponseSchemas.Resource): Schema =
@@ -109,7 +113,7 @@ final class SeriesAnalysisResponseSchemasSpec extends FunSuite with JsonSchemaAs
       "artifactId" -> Json.fromString("artifact-fixture"),
       "gameTitleId" -> Json.fromString("title-fixture"),
       "inputRevision" -> Json.fromString("1"),
-      "algorithmVersion" -> Json.fromString("series-analysis-v16"),
+      "algorithmVersion" -> Json.fromString("series-analysis-v17"),
       "artifactSchemaVersion" -> Json.fromInt(version),
       "publishedAt" -> Json.fromString("2026-01-01T00:00:00Z"),
       "radarBasisCreatedAt" -> Json.Null,

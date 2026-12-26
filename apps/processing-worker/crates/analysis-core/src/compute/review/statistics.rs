@@ -20,16 +20,23 @@ struct EventTotals {
     baseline_count: usize,
 }
 
-pub(super) fn event_stability(
+/// Removing one event must leave both groups and preserve the direction
+/// of their mean difference. The descriptive stability score is separate.
+pub(super) struct EventContrast {
+    pub(super) consistent: bool,
+    pub(super) stability: Option<f64>,
+}
+
+pub(super) fn event_contrast(
     target_rows: &[&PlayerMatchInput],
     baseline_rows: &[&PlayerMatchInput],
     full_effect: f64,
-    project_value: impl Fn(&PlayerMatchInput) -> f64,
-) -> Option<f64> {
+    project_value: impl Fn(&PlayerMatchInput) -> Option<f64>,
+) -> Option<EventContrast> {
     let mut totals_by_event = BTreeMap::<&str, EventTotals>::new();
     let mut baseline_total = 0.0;
     for row in baseline_rows {
-        let row_value = project_value(row);
+        let row_value = project_value(row)?;
         baseline_total += row_value;
         let totals = totals_by_event
             .entry(row.held_event_id.as_str())
@@ -39,16 +46,19 @@ pub(super) fn event_stability(
     }
     let mut target_total = 0.0;
     for row in target_rows {
-        let row_value = project_value(row);
+        let row_value = project_value(row)?;
         target_total += row_value;
-        if let Some(totals) = totals_by_event.get_mut(row.held_event_id.as_str()) {
-            totals.target_total += row_value;
-            totals.target_count = totals.target_count.saturating_add(1);
-        }
+        let totals = totals_by_event
+            .entry(row.held_event_id.as_str())
+            .or_default();
+        totals.target_total += row_value;
+        totals.target_count = totals.target_count.saturating_add(1);
     }
-    if target_rows.len() < MINIMUM_TARGET_COUNT || totals_by_event.len() < MINIMUM_EVENT_COUNT {
-        return None;
-    }
+    let event_count = totals_by_event.len();
+    let target_events = totals_by_event
+        .values()
+        .filter(|event| event.target_count > 0)
+        .count();
     let reduced_effects = totals_by_event
         .into_values()
         .filter_map(|event| {
@@ -60,9 +70,21 @@ pub(super) fn event_stability(
                 .filter(|effect| effect.is_finite())
         })
         .collect::<Vec<_>>();
-    if reduced_effects.is_empty() {
-        return None;
-    }
+    let consistent = reduced_effects.len() == event_count
+        && reduced_effects
+            .iter()
+            .all(|effect| effect * full_effect > 0.0);
+    let stability = (target_rows.len() >= MINIMUM_TARGET_COUNT
+        && target_events >= MINIMUM_EVENT_COUNT)
+        .then(|| stability_score(&reduced_effects, full_effect))
+        .flatten();
+    Some(EventContrast {
+        consistent,
+        stability,
+    })
+}
+
+fn stability_score(reduced_effects: &[f64], full_effect: f64) -> Option<f64> {
     let sign = full_effect.signum();
     let same_direction_count = reduced_effects
         .iter()
@@ -207,6 +229,17 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_only_contrasting_event_does_not_count_as_support() {
+        let owned = [row(1, 1, 2), row(2, 1, 4), row(3, 2, 3), row(4, 3, 3)];
+        let [first, _, second, third] = &owned;
+        let rows = owned.iter().collect::<Vec<_>>();
+        let contrast = event_contrast(&[first, second, third], &rows, -1.0 / 3.0, |r| {
+            Some(f64::from(r.rank))
+        });
+        assert!(contrast.is_some_and(|value| !value.consistent));
+    }
+
+    #[test]
     fn event_statistics_are_deterministic_and_hide_small_samples() {
         let owned = (0..12)
             .map(|index| row(index + 1, index / 3, index % 4 + 1))
@@ -224,6 +257,9 @@ mod tests {
         assert!(
             event_bootstrap_interval("member", "accident", "driver", small_rows, compute).is_none()
         );
-        assert!(event_stability(small_rows, &rows, 0.2, |row| f64::from(row.rank)).is_none());
+        assert!(
+            event_contrast(small_rows, &rows, 0.2, |row| Some(f64::from(row.rank)))
+                .is_some_and(|event| event.stability.is_none())
+        );
     }
 }

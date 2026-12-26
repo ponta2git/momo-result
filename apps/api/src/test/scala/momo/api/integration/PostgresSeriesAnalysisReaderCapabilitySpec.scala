@@ -27,16 +27,16 @@ final class PostgresSeriesAnalysisReaderCapabilitySpec extends IntegrationSuite:
       assertEquals(
         active,
         (
-          "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
+          "[12]",
+          "[\"series-analysis-artifact-v12-full-validation-v1\"]",
           false
         ),
       )
       assertEquals(
         draining,
         (
-          "[11]",
-          "[\"series-analysis-artifact-v11-full-validation-v3\"]",
+          "[12]",
+          "[\"series-analysis-artifact-v12-full-validation-v1\"]",
           true
         ),
       )

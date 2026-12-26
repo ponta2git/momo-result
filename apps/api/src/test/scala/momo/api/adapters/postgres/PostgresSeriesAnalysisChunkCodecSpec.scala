@@ -366,7 +366,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     }
 
   checkResponseSchema(
-    "aggregate-payload-v7.json",
+    "aggregate-payload-v8.json",
     SeriesAnalysisResponseSchemas.aggregateV5,
     request,
     itemCount = 0,
@@ -501,8 +501,8 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v16",
-    11,
+    "series-analysis-v17",
+    12,
     Instant.parse("2026-08-09T00:00:00Z"),
   )
 

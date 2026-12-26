@@ -1431,7 +1431,7 @@ mod tests {
     fn shared_payload_fixtures_match_worker_contract() {
         let aggregate = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "aggregate-payload-v7.json"
+            "aggregate-payload-v8.json"
         )));
         let review = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",

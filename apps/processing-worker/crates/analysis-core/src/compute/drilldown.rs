@@ -16,7 +16,7 @@ use super::{
     DrilldownMetric,
     metrics::rank_distribution_cells,
     presentation::{member_ref_json, object, scope_summary_json},
-    signals::change_direction,
+    signals::{change_direction, compare_play_orders},
 };
 
 struct EventRankHistory {
@@ -232,32 +232,19 @@ fn play_order_breakdown(
 }
 
 fn play_order_summary(rows: &[&PlayerMatchInput], rows_by_order: &[PlayOrderBreakdown]) -> Value {
-    let ranked_rows = rows_by_order
-        .iter()
-        .filter_map(|row| row.rank_average.map(|average| (row, average)))
-        .collect::<Vec<_>>();
-    let best_entry = ranked_rows
-        .iter()
-        .min_by(|left, right| left.1.total_cmp(&right.1));
-    let worst_entry = ranked_rows
-        .iter()
-        .max_by(|left, right| left.1.total_cmp(&right.1));
-    let best_play_order = best_entry.map(|(row, _)| row.play_order);
-    let best_play_order_average_rank = best_entry.map(|(_, average)| *average);
-    let worst_play_order = worst_entry.map(|(row, _)| row.play_order);
-    let worst_play_order_average_rank = worst_entry.map(|(_, average)| *average);
-    let spread = best_play_order_average_rank
-        .zip(worst_play_order_average_rank)
-        .filter(|_| ranked_rows.len() >= 2)
-        .map(|(best_average, worst_average)| worst_average - best_average);
+    let comparison = compare_play_orders(
+        rows_by_order
+            .iter()
+            .map(|row| (row.play_order, row.rank_average, row.target_count)),
+    );
     json!({
         "targetCount": rows.len(),
         "currentAverageRank": average(rows.iter().map(|row| f64::from(row.rank))),
-        "bestPlayOrder": best_play_order,
-        "bestPlayOrderAverageRank": best_play_order_average_rank,
-        "worstPlayOrder": worst_play_order,
-        "worstPlayOrderAverageRank": worst_play_order_average_rank,
-        "spread": spread,
+        "bestPlayOrder": comparison.best,
+        "bestPlayOrderAverageRank": comparison.best_average,
+        "worstPlayOrder": comparison.worst,
+        "worstPlayOrderAverageRank": comparison.worst_average,
+        "spread": comparison.spread,
         "countsByPlayOrder": (1..=4).map(|order| json!({
             "playOrder": order,
             "matchCount": rows.iter().filter(|row| row.play_order == order).count(),

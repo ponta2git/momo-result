@@ -3,14 +3,23 @@ use serde_json::{Value, json};
 use crate::stats::round;
 
 use super::{
-    Candidate, Category, CommonTopic, PRIMARY_CONDITIONAL_COUNT,
+    Candidate, Category, CommonTopic, PRIMARY_CONDITIONAL_COUNT, REFERENCE_DRIVER_EFFECT,
     template::{symptom_metric, template},
 };
 
 pub(super) fn candidate_json(candidate: &Candidate) -> Value {
     let template = template(candidate.category, candidate.contrast.driver);
     let quality = conditional_quality_status(candidate.target_count);
-    let stability = stability_band(candidate.target_count, candidate.contrast.effect);
+    let strength = if candidate.supported_across_events {
+        evidence_strength(candidate.target_count)
+    } else {
+        "low"
+    };
+    let stability = if candidate.contrast.effect < REFERENCE_DRIVER_EFFECT && strength == "high" {
+        "medium"
+    } else {
+        strength
+    };
     let classification = classification(candidate);
     let symptom_metric = symptom_metric(candidate.category);
     let symptom_unit = if candidate.category == Category::Revenue {
@@ -18,23 +27,29 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
     } else {
         "score"
     };
-    let data_reason = format!(
-        "条件内の値が本人の通常時と異なり、{}も入賞側と下位側で差が残った候補です。件数が少ない場合は、結論ではなく次戦で確かめる仮説として扱います。",
-        candidate.contrast.driver.label(),
-    );
+    let groups = if candidate.category == Category::Revenue {
+        "勝利時と非勝利時"
+    } else {
+        "入賞時と下位時"
+    };
+    let data_reason = if candidate.supported_across_events {
+        "開催を一つずつ除いても、本人の通常時との差と両グループの平均差の向きは変わりませんでした。"
+    } else {
+        "少数の試合や一度の開催に左右される可能性があります。次の開催で試す候補です。"
+    };
     json!({
         "cardId": format!("playbook:{}:{}", candidate.member_id, candidate.category.code()),
         "classification": classification,
         "category": candidate.category.code(),
         "heading": template.heading,
-        "actionHypothesis": template.hypothesis,
+        "actionHypothesis": format!("{}。", template.heading),
         "triggerCondition": template.trigger,
         "recommendedAction": template.recommended,
         "avoidAction": template.avoid,
         "dataReason": data_reason,
         "postMatchCheck": template.post_match,
-        "plainReason": format!("{}で、入賞側と下位側の差が確認できる候補です。", candidate.contrast.driver.label()),
-        "evidenceStrength": evidence_strength(candidate.target_count),
+        "plainReason": format!("{groups}を比べると、{}がプラスでした。", candidate.contrast.driver.label()),
+        "evidenceStrength": strength,
         "targetCount": candidate.target_count,
         "evidence": [
             {
@@ -82,7 +97,10 @@ pub(super) fn common_topic_json(topic: &CommonTopic) -> Value {
 }
 
 fn classification(candidate: &Candidate) -> &'static str {
-    if candidate.target_count < PRIMARY_CONDITIONAL_COUNT || candidate.contrast.effect < 0.50 {
+    if candidate.target_count < PRIMARY_CONDITIONAL_COUNT
+        || !candidate.supported_across_events
+        || candidate.contrast.effect < REFERENCE_DRIVER_EFFECT
+    {
         "verify"
     } else if candidate.normalized_symptom < 0.0 {
         "revise"
@@ -103,16 +121,6 @@ pub(super) const fn conditional_quality_status(target_count: usize) -> &'static 
 
 const fn evidence_strength(target_count: usize) -> &'static str {
     if target_count >= 20 {
-        "high"
-    } else if target_count >= PRIMARY_CONDITIONAL_COUNT {
-        "medium"
-    } else {
-        "low"
-    }
-}
-
-fn stability_band(target_count: usize, effect: f64) -> &'static str {
-    if target_count >= 20 && effect >= 0.50 {
         "high"
     } else if target_count >= PRIMARY_CONDITIONAL_COUNT {
         "medium"

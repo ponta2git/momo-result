@@ -21,18 +21,19 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     gameTitleId,
     inputRevision: "1",
   };
+  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
     mapMasterId,
-    matchCount: 1,
+    matchCount: reviewFixture.baseline.matchCount,
     seasonMasterId,
   };
   const optionsFixture = makeSeriesAnalysisOptions();
   optionsFixture.defaultGameTitleId = gameTitleId;
   optionsFixture.titles = [
     {
-      confirmedMatchCount: 1,
+      confirmedMatchCount: analysisScope.matchCount,
       displayName: gameTitleName,
       gameTitleId,
       maps: [{ displayName: "E2Eマップ", mapMasterId }],
@@ -64,7 +65,6 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     });
     recentRankEntry.targetCount = 20;
   }
-  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
   const firstReview = reviewFixture.playbookByPlayer[0];

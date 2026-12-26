@@ -13,9 +13,9 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v19",
+  algorithmVersion: "series-analysis-v20",
   artifactId: "artifact-current",
-  artifactSchemaVersion: 13,
+  artifactSchemaVersion: 14,
   gameTitleId: "gt_momotetsu_2",
   inputRevision: "12",
   publishedAt: "2026-08-09T01:02:03.000Z",
@@ -622,7 +622,7 @@ export function makeSeriesAnalysisAggregate(
   });
 }
 
-function reviewMatch(matchIndex: number, rank: 1 | 2 | 3 | 4, value: number) {
+export function reviewMatch(matchIndex: number, rank: 1 | 2 | 3 | 4, value: number) {
   return {
     matchId: `match-${matchIndex}`,
     matchIndex,
@@ -630,6 +630,10 @@ function reviewMatch(matchIndex: number, rank: 1 | 2 | 3 | 4, value: number) {
     rank,
     value,
   };
+}
+
+function reviewCounts(favorable: number, tied: number, unfavorable: number) {
+  return { favorable, tied, unfavorable, total: favorable + tied + unfavorable };
 }
 
 export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
@@ -654,34 +658,47 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
               {
                 decision: "selected",
                 effectEstimate: 0.5,
+                eventDirections: reviewCounts(1, 0, 1),
                 metricId: "playbook.driver.destinationCount",
                 minimumEffect: 0.3,
                 negativeMean: 1,
-                positiveMean: 2.333333,
+                pairs: reviewCounts(4, 1, 1),
+                positiveMean: 7 / 3,
+                withinEventEffect: 0,
+                withinEventPairs: reviewCounts(1, 0, 1),
               },
               {
                 decision: "weaker",
                 effectEstimate: 0.5,
+                eventDirections: reviewCounts(1, 1, 0),
                 metricId: "playbook.driver.minusStationAvoidance",
                 minimumEffect: 0.5,
                 negativeMean: 1.5,
+                pairs: reviewCounts(3, 3, 0),
                 positiveMean: 1,
+                withinEventEffect: 0.5,
+                withinEventPairs: reviewCounts(1, 1, 0),
               },
               {
                 decision: "below_threshold",
-                effectEstimate: 0.166667,
+                effectEstimate: 1 / 6,
+                eventDirections: reviewCounts(0, 1, 1),
                 metricId: "playbook.driver.cardShopCount",
                 minimumEffect: 0.5,
                 negativeMean: 1,
-                positiveMean: 1.333333,
+                pairs: reviewCounts(3, 1, 2),
+                positiveMean: 4 / 3,
+                withinEventEffect: -0.5,
+                withinEventPairs: reviewCounts(0, 1, 1),
               },
             ],
             negative: { count: 2, ginjiOnly: 0, minusOnly: 1, both: 1 },
             playOrder: null,
             positive: { count: 3, ginjiOnly: 0, minusOnly: 2, both: 1 },
+            sharedWithRepresentative: null,
             split: "win",
             status: "primary",
-            symptomDifference: 0.266667,
+            symptomDifference: 4 / 15,
           },
           {
             category: "accident",
@@ -689,33 +706,42 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
             eventCount: 4,
             eventSupport: "consistent",
             examples: {
-              supporting: { positive: reviewMatch(7, 2, 2), negative: reviewMatch(5, 4, 0) },
+              supporting: { positive: reviewMatch(7, 2, 2), negative: reviewMatch(10, 4, 0) },
               counter: null,
             },
             metrics: [
               {
-                decision: "non_positive",
-                effectEstimate: -0.2,
+                decision: "weaker",
+                effectEstimate: 1 / 3,
+                eventDirections: reviewCounts(2, 0, 1),
                 metricId: "playbook.driver.revenueRankScore",
                 minimumEffect: 0.3,
-                negativeMean: 1.5,
-                positiveMean: 1.6,
+                negativeMean: 3,
+                pairs: reviewCounts(10, 0, 5),
+                positiveMean: 1.8,
+                withinEventEffect: 0.5,
+                withinEventPairs: reviewCounts(3, 0, 1),
               },
               {
                 decision: "selected",
-                effectEstimate: 1,
+                effectEstimate: 0.8,
+                eventDirections: reviewCounts(2, 1, 0),
                 metricId: "playbook.driver.destinationCount",
                 minimumEffect: 0.3,
                 negativeMean: 0,
-                positiveMean: 2,
+                pairs: reviewCounts(12, 3, 0),
+                positiveMean: 1.8,
+                withinEventEffect: 0.75,
+                withinEventPairs: reviewCounts(3, 1, 0),
               },
             ],
             negative: { count: 3, ginjiOnly: 1, minusOnly: 1, both: 1 },
             playOrder: null,
             positive: { count: 5, ginjiOnly: 1, minusOnly: 2, both: 2 },
+            sharedWithRepresentative: 5,
             split: "podium",
             status: "related",
-            symptomDifference: 0.25,
+            symptomDifference: 5 / 24,
           },
         ],
         player,
@@ -726,6 +752,7 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
           cardId: "playbook:member_ponta:revenue",
           category: "revenue",
           classification: "verify",
+          conditionCoverage: { distinctMatchCount: 8, overlappingMatchCount: 5 },
           dataReason: "収益上位5戦のうち2戦は勝ち切れていません。",
           evidence: [
             {
@@ -770,7 +797,7 @@ export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
         secondaryCards: [],
       },
     ],
-    schemaVersion: 5,
+    schemaVersion: 6,
     scope,
   };
 }
@@ -790,47 +817,64 @@ function secondaryComparison(
   return {
     category,
     classification: "verify",
-    eventCount: 2,
-    eventSupport: "event_dependent",
+    eventCount: useRank ? 4 : 3,
+    eventSupport: useRank ? "consistent" : "small_group",
     examples: {
       supporting: {
-        positive: useRank ? reviewMatch(8, 2, 1.5) : reviewMatch(11, 2, 0),
-        negative: useRank ? reviewMatch(10, 4, 3) : reviewMatch(12, 4, 2),
+        positive: reviewMatch(11, 2, useRank ? 3 : 0),
+        negative: useRank ? reviewMatch(10, 4, 4) : reviewMatch(3, 3, 1),
       },
-      counter: null,
+      counter: useRank ? { positive: reviewMatch(11, 2, 3), negative: reviewMatch(3, 3, 1) } : null,
     },
     metrics: [
       {
         decision: useRank ? "selected" : "non_positive",
-        effectEstimate: useRank ? 1 : -1,
+        effectEstimate: useRank ? 0.5 : -1,
+        eventDirections: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
         metricId: "playbook.driver.revenueRankScore",
         minimumEffect: 0.5,
-        negativeMean: useRank ? 3 : 2,
-        positiveMean: useRank ? 1.5 : 3,
+        negativeMean: useRank ? 3.25 : 1,
+        pairs: useRank ? reviewCounts(6, 0, 2) : reviewCounts(0, 0, 3),
+        positiveMean: 2.5,
+        withinEventEffect: useRank ? 1 : null,
+        withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
       },
       {
         decision: useRank ? "weaker" : "selected",
-        effectEstimate: 1,
+        effectEstimate: useRank ? 0.5 : 2 / 3,
+        eventDirections: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
         metricId: "playbook.driver.minusStationAvoidance",
         minimumEffect: 0.5,
-        negativeMean: 2,
-        positiveMean: 0,
+        negativeMean: useRank ? 0.5 : 1,
+        pairs: useRank ? reviewCounts(4, 4, 0) : reviewCounts(2, 1, 0),
+        positiveMean: useRank ? 0 : 1 / 3,
+        withinEventEffect: useRank ? 1 : null,
+        withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
       },
       {
-        decision: "non_positive",
-        effectEstimate: 0,
+        decision: useRank ? "below_threshold" : "weaker",
+        effectEstimate: useRank ? 0.25 : 2 / 3,
+        eventDirections: useRank ? reviewCounts(0, 1, 0) : reviewCounts(0, 0, 0),
         metricId: "playbook.driver.cardShopCount",
-        minimumEffect: 0.3,
-        negativeMean: 1,
-        positiveMean: 1,
+        minimumEffect: useRank ? 0.3 : 0.5,
+        negativeMean: useRank ? 0.75 : 0,
+        pairs: useRank ? reviewCounts(2, 6, 0) : reviewCounts(2, 1, 0),
+        positiveMean: useRank ? 1 : 2 / 3,
+        withinEventEffect: useRank ? 0 : null,
+        withinEventPairs: useRank ? reviewCounts(0, 1, 0) : reviewCounts(0, 0, 0),
       },
     ],
-    negative: { count: 3, ginjiOnly: 0, minusOnly: 2, both: 1 },
+    negative: useRank
+      ? { count: 4, ginjiOnly: 1, minusOnly: 1, both: 1 }
+      : { count: 1, ginjiOnly: 0, minusOnly: 1, both: 0 },
     playOrder: null,
-    positive: { count: 2, ginjiOnly: 1, minusOnly: 0, both: 0 },
+    positive: useRank
+      ? { count: 2, ginjiOnly: 1, minusOnly: 0, both: 0 }
+      : { count: 3, ginjiOnly: 1, minusOnly: 1, both: 0 },
+    sharedWithRepresentative: null,
     split: "podium",
     status: "secondary",
-    symptomDifference: -0.3,
+    symptomDifference: useRank ? -2 / 3 : 7 / 12,
   };
 }
 
@@ -858,6 +902,9 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
       card.actionHypothesis = `${displayName}の補助仮説${index + 1}。`;
       card.heading = card.actionHypothesis;
       card.relatedCategories = [];
+      card.targetCount = useRank ? 6 : 4;
+      card.supportCount = useRank ? 2 : 1;
+      card.conditionCoverage = { distinctMatchCount: card.targetCount, overlappingMatchCount: 0 };
       card.triggerCondition = useRank ? "目的地に着けていないとき。" : "前戦が下位のとき。";
       card.recommendedAction = useRank ? "物件購入で収益順位を守る。" : "マイナス駅を避ける。";
       card.avoidAction = "移動距離だけで経路を選ぶこと。";
@@ -867,16 +914,20 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
         ...card.evidence[0],
         label: "条件内と本人基準の差",
         metricId: `playbook.${category}.rankScoreDifference`,
+        targetCount: card.targetCount,
         unit: "score",
         value: comparison.symptomDifference,
       };
       card.evidence[1] = {
         ...card.evidence[1],
+        denominator: card.targetCount,
         effectEstimate: selected.effectEstimate,
         label: useRank ? "物件収益順位スコア差" : "マイナス駅の平均回数差（下位 − 入賞）",
         metricId: selected.metricId,
+        supportCount: card.supportCount,
+        targetCount: card.targetCount,
         unit: useRank ? "score" : "count",
-        value: useRank ? 1.5 : 2,
+        value: useRank ? 0.75 : 2 / 3,
       };
       return card;
     });

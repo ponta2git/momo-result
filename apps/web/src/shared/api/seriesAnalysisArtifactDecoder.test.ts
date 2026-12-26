@@ -17,12 +17,12 @@ import aggregateFixture from "../../../../../docs/schemas/fixtures/series-analys
 import drilldownFixture from "../../../../../docs/schemas/fixtures/series-analysis/drilldown-payload-v4.json";
 import evidenceDrilldownFixture from "../../../../../docs/schemas/fixtures/series-analysis/expected-rank-gap-evidence-drilldown-payload-v4.json";
 import matchContextFixture from "../../../../../docs/schemas/fixtures/series-analysis/match-context-payload-v1.json";
-import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v5.json";
+import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v6.json";
 
 const artifact = {
-  algorithmVersion: "series-analysis-v19",
+  algorithmVersion: "series-analysis-v20",
   artifactId: "artifact-1",
-  artifactSchemaVersion: 13,
+  artifactSchemaVersion: 14,
   gameTitleId: "title-1",
   inputRevision: "1",
   publishedAt: "2026-08-29T00:00:00Z",
@@ -86,7 +86,7 @@ describe("series analysis artifact response decoder", () => {
   ] as const)("%s accepts only the current artifact generation", async (kind, fixture) => {
     const response = artifactResponse(fixture);
     await expect(decodeSeriesAnalysisArtifact(kind, response)).resolves.toBe(response);
-    for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99]) {
+    for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 99]) {
       await expect(
         decodeSeriesAnalysisArtifact(kind, {
           ...response,
@@ -106,7 +106,7 @@ describe("series analysis artifact response decoder", () => {
 
   it.each([
     ["aggregateV5", aggregateFixture, [3, 4, 5, 6, 7]],
-    ["reviewV3", reviewFixture, [3, 4]],
+    ["reviewV3", reviewFixture, [3, 4, 5]],
   ] as const)("%s rejects obsolete payload generations", async (kind, fixture, versions) => {
     const response = artifactResponse(fixture);
     for (const schemaVersion of versions) {

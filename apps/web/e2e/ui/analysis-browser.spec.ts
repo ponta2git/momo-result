@@ -151,7 +151,9 @@ test("opens a saved match from the playbook comparison on mobile", async ({ anal
   await expect(dialog).toContainText("勝利3戦で平均2.33回、非勝利2戦で平均1回");
   const metrics = dialog.getByRole("button", { name: "指標の採用理由と確からしさ" });
   await metrics.click();
+  await expect(dialog).toContainText("全2組のうち、傾向に沿う1組、同値0組、逆向き1組");
   await dialog.getByRole("button", { name: "根拠と反例の試合" }).press("Enter");
+  await expect(dialog).toContainText("傾向に沿う4組、同値1組、逆向き1組");
   await expect(dialog.getByRole("heading", { name: "反例" })).toBeVisible();
   const matchLink = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
   await matchLink.click();

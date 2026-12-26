@@ -6,6 +6,7 @@ import {
   evidenceStrengthLabel,
   formatDateTime,
   formatDecimal,
+  formatInteger,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
@@ -95,8 +96,16 @@ function formatMeans({ positiveMean, negativeMean }: Metric) {
   };
 }
 
+function formatDelta(value: number) {
+  if (value === 0) return "0";
+  if (formatDecimal(Math.abs(value)) === "0") {
+    return value > 0 ? "0より大きく0.01未満" : "−0.01より大きく0未満";
+  }
+  return formatDecimal(value);
+}
+
 function effectLabel(metric: Metric) {
-  const effect = formatDecimal(metric.effectEstimate);
+  const effect = formatDelta(metric.effectEstimate);
   const minimum = formatDecimal(metric.minimumEffect);
   if (metric.decision === "below_threshold" && effect === minimum) {
     return `Cliffのδは下限の${minimum}未満`;
@@ -143,7 +152,12 @@ export function SeriesAnalysisReviewEvidence({
           summary={`同じ行動を試せるほかの条件（${card.relatedCategories.length}件）`}
         >
           <div className="grid gap-4">
-            <p className={contentText.supporting}>同じ試合が複数の条件に含まれることがあります。</p>
+            <p className={contentText.supporting}>
+              代表条件とほかの条件を合わせて、重複を除くと全
+              {formatInteger(card.conditionCoverage.distinctMatchCount)}戦。うち
+              {formatInteger(card.conditionCoverage.overlappingMatchCount)}
+              戦が複数の条件に当てはまります。
+            </p>
             {card.relatedCategories.map((category) => (
               <ConditionEvidence
                 comparison={comparisonFor(category)}
@@ -178,6 +192,7 @@ function ConditionEvidence({
     negative,
     playOrder,
     positive,
+    sharedWithRepresentative,
     split,
   } = comparison;
   const condition =
@@ -190,6 +205,7 @@ function ConditionEvidence({
   return (
     <section aria-label={condition} className="grid min-w-0 gap-1">
       <h3 className={contentText.heading}>
+        {card?.relatedCategories.length ? "代表条件・" : null}
         {condition}
         {!card && classification ? `・${classificationLabel(classification)}` : null}
       </h3>
@@ -210,6 +226,11 @@ function ConditionEvidence({
         </p>
       ) : (
         <>
+          {sharedWithRepresentative === null ? null : (
+            <p className={contentText.supporting}>
+              代表条件と重なる試合は{formatInteger(sharedWithRepresentative)}戦です。
+            </p>
+          )}
           <p>本人基準との差 {symptomDifference(comparison.symptomDifference, split === "win")}</p>
           {eventSupport ? (
             <p className={contentText.supporting}>{eventSupportLabels[eventSupport]}</p>
@@ -222,6 +243,16 @@ function ConditionEvidence({
         summary="根拠と反例の試合"
       >
         <div className="grid gap-3">
+          <div>
+            <h4 className={contentText.heading}>
+              {label}を比べた全{formatInteger(selected.pairs.total)}組
+            </h4>
+            <p>{pairBreakdown(selected.pairs)}</p>
+            <p className={contentText.supporting}>
+              {groups.positive}と{groups.negative}
+              から1戦ずつ選んだ全組です。同じ試合が複数の組に入ることがあります。
+            </p>
+          </div>
           <MatchPair
             category={category}
             kind="supporting"
@@ -261,6 +292,7 @@ function ConditionEvidence({
             <MetricDecision groups={groups} key={metric.metricId} metric={metric} />
           ))}
           {card ? <CardEvidence card={card} /> : null}
+          <WithinEventComparison groups={groups} metric={selected} />
           <div>
             <h4 className={contentText.heading}>銀次の被害かマイナス駅があった試合</h4>
             {(["positive", "negative"] as const).map((side) => (
@@ -274,6 +306,46 @@ function ConditionEvidence({
         </div>
       </Disclosure>
     </section>
+  );
+}
+
+function pairBreakdown({ favorable, tied, unfavorable }: Metric["pairs"]) {
+  return `傾向に沿う${formatInteger(favorable)}組、同値${formatInteger(tied)}組、逆向き${formatInteger(unfavorable)}組`;
+}
+
+function WithinEventComparison({
+  groups,
+  metric,
+}: {
+  groups: (typeof outcomes)[Comparison["split"]];
+  metric: Metric;
+}) {
+  const { withinEventPairs, withinEventEffect, eventDirections } = metric;
+  return (
+    <div>
+      <h4 className={contentText.heading}>{metrics[metric.metricId].label}を同じ開催内で比較</h4>
+      {withinEventEffect === null ? (
+        <p>
+          {groups.positive}と{groups.negative}が両方ある開催がなく、比較できません。
+        </p>
+      ) : (
+        <>
+          <p>
+            全{formatInteger(withinEventPairs.total)}組のうち、{pairBreakdown(withinEventPairs)}
+            （Cliffのδ {formatDelta(withinEventEffect)}）
+          </p>
+          <p>
+            比較できた{formatInteger(eventDirections.total)}開催のうち、開催ごとのδが正の開催は
+            {formatInteger(eventDirections.favorable)}件、ゼロは
+            {formatInteger(eventDirections.tied)}件、負は
+            {formatInteger(eventDirections.unfavorable)}件です。
+          </p>
+        </>
+      )}
+      <p className={contentText.supporting}>
+        同じ開催内での比較は参考情報です。開催を一つずつ除いて傾向を確かめる判定には使いません。
+      </p>
+    </div>
   );
 }
 
@@ -407,7 +479,7 @@ function CardEvidence({ card }: { card: SeriesAnalysisPlaybookCard }) {
       })}
       {driver.method ? (
         <p className={contentText.supporting}>
-          採用指標のCliffのδの95%区間は{formatDecimal(driver.confidenceLow)}〜
+          開催をまたぐ組も含めた全組でのCliffのδの95%区間は{formatDecimal(driver.confidenceLow)}〜
           {formatDecimal(driver.confidenceHigh)}です（開催単位の再標本化）。
         </p>
       ) : null}

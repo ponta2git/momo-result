@@ -49,6 +49,12 @@ export function prefillFromDraftSummary(
 
   return {
     ...base,
+    // Confirmation requires the attached references even when OCR produced no readings.
+    draftIds: {
+      ...(summary.totalAssetsDraftId ? { totalAssets: summary.totalAssetsDraftId } : {}),
+      ...(summary.revenueDraftId ? { revenue: summary.revenueDraftId } : {}),
+      ...(summary.incidentLogDraftId ? { incidentLog: summary.incidentLogDraftId } : {}),
+    },
     gameTitleId: summary.gameTitleId ?? base.gameTitleId,
     heldEventId: summary.heldEventId ?? base.heldEventId,
     mapMasterId: summary.mapMasterId ?? base.mapMasterId,

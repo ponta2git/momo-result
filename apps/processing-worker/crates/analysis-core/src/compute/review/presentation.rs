@@ -22,6 +22,7 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
     };
     let classification = classification(candidate);
     let symptom_metric = symptom_metric(candidate.category);
+    let driver_label = candidate.contrast.driver.label(candidate.category);
     let symptom_unit = if candidate.category == Category::Revenue {
         "rate"
     } else {
@@ -48,7 +49,7 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
         "avoidAction": template.avoid,
         "dataReason": data_reason,
         "postMatchCheck": template.post_match,
-        "plainReason": format!("{groups}を比べると、{}がプラスでした。", candidate.contrast.driver.label()),
+        "plainReason": format!("{groups}を比べると、{driver_label}がプラスでした。"),
         "evidenceStrength": strength,
         "targetCount": candidate.target_count,
         "evidence": [
@@ -64,7 +65,7 @@ pub(super) fn candidate_json(candidate: &Candidate) -> Value {
             },
             {
                 "metricId": candidate.contrast.driver.metric_id(),
-                "label": candidate.contrast.driver.label(),
+                "label": driver_label,
                 "unit": candidate.contrast.driver.unit(),
                 "value": round(candidate.contrast.mean_difference, 6),
                 "effectEstimate": round(candidate.contrast.effect, 6),

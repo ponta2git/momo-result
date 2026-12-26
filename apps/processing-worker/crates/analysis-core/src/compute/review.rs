@@ -48,7 +48,7 @@ enum Category {
 enum Driver {
     RevenueRank,
     Destination,
-    IncidentAvoidance,
+    MinusStationAvoidance,
     CardShop,
 }
 
@@ -557,21 +557,22 @@ const fn drivers(category: Category) -> &'static [Driver] {
     match category {
         Category::Revenue => &[
             Driver::Destination,
-            Driver::IncidentAvoidance,
+            Driver::MinusStationAvoidance,
             Driver::CardShop,
         ],
         Category::Destination | Category::PlayOrder | Category::Recovery => &[
             Driver::RevenueRank,
-            Driver::IncidentAvoidance,
+            Driver::MinusStationAvoidance,
             Driver::CardShop,
         ],
-        Category::Assets | Category::Ginji | Category::DestinationPositive | Category::Accident => {
-            &[
-                Driver::RevenueRank,
-                Driver::Destination,
-                Driver::IncidentAvoidance,
-            ]
-        }
+        Category::Assets | Category::Ginji | Category::DestinationPositive => &[
+            Driver::RevenueRank,
+            Driver::Destination,
+            Driver::MinusStationAvoidance,
+        ],
+        // Within "Ginji or minus station", no minus stops implies a Ginji encounter.
+        // Comparing these groups cannot isolate avoiding a minus station.
+        Category::Accident => &[Driver::RevenueRank, Driver::Destination],
     }
 }
 
@@ -593,9 +594,7 @@ fn driver_value(
     match driver {
         Driver::RevenueRank => revenue_rank_score(revenue_ranks, row),
         Driver::Destination => Some(f64::from(row.incidents.destination)),
-        Driver::IncidentAvoidance => {
-            Some(-(f64::from(row.incidents.suri_no_ginji) + f64::from(row.incidents.minus_station)))
-        }
+        Driver::MinusStationAvoidance => Some(-f64::from(row.incidents.minus_station)),
         Driver::CardShop => Some(f64::from(row.incidents.card_shop)),
     }
 }
@@ -925,7 +924,7 @@ mod tests {
         second.incidents.minus_station = 1;
         assert_eq!(
             check(&bad).map(|value| value.driver),
-            Some(Driver::IncidentAvoidance)
+            Some(Driver::MinusStationAvoidance)
         );
         // With an outlier, positive δ alone can contradict the reported mean.
         assert!(shop_candidate(&[1, 1], &[0, 0, 0, 0, 0, 20], false).is_none());
@@ -1000,16 +999,103 @@ mod tests {
     }
 
     #[test]
-    fn incident_avoidance_handles_full_i32_counts_without_overflow() {
-        let mut extreme = row(1, 1, 1);
-        extreme.incidents.suri_no_ginji = i32::MAX;
-        extreme.incidents.minus_station = i32::MAX;
-        let values = driver_values(Driver::IncidentAvoidance, &[&extreme], &BTreeMap::new());
-        let expected = -2.0 * f64::from(i32::MAX);
+    fn ginji_cannot_justify_or_mask_minus_station_advice() {
+        let proposal = |ginji: [i32; 3], minus: [i32; 3]| {
+            let mut rows = [row(1, 1, 2), row(2, 1, 3), row(3, 1, 4), row(4, 1, 1)];
+            for ((game, suri_no_ginji), minus_station) in rows.iter_mut().zip(ginji).zip(minus) {
+                game.incidents = IncidentCounts {
+                    minus_station,
+                    suri_no_ginji,
+                    ..IncidentCounts::default()
+                };
+            }
+            let baseline = rows.iter().collect::<Vec<_>>();
+            let ranks = competition_ranks_by_match(&baseline, |game| game.revenue_man_yen);
+            player_candidates("member-1", &baseline, &ranks)
+                .iter()
+                .find(|candidate| candidate.category == Category::Destination)
+                .map(candidate_json)
+        };
         assert!(
-            values
-                .first()
-                .is_some_and(|value| (*value - expected).abs() < f64::EPSILON)
+            proposal([0, 2, 2], [0, 0, 0]).is_none(),
+            "only Ginji differs"
+        );
+        assert!(
+            proposal([0, 2, 2], [1, 0, 0]).is_none(),
+            "minus stops go the other way"
+        );
+        let card = proposal([5, 2, 2], [0, 1, 2]).unwrap_or_default();
+        assert_eq!(
+            card.pointer("/evidence/1/metricId"),
+            Some(&json!("playbook.driver.minusStationAvoidance"))
+        );
+        assert_eq!(card.pointer("/evidence/1/value"), Some(&json!(1.5)));
+        assert_eq!(
+            card.pointer("/evidence/1/effectEstimate"),
+            Some(&json!(1.0))
+        );
+        assert_eq!(card.get("classification"), Some(&json!("verify")));
+        for field in [
+            "actionHypothesis",
+            "triggerCondition",
+            "recommendedAction",
+            "avoidAction",
+            "postMatchCheck",
+        ] {
+            assert!(
+                card.get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains("マイナス駅") && !s.contains("銀次")),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn revenue_compares_minus_stops_against_all_non_wins_including_second_place() {
+        let mut games = [row(1, 1, 1), row(2, 1, 2), row(3, 1, 2), row(4, 1, 4)];
+        let [_, second, other_second, _] = &mut games;
+        second.incidents.minus_station = 1;
+        other_second.incidents.minus_station = 3;
+        // Only the fourth game has another player ahead on revenue.
+        let leader = row(4, 2, 1);
+        let baseline = games.iter().collect::<Vec<_>>();
+        let mut all = baseline.clone();
+        all.push(&leader);
+        let ranks = competition_ranks_by_match(&all, |game| game.revenue_man_yen);
+        let card = player_candidates("member-1", &baseline, &ranks)
+            .iter()
+            .find(|candidate| candidate.category == Category::Revenue)
+            .map(candidate_json)
+            .unwrap_or_default();
+        assert_eq!(card.get("targetCount"), Some(&json!(3)));
+        assert_eq!(card.pointer("/evidence/1/value"), Some(&json!(2.0)));
+        assert_eq!(card.pointer("/evidence/1/unit"), Some(&json!("count")));
+        assert!(
+            card.pointer("/evidence/1/label")
+                .and_then(Value::as_str)
+                .is_some_and(|label| label.contains("非勝利 − 勝利"))
+        );
+    }
+
+    #[test]
+    fn accident_does_not_reward_substituting_ginji_for_a_minus_stop() {
+        let mut good = row(1, 1, 2);
+        good.incidents.suri_no_ginji = 1;
+        good.incidents.destination = 0;
+        let mut bad = row(2, 1, 4);
+        let mut other_bad = row(3, 1, 3);
+        bad.incidents.minus_station = 2;
+        other_bad.incidents.minus_station = 1;
+        let negative = [&bad, &other_bad];
+        assert!(
+            strongest_driver(Category::Accident, &[&good], &negative, &BTreeMap::new()).is_none()
+        );
+        good.incidents.destination = 1;
+        assert_eq!(
+            strongest_driver(Category::Accident, &[&good], &negative, &BTreeMap::new())
+                .map(|c| c.driver),
+            Some(Driver::Destination)
         );
     }
 

@@ -218,7 +218,7 @@ final class PostgresMatchesRepositorySpec extends PostgresMatchFixtures
       _ <- seedSecondTitle
       _ <- sql"""
         UPDATE series_analysis_title_states
-        SET algorithm_version = 'series-analysis-v17',
+        SET algorithm_version = 'series-analysis-v18',
             artifact_schema_version = 12,
             validation_contract_id = 'series-analysis-artifact-v12-full-validation-v1'
         WHERE game_title_id IN ($gameTitleId, $secondGameTitleId)

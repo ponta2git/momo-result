@@ -1,5 +1,7 @@
 package momo.api.adapters.postgres
 
+import java.util.UUID
+
 import cats.effect.IO
 import cats.syntax.all.*
 import org.typelevel.doobie.implicits.*
@@ -336,6 +338,63 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(next.blockingUnknown, 0)
         assertEquals(next.budget, view.budget)
         assertEquals(renewed.status, "ready")
+    }
+
+  test("before dispatch a budget refusal reports the full quote even without attempts"):
+    withLedger {
+      for
+        initial <- ready
+        _ <- sql"""
+          INSERT INTO series_insight_batches (
+            id, game_title_id, artifact_id, config_key, mode, target_count, required_micros,
+            status, available_micros, finished_at
+          )
+          SELECT gen_random_uuid(), game_title_id, $publication, config_key, 'fill',
+                 ${initial.fill.targets}, ${initial.fill.maxMicros}, 'insufficient', 170000, now()
+          FROM series_insight_controls
+        """.update.run.transact(transactor)
+        view <- overview
+      yield
+        val batch = view.latestBatch.getOrElse(fail("missing refused batch"))
+        assertEquals(batch.requiredMicros, initial.fill.maxMicros)
+        assertEquals(batch.availableMicros, Some(170000L))
+        assertEquals(batch.cancelled, 0)
+    }
+
+  test("month rollover compares only the two unsent attempts against the next month's balance"):
+    withLedger {
+      val batchId = UUID.randomUUID()
+      for
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- startBatch(accepted.requestId, batchId, 3).transact(transactor)
+        // One attempt was charged in the original month. The remaining two could not roll over.
+        _ <-
+        (sql"""
+          UPDATE series_insight_attempts SET status = 'succeeded', charged_micros = 12000,
+            lease_id = NULL, lease_until = NULL, finished_at = now()
+          WHERE batch_id = $batchId AND status = 'sending'
+        """.update.run *> sql"""
+          UPDATE series_insight_attempts SET status = 'cancelled', charged_micros = 0,
+            lease_id = NULL, lease_until = NULL, finished_at = now()
+          WHERE batch_id = $batchId AND status IN ('leased','queued')
+        """.update.run *> sql"""
+          UPDATE series_insight_batches SET status = 'insufficient',
+            available_micros = 170000, finished_at = now() WHERE id = $batchId
+        """.update.run).transact(transactor)
+        view <- overview
+        stored <- sql"SELECT required_micros FROM series_insight_batches WHERE id = $batchId"
+          .query[Long].unique.transact(transactor)
+      yield
+        val batch = view.latestBatch.getOrElse(fail("missing rollover refusal"))
+        assertEquals(stored, 420000L)
+        assertEquals(batch.requiredMicros, 280000L)
+        assertEquals(batch.availableMicros, Some(170000L))
+        assertEquals(batch.targets, 3)
+        assertEquals(batch.succeeded, 1)
+        assertEquals(batch.cancelled, 2)
+        assertEquals(view.budget.spentMicros, 12000L)
+        assertEquals(view.budget.reservedMicros, 0L)
     }
 
   test("a current success reduces fill only and keeps the final charge after a setting change"):

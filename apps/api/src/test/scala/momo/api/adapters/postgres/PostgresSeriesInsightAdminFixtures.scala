@@ -194,7 +194,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
     (startBatch(requestId, batch, 1) *> outcome).void.transact(transactor)
 
   // With the complete scope list one attempt is sending, one leased and the rest queued.
-  private def startBatch(requestId: String, batch: UUID, size: Int): ConnectionIO[Unit] =
+  protected def startBatch(requestId: String, batch: UUID, size: Int): ConnectionIO[Unit] =
     val request = UUID.fromString(requestId)
     (sql"""
       INSERT INTO series_insight_budgets(month)

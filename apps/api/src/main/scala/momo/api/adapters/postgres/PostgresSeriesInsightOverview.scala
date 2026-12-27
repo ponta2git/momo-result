@@ -135,9 +135,15 @@ private[postgres] object PostgresSeriesInsightOverview:
       FROM series_insight_requests WHERE game_title_id = $title
     """.query[Activity].unique
 
+  // On rollover the new month's balance covers only unsent work. A refusal before admission
+  // has no attempts at all, so its required amount stays the full immutable batch quote.
   private def batch(title: UUID): ConnectionIO[Option[Batch]] =
     sql"""
-      SELECT b.status, b.target_count, b.required_micros, b.available_micros,
+      SELECT b.status, b.target_count,
+        coalesce((sum(a.max_micros) FILTER (
+          WHERE b.status = 'insufficient' AND a.status = 'cancelled'
+        ))::bigint, b.required_micros),
+        b.available_micros,
         count(*) FILTER (WHERE a.status = 'succeeded')::int,
         count(*) FILTER (WHERE a.status IN ('failed','settled'))::int,
         count(*) FILTER (WHERE a.status IN ('queued','leased','sending'))::int,

@@ -108,6 +108,15 @@ export function seriesAnalysisAggregateQueryOptions(query: SeriesAnalysisQuery |
   });
 }
 
+/** Any prerequisite can withdraw access before the review itself is fetched. */
+export function reviewWithdrawal(error: unknown) {
+  if (!error) return undefined;
+  const problem = normalizeUnknownApiError(error);
+  return problem.status === 401 || problem.status === 403 || problem.status === 410
+    ? problem
+    : undefined;
+}
+
 export function seriesAnalysisReviewQueryOptions(
   query: SeriesAnalysisReviewQuery | undefined,
   enabled = true,
@@ -119,19 +128,17 @@ export function seriesAnalysisReviewQueryOptions(
       try {
         return await getSeriesAnalysisReview(query, { signal });
       } catch (error) {
-        const problem = normalizeUnknownApiError(error);
-        // Replace the cached publication on withdrawal. A later transient error must not
-        // restore the last response, including its previously authorised match examples.
-        if (problem.status === 401 || problem.status === 403 || problem.status === 410) {
-          return { unavailable: problem };
-        }
+        // A later transport failure must not restore withdrawn match examples.
+        const problem = reviewWithdrawal(error);
+        if (problem) return { unavailable: problem };
         throw error;
       }
     },
     enabled: enabled && query !== undefined,
-    placeholderData: keepPreviousData,
     retry: false,
-    // The reading and the previous edition's eligibility may change after publication.
+    // A return from a match must verify the reading again before restoring its open dialog.
+    // Only the active view owns the mutable publication. Its calculation stays cached.
+    gcTime: 0,
     staleTime: 0,
   });
 }

@@ -75,17 +75,27 @@ export function useSeriesAnalysisDisplay({
     resolution: bundleResolution,
     selection,
   });
-  const nextAcceptedBundle = reads.reviewWithdrawn
-    ? undefined
-    : adoption.bundle && !sameSeriesAnalysisDisplayBundle(acceptedBundle, adoption.bundle)
+  const adopted =
+    adoption.bundle && !sameSeriesAnalysisDisplayBundle(acceptedBundle, adoption.bundle)
       ? adoption.bundle
       : acceptedBundle;
+  // The review query retains its last success on transient errors. Only that verified
+  // response can authorise its citations, including which previous reading is still valid.
+  const nextAcceptedBundle =
+    adopted?.kind === "review" &&
+    activeView === "review" &&
+    (candidate?.kind !== "review" || candidate.review !== adopted.review)
+      ? undefined
+      : adopted;
   if (nextAcceptedBundle !== acceptedBundle) setAcceptedBundle(nextAcceptedBundle);
 
   // Controls stay urgent while a new immutable snapshot renders in the background.
   const deferred = useDeferredValue(nextAcceptedBundle);
-  // A deferred render may still hold the retired article while publication recovery runs.
-  const deferredBundle = nextAcceptedBundle ? deferred : undefined;
+  // A review may lose its active dialog or its authorisation. Never defer that change.
+  const deferredBundle =
+    !nextAcceptedBundle || (activeView === "review" && deferred?.kind === "review")
+      ? nextAcceptedBundle
+      : deferred;
   // A definitive invalidation cannot reappear through a deferred predecessor.
   if (matchContext.unavailable && !contextInvalidationPending) {
     setContextInvalidationPending(true);

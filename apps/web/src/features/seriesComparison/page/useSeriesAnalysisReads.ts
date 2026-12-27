@@ -6,6 +6,7 @@ import { planSeriesAnalysisRead } from "@/features/seriesComparison/model/series
 import type { SeriesAnalysisReadPlan } from "@/features/seriesComparison/model/seriesAnalysisReadPlan";
 import { refreshSeriesAnalysis } from "@/features/seriesComparison/model/seriesAnalysisRefresh";
 import { seriesAnalysisScopeIdentityQuery } from "@/features/seriesComparison/model/seriesAnalysisScopeIdentity";
+import { normalizeSeriesAnalysisView } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import type {
   SeriesAnalysisSelection,
   SeriesAnalysisViewId,
@@ -23,6 +24,7 @@ import type {
 } from "@/shared/api/seriesAnalysis";
 import { readSeriesAnalysisMatchContext } from "@/shared/api/seriesAnalysisMatchContextState";
 import {
+  reviewWithdrawal,
   seriesAnalysisOptionsQueryOptions,
   seriesAnalysisAggregateQueryOptions,
   seriesAnalysisMatchContextQueryOptions,
@@ -43,7 +45,6 @@ type SeriesAnalysisReads = {
   active: SeriesAnalysisReadActivity & { failed: boolean };
   aggregate: SeriesComparisonAggregate | undefined;
   review: SeriesComparisonReviewV3 | undefined;
-  reviewWithdrawn: boolean;
   outlook: SeriesAnalysisOutlookSummary | undefined;
   scope: SeriesAnalysisReadActivity & { state: SeriesAnalysisScopeStatus["state"] | undefined };
   matchContext: {
@@ -114,13 +115,23 @@ export function useSeriesAnalysisReads({
     [activeView, deferredSelection, publishedArtifactId, scopeQuery.data?.state, selection],
   );
   const aggregateParams = plan.kind === "analysis" ? plan.query : undefined;
-  const reviewParams = plan.kind === "review" ? plan.query : undefined;
   const outlookParams = plan.kind === "outlook" ? plan.query : undefined;
   const matchContextParams = "matchContext" in plan ? plan.matchContext : undefined;
+  const matchContextQuery = useQuery(seriesAnalysisMatchContextQueryOptions(matchContextParams));
+  const matchContext = readSeriesAnalysisMatchContext(matchContextQuery);
+  const contextWithdrawal = activeView === "review" && reviewWithdrawal(matchContext.error);
+  // Detach on definitive refusal. Keep observing through network errors so a correction
+  // or deletion can still reset the live review before its next successful read.
+  const reviewParams =
+    plan.kind === "review" &&
+    !reviewWithdrawal(statusQuery.error) &&
+    !reviewWithdrawal(scopeQuery.error) &&
+    !contextWithdrawal
+      ? plan.query
+      : undefined;
   const aggregateQuery = useQuery(seriesAnalysisAggregateQueryOptions(aggregateParams));
   const reviewQuery = useQuery(seriesAnalysisReviewQueryOptions(reviewParams));
   const outlookQuery = useQuery(seriesAnalysisOutlookSummaryQueryOptions(outlookParams));
-  const matchContextQuery = useQuery(seriesAnalysisMatchContextQueryOptions(matchContextParams));
   const { refetch: refetchAggregate } = aggregateQuery;
   const { refetch: refetchReview } = reviewQuery;
   const { refetch: refetchOutlook } = outlookQuery;
@@ -143,12 +154,8 @@ export function useSeriesAnalysisReads({
           : seriesAnalysisKeys.aggregate(aggregateParams),
     [activeView, aggregateParams, outlookParams, reviewParams],
   );
-  const matchContext = readSeriesAnalysisMatchContext(matchContextQuery);
   const withdrawal =
-    reviewParams &&
-    !reviewQuery.isPlaceholderData &&
-    reviewQuery.data &&
-    "unavailable" in reviewQuery.data
+    reviewQuery.data && "unavailable" in reviewQuery.data
       ? reviewQuery.data.unavailable
       : undefined;
   const activeError = activeQuery.error ?? withdrawal;
@@ -274,7 +281,6 @@ export function useSeriesAnalysisReads({
     },
     aggregate: aggregateQuery.data,
     review: reviewQuery.data && "players" in reviewQuery.data ? reviewQuery.data : undefined,
-    reviewWithdrawn: withdrawal !== undefined,
     outlook: outlookQuery.data,
     scope: {
       state: scopeQuery.data?.state,
@@ -299,7 +305,10 @@ export function useSeriesAnalysisReads({
     },
     refresh,
     canRefresh: activeQueryParams !== undefined || scopeQueryParams !== undefined,
-    hasError: resourceFailed || shouldShowQueryError(scopeQuery),
+    hasError:
+      resourceFailed ||
+      shouldShowQueryError(scopeQuery) ||
+      Boolean(contextWithdrawal && !matchContextQuery.isFetching),
     status: {
       data: statusData,
       hasError: statusFailed,
@@ -331,9 +340,10 @@ export function useSeriesAnalysisSelectionReads(requested: SeriesAnalysisSelecti
     void refetchOptions();
     if (identityEnabled) void refetchIdentity();
   }, [identityEnabled, refetchIdentity, refetchOptions]);
+  const reviewing = normalizeSeriesAnalysisView(requested.view) === "review";
   return {
-    options: optionsQuery.data,
-    identity: identityQuery.data,
+    options: reviewing && reviewWithdrawal(optionsQuery.error) ? undefined : optionsQuery.data,
+    identity: reviewing && reviewWithdrawal(identityQuery.error) ? undefined : identityQuery.data,
     identityFailed: identityQuery.isError,
     failed: shouldShowQueryError(optionsQuery) || shouldShowQueryError(identityQuery),
     loading: isInitialQueryLoading(optionsQuery),

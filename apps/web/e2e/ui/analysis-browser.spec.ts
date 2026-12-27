@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import { createDeferred } from "../../src/test/deferred";
 import { installAnalysisResponses } from "./fixtures/analysis";
 import { confirmedContext } from "./fixtures/records";
 import { expect, installUiAuth, test as base } from "./support";
@@ -170,7 +171,28 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   const link = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
   await link.click();
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
-  await page.goBack();
+  // The article is mutable even while the pinned calculation stays the same.
+  // Do not restore the dialog until the API confirms that its previous reading still exists.
+  const recheck = createDeferred();
+  await page.route(/\/v3\/review(?:\?.*)?$/u, async (route) => {
+    await recheck.promise;
+    await route.fallback();
+  });
+  try {
+    const reading = page.waitForRequest((request) =>
+      new URL(request.url()).pathname.endsWith("/v3/review"),
+    );
+    await page.goBack();
+    await reading;
+    await expect(page.getByRole("tab", { name: "次戦に備える" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "最新の状態に戻る" })).toHaveCount(0);
+  } finally {
+    recheck.resolve();
+  }
   await expect(link).toBeFocused();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "最新の状態に戻る" }).click();

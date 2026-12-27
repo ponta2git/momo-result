@@ -469,6 +469,18 @@ fn player_copy_distinguishes_risk_from_outcome() -> Result<(), PrepareError> {
             "相手が先着を狙える場面でも、実際に先着したときに目的地が変わります。",
         ),
         (
+            "/answer/actions/0/switch",
+            "直後の相手が届く見込みなら目的地は切り替わります。",
+            "assumed_arrival",
+            "直後の相手が届きそうでも、実際にゴールした時点で目的地が変わります。",
+        ),
+        (
+            "/answer/check",
+            "両者の比較が可能です。",
+            "processing_comment",
+            "次の試合後には、到着回数と相手との差を比較できます。",
+        ),
+        (
             "/answer/question",
             "どの手を選びますか？",
             "missing_decision",

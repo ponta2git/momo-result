@@ -236,6 +236,7 @@ fn describes_processing(sentence: &str) -> bool {
         "比較できます",
         "比較ができます",
         "比較可能です",
+        "比較が可能です",
         "分析できます",
     ]
     .iter()
@@ -243,7 +244,7 @@ fn describes_processing(sentence: &str) -> bool {
         sentence.strip_suffix(ending).is_some_and(|prefix| {
             matches!(
                 prefix,
-                "" | "いずれも" | "どちらも" | "両方とも" | "すべて" | "全て"
+                "" | "いずれも" | "どちらも" | "両方とも" | "両者の" | "すべて" | "全て"
             )
         })
     })
@@ -252,56 +253,55 @@ fn describes_processing(sentence: &str) -> bool {
 // Only reject explicit assertions that merely being in reach has already
 // changed the destination. A conditional on a completed arrival is sound.
 fn assumes_arrival(sentence: &str) -> bool {
-    if ![
-        "目的地が変わります",
-        "目的地が変わってしまいます",
-        "目的地が変わる",
-        "目的地は変わります",
-        "目的地を狙えません",
-        "目的地を狙えない",
-        "目的地は狙えません",
-        "目的地を狙えなくなります",
-        "目的地は狙えなくなります",
-    ]
-    .iter()
-    .any(|ending| sentence.ends_with(ending))
-    {
+    let Some((before, outcome)) = sentence.rsplit_once("目的地") else {
         return false;
-    }
-    [
-        "先着できるように",
-        "先着できそう",
-        "先着しそう",
-        "先着を狙え",
-        "届きそう",
-        "届く可能性",
-        "到着を狙え",
-        "到着できそう",
-    ]
-    .iter()
-    .any(|cue| {
-        sentence.rsplit_once(cue).is_some_and(|(_, tail)| {
-            !contains(
-                tail,
-                &[
-                    "先着されると",
-                    "先着された",
-                    "先着されれば",
-                    "先着した",
-                    "先着すれば",
-                    "先着すると",
-                    "到着した",
-                    "到着すれば",
-                    "到着すると",
-                    "着いた",
-                    "着けば",
-                    "着くと",
-                    "届けば",
-                    "届いた",
-                    "入れば",
-                    "入った",
-                ],
-            )
+    };
+    let change = outcome.strip_prefix(['が', 'は']).is_some_and(|effect| {
+        matches!(
+            effect,
+            "変わる" | "変わります" | "変わってしまいます" | "切り替わる" | "切り替わります"
+        )
+    });
+    let lost = outcome
+        .strip_prefix(['を', 'は'])
+        .is_some_and(|effect| matches!(effect, "狙えない" | "狙えません" | "狙えなくなります"));
+    (change || lost)
+        && [
+            "先着できるように",
+            "先着できそう",
+            "先着しそう",
+            "先着を狙え",
+            "届きそう",
+            "届く可能性",
+            "届く見込み",
+            "到着を狙え",
+            "到着できそう",
+        ]
+        .iter()
+        .any(|cue| {
+            before
+                .rsplit_once(cue)
+                .is_some_and(|(_, tail)| !arrival_event(tail))
+        })
+}
+
+fn arrival_event(clause: &str) -> bool {
+    contains(
+        clause,
+        &[
+            "着いた",
+            "着けば",
+            "着くと",
+            "届けば",
+            "届いた",
+            "入れば",
+            "入った",
+        ],
+    ) || ["先着", "到着", "ゴール"].iter().any(|event| {
+        clause.split(event).skip(1).any(|suffix| {
+            ["した", "すれば", "すると", "されると", "された", "されれば"]
+                .iter()
+                .any(|conjugation| suffix.starts_with(conjugation))
         })
     })
 }

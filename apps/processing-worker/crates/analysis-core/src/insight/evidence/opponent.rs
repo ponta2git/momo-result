@@ -63,7 +63,7 @@ impl Comparison<'_> {
         };
         let usage = match contrast {
             None => EvidenceUse::Uncompared,
-            Some(0.0) => EvidenceUse::Context,
+            Some(0.0) => EvidenceUse::Tied,
             Some(_) => EvidenceUse::Action,
         };
         let (support, counter) = if usage == EvidenceUse::Action {

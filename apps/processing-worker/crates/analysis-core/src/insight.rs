@@ -107,6 +107,8 @@ struct Source {
 enum EvidenceUse {
     Uncompared,
     Context,
+    /// Equal average gaps when the subject finishes ahead and behind.
+    Tied,
     Action,
 }
 

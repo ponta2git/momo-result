@@ -615,6 +615,37 @@ fn a_missing_comparison_does_not_establish_a_tie() -> Result<(), PrepareError> {
 }
 
 #[test]
+fn equality_between_both_rank_groups_requires_equal_means() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    // Haru's destination gaps average +0.5 and -0.5. The minus-station
+    // gaps are zero in both groups and cannot support a destination claim.
+    for refs in [json!(["X-D"]), json!(["X-D", "X-M"])] {
+        *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+            "status":"hold",
+            "hold":"ハルより上位の試合と下位の試合では、到着回数の平均差に差はありません。",
+            "holdRefs":refs,"check":"次に到着回数を確認します。"
+        });
+        let rejected = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(
+            rejected.err().map(|e| e.code),
+            Some("insufficient_evidence")
+        );
+    }
+    for words in [
+        "ハルより上位の試合と下位の試合では、マイナス駅の回数に差はありません。",
+        "ハルより上位の試合と下位の試合で、到着回数に差がないとは言えません。",
+        "ハルより上位の試合と下位の試合で、到着回数に決定的な差はありません。",
+    ] {
+        *raw.pointer_mut("/answer/hold")
+            .ok_or(PrepareError::Evidence)? = json!(words);
+        let accepted = prepared.validate(prepared.binding(), &raw);
+        assert!(accepted.is_ok(), "{words}: {accepted:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn each_opponents_tie_requires_its_own_comparison() -> Result<(), PrepareError> {
     // The subject always finishes below Haru, but not always below Kaede.
     let prepared = trial_with_top_two([2, 1]).prepare()?;

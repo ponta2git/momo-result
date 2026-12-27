@@ -89,6 +89,21 @@ fn claims_equality(sentence: &str) -> bool {
     .any(|ending| sentence.ends_with(ending))
 }
 
+// A contrast is the difference *between* the two groups, not an
+// individual gap or a judgment of its practical importance. Limit this
+// check to direct reports about both groups and a specific measurement.
+fn compares_rank_groups(clause: &str, topics: &[Metric]) -> bool {
+    clause.contains("上位")
+        && clause.contains("下位")
+        && topics.iter().any(|&metric| measured(metric, clause))
+        && clause.rsplit_once('差').is_some_and(|(before, _)| {
+            before.ends_with(['に', 'の', 'で', 'は', '間', '、', ','])
+                || ["平均", "順位", "回数"]
+                    .iter()
+                    .any(|suffix| before.ends_with(suffix))
+        })
+}
+
 // A hold can cite both a missing comparison and a measured one. Recheck the
 // clause reporting a tie against only the measured sources for its subject.
 fn supports_equality(
@@ -102,7 +117,11 @@ fn supports_equality(
         .copied()
         .filter(|s| s.usage != EvidenceUse::Uncompared);
     if names.opponents_in(clause).next().is_some() {
-        return opponents_match(clause, topics, names, &compared.collect::<Vec<_>>());
+        let both_groups = compares_rank_groups(clause, topics);
+        let eligible = compared
+            .filter(|s| !both_groups || s.usage == EvidenceUse::Tied)
+            .collect::<Vec<_>>();
+        return opponents_match(clause, topics, names, &eligible);
     }
     // An unnamed claim about a standard condition cannot borrow the
     // all-games comparison for a player named elsewhere in the field.
@@ -215,12 +234,9 @@ pub(super) fn check(
         .into_iter()
         .filter(|&m| contains(&words, labels(m)))
         .collect::<Vec<_>>();
-    if sources.iter().any(|s| s.usage == EvidenceUse::Uncompared)
-        && comparison_clauses(&words).any(|clause| {
-            claims_equality(clause)
-                && !supports_equality(clause, &topics, &prepared.names, &sources)
-        })
-    {
+    if comparison_clauses(&words).any(|clause| {
+        claims_equality(clause) && !supports_equality(clause, &topics, &prepared.names, &sources)
+    }) {
         return Err(invalid(field, "insufficient_evidence"));
     }
     if !supports(&words, &topics, sources.iter().copied()) {

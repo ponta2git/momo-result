@@ -196,4 +196,24 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code)
       SELECT gen_random_uuid(), $title, $actor, id, ${s"manual_$status"} FROM accepted
       RETURNING request_id::text, $status::text
-    """.query[Accepted].unique
+    """.query[Accepted].unique.flatTap { receipt =>
+      // A zero quote cannot sponsor a paid batch. Keep the original receipt for replay,
+      // but never leave a second job for the Worker after this matching fill finishes.
+      if command.mode == "fill" && command.confirmedTargets == 0 && view.overview.inProgress > 0
+      then
+        recordCoveredFill(receipt.requestId)
+      else ().pure[ConnectionIO]
+    }
+
+  private def recordCoveredFill(requestId: String): ConnectionIO[Unit] =
+    sql"""
+      WITH covered AS (
+        UPDATE series_insight_requests SET status = 'cancelled', reason_code = 'covered_by_fill',
+          updated_at = clock_timestamp()
+        WHERE id = $requestId::uuid AND status = 'ready' AND operation = 'fill' AND max_targets = 0
+        RETURNING game_title_id, requested_by, id, reason_code, updated_at
+      )
+      INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code,occurred_at)
+      SELECT gen_random_uuid(), game_title_id, requested_by, id, reason_code, updated_at FROM covered
+      RETURNING id
+    """.query[UUID].unique.void

@@ -340,15 +340,25 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         busy <- overview
         stale <- request(fill(initial), operator, "b" * 64)
         joined <- request(fill(busy), operator, "c" * 64).map(assertRight)
-        limits <- sql"""
-          SELECT max_targets, max_micros FROM series_insight_requests WHERE status = 'ready'
-        """.query[(Int, Long)].unique.transact(transactor)
+        otherActor <- request(fill(busy), admin, "c" * 64).map(assertRight)
         latest <- overview
+        audit <- sql"""
+          SELECT a.legacy_id, r.max_targets, r.max_micros, r.status, r.reason_code, e.code
+          FROM series_insight_requests r
+          JOIN momo_login_accounts a ON a.id = r.requested_by
+          JOIN series_insight_events e ON e.request_id = r.id AND e.actor_id = r.requested_by
+          WHERE r.id <> ${accepted.requestId}::uuid ORDER BY a.legacy_id, e.code
+        """.query[(String, Int, Long, String, String, String)].to[List].transact(transactor)
+        batches <- sql"""
+          SELECT r.id::text, b.status FROM series_insight_batches b
+          LEFT JOIN series_insight_requests r ON r.batch_id = b.id
+        """.query[(String, String)].to[List].transact(transactor)
         _ <- useConfig("fixture-next")
         changed <- overview
         _ <- useConfig(PostgresInsightSchema.ConfigKey)
         _ <- republish
         next <- overview
+        replay <- request(fill(busy), operator, "c" * 64).map(assertRight)
       yield
         assertEquals(busy.inProgress, 32)
         assertEquals(busy.reusable, 0)
@@ -359,13 +369,62 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(busy.budget.availableMicros, 0L)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(joined.status, "ready")
-        assertEquals(limits, (0, 0L))
+        assertEquals(replay, joined)
+        assertNotEquals(otherActor.requestId, joined.requestId)
+        val expected =
+          for
+            actor <- List(admin.value, operator.value).sorted
+            code <- List("covered_by_fill", "manual_ready")
+          yield (actor, 0, 0L, "cancelled", "covered_by_fill", code)
+        assertEquals(audit, expected)
+        assertEquals(latest.latestRequestStatus, Some("attached"))
+        assertEquals(latest.pendingRequests, 0)
+        assertEquals(latest.inProgress, 32)
+        assertEquals(latest.latestBatch, busy.latestBatch)
+        assertEquals(batches, List(accepted.requestId -> "running"))
         assertEquals(latest.budget, busy.budget)
         assertEquals(changed.inProgress, 0)
         assertEquals(changed.fill.targets, 32)
         assertEquals(next.inProgress, 0)
         assertEquals(next.fill.targets, 32)
         assertEquals(next.fill.shortfallMicros, 4480000L)
+    }
+
+  test("a covered fill never retries a later failure without a new positive quote"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId)
+        busy <- overview
+        joined <- request(fill(busy), operator, "b" * 64).map(assertRight)
+        _ <-
+          sql"""
+          UPDATE series_insight_attempts SET status = 'failed', charged_micros = 0,
+            failure_code = 'dispatch_revoked', lease_id = NULL, lease_until = NULL, finished_at = now()
+          WHERE status = 'sending'
+        """.update.run.transact(transactor)
+        replay <- request(fill(busy), operator, "b" * 64).map(assertRight)
+        stale <- request(fill(busy), operator, "c" * 64)
+        progress <- overview
+        retry <- request(fill(progress), operator, "d" * 64).map(assertRight)
+        latest <- overview
+        queued <-
+          sql"""
+          SELECT id::text, max_targets, max_micros FROM series_insight_requests WHERE status = 'ready'
+        """.query[(String, Int, Long)].to[List].transact(transactor)
+      yield
+        assertEquals(replay, joined)
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertEquals(progress.inProgress, 31)
+        assertEquals(progress.latestBatch.map(_.failed), Some(1))
+        assertEquals(progress.latestRequestStatus, Some("attached"))
+        assertEquals(progress.pendingRequests, 0)
+        assertEquals(progress.fill.targets, 1)
+        assertEquals(queued, List((retry.requestId, 1, 140000L)))
+        assertEquals(latest.latestRequestStatus, Some("ready"))
+        assertEquals(latest.pendingRequests, 1)
+        assertEquals(latest.budget, progress.budget)
     }
 
   test(

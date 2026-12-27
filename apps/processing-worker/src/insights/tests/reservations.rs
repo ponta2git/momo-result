@@ -26,6 +26,11 @@ impl Context<'_> {
             let Next::Deliver(lease) = store::scan(client).await? else {
                 return Err("missing merged lease".into());
             };
+            assert_eq!(lease.siblings.len(), 3, "three others queued in this scope");
+            assert!(
+                !lease.siblings.contains(&lease.member),
+                "skip the leased member"
+            );
             // Interrupt the batch. Its overlapping OCR intent must not retry unsent work.
             store::cancel(client, &lease, "count_failed").await?;
             assert!(!self.tick().await?, "no second batch after an interruption");

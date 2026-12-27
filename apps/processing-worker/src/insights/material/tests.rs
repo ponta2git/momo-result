@@ -9,75 +9,24 @@ use super::{
 };
 use serde_json::Value;
 
+type Estimate = (String, Uuid, (String, Value));
+
+fn inspect(input: Input) -> (String, Value) {
+    let prepared = input.prepared;
+    (
+        prepared.binding().to_owned(),
+        prepared.request().input.clone(),
+    )
+}
+
 #[tokio::test]
 #[ignore = "requires explicitly isolated ANALYSIS_CONTROL_SMOKE_DATABASE_URL"]
 async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> TestResult {
-    let inspect = |input: Input| {
-        let prepared = input.prepared;
-        (
-            prepared.binding().to_owned(),
-            prepared.request().input.clone(),
-        )
-    };
     let url = std::env::var("ANALYSIS_CONTROL_SMOKE_DATABASE_URL")?;
     let mut client = crate::identity::fixtures::connect(&url).await?;
     let (title, artifact) = fixture::publish(&mut client, &url).await?;
-    let expected = client
-        .query(
-            "SELECT a.scope_key, m.id, m.display_name, a.map_master_id IS NOT NULL
-         FROM series_analysis_scope_aggregate_artifacts a
-         JOIN series_analysis_artifact_identities i ON i.legacy_id = a.artifact_id
-         JOIN matches g ON g.game_title_id = i.game_title_id
-         JOIN match_players p ON p.match_id = g.id
-         JOIN members m ON m.id = p.member_id
-         WHERE i.id = $1 AND a.item_count > 0",
-            &[&artifact],
-        )
-        .await?;
     let estimates = prepare(&mut client, artifact, None, inspect).await?;
-    assert_eq!(estimates.len(), 16);
-    assert_eq!(expected.len(), estimates.len());
-    let mut bindings = BTreeSet::new();
-    for row in expected {
-        let scope: String = row.try_get(0)?;
-        let member: Uuid = row.try_get(1)?;
-        let name: String = row.try_get(2)?;
-        let map = if row.try_get(3)? {
-            "東日本"
-        } else {
-            "東西合計"
-        };
-        let single = prepare(&mut client, artifact, Some((&scope, member)), inspect).await?;
-        let [entry] = single.as_slice() else {
-            return Err("expected exactly one target".into());
-        };
-        let (key, player, (binding, input)) = entry;
-        assert_eq!(key, &scope);
-        assert_eq!(*player, member);
-        assert!(
-            estimates.contains(entry),
-            "the prepared input or binding changed"
-        );
-        assert!(
-            bindings.insert(binding.clone()),
-            "binding reused across targets"
-        );
-        assert_eq!(
-            input.pointer("/scope/subject").and_then(Value::as_str),
-            Some(name.as_str())
-        );
-        assert_eq!(
-            input.pointer("/scope/map").and_then(Value::as_str),
-            Some(map)
-        );
-    }
-    let (scope, player, _) = estimates.first().ok_or("missing prepared target")?;
-    for target in [("missing", *player), (scope.as_str(), Uuid::nil())] {
-        assert!(matches!(
-            prepare(&mut client, artifact, Some(target), inspect).await,
-            Err(MaterialError::Invalid)
-        ));
-    }
+    verify_dispatch(&mut client, title, artifact, &estimates).await?;
     verify_map(&mut client, title, artifact, &estimates).await?;
 
     // A new request can supersede an artifact even before its pointer is replaced.
@@ -109,27 +58,134 @@ async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> 
     fixture::cleanup(&client).await
 }
 
+async fn verify_dispatch(
+    client: &mut Client,
+    title: Uuid,
+    artifact: Uuid,
+    estimates: &[Estimate],
+) -> TestResult {
+    let expected = client
+        .query(
+            "SELECT a.scope_key, m.id, m.display_name, a.map_master_id IS NOT NULL
+         FROM series_analysis_scope_aggregate_artifacts a
+         JOIN series_analysis_artifact_identities i ON i.legacy_id = a.artifact_id
+         JOIN matches g ON g.game_title_id = i.game_title_id
+         JOIN match_players p ON p.match_id = g.id
+         JOIN members m ON m.id = p.member_id
+         WHERE i.id = $1 AND a.item_count > 0 ORDER BY a.scope_key, m.id",
+            &[&artifact],
+        )
+        .await?;
+    assert_eq!(estimates.len(), 16);
+    assert_eq!(expected.len(), estimates.len());
+    let mut bindings = BTreeSet::new();
+    let mut pending = Pending::default();
+    for (index, row) in expected.into_iter().enumerate() {
+        let scope: String = row.try_get(0)?;
+        let member: Uuid = row.try_get(1)?;
+        let name: String = row.try_get(2)?;
+        let map = if row.try_get(3)? {
+            "東日本"
+        } else {
+            "東西合計"
+        };
+        let others = estimates
+            .iter()
+            .filter(|(k, id, _)| k == &scope && *id != member)
+            .map(|(_, id, _)| *id)
+            .collect::<Vec<_>>();
+        let item = pending
+            .take(client, title, artifact, &scope, member, &others)
+            .await?;
+        let entry = (scope, member, inspect(item));
+        let (_, _, (binding, input)) = &entry;
+        assert_eq!(pending.players.len(), 3 - index % 4);
+        assert!(
+            estimates.contains(&entry),
+            "the prepared input or binding changed"
+        );
+        assert!(
+            bindings.insert(binding.clone()),
+            "binding reused across targets"
+        );
+        assert_eq!(
+            input.pointer("/scope/subject").and_then(Value::as_str),
+            Some(name.as_str())
+        );
+        assert_eq!(
+            input.pointer("/scope/map").and_then(Value::as_str),
+            Some(map)
+        );
+    }
+    let (scope, player, (original, _)) = estimates.first().ok_or("missing prepared target")?;
+    for target in [("missing", *player), (scope.as_str(), Uuid::nil())] {
+        assert!(matches!(
+            pending
+                .take(client, title, artifact, target.0, target.1, &[])
+                .await,
+            Err(MaterialError::Invalid)
+        ));
+    }
+    let single = pending
+        .take(client, title, artifact, scope, *player, &[])
+        .await?;
+    assert_eq!(single.prepared.binding(), original);
+    assert!(
+        pending.players.is_empty(),
+        "do not prepare other players for a single fill"
+    );
+    Ok(())
+}
+
 async fn verify_map(
     client: &mut Client,
     title: Uuid,
     artifact: Uuid,
-    estimates: &[(String, Uuid, (String, Value))],
+    estimates: &[Estimate],
 ) -> TestResult {
     let (key, member, (binding, _)) = estimates
         .iter()
         .find(|(key, _, _)| key.starts_with("map:"))
         .ok_or("missing map scope")?;
-    let map_player = Some((key.as_str(), *member));
+    let mut pending = Pending::default();
+    let others = estimates
+        .iter()
+        .filter(|(k, id, _)| k == key && id != member)
+        .map(|(_, id, _)| *id)
+        .collect::<Vec<_>>();
+    let cold = pending
+        .take(client, title, artifact, key, *member, &others)
+        .await?;
+    assert_eq!(binding, cold.prepared.binding());
+    let other = *others.first().ok_or("second map player")?;
     client
         .execute(
             "UPDATE map_masters SET name = '西日本編' WHERE game_title_id = $1",
             &[&title],
         )
         .await?;
-    let west = prepare(client, artifact, map_player, |input| input.prepared).await?;
-    let (_, _, prepared) = west.first().ok_or("missing western target")?;
+    // An unsent sibling uses the same immutable inputs but fails its live label fence.
+    let sibling = pending
+        .take(client, title, artifact, key, other, &[])
+        .await?;
+    let tx = client.transaction().await?;
+    assert!(
+        !sibling.labels.matches(&tx, key).await?,
+        "do not send cached labels after a rename"
+    );
+    tx.commit().await?;
+    // A different batch must build fresh inputs even with the same artifact and scope.
+    let third = pending.players.first().ok_or("third map player")?.1;
+    let (_, _, (east_binding, _)) = estimates
+        .iter()
+        .find(|(k, id, _)| k == key && *id == third)
+        .ok_or("third binding")?;
+    let prepared = pending
+        .take(client, Uuid::nil(), artifact, key, third, &[other])
+        .await?
+        .prepared;
     assert_ne!(
-        binding,
+        east_binding,
         prepared.binding(),
         "map change must invalidate a stale estimate"
     );
@@ -148,7 +204,7 @@ async fn verify_map(
         )
         .await?;
     assert!(matches!(
-        prepare(client, artifact, map_player, std::convert::identity).await,
+        pending.take(client, title, artifact, key, other, &[]).await,
         Err(MaterialError::Invalid)
     ));
 

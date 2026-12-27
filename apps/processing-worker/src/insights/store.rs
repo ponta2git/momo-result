@@ -31,6 +31,8 @@ pub(super) struct Lease {
     pub(super) artifact: Uuid,
     pub(super) scope: String,
     pub(super) member: Uuid,
+    /// A prefetch hint, never permission to send or charge another member.
+    pub(super) siblings: Vec<Uuid>,
     pub(super) binding: String,
     pub(super) maximum: i64,
 }

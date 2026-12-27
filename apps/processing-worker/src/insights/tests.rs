@@ -178,7 +178,13 @@ impl Context<'_> {
     }
 
     async fn tick(&self) -> TestResult<bool> {
-        Ok(step(self.database, &self.provider, &self.stop).await?)
+        Ok(step(
+            self.database,
+            &self.provider,
+            &self.stop,
+            &mut material::Pending::default(),
+        )
+        .await?)
     }
 
     async fn verify_admission(&self, client: &mut Client) -> TestResult {
@@ -244,7 +250,7 @@ impl Context<'_> {
         Ok(())
     }
 
-    async fn generate(&self, output: &Value) -> TestResult {
+    async fn generate(&self, output: &Value, pending: &mut material::Pending) -> TestResult {
         let reply=http(&json!({
             "model":"gpt-6.2-sol","service_tier":"default","status":"completed",
             "usage":{"input_tokens":7000,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},
@@ -265,7 +271,10 @@ impl Context<'_> {
             TestResult::Ok(())
         };
         time::timeout(Duration::from_secs(15), async {
-            let (progress, response) = tokio::join!(self.tick(), server);
+            let (progress, response) = tokio::join!(
+                step(self.database, &self.provider, &self.stop, pending),
+                server
+            );
             assert!(progress?, "one task delivered");
             response
         })
@@ -278,8 +287,9 @@ impl Context<'_> {
             "reviews":[{"condition":"H5","refs":["H5"],"verdict":"保留","judgment":"まだ慎重に試す段階です。","caveat":"条件の偏りがあります。"}],
             "answer":{"status":"hold","hold":"この条件での比較材料が足りません。","holdRefs":["H5"],"check":"次に被害の有無を確認します。"}
         });
+        let mut pending = material::Pending::default();
         for _ in 0..16 {
-            self.generate(&valid).await?;
+            self.generate(&valid, &mut pending).await?;
         }
         assert!(!self.tick().await?, "no implicit second run");
         assert_eq!(Self::funds(client).await?, (0, 16 * ACTUAL));
@@ -305,7 +315,7 @@ impl Context<'_> {
         Self::limit(client, 20_000_000).await?;
         self.submit(client, "rebuild", BATCH).await?;
         self.tick().await?;
-        self.generate(&json!({"answer":{}})).await?;
+        self.generate(&json!({"answer":{}}), &mut pending).await?;
         assert_eq!(Self::funds(client).await?, (15 * ONE, 17 * ACTUAL));
         let outcomes = client
             .query_one(

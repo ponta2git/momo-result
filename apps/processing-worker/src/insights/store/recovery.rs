@@ -66,7 +66,10 @@ pub(super) async fn advance(tx: &Transaction<'_>, batch: Uuid) -> Result<Next> {
               + interval '1 month') AT TIME ZONE 'Asia/Tokyo')
          WHERE a.id=(SELECT id FROM series_insight_attempts WHERE batch_id=$1 AND status='queued'
            ORDER BY scope_key,member_id LIMIT 1)
-         RETURNING id,lease_id,artifact_id,scope_key,member_id,binding,max_micros",
+         RETURNING id,lease_id,artifact_id,scope_key,member_id,binding,max_micros,
+           ARRAY(SELECT q.member_id FROM series_insight_attempts q
+                 WHERE q.batch_id=a.batch_id AND q.scope_key=a.scope_key AND q.status='queued'
+                   AND q.id<>a.id LIMIT 3)",
             &[&batch],
         )
         .await?;
@@ -79,6 +82,7 @@ pub(super) async fn advance(tx: &Transaction<'_>, batch: Uuid) -> Result<Next> {
         member: item.try_get(4)?,
         binding: item.try_get(5)?,
         maximum: item.try_get(6)?,
+        siblings: item.try_get(7)?,
     }))
 }
 

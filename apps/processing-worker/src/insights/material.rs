@@ -108,13 +108,60 @@ impl Labels {
     }
 }
 
-/// Project each prepared input before moving to the next scope. Batch estimates retain
-/// only the caller's compact projection. A single dispatch can use the identity function.
-pub(super) async fn prepare<T>(
+/// Dispatch leases are issued in scope order. Keep only the remaining inputs
+/// for that scope and batch. Each use still needs a matching binding, a fresh
+/// authorization and a check of mutable labels. No wait or error retains data.
+#[derive(Default)]
+pub(super) struct Pending {
+    batch: Option<(Uuid, Uuid)>,
+    players: Vec<(String, Uuid, Input)>,
+}
+
+impl Pending {
+    pub(super) async fn take(
+        &mut self,
+        client: &mut Client,
+        batch: Uuid,
+        artifact: Uuid,
+        scope: &str,
+        member: Uuid,
+        siblings: &[Uuid],
+    ) -> Result<Input, MaterialError> {
+        let matching = |(key, id, _): &(String, Uuid, Input)| key == scope && *id == member;
+        if self.batch == Some((batch, artifact))
+            && let Some(i) = self.players.iter().position(matching)
+        {
+            return Ok(self.players.swap_remove(i).2);
+        }
+        self.players.clear();
+        // A fill after partial success can have a single missing member.
+        let mut selected = siblings.to_vec();
+        selected.push(member);
+        let mut players = prepare(
+            client,
+            artifact,
+            Some((scope, &selected)),
+            std::convert::identity,
+        )
+        .await?;
+        let i = players
+            .iter()
+            .position(matching)
+            .ok_or(MaterialError::Invalid)?;
+        let input = players.swap_remove(i).2;
+        self.batch = Some((batch, artifact));
+        self.players = players;
+        Ok(input)
+    }
+}
+
+/// Retain only the caller's projection before moving to the next scope.
+/// A price estimate never accumulates the full set of requests or citations.
+pub(super) async fn prepare<T: Send + 'static>(
     client: &mut Client,
     artifact: Uuid,
-    only: Option<(&str, Uuid)>,
-    mut project: impl FnMut(Input) -> T,
+    only: Option<(&str, &[Uuid])>,
+    project: fn(Input) -> T,
 ) -> Result<Vec<(String, Uuid, T)>, MaterialError> {
     let tx = client
         .build_transaction()
@@ -130,13 +177,19 @@ pub(super) async fn prepare<T>(
         if only.is_some_and(|(selected, _)| key != selected) {
             continue;
         }
-        let players =
-            scope::prepare(&tx, Arc::clone(&publication), &key, only.map(|(_, id)| id)).await?;
+        let players = scope::prepare(
+            &tx,
+            Arc::clone(&publication),
+            &key,
+            only.map(|(_, ids)| ids.to_vec()),
+            project,
+        )
+        .await?;
         for (id, prepared) in players {
-            results.push((key.clone(), id, project(prepared)));
+            results.push((key.clone(), id, prepared));
         }
     }
-    if only.is_some() && results.len() != 1 {
+    if only.is_some_and(|(_, ids)| results.len() != ids.len()) {
         return Err(MaterialError::Invalid);
     }
     tx.commit().await?;

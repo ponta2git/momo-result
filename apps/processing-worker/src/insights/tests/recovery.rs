@@ -1,15 +1,17 @@
 use super::*;
 
 pub(super) async fn labels(client: &mut Client, lease: &Lease) -> TestResult<material::Labels> {
-    let mut rows = material::prepare(
-        client,
-        lease.artifact,
-        Some((&lease.scope, lease.member)),
-        |input| input.labels,
-    )
-    .await?;
-    let (_, _, metadata) = rows.pop().ok_or("expected a target")?;
-    Ok(metadata)
+    Ok(material::Pending::default()
+        .take(
+            client,
+            lease.batch,
+            lease.artifact,
+            &lease.scope,
+            lease.member,
+            &lease.siblings,
+        )
+        .await?
+        .labels)
 }
 
 #[expect(

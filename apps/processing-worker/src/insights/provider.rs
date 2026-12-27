@@ -72,9 +72,14 @@ impl Provider {
         Some(provider)
     }
 
-    pub(super) fn max_micros(&self, prepared: &Prepared) -> Option<i64> {
-        bodies(prepared.request())?;
-        Some(self.ceiling)
+    pub(super) const fn ceiling(&self) -> i64 {
+        self.ceiling
+    }
+
+    /// Check both wire formats during pricing, on the materialization thread.
+    /// Dispatch reconstructs them once, immediately before the free count.
+    pub(super) fn can_price(prepared: &Prepared) -> bool {
+        bodies(prepared.request()).is_some()
     }
 
     /// This endpoint is free. Keep the attempt unsent until a fresh fence is acquired.

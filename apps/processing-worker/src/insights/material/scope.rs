@@ -22,12 +22,13 @@ const INVALID: MaterialError = MaterialError::Invalid;
 // insight read must neither set that flag nor overlap a subsequent insight decode.
 static DECODER: BlockingWork = BlockingWork::new();
 
-pub(super) async fn prepare(
+pub(super) async fn prepare<T: Send + 'static>(
     tx: &Transaction<'_>,
     publication: Arc<Publication>,
     key: &str,
-    only: Option<Uuid>,
-) -> Result<Vec<(Uuid, Input)>, MaterialError> {
+    selected: Option<Vec<Uuid>>,
+    project: fn(Input) -> T,
+) -> Result<Vec<(Uuid, T)>, MaterialError> {
     let limit = i64::try_from(MAXIMUM_SCHEMA_CHUNK_BYTES).map_err(|_err| INVALID)?;
     let row = tx
         .query_typed_opt(
@@ -79,17 +80,18 @@ pub(super) async fn prepare(
             };
             let mut players = Vec::new();
             for (legacy, (member, _)) in &publication.members {
-                if only.is_none_or(|id| id == *member) {
-                    target.subject.clone_from(legacy);
-                    let input = Input {
-                        prepared: insight::prepare(&target, snapshot)?,
-                        labels: Labels {
-                            publication: Arc::clone(&publication),
-                            region: map,
-                        },
-                    };
-                    players.push((*member, input));
+                if selected.as_ref().is_some_and(|ids| !ids.contains(member)) {
+                    continue;
                 }
+                target.subject.clone_from(legacy);
+                let input = Input {
+                    prepared: insight::prepare(&target, snapshot)?,
+                    labels: Labels {
+                        publication: Arc::clone(&publication),
+                        region: map,
+                    },
+                };
+                players.push((*member, project(input)));
             }
             Ok(players)
         })

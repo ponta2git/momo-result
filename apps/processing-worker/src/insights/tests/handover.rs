@@ -31,6 +31,7 @@ async fn old_lease(client: &Client, batch: Uuid) -> TestResult<Lease> {
         member: row.try_get(4)?,
         binding: row.try_get(5)?,
         maximum: row.try_get(6)?,
+        siblings: Vec::new(),
     })
 }
 

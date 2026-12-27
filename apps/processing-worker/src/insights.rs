@@ -1,5 +1,5 @@
-//! Independent insight delivery. Materialization and transmission never run inside an
-//! analysis child, while holding a transaction, or under a scheduler execution lease.
+//! Materialize from a read-only snapshot outside the analysis child and scheduler lease.
+//! Never hold a transaction or database connection during an outbound call.
 
 mod material;
 mod provider;
@@ -99,21 +99,17 @@ async fn run(
     mut stop: watch::Receiver<bool>,
     wake: Arc<Notify>,
 ) {
+    let mut pending = material::Pending::default();
     while !stopping(&stop) {
-        let delay = match time::timeout(Duration::from_secs(240), step(&database, &provider, &stop))
-            .await
-        {
-            Ok(Ok(true)) => continue,
-            Ok(Ok(false) | Err(Error::Standby)) => Duration::from_secs(30),
-            Ok(Err(error)) => {
+        let delay = match step(&database, &provider, &stop, &mut pending).await {
+            Ok(true) => continue,
+            Ok(false) | Err(Error::Standby) => Duration::from_secs(30),
+            Err(error) => {
                 tracing::warn!(event="insight_scan_deferred", %error);
                 Duration::from_secs(5)
             }
-            Err(_) => {
-                tracing::warn!(event = "insight_step_expired");
-                Duration::from_secs(5)
-            }
         };
+        pending = material::Pending::default();
         tokio::select! {
             _ = stop.changed()=>{},
             () = wake.notified()=>{},
@@ -126,13 +122,65 @@ fn stopping(stop: &watch::Receiver<bool>) -> bool {
     *stop.borrow() || stop.has_changed().is_err()
 }
 
-async fn step(database: &str, provider: &Provider, stop: &watch::Receiver<bool>) -> Result<bool> {
-    let mut client = postgres::connect(database).await?;
-    match store::scan(&mut client).await? {
+// A slow scan or materialization must not use up the time for settling a
+// later paid response. Bound each stage separately, against its own lease.
+async fn within<T>(seconds: u64, op: impl Future<Output = Result<T>>) -> Result<T> {
+    time::timeout(Duration::from_secs(seconds), op)
+        .await
+        .map_err(|_timeout| Error::Deadline)?
+}
+
+async fn step(
+    database: &str,
+    provider: &Provider,
+    stop: &watch::Receiver<bool>,
+    pending: &mut material::Pending,
+) -> Result<bool> {
+    let (mut client, next) = within(60, async {
+        let mut client = postgres::connect(database).await?;
+        let next = store::scan(&mut client).await?;
+        Ok((client, next))
+    })
+    .await?;
+    match next {
         Next::Idle => return Ok(false),
         Next::Progress => (),
-        Next::Plan(plan) => price(&mut client, plan, provider, stop).await?,
-        Next::Deliver(lease) => deliver(database, provider, stop, client, &lease).await?,
+        Next::Plan(plan) => {
+            *pending = material::Pending::default();
+            within(120, price(&mut client, plan, provider, stop)).await?;
+        }
+        Next::Deliver(lease) => {
+            let Some((input, counted)) = within(
+                120,
+                preflight(database, provider, stop, client, &lease, pending),
+            )
+            .await?
+            else {
+                return Ok(true);
+            };
+            if stopping(stop) {
+                return Ok(true);
+            }
+            let allowed = confirmed_in_time(async {
+                let mut writer = postgres::connect(database).await?;
+                if stopping(stop) {
+                    return Ok(false);
+                }
+                store::begin(&mut writer, &lease, &input.labels).await
+            })
+            .await?;
+            if allowed {
+                // Sending has already been durably recorded. No return path
+                // from here, including an uncertain commit, resends this call.
+                let outcome = provider.send(counted).await;
+                let receipt = validate(&input.prepared, &lease, outcome);
+                within(30, async {
+                    let mut settlement = postgres::connect(database).await?;
+                    store::finish(&mut settlement, &lease, &input.labels, &receipt).await
+                })
+                .await?;
+            }
+        }
     }
     Ok(true)
 }
@@ -146,10 +194,7 @@ async fn price(
     let projected = time::timeout(
         Duration::from_secs(90),
         material::prepare(client, plan.artifact, None, |input| {
-            let item = input.prepared;
-            provider
-                .max_micros(&item)
-                .map(|maximum| (item.binding().to_owned(), maximum))
+            Provider::can_price(&input.prepared).then(|| input.prepared.binding().to_owned())
         }),
     )
     .await
@@ -164,80 +209,63 @@ async fn price(
     }
     let mut targets = Vec::with_capacity(rows.len());
     for (scope, member, price) in rows {
-        let Some((binding, maximum)) = price else {
+        let Some(binding) = price else {
             return store::reject(client, plan, "estimate_unavailable").await;
         };
         targets.push(Target {
             scope,
             member,
             binding,
-            maximum,
+            maximum: provider.ceiling(),
         });
     }
     store::admit(client, plan, targets).await
 }
 
-async fn deliver(
+async fn preflight<'p>(
     database: &str,
-    provider: &Provider,
+    provider: &'p Provider,
     stop: &watch::Receiver<bool>,
     mut client: postgres::ConnectedClient,
     lease: &Lease,
-) -> Result<()> {
-    let prepared = time::timeout(
+    pending: &mut material::Pending,
+) -> Result<Option<(material::Input, provider::Counted<'p>)>> {
+    let item = time::timeout(
         Duration::from_secs(60),
-        material::prepare(
+        pending.take(
             &mut client,
+            lease.batch,
             lease.artifact,
-            Some((&lease.scope, lease.member)),
-            std::convert::identity,
+            &lease.scope,
+            lease.member,
+            &lease.siblings,
         ),
     )
     .await
-    .map_err(|_timeout| Error::Deadline)?;
-    let item = match prepared {
-        Ok(mut rows) => rows.pop().map(|(_, _, item)| item),
+    .map_err(|_elapsed| Error::Deadline)?;
+    let input = match item {
+        Ok(item)
+            if item.prepared.binding() == lease.binding && provider.ceiling() == lease.maximum =>
+        {
+            item
+        }
         Err(error) if error.is_transient() => return Err(error.into()),
-        Err(_invalid) => None,
-    };
-    let Some(material::Input {
-        prepared: item,
-        labels,
-    }) = item.filter(|source| {
-        source.prepared.binding() == lease.binding
-            && provider.max_micros(&source.prepared) == Some(lease.maximum)
-    })
-    else {
-        return store::cancel(&mut client, lease, "material_changed").await;
-    };
-    if stopping(stop) || !store::before_count(&mut client, lease, &labels).await? {
-        return Ok(());
-    }
-    drop(client);
-    let counted = match provider.count(&item).await {
-        Ok(counted) => counted,
-        Err(code) => {
-            return store::cancel(&mut *postgres::connect(database).await?, lease, code).await;
+        Ok(_) | Err(_) => {
+            store::cancel(&mut client, lease, "material_changed").await?;
+            return Ok(None);
         }
     };
-    if stopping(stop) {
-        return Ok(());
+    if stopping(stop) || !store::before_count(&mut client, lease, &input.labels).await? {
+        return Ok(None);
     }
-    let mut writer = postgres::connect(database).await?;
-    if stopping(stop) {
-        return Ok(());
+    drop(client);
+    match provider.count(&input.prepared).await {
+        Ok(counted) => Ok(Some((input, counted))),
+        Err(code) => {
+            store::cancel(&mut *postgres::connect(database).await?, lease, code).await?;
+            Ok(None)
+        }
     }
-    let allowed = confirmed_in_time(store::begin(&mut writer, lease, &labels)).await?;
-    drop(writer);
-    if !allowed {
-        return Ok(());
-    }
-    // A lost response, validation crash or failed COMMIT leaves a sending record. Recovery
-    // never moves that record back to queued.
-    let outcome = provider.send(counted).await;
-    let receipt = validate(&item, lease, outcome);
-    let mut settlement = postgres::connect(database).await?;
-    store::finish(&mut settlement, lease, &labels, &receipt).await
 }
 
 /// Reserve time for the HTTP operation and settlement within the 180s sending lease.

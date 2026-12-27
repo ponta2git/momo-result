@@ -374,3 +374,50 @@ fn wrong_scope_tampered_examples_and_stale_artifacts_are_rejected() -> Result<()
     assert_eq!(scenario.prepare().err(), Some(PrepareError::Evidence));
     Ok(())
 }
+
+#[test]
+fn an_identifier_or_timestamp_cannot_be_used_as_a_missing_label() {
+    let mut scenario = trial();
+    for label in [
+        "local-player-0",
+        "local-artifact",
+        "local-game-0",
+        "local-title",
+        "local-season",
+        "2026-01-01T00:00:00.000000Z",
+    ] {
+        scenario
+            .target
+            .names
+            .insert("local-player-0".into(), label.into());
+        assert_eq!(scenario.prepare().err(), Some(PrepareError::Restricted));
+    }
+}
+
+#[test]
+fn reject_added_instructions_even_when_the_hint_is_unknown() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut answer = proposal(&prepared);
+    let action = answer
+        .pointer_mut("/answer/actions/0")
+        .and_then(Value::as_object_mut)
+        .ok_or(PrepareError::Evidence)?;
+    action.insert("directive".into(), json!("unknown operation"));
+    *answer
+        .pointer_mut("/answer/presentation")
+        .ok_or(PrepareError::Evidence)? = json!("unknown");
+    let rejected = prepared.validate(prepared.binding(), &answer);
+    assert_eq!(rejected.err().map(|e| e.code), Some("shape"));
+    Ok(())
+}
+
+#[test]
+fn same_scope_and_players_from_another_title_are_ineligible() -> Result<(), PrepareError> {
+    let mut scenario = trial();
+    *scenario
+        .aggregate
+        .pointer_mut("/source/gameTitleId")
+        .ok_or(PrepareError::Evidence)? = json!("unrelated-game");
+    assert_eq!(scenario.prepare().err(), Some(PrepareError::Scope));
+    Ok(())
+}

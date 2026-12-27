@@ -186,6 +186,25 @@ impl Examples<'_> {
     }
 }
 
+// A display name is the one free label supplied by the caller. Never allow
+// an identifier or source timestamp to stand in for a missing label.
+fn private_label(target: &Target, snapshot: Snapshot<'_>) -> bool {
+    let scope = target.scope.json_value();
+    target.names.values().any(|name| {
+        let label = name.trim();
+        target.names.contains_key(label)
+            || label == target.artifact
+            || label == snapshot.game_title_id
+            || ["seasonMasterId", "mapMasterId"]
+                .iter()
+                .any(|key| scope.get(*key).and_then(Value::as_str) == Some(label))
+            || snapshot.contexts.iter().any(|context| {
+                context.get("matchId").and_then(Value::as_str) == Some(label)
+                    || context.pointer("/match/playedAt").and_then(Value::as_str) == Some(label)
+            })
+    })
+}
+
 fn check_scope(target: &Target, snapshot: Snapshot<'_>) -> Result<()> {
     let mut scope = target.scope.json_value();
     scope
@@ -198,6 +217,11 @@ fn check_scope(target: &Target, snapshot: Snapshot<'_>) -> Result<()> {
     );
     if target.artifact.trim().is_empty()
         || snapshot.game_title_id.trim().is_empty()
+        || snapshot
+            .aggregate
+            .pointer("/source/gameTitleId")
+            .and_then(Value::as_str)
+            != Some(snapshot.game_title_id)
         || snapshot.input_revision < 0
         || snapshot.contexts.is_empty()
         || target.map.is_some() != is_map
@@ -320,7 +344,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         "read":"R=物件収益順位、D=目的地到着回数、M=マイナス駅回数、S=カード売り場回数。RとMは小さい方がよい向き。rankCountsは順位別件数、byOrderは番手別[戦数,平均順位,入賞率]、recentは古い順に[開催番号,番手,最終順位,R,D,M,S]。supportとcounterは支持と反例の各組を好成績側、他方の順で示し、各戦は[試合番号,開催番号,本人順位,本人値,相手順位,相手値]。nullは未計算または該当なし。useは提案で引用可能かどうか。",
         "history":history(target,snapshot)?,"standard":standard,"opponents":comparison,
     });
-    if restricted(&input) {
+    if restricted(&input) || private_label(target, snapshot) {
         return Err(PrepareError::Restricted);
     }
     Ok(Material {

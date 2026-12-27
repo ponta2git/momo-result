@@ -82,17 +82,31 @@ private[postgres] object SeriesAnalysisPayloadValidator:
     schema.initializeValidators()
     schema
 
-  /** Rust checks interpretation and evidence. Never pass internal fields or dangling refs through. */
-  def validReading(json: Json): Boolean =
+  /**
+   * Rust owns interpretation. An action can only narrow its answer's evidence, and
+   * every linked example must belong to the publication being shown, even on fallback.
+   */
+  def validReading(json: Json, matchCount: Int, revisions: Map[String, Long]): Boolean =
     stringsWithinOwnerBounds(json) && conforms(json, PublicReading) && {
       val root = json.hcursor
       val answer = root.downField("answer")
-      val ids = root.get[List[Json]]("citations").getOrElse(Nil)
-        .flatMap(_.hcursor.get[String]("id").toOption)
+      val citations = root.get[List[Json]]("citations").getOrElse(Nil)
+      val ids = citations.flatMap(_.hcursor.get[String]("id").toOption)
       val refs = answer.get[List[String]]("evidence").orElse(answer.get[List[String]]("holdRefs"))
-        .getOrElse(Nil) ++ answer.get[List[Json]]("actions").getOrElse(Nil)
-        .flatMap(_.hcursor.get[List[String]]("refs").getOrElse(Nil))
-      ids.distinct.size == ids.size && ids.toSet == refs.toSet
+        .getOrElse(Nil)
+      val evidence = refs.toSet
+      val actions = answer.get[List[Json]]("actions").getOrElse(Nil)
+      evidence.nonEmpty && refs.size == evidence.size && ids.size == evidence.size &&
+      ids.toSet == evidence && actions.forall { action =>
+        val selected = action.hcursor.get[List[String]]("refs").getOrElse(Nil)
+        selected.nonEmpty && selected.distinct.size == selected.size && selected.forall(evidence)
+      } && citations.forall { citation =>
+        citation.hcursor.get[List[Json]]("examples").exists(_.forall { example =>
+          val row = example.hcursor
+          row.get[String]("matchId").exists(revisions.contains) &&
+          row.get[Int]("matchIndex").exists(index => index > 0 && index <= matchCount)
+        })
+      }
     }
 
   private def validateShape(json: Json, kind: SeriesAnalysisChunkKind): Boolean =

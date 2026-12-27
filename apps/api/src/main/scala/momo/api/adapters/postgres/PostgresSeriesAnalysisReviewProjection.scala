@@ -85,17 +85,18 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
         p.currentArtifactId == chunk.artifact.artifactId
     )
 
-    def checked(p: Publication, reading: Reading): Option[Json] =
+    def checked(p: Publication, reading: Reading, revisions: Map[String, Long]): Option[Json] =
       val json = reading.body.mapObject(_.add("readingId", Json.fromString(reading.id)))
       Option.when(
         reading.rules == p.rules && reading.scope == chunk.scope &&
-          reading.memberId == member && SeriesAnalysisPayloadValidator.validReading(json)
+          reading.memberId == member &&
+          SeriesAnalysisPayloadValidator.validReading(json, reading.matchCount, revisions)
       )(json)
 
     val current = available.flatMap(p =>
       p.current.filter(r =>
         r.artifact == chunk.artifact && r.matchCount == count
-      ).flatMap(checked(p, _))
+      ).flatMap(checked(p, _, p.revisions))
     )
     val state =
       if !supported || publication.exists(_.status == Unsupported) then Unsupported
@@ -112,7 +113,7 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
           reading = old.reading
           if compatible(chunk.artifact, count, p, old)
           if reading.body.hcursor.downField("answer").get[String]("status").contains("proposal")
-          answer <- checked(p, reading)
+          answer <- checked(p, reading, old.revisions)
         yield Json.obj(
           "artifact" -> PostgresSeriesAnalysisChunkCodec.artifactJson(reading.artifact),
           "matchCount" -> Json.fromInt(reading.matchCount),

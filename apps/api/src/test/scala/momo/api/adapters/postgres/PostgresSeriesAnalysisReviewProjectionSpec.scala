@@ -177,6 +177,51 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
       assertEquals(player.downField("current").focus, Some(Json.Null))
     }
 
+  test("a choice cannot introduce citations outside the answer or repeat a reference"):
+    def actionRefs(source: Json, ids: String*): Json =
+      source.hcursor.downField("answer").downField("actions").downArray
+        .withFocus(_.mapObject(_.add("refs", Json.fromValues(ids.map(Json.fromString))))).top.get
+
+    val unrelated = proposal.hcursor.downField("citations").withFocus(_.mapArray(rows =>
+      rows ++ rows.map(_.mapObject(_.add("id", Json.fromString("another"))))
+    )).top.get
+    val duplicate = proposal.hcursor.downField("answer").downField("evidence")
+      .withFocus(_.mapArray(rows => rows ++ rows)).top.get
+    val duplicateHold = hold.hcursor.downField("answer").downField("holdRefs")
+      .withFocus(_.mapArray(rows => rows ++ rows)).top.get
+    List(
+      actionRefs(unrelated, "another"),
+      actionRefs(proposal, "gap", "gap"),
+      duplicate,
+      duplicateHold,
+    ).foreach { invalid =>
+      val player =
+        render(pending.copy(current = Some(current.copy(body = invalid)), status = Ready))
+          .downField("players").downArray
+      assertEquals(player.get[String]("status"), Right("failed"))
+      assertEquals(player.downField("current").focus, Some(Json.Null))
+    }
+
+  test("current and previous examples must stay inside their respective publication"):
+    def example(id: String, index: Int): Json =
+      proposal.hcursor.downField("citations").downArray.downField("examples").downArray
+        .withFocus(_.mapObject(_.add("matchId", Json.fromString(id)).add(
+          "matchIndex",
+          Json.fromInt(index)
+        ))).top.get
+
+    List(example("different", 1), example("cited", 0), example("cited", 4)).foreach { invalid =>
+      val player =
+        render(pending.copy(current = Some(current.copy(body = invalid)), status = Ready))
+          .downField("players").downArray
+      assertEquals(player.downField("current").focus, Some(Json.Null))
+    }
+    List(example("new", 1), example("cited", 3)).foreach { invalid =>
+      val prior = previous.copy(reading = previous.reading.copy(body = invalid))
+      val player = render(pending.copy(previous = Some(prior))).downField("players").downArray
+      assertEquals(player.downField("previous").focus, Some(Json.Null))
+    }
+
   private def render(publication: Publication): ACursor =
     val projected =
       assertRight(PostgresSeriesAnalysisReviewProjection(chunk, true, Map("a" -> publication)))

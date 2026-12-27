@@ -47,6 +47,8 @@ object HttpOperation:
   val GetSeriesInsights = "GET /api/admin/series-analysis/insights"
   val RequestSeriesInsight = "POST /api/admin/series-analysis/insights/requests"
   val ConfigureSeriesInsights = "POST /api/admin/series-analysis/insights/controls"
+  val GetInsightSettlements = "GET /api/admin/series-analysis/insights/settlements"
+  val SettleSeriesInsight = "POST /api/admin/series-analysis/insights/settlements"
   val GetSeriesAnalysisAdminOverview = "GET /api/admin/series-analysis/overview"
   val RequestSeriesAnalysisTitle = "POST /api/admin/series-analysis/recalculations"
   val RequestSeriesAnalysisAll = "POST /api/admin/series-analysis/recalculations/all"

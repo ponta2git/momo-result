@@ -881,6 +881,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/series-analysis/insights/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAdminSeries-analysisInsightsSettlements"];
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsSettlements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/series-analysis/overview": {
         parameters: {
             query?: never;
@@ -4638,6 +4654,25 @@ export interface components {
             /** Format: int64 */
             availableMicros: number;
         };
+        /** SeriesInsightCharge */
+        SeriesInsightCharge: {
+            attemptRef: string;
+            gameTitleName?: string;
+            memberName?: string;
+            /** @enum {string} */
+            scopeKind: "overall" | "season" | "map" | "season_map" | "other";
+            seasonName?: string;
+            mapName?: string;
+            /** Format: date-time */
+            sentAt: string;
+            month: string;
+            /** Format: int64 */
+            maxMicros: number;
+            /** @enum {string} */
+            cause: "timeout" | "unconfirmed" | "amount_mismatch" | "other";
+            original?: components["schemas"]["SeriesInsightDecision"];
+            correction?: components["schemas"]["SeriesInsightDecision"];
+        };
         /** SeriesInsightControls */
         SeriesInsightControls: {
             version?: string;
@@ -4654,6 +4689,18 @@ export interface components {
             manualEnabled: boolean;
             dispatchEnabled: boolean;
             readingEnabled: boolean;
+        };
+        /** SeriesInsightDecision */
+        SeriesInsightDecision: {
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable" | "other";
+            /** Format: date-time */
+            decidedAt: string;
+            decidedBy?: string;
         };
         /** SeriesInsightEstimate */
         SeriesInsightEstimate: {
@@ -4710,6 +4757,40 @@ export interface components {
             targets: number;
             /** Format: int64 */
             maxMicros: number;
+        };
+        /** SeriesInsightSettlementPage */
+        SeriesInsightSettlementPage: {
+            /** @enum {string} */
+            state: "unknown" | "estimated" | "resolved";
+            items: components["schemas"]["SeriesInsightCharge"][];
+            next?: string;
+        };
+        /** SeriesInsightSettlementReceipt */
+        SeriesInsightSettlementReceipt: {
+            attemptRef: string;
+            month: string;
+            /** @enum {string} */
+            action: "resolve" | "correct";
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable";
+            /** Format: date-time */
+            decidedAt: string;
+        };
+        /** SeriesInsightSettlementRequest */
+        SeriesInsightSettlementRequest: {
+            attemptRef: string;
+            /** @enum {string} */
+            action: "resolve" | "correct";
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable";
         };
         /** SeriesPlayerRadarAchievementCurveRequest */
         SeriesPlayerRadarAchievementCurveRequest: {
@@ -10545,6 +10626,96 @@ export interface operations {
                 };
             };
             /** @description Invalid value for: body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAdminSeries-analysisInsightsSettlements": {
+        parameters: {
+            query?: {
+                gameTitleId?: string;
+                state?: "unknown" | "estimated" | "resolved";
+                after?: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightSettlementPage"];
+                };
+            };
+            /** @description Invalid value for: query parameter state */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsSettlements": {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightSettlementRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightSettlementReceipt"];
+                };
+            };
+            /** @description Invalid value for: header Idempotency-Key, Invalid value for: body */
             400: {
                 headers: {
                     [name: string]: unknown;

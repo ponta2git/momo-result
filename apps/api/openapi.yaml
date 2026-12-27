@@ -5059,6 +5059,191 @@
         }
       }
     },
+    "/api/admin/series-analysis/insights/settlements" : {
+      "get" : {
+        "tags" : [
+          "admin-analysis"
+        ],
+        "operationId" : "getApiAdminSeries-analysisInsightsSettlements",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "gameTitleId",
+            "in" : "query",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "state",
+            "in" : "query",
+            "required" : false,
+            "schema" : {
+              "type" : "string",
+              "enum" : [
+                "unknown",
+                "estimated",
+                "resolved"
+              ]
+            }
+          },
+          {
+            "name" : "after",
+            "in" : "query",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightSettlementPage"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: query parameter state",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [
+          "admin-analysis"
+        ],
+        "operationId" : "postApiAdminSeries-analysisInsightsSettlements",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "X-CSRF-Token",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "Idempotency-Key",
+            "in" : "header",
+            "required" : true,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SeriesInsightSettlementRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightSettlementReceipt"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: header Idempotency-Key, Invalid value for: body",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/series-analysis/overview" : {
       "get" : {
         "tags" : [
@@ -26987,6 +27172,71 @@
           }
         }
       },
+      "SeriesInsightCharge" : {
+        "title" : "SeriesInsightCharge",
+        "type" : "object",
+        "required" : [
+          "attemptRef",
+          "scopeKind",
+          "sentAt",
+          "month",
+          "maxMicros",
+          "cause"
+        ],
+        "properties" : {
+          "attemptRef" : {
+            "type" : "string"
+          },
+          "gameTitleName" : {
+            "type" : "string"
+          },
+          "memberName" : {
+            "type" : "string"
+          },
+          "scopeKind" : {
+            "type" : "string",
+            "enum" : [
+              "overall",
+              "season",
+              "map",
+              "season_map",
+              "other"
+            ]
+          },
+          "seasonName" : {
+            "type" : "string"
+          },
+          "mapName" : {
+            "type" : "string"
+          },
+          "sentAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "month" : {
+            "type" : "string"
+          },
+          "maxMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "cause" : {
+            "type" : "string",
+            "enum" : [
+              "timeout",
+              "unconfirmed",
+              "amount_mismatch",
+              "other"
+            ]
+          },
+          "original" : {
+            "$ref" : "#/components/schemas/SeriesInsightDecision"
+          },
+          "correction" : {
+            "$ref" : "#/components/schemas/SeriesInsightDecision"
+          }
+        }
+      },
       "SeriesInsightControls" : {
         "title" : "SeriesInsightControls",
         "type" : "object",
@@ -27042,6 +27292,48 @@
           },
           "readingEnabled" : {
             "type" : "boolean"
+          }
+        }
+      },
+      "SeriesInsightDecision" : {
+        "title" : "SeriesInsightDecision",
+        "type" : "object",
+        "required" : [
+          "basis",
+          "amountMicros",
+          "reasonCode",
+          "decidedAt"
+        ],
+        "properties" : {
+          "basis" : {
+            "type" : "string",
+            "enum" : [
+              "no_delivery",
+              "usage",
+              "maximum"
+            ]
+          },
+          "amountMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reasonCode" : {
+            "type" : "string",
+            "enum" : [
+              "provider_not_received",
+              "provider_usage",
+              "billing_record",
+              "records_inconclusive",
+              "records_unavailable",
+              "other"
+            ]
+          },
+          "decidedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "decidedBy" : {
+            "type" : "string"
           }
         }
       },
@@ -27214,6 +27506,133 @@
           "maxMicros" : {
             "type" : "integer",
             "format" : "int64"
+          }
+        }
+      },
+      "SeriesInsightSettlementPage" : {
+        "title" : "SeriesInsightSettlementPage",
+        "type" : "object",
+        "required" : [
+          "state",
+          "items"
+        ],
+        "properties" : {
+          "state" : {
+            "type" : "string",
+            "enum" : [
+              "unknown",
+              "estimated",
+              "resolved"
+            ]
+          },
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SeriesInsightCharge"
+            }
+          },
+          "next" : {
+            "type" : "string"
+          }
+        }
+      },
+      "SeriesInsightSettlementReceipt" : {
+        "title" : "SeriesInsightSettlementReceipt",
+        "type" : "object",
+        "required" : [
+          "attemptRef",
+          "month",
+          "action",
+          "basis",
+          "amountMicros",
+          "reasonCode",
+          "decidedAt"
+        ],
+        "properties" : {
+          "attemptRef" : {
+            "type" : "string"
+          },
+          "month" : {
+            "type" : "string"
+          },
+          "action" : {
+            "type" : "string",
+            "enum" : [
+              "resolve",
+              "correct"
+            ]
+          },
+          "basis" : {
+            "type" : "string",
+            "enum" : [
+              "no_delivery",
+              "usage",
+              "maximum"
+            ]
+          },
+          "amountMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reasonCode" : {
+            "type" : "string",
+            "enum" : [
+              "provider_not_received",
+              "provider_usage",
+              "billing_record",
+              "records_inconclusive",
+              "records_unavailable"
+            ]
+          },
+          "decidedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "SeriesInsightSettlementRequest" : {
+        "title" : "SeriesInsightSettlementRequest",
+        "type" : "object",
+        "required" : [
+          "attemptRef",
+          "action",
+          "basis",
+          "amountMicros",
+          "reasonCode"
+        ],
+        "properties" : {
+          "attemptRef" : {
+            "type" : "string"
+          },
+          "action" : {
+            "type" : "string",
+            "enum" : [
+              "resolve",
+              "correct"
+            ]
+          },
+          "basis" : {
+            "type" : "string",
+            "enum" : [
+              "no_delivery",
+              "usage",
+              "maximum"
+            ]
+          },
+          "amountMicros" : {
+            "type" : "integer",
+            "format" : "int64",
+            "minimum" : 0
+          },
+          "reasonCode" : {
+            "type" : "string",
+            "enum" : [
+              "provider_not_received",
+              "provider_usage",
+              "billing_record",
+              "records_inconclusive",
+              "records_unavailable"
+            ]
           }
         }
       },

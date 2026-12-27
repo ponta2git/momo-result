@@ -68,6 +68,8 @@ object ApiEndpoints:
     SeriesInsightEndpoints.overview,
     SeriesInsightEndpoints.request,
     SeriesInsightEndpoints.configure,
+    SeriesInsightEndpoints.settlements,
+    SeriesInsightEndpoints.settle,
     SeriesAnalysisEndpoints.adminOverview,
     SeriesAnalysisEndpoints.recalculateTitle,
     SeriesAnalysisEndpoints.recalculateAll,

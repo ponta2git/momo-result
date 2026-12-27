@@ -6,6 +6,8 @@ import sttp.tapir.*
 import sttp.tapir.json.circe.*
 
 import momo.api.domain.SeriesInsight.*
+import momo.api.domain.SeriesInsightSettlement
+import momo.api.domain.SeriesInsightSettlement.{Attempt, Command, Decision, Page, Receipt}
 import momo.api.endpoints.CommonEndpoint.{SecuredMutation, SecuredRead}
 
 final case class SeriesInsightRequest(
@@ -50,6 +52,11 @@ object SeriesInsightEndpoints:
   private given Codec.AsObject[Budget] = Codec.AsObject.derived
   private given Codec.AsObject[Estimate] = Codec.AsObject.derived
   private given Codec.AsObject[Overview] = omitMissing(Codec.AsObject.derived[Overview])
+  given Codec.AsObject[Command] = Codec.AsObject.derived
+  given Codec.AsObject[Receipt] = Codec.AsObject.derived
+  private given Codec.AsObject[Decision] = omitMissing(Codec.AsObject.derived[Decision])
+  private given Codec.AsObject[Attempt] = omitMissing(Codec.AsObject.derived[Attempt])
+  private given Codec.AsObject[Page] = omitMissing(Codec.AsObject.derived[Page])
 
   private def named[A](schema: Schema[A], name: String): Schema[A] =
     schema.name(Schema.SName("SeriesInsight" + name))
@@ -92,6 +99,70 @@ object SeriesInsightEndpoints:
     .derived[SeriesInsightRequest]
     .modify(_.mode)(_.validate(choices("fill", "rebuild")))
   private given Schema[SeriesInsightControlsRequest] = Schema.derived
+  private val actions = choices("resolve", "correct")
+  private val bases = choices("no_delivery", "usage", "maximum")
+  private val evidence = choices(SeriesInsightSettlement.reasons*)
+  private given Schema[Command] = named(
+    Schema
+      .derived[Command]
+      .modify(_.action)(_.validate(actions))
+      .modify(_.basis)(_.validate(bases))
+      .modify(_.reasonCode)(_.validate(evidence))
+      .modify(_.amountMicros)(_.validate(Validator.min(0L))),
+    "SettlementRequest"
+  )
+  private given Schema[Receipt] = named(
+    Schema
+      .derived[Receipt]
+      .modify(_.action)(_.validate(actions))
+      .modify(_.basis)(_.validate(bases))
+      .modify(_.reasonCode)(_.validate(evidence)),
+    "SettlementReceipt"
+  )
+  private given Schema[Decision] = named(
+    Schema
+      .derived[Decision]
+      .modify(_.basis)(_.validate(bases))
+      .modify(_.reasonCode)(_.validate(choices((SeriesInsightSettlement.reasons :+ "other")*))),
+    "Decision"
+  )
+  private given Schema[Attempt] = named(
+    Schema
+      .derived[Attempt]
+      .modify(_.scopeKind)(_.validate(choices("overall", "season", "map", "season_map", "other")))
+      .modify(_.cause)(_.validate(choices("timeout", "unconfirmed", "amount_mismatch", "other"))),
+    "Charge"
+  )
+  private given Schema[Page] = named(
+    Schema
+      .derived[Page]
+      .modify(_.state)(_.validate(choices(SeriesInsightSettlement.states*)))
+      .modify(_.items)(_.copy(isOptional = false)),
+    "SettlementPage"
+  )
+
+  val settlements: SecuredRead[(Option[String], Option[String], Option[String]), Page] = endpoint
+    .securityIn(CommonEndpoint.accountHeader)
+    .get
+    .in(base / "settlements")
+    .in(query[Option[String]]("gameTitleId"))
+    .in(query[Option[String]]("state").validateOption(choices(SeriesInsightSettlement.states*)))
+    .in(query[Option[String]]("after"))
+    .errorOut(CommonEndpoint.errorOut)
+    .out(jsonBody[Page])
+    .out(noStore)
+    .tag("admin-analysis")
+
+  val settle: SecuredMutation[(Option[String], Command), Receipt] = endpoint
+    .securityIn(CommonEndpoint.accountHeader.and(CommonEndpoint.csrfHeader))
+    .post
+    .in(base / "settlements")
+    .in(CommonEndpoint.requiredIdempotencyKeyHeader)
+    .in(jsonBody[Command])
+    .errorOut(CommonEndpoint.errorOut)
+    .out(jsonBody[Receipt])
+    .out(noStore)
+    .tag("admin-analysis")
 
   val preview: SecuredRead[(String, String, String), ReservationEstimate] = endpoint
     .securityIn(CommonEndpoint.accountHeader)

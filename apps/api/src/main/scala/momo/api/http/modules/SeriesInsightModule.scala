@@ -1,9 +1,11 @@
 package momo.api.http.modules
 
 import cats.effect.Async
+import cats.syntax.all.*
 import sttp.tapir.server.ServerEndpoint
 
 import momo.api.domain.SeriesInsight.{Configure, Request}
+import momo.api.domain.SeriesInsightSettlement.Query
 import momo.api.endpoints.SeriesInsightEndpoints
 import momo.api.endpoints.SeriesInsightEndpoints.given
 import momo.api.endpoints.codec.SeriesAnalysisCodec
@@ -31,6 +33,22 @@ private[modules] object SeriesInsightModule:
       },
       SecuredEndpoint.operatorReadLogic(security, SeriesInsightEndpoints.overview) { _ => raw =>
         execution.execute(SeriesAnalysisCodec.gameTitleId(raw))(insights.overview)(identity)
+      },
+      SecuredEndpoint.adminReadLogic(security, SeriesInsightEndpoints.settlements) { account =>
+        { case (game, state, after) =>
+          val query = game.traverse(SeriesAnalysisCodec.gameTitleId)
+            .map(title => Query(title, state.getOrElse("unknown"), after))
+          execution.execute(query)(insights.settlements(_, account.accountId))(identity)
+        }
+      },
+      SecuredEndpoint.adminMutationLogic(security, SeriesInsightEndpoints.settle) {
+        account => input =>
+          val (rawKey, body) = input
+          requiredIdempotencyKey(rawKey, security) { key =>
+            execution.mutation(HttpOperation.SettleSeriesInsight, Some(key), account, body)(
+              body.validate
+            )(command => insights.settle(command, account.accountId, key))(identity)
+          }
       },
       SecuredEndpoint.operatorMutationLogic(security, SeriesInsightEndpoints.request) {
         account => input =>

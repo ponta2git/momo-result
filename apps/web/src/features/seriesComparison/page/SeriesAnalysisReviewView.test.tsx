@@ -296,6 +296,29 @@ describe("ReviewView", () => {
     expect(dialog.queryByRole("heading", { name: "反例" })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { ahead: 201, behind: 201, gain: 1, expected: ["0.005", "-0.005"] },
+    { ahead: 4, behind: 21_000, gain: 0, expected: ["0", "-0.00005"] },
+  ])(
+    "preserves the sign of small gaps over $behind games",
+    async ({ ahead, behind, gain, expected }) => {
+      const user = userEvent.setup();
+      const { review, reading } = sampleProposal();
+      const citation = reading.citations[0];
+      if (!citation) throw new Error("Missing evidence");
+      review.scope.matchCount = ahead + behind;
+      citation.unit = "差（回）";
+      citation.groups = [
+        { label: "相手より上位", count: ahead, mean: gain / ahead },
+        { label: "相手より下位", count: behind, mean: -1 / behind },
+      ];
+      renderReview(review);
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      for (const value of expected) expect(dialog.getByText(`平均差 ${value}回`)).toBeVisible();
+    },
+  );
+
   it.each(["generating", "failed", "budget_shortfall"] as const)(
     "retains the previous generation only by choice during %s and drops it upon current publication",
     async (status) => {

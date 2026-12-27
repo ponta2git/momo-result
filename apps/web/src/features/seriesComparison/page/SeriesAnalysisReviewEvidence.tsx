@@ -15,7 +15,12 @@ import { cn } from "@/shared/ui/cn";
 import { Dialog } from "@/shared/ui/feedback/Dialog";
 import { contentText } from "@/shared/ui/typography";
 
-const precise = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 4 });
+// Even a gap smaller than four decimal places should keep its first significant digit.
+const precise = new Intl.NumberFormat("ja-JP", {
+  maximumFractionDigits: 4,
+  maximumSignificantDigits: 1,
+  roundingPriority: "morePrecision",
+});
 
 // Only the group mean represents a difference. Each example uses the original measure.
 function individualUnit(unit: string) {
@@ -26,7 +31,10 @@ function GroupMeans({ groups, unit }: Pick<ReviewCitation, "groups" | "unit">) {
   const measure = individualUnit(unit);
   const meanLabel = measure === unit ? "平均" : "平均差";
   const means = groups.flatMap(({ mean }) => (mean === null ? [] : [mean]));
-  const rounded = new Set(means.map(formatDecimal)).size < new Set(means).size;
+  // Intl renders opposite signs as distinct strings even when both round to zero.
+  const rounded =
+    means.some((mean) => mean !== 0 && formatDecimal(Math.abs(mean)) === formatDecimal(0)) ||
+    new Set(means.map(formatDecimal)).size < new Set(means).size;
   const format = rounded ? precise.format : formatDecimal;
   const indistinct = rounded && new Set(means.map(format)).size < new Set(means).size;
   return (

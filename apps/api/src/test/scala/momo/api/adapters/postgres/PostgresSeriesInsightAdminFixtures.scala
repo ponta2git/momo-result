@@ -130,9 +130,10 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         drilldown_chunk_count, match_context_chunk_count, outlook_summary_chunk_count,
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
-      SELECT $artifact, ${title.value}, 1, algorithm_version, artifact_schema_version,
+      SELECT $artifact, g.legacy_id, s.input_revision, s.algorithm_version, s.artifact_schema_version,
              $digest, $digest, 8, 0, 0, 0, 3, 4, 30, 30, ARRAY(SELECT key FROM $scopes)
-      FROM series_analysis_release_state WHERE singleton_key = 'current'
+      FROM series_analysis_title_states s JOIN game_titles g ON g.id = s.game_title_id
+      WHERE g.legacy_id = ${title.value}
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_scope_aggregate_artifacts

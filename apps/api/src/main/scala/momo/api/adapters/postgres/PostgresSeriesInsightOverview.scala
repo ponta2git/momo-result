@@ -124,15 +124,17 @@ private[postgres] object PostgresSeriesInsightOverview:
         (SELECT count(*)::int FROM series_insight_attempts
           WHERE game_title_id = $title AND status = 'unknown'),
         (SELECT count(*)::int FROM series_insight_attempts WHERE artifact_id = $artifact AND status = 'unknown'),
-        count(*) FILTER (WHERE status IN ('waiting','ready'))::int,
-        count(*) FILTER (WHERE status IN ('waiting','ready') AND operation = 'rebuild') > 0
+        count(*)::int,
+        count(*) FILTER (WHERE operation = 'rebuild') > 0
           OR EXISTS (SELECT 1 FROM series_insight_batches WHERE game_title_id = $title
             AND mode = 'rebuild' AND status IN ('preparing','running')),
+        -- A rebuild can satisfy a later OCR reservation. Show the operation doing the work.
         (SELECT status FROM series_insight_requests WHERE game_title_id = $title
+          AND NOT (operation = 'ocr' AND status = 'cancelled' AND reason_code = 'covered_by_rebuild')
           ORDER BY created_at DESC, id DESC LIMIT 1),
         (SELECT id FROM series_insight_requests WHERE game_title_id = $title
           AND operation = 'rebuild' ORDER BY created_at DESC, id DESC LIMIT 1)
-      FROM series_insight_requests WHERE game_title_id = $title
+      FROM series_insight_requests WHERE game_title_id = $title AND status IN ('waiting','ready')
     """.query[Activity].unique
 
   // On rollover the new month's balance covers only unsent work. A refusal before admission

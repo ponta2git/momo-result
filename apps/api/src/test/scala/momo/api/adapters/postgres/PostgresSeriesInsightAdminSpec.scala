@@ -292,6 +292,51 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(next.fill.shortfallMicros, 4480000L)
     }
 
+  test(
+    "an OCR reservation covered by a rebuild shows its status but a real cancellation remains visible"
+  ):
+    withLedger {
+      def mutation = PostgresSeriesAnalysisMutationOps.enqueueMatchMutation(List(title))
+      def reserve =
+        (mutation *> sql"""
+          INSERT INTO series_insight_requests(
+            id, game_title_id, requested_by, operation, idempotency_key_hash, request_hash,
+            analysis_request_id, input_revision)
+          SELECT gen_random_uuid(), j.game_title_id, a.id, 'ocr', j.legacy_id, j.legacy_id, j.id, j.input_revision
+          FROM series_analysis_job_requests j JOIN series_analysis_title_states USING (game_title_id, input_revision)
+          JOIN momo_login_accounts a ON a.legacy_id = ${user.value}
+          WHERE j.legacy_game_title_id = ${title.value}
+        """.update.run).transact(transactor).map(rows => assertEquals(rows, 1))
+      def cancel(reason: String) =
+        sql"""
+          UPDATE series_insight_requests SET status = 'cancelled', reason_code = $reason
+          WHERE operation = 'ocr' AND status IN ('waiting','ready')
+        """.update.run.transact(transactor).map(rows => assertEquals(rows, 1))
+      for
+        _ <- seedSeason
+        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <- mutation.transact(transactor)
+        waiting <- overview
+        accepted <- request(rebuild(waiting), operator, "r" * 64).map(assertRight)
+        _ <- reserve
+        _ <- republish
+        _ <- sql"""
+          UPDATE series_insight_requests r SET status = 'ready', artifact_id = s.current_artifact_id
+          FROM series_analysis_title_states s WHERE s.game_title_id = r.game_title_id
+        """.update.run.transact(transactor)
+        _ <- startFullBatch(accepted.requestId)
+        _ <- cancel("covered_by_rebuild")
+        covered <- overview
+        _ <- reserve
+        _ <- cancel("permission_revoked")
+        revoked <- overview
+      yield
+        assertEquals(covered.latestRequestStatus, Some("attached"))
+        assertEquals(covered.pendingRequests, 0)
+        assert(covered.rebuildPending)
+        assertEquals(revoked.latestRequestStatus, Some("cancelled"))
+    }
+
   test("a stale publication without queued analysis never creates an open-ended reservation"):
     withLedger {
       for

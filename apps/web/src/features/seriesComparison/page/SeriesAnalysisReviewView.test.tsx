@@ -109,6 +109,20 @@ describe("ReviewView", () => {
     expect(choices.queryByText("次の目的地を追う準備ができます。")).not.toBeInTheDocument();
   });
 
+  it("clarifies the previous match within the selected scope only for a reading citing H6", () => {
+    const { review, reading, answer } = sampleProposal();
+    const citation = reading.citations[0];
+    if (!citation) throw new Error("Missing citation");
+    reading.citations.push({ ...citation, id: "H6" });
+    answer.evidence.push("H6");
+    const { update } = renderReview(review);
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "ここでの前戦は、選んだ条件に合う前の試合です。",
+    );
+    update(makeSeriesAnalysisReview());
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
   it.each(["single", "list"] as const)(
     "keeps %s choices independent of other players and layout controls",
     (presentation) => {

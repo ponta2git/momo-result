@@ -213,6 +213,11 @@ function Reading({
 }) {
   const navigation = useSeriesAnalysisNavigation();
   const { answer, citations } = reading;
+  const previousMatchNote = citations.some(({ id }) => id === "H6") ? (
+    <p className={contentText.supporting} role="note">
+      ここでの前戦は、選んだ条件に合う前の試合です。
+    </p>
+  ) : null;
   const check = (
     <div className="grid gap-1">
       <h4 className={contentText.heading}>試合後に確かめること</h4>
@@ -225,6 +230,7 @@ function Reading({
         className={cn(contentText.body, readableTextWidthClass, "grid justify-items-start gap-3")}
       >
         <h3 className={contentText.primary}>今回は判断を保留</h3>
+        {previousMatchNote}
         <ReviewEvidence
           identity={identity}
           title="保留の根拠"
@@ -247,6 +253,7 @@ function Reading({
         <p>{answer.observation}</p>
         <p>{answer.mechanism}</p>
         <p>{answer.reasoning}</p>
+        {previousMatchNote}
         <div className="grid justify-items-start gap-1">
           <ReviewEvidence
             identity={identity}

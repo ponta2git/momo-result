@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use crate::{
     competition_rank::{
-        calculate_by_match as competition_ranks_by_match, rank_for as competition_rank_for,
+        Standing, calculate_by_match as competition_ranks_by_match,
+        rank_for as competition_rank_for, standing_for,
     },
     contract::{MATCH_CONTEXT_SCHEMA_VERSION, ScopeRef},
     model::PlayerMatchInput,
@@ -185,9 +186,7 @@ fn focused_items(
             let history = index
                 .player_history
                 .get(&(row.match_id.as_str(), row.member_id.as_str()));
-            let revenue_rank = competition_rank_for(revenue_ranks, row).and_then(|rank| {
-                (1..=4).find(|expected| (rank - f64::from(*expected)).abs() < f64::EPSILON)
-            });
+            let revenue_rank = standing_for(revenue_ranks, row).map(Standing::matrix_row);
             let mut item_ids = vec![
                 format!("rank-distribution:{}:{}", row.member_id, row.rank),
                 format!("play-order:{}:{}", row.member_id, row.play_order),

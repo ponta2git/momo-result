@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::{
-    competition_rank::{CompetitionRanks, rank_for as competition_rank_for},
+    competition_rank::{CompetitionRanks, Standing, standing_for},
     model::PlayerMatchInput,
     stats::{average, quality_status, rate},
 };
@@ -67,22 +67,28 @@ pub(super) fn data_quality(
             let rows = player_matches_by_member
                 .get(member_id)
                 .map_or(&[][..], Vec::as_slice);
+            let mut revenue_ties = false;
+            let mut top_count = 0;
+            let mut top_ties = false;
+            for standing in rows
+                .iter()
+                .filter_map(|row| standing_for(revenue_ranks, row))
+            {
+                revenue_ties |= standing.is_tied();
+                if standing.is_top() {
+                    top_count += 1;
+                    top_ties |= standing.is_tied();
+                }
+            }
+            let destination_ties = rows
+                .iter()
+                .any(|row| standing_for(destination_ranks, row).is_some_and(Standing::is_tied));
             metric_ids.into_iter().map(move |metric_id| {
-                let target_count = if metric_id == "revenueOutcome.topWinRate" {
-                    rows.iter()
-                        .filter(|row| {
-                            competition_rank_for(revenue_ranks, row).is_some_and(|rank| rank <= 1.5)
-                        })
-                        .count()
-                } else {
-                    rows.len()
-                };
-                let has_ties = if metric_id.starts_with("revenue") {
-                    revenue_ranks.values().any(|rank| rank.fract() != 0.0)
-                } else if metric_id.starts_with("destination") {
-                    destination_ranks.values().any(|rank| rank.fract() != 0.0)
-                } else {
-                    false
+                let (target_count, has_ties) = match metric_id {
+                    "revenueOutcome.topWinRate" => (top_count, top_ties),
+                    "revenue.average" => (rows.len(), revenue_ties),
+                    "destination.conversionDelta" => (rows.len(), destination_ties),
+                    _ => (rows.len(), false),
                 };
                 json!({
                     "metricId": metric_id,

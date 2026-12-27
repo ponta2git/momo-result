@@ -14,7 +14,7 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v22",
+  algorithmVersion: "series-analysis-v23",
   artifactId: "artifact-current",
   artifactSchemaVersion: 16,
   gameTitleId: "gt_momotetsu_2",

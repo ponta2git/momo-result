@@ -26,7 +26,7 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
     "now",
     GameTitleId.unsafeFromString("title"),
     3,
-    "series-analysis-v22",
+    "series-analysis-v23",
     16,
     Instant.parse("2026-08-09T00:00:00Z"),
   )

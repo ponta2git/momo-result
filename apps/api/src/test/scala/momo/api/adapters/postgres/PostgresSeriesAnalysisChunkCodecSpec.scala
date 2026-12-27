@@ -501,7 +501,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v22",
+    "series-analysis-v23",
     16,
     Instant.parse("2026-08-09T00:00:00Z"),
   )

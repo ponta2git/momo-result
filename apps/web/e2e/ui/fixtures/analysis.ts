@@ -68,8 +68,20 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
   for (const player of reviewFixture.players) {
-    const example = (player.current ?? player.previous?.reading)?.citations[0]?.examples[0];
+    const citation = (player.current ?? player.previous?.reading)?.citations[0];
+    const example = citation?.examples[0];
     if (example) Object.assign(example, { matchId, matchIndex: 1 });
+    if (player.memberId === "member_eu" && citation && example) {
+      // The same victory is compared against two different losses.
+      const loss = citation.examples[1];
+      if (!loss) throw new Error("missing comparison game");
+      citation.examples = [
+        example,
+        { ...loss, kind: "support", matchId: "match-5", matchIndex: 5, value: 1 },
+        { ...example, kind: "counter" },
+        { ...loss, value: 4 },
+      ];
+    }
     if (player.previous) player.previous.artifact.gameTitleId = gameTitleId;
   }
   const matchContextFixture = makeSeriesAnalysisMatchContext();

@@ -139,6 +139,57 @@ describe("ReviewView", () => {
     },
   );
 
+  it("groups supporting and contrary pairs by citation even when a match belongs to both", async () => {
+    const user = userEvent.setup();
+    const { review, reading, answer } = sampleProposal();
+    const citation = reading.citations[0];
+    const sample = citation?.examples[0];
+    if (!citation || !sample) throw new Error("Missing evidence");
+    const shared = { ...sample, matchId: "match-18", matchIndex: 18, rank: 3, value: 1 };
+    reading.citations.push({
+      ...citation,
+      id: "H2",
+      label: "目的地への到着なし",
+      comparison: "カード売り場回数の平均を比べます。",
+      groups: [
+        { label: "入賞", count: 4, mean: 1.5 },
+        { label: "下位", count: 8, mean: 0.5 },
+      ],
+      examples: [
+        { ...sample, matchId: "match-13", matchIndex: 13, rank: 1, value: 2 },
+        { ...sample, kind: "counter", matchId: "match-10", matchIndex: 10, rank: 2, value: 0 },
+        { ...shared, kind: "support" },
+        { ...shared, kind: "counter" },
+      ],
+    });
+    answer.evidence.push("H2");
+    renderReview(review);
+    await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const other = within(dialog.getByRole("region", { name: citation.label }));
+    for (const name of ["傾向に沿う例", "反例"])
+      expect(other.getByRole("heading", { name })).toBeVisible();
+    const examples = within(dialog.getByRole("region", { name: "目的地への到着なし" }));
+    for (const [name, index] of [
+      ["傾向に沿う組み合わせ", 13],
+      ["逆の結果になった組み合わせ", 10],
+    ] as const) {
+      const pair = within(examples.getByRole("group", { name }));
+      expect(pair.getByRole("heading", { name })).toBeVisible();
+      expect(pair.getAllByRole("link")).toHaveLength(2);
+      expect(pair.getByRole("link", { name: `第${index}戦の試合結果を開く` })).toHaveAttribute(
+        "href",
+        `/matches/match-${index}`,
+      );
+      expect(pair.getByRole("link", { name: "第18戦の試合結果を開く" })).toHaveAttribute(
+        "href",
+        "/matches/match-18",
+      );
+      expect(pair.getByText("入賞")).toBeVisible();
+      expect(pair.getByText("下位")).toBeVisible();
+    }
+  });
+
   it("uses only the cited evidence, retains half ranks, distinguishes close means and escapes plain text", async () => {
     const user = userEvent.setup();
     const { review, answer, first, reading } = sampleProposal();
@@ -146,7 +197,7 @@ describe("ReviewView", () => {
       id: "profit",
       label: "物件収益の順位",
       comparison: "相手より先に終えた試合とそれ以外の試合",
-      unit: "位",
+      unit: "差（位）",
       groups: [
         { label: "上位", count: 6, mean: 1.001 },
         { label: "下位", count: 6, mean: 1.002 },
@@ -174,8 +225,8 @@ describe("ReviewView", () => {
     await user.click(screen.getByRole("button", { name: "この手の根拠" }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByText("目的地への到着回数")).not.toBeInTheDocument();
-    expect(dialog.getByText("平均 1.001位")).toBeVisible();
-    expect(dialog.getByText("平均 1.002位")).toBeVisible();
+    expect(dialog.getByText("平均差 1.001位")).toBeVisible();
+    expect(dialog.getByText("平均差 1.002位")).toBeVisible();
     expect(dialog.getByText("本人は1.5位（最終2位）")).toBeVisible();
     expect(dialog.getByText("相手は1.5位（最終3位）")).toBeVisible();
     expect(dialog.queryByRole("heading", { name: "反例" })).not.toBeInTheDocument();

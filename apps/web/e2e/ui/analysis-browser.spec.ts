@@ -127,8 +127,10 @@ test("distinguishes priorities from board conditions and restores the exact acti
   const trigger = branches.getByRole("button", { name: "この手の根拠" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "この手の根拠" });
-  await expect(dialog.getByRole("heading", { name: "反例" })).toBeVisible();
-  const link = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
+  const counter = dialog.getByRole("group", { name: "逆の結果になった組み合わせ" });
+  await expect(counter.getByRole("link")).toHaveCount(2);
+  await expect(dialog.getByRole("link", { name: "第1戦の試合結果を開く" })).toHaveCount(2);
+  const link = counter.getByRole("link", { name: "第1戦の試合結果を開く" });
   await link.click();
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
   await page.goBack();

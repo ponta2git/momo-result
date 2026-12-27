@@ -8,6 +8,7 @@ import io.circe.parser.parse
 import munit.FunSuite
 
 import momo.api.testing.JsonSchemaAssertions
+import momo.api.util.IdempotencyKey
 
 final class CanonicalIdentitySpec extends FunSuite with JsonSchemaAssertions:
   private val fixture = parse(Files.readString(repositoryFile(
@@ -50,15 +51,23 @@ final class CanonicalIdentitySpec extends FunSuite with JsonSchemaAssertions:
       "00112233445566778899aabbccddeeff",
       "{00112233-4455-6677-8899-AABBCCDDEEFF}",
       "0011-22334455-6677-8899-aabbccddeeff",
-    ).foreach(value => assertEquals(CanonicalIdentity.uuid(value), Some(expected)))
+    ).foreach { value =>
+      assertEquals(CanonicalIdentity.uuid(value), Some(expected))
+      assertEquals(IdempotencyKey.canonical(value), expected.toString)
+    }
     List(
       "1-1-1-1-1",
+      "Legacy-Key",
+      "legacykey",
       "00112233-4455-6677-8899-aabbccddeeff\n",
       " 00112233-4455-6677-8899-aabbccddeeff",
       "00112233-4455-6677-8899-aabbccddeeff ",
       "{00112233-4455-6677-8899-aabbccddeeff",
       "00112233-4455-6677-8899-aabbccddeeff}",
-    ).foreach(value => assertEquals(CanonicalIdentity.uuid(value), None))
+    ).foreach { value =>
+      assertEquals(CanonicalIdentity.uuid(value), None)
+      assertEquals(IdempotencyKey.canonical(value), value)
+    }
 
   test("invalid Unicode and NUL never enter a structured identity"):
     List("invalid\u0000id", "invalid\ud800", "invalid\udc00").foreach { value =>

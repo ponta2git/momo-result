@@ -1,0 +1,2398 @@
+{
+  "$comment": "Generated from apps/processing-worker/crates/analysis-core/src/payload/schema.rs; do not edit by hand. Draft 2020-12 keywords describe the portable shape, type, and bounds subset. x-momo-maxUtf8Bytes, x-momo-finiteF64, and x-momo-integerToken record constraints additionally enforced by the Rust owner validator; generic JSON Schema validation that ignores these annotations is not fully equivalent.",
+  "$id": "https://momo-result.local/schemas/series-analysis-review-v8.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "baseline": {
+      "additionalProperties": false,
+      "properties": {
+        "matchCount": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "x-momo-integerToken": true
+        },
+        "playerCount": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "x-momo-integerToken": true
+        },
+        "qualityStatus": {
+          "enum": [
+            "ok",
+            "reference",
+            "no_target"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "matchCount",
+        "playerCount",
+        "qualityStatus"
+      ],
+      "type": "object"
+    },
+    "commonPlaybookTopics": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "enum": [
+              "revenue",
+              "destination",
+              "assets",
+              "playOrder",
+              "ginji",
+              "recovery",
+              "destinationPositive",
+              "accident"
+            ],
+            "type": "string"
+          },
+          "detail": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-momo-maxUtf8Bytes": 4096
+          },
+          "heading": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-momo-maxUtf8Bytes": 4096
+          },
+          "playerIds": {
+            "items": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "x-momo-maxUtf8Bytes": 4096
+            },
+            "maxItems": 1000000,
+            "type": "array"
+          },
+          "topicId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-momo-maxUtf8Bytes": 4096
+          }
+        },
+        "required": [
+          "category",
+          "detail",
+          "heading",
+          "playerIds",
+          "topicId"
+        ],
+        "type": "object"
+      },
+      "maxItems": 2,
+      "type": "array"
+    },
+    "dataQuality": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "denominator": {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer",
+                "x-momo-integerToken": true
+              },
+              "hasTies": {
+                "type": "boolean"
+              },
+              "memberId": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string",
+                "x-momo-maxUtf8Bytes": 4096
+              },
+              "metricId": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string",
+                "x-momo-maxUtf8Bytes": 4096
+              },
+              "qualityStatus": {
+                "enum": [
+                  "ok",
+                  "reference",
+                  "no_target"
+                ],
+                "type": "string"
+              },
+              "targetCount": {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer",
+                "x-momo-integerToken": true
+              }
+            },
+            "required": [
+              "denominator",
+              "hasTies",
+              "memberId",
+              "metricId",
+              "qualityStatus",
+              "targetCount"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1000000,
+          "type": "array"
+        },
+        "summary": {
+          "additionalProperties": false,
+          "properties": {
+            "noTargetCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            },
+            "okCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            },
+            "referenceCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            }
+          },
+          "required": [
+            "noTargetCount",
+            "okCount",
+            "referenceCount"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "items",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "opponentComparisons": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "metrics": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "ahead": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "eventCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "gapMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "matchCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "negative": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "opponentMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "positive": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "subjectMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "zero": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "eventCount",
+                    "gapMean",
+                    "matchCount",
+                    "negative",
+                    "opponentMean",
+                    "positive",
+                    "subjectMean",
+                    "zero"
+                  ],
+                  "type": "object"
+                },
+                "behind": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "eventCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "gapMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "matchCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "negative": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "opponentMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "positive": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "subjectMean": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      ]
+                    },
+                    "zero": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "eventCount",
+                    "gapMean",
+                    "matchCount",
+                    "negative",
+                    "opponentMean",
+                    "positive",
+                    "subjectMean",
+                    "zero"
+                  ],
+                  "type": "object"
+                },
+                "contrast": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1.7976931348623157e+308,
+                      "minimum": -1.7976931348623157e+308,
+                      "type": "number",
+                      "x-momo-finiteF64": true
+                    }
+                  ]
+                },
+                "counter": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "eventIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "matchIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentRank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentValue": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            },
+                            "rank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "value": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          },
+                          "required": [
+                            "eventIndex",
+                            "matchIndex",
+                            "opponentRank",
+                            "opponentValue",
+                            "rank",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "behind": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "eventIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "matchIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentRank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentValue": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            },
+                            "rank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "value": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          },
+                          "required": [
+                            "eventIndex",
+                            "matchIndex",
+                            "opponentRank",
+                            "opponentValue",
+                            "rank",
+                            "value"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "ahead",
+                        "behind"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "metricId": {
+                  "enum": [
+                    "revenueRank",
+                    "destination",
+                    "minusStation",
+                    "cardShop"
+                  ],
+                  "type": "string"
+                },
+                "omit": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "negative": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "positive": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "unavailable": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "zero": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "negative",
+                    "positive",
+                    "unavailable",
+                    "zero"
+                  ],
+                  "type": "object"
+                },
+                "support": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "eventIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "matchIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentRank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentValue": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            },
+                            "rank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "value": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          },
+                          "required": [
+                            "eventIndex",
+                            "matchIndex",
+                            "opponentRank",
+                            "opponentValue",
+                            "rank",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "behind": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "eventIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "matchIndex": {
+                              "maximum": 1000000,
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentRank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "opponentValue": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            },
+                            "rank": {
+                              "maximum": 4,
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-momo-integerToken": true
+                            },
+                            "value": {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          },
+                          "required": [
+                            "eventIndex",
+                            "matchIndex",
+                            "opponentRank",
+                            "opponentValue",
+                            "rank",
+                            "value"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "ahead",
+                        "behind"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "within": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "negative": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "positive": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "unavailable": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "zero": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "negative",
+                    "positive",
+                    "unavailable",
+                    "zero"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "ahead",
+                "behind",
+                "contrast",
+                "counter",
+                "metricId",
+                "omit",
+                "support",
+                "within"
+              ],
+              "type": "object"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "opponentMemberId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-momo-maxUtf8Bytes": 4096
+          },
+          "qualityStatus": {
+            "enum": [
+              "ok",
+              "reference",
+              "no_target"
+            ],
+            "type": "string"
+          },
+          "subjectMemberId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string",
+            "x-momo-maxUtf8Bytes": 4096
+          }
+        },
+        "required": [
+          "metrics",
+          "opponentMemberId",
+          "qualityStatus",
+          "subjectMemberId"
+        ],
+        "type": "object"
+      },
+      "maxItems": 12,
+      "type": "array"
+    },
+    "playbookByPlayer": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "comparisons": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "category": {
+                  "enum": [
+                    "revenue",
+                    "destination",
+                    "assets",
+                    "playOrder",
+                    "ginji",
+                    "recovery",
+                    "destinationPositive",
+                    "accident"
+                  ],
+                  "type": "string"
+                },
+                "classification": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "enum": [
+                        "reproduce",
+                        "revise",
+                        "verify"
+                      ],
+                      "type": "string"
+                    }
+                  ]
+                },
+                "eventCount": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-momo-integerToken": true
+                },
+                "eventSupport": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "enum": [
+                        "consistent",
+                        "small_group",
+                        "event_dependent"
+                      ],
+                      "type": "string"
+                    }
+                  ]
+                },
+                "examples": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "counter": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "negative": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "matchId": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-momo-maxUtf8Bytes": 4096
+                                    },
+                                    "matchIndex": {
+                                      "maximum": 1000000,
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-momo-integerToken": true
+                                    },
+                                    "playedAt": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-momo-maxUtf8Bytes": 4096
+                                    },
+                                    "rank": {
+                                      "maximum": 4,
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-momo-integerToken": true
+                                    },
+                                    "value": {
+                                      "maximum": 1.7976931348623157e+308,
+                                      "minimum": 0.0,
+                                      "type": "number",
+                                      "x-momo-finiteF64": true
+                                    }
+                                  },
+                                  "required": [
+                                    "matchId",
+                                    "matchIndex",
+                                    "playedAt",
+                                    "rank",
+                                    "value"
+                                  ],
+                                  "type": "object"
+                                },
+                                "positive": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "matchId": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-momo-maxUtf8Bytes": 4096
+                                    },
+                                    "matchIndex": {
+                                      "maximum": 1000000,
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-momo-integerToken": true
+                                    },
+                                    "playedAt": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-momo-maxUtf8Bytes": 4096
+                                    },
+                                    "rank": {
+                                      "maximum": 4,
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-momo-integerToken": true
+                                    },
+                                    "value": {
+                                      "maximum": 1.7976931348623157e+308,
+                                      "minimum": 0.0,
+                                      "type": "number",
+                                      "x-momo-finiteF64": true
+                                    }
+                                  },
+                                  "required": [
+                                    "matchId",
+                                    "matchIndex",
+                                    "playedAt",
+                                    "rank",
+                                    "value"
+                                  ],
+                                  "type": "object"
+                                }
+                              },
+                              "required": [
+                                "negative",
+                                "positive"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "supporting": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "negative": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "matchId": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-momo-maxUtf8Bytes": 4096
+                                },
+                                "matchIndex": {
+                                  "maximum": 1000000,
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-momo-integerToken": true
+                                },
+                                "playedAt": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-momo-maxUtf8Bytes": 4096
+                                },
+                                "rank": {
+                                  "maximum": 4,
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-momo-integerToken": true
+                                },
+                                "value": {
+                                  "maximum": 1.7976931348623157e+308,
+                                  "minimum": 0.0,
+                                  "type": "number",
+                                  "x-momo-finiteF64": true
+                                }
+                              },
+                              "required": [
+                                "matchId",
+                                "matchIndex",
+                                "playedAt",
+                                "rank",
+                                "value"
+                              ],
+                              "type": "object"
+                            },
+                            "positive": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "matchId": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-momo-maxUtf8Bytes": 4096
+                                },
+                                "matchIndex": {
+                                  "maximum": 1000000,
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-momo-integerToken": true
+                                },
+                                "playedAt": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-momo-maxUtf8Bytes": 4096
+                                },
+                                "rank": {
+                                  "maximum": 4,
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-momo-integerToken": true
+                                },
+                                "value": {
+                                  "maximum": 1.7976931348623157e+308,
+                                  "minimum": 0.0,
+                                  "type": "number",
+                                  "x-momo-finiteF64": true
+                                }
+                              },
+                              "required": [
+                                "matchId",
+                                "matchIndex",
+                                "playedAt",
+                                "rank",
+                                "value"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "negative",
+                            "positive"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "counter",
+                        "supporting"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "metrics": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "decision": {
+                        "enum": [
+                          "selected",
+                          "tie_break",
+                          "weaker",
+                          "below_threshold",
+                          "non_positive",
+                          "weak_symptom"
+                        ],
+                        "type": "string"
+                      },
+                      "effectEstimate": {
+                        "maximum": 1.0,
+                        "minimum": -1.0,
+                        "type": "number",
+                        "x-momo-finiteF64": true
+                      },
+                      "eventDirections": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "favorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "tied": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "total": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "unfavorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          }
+                        },
+                        "required": [
+                          "favorable",
+                          "tied",
+                          "total",
+                          "unfavorable"
+                        ],
+                        "type": "object"
+                      },
+                      "metricId": {
+                        "enum": [
+                          "playbook.driver.revenueRankScore",
+                          "playbook.driver.destinationCount",
+                          "playbook.driver.minusStationAvoidance",
+                          "playbook.driver.cardShopCount"
+                        ],
+                        "type": "string"
+                      },
+                      "minimumEffect": {
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "type": "number",
+                        "x-momo-finiteF64": true
+                      },
+                      "negativeMean": {
+                        "maximum": 1.7976931348623157e+308,
+                        "minimum": 0.0,
+                        "type": "number",
+                        "x-momo-finiteF64": true
+                      },
+                      "pairs": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "favorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "tied": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "total": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "unfavorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          }
+                        },
+                        "required": [
+                          "favorable",
+                          "tied",
+                          "total",
+                          "unfavorable"
+                        ],
+                        "type": "object"
+                      },
+                      "positiveMean": {
+                        "maximum": 1.7976931348623157e+308,
+                        "minimum": 0.0,
+                        "type": "number",
+                        "x-momo-finiteF64": true
+                      },
+                      "withinEventEffect": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "maximum": 1.0,
+                            "minimum": -1.0,
+                            "type": "number",
+                            "x-momo-finiteF64": true
+                          }
+                        ]
+                      },
+                      "withinEventPairs": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "favorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "tied": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "total": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "unfavorable": {
+                            "maximum": 156250000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          }
+                        },
+                        "required": [
+                          "favorable",
+                          "tied",
+                          "total",
+                          "unfavorable"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "decision",
+                      "effectEstimate",
+                      "eventDirections",
+                      "metricId",
+                      "minimumEffect",
+                      "negativeMean",
+                      "pairs",
+                      "positiveMean",
+                      "withinEventEffect",
+                      "withinEventPairs"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 3,
+                  "type": "array"
+                },
+                "negative": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "both": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "count": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "ginjiOnly": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "minusOnly": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "both",
+                    "count",
+                    "ginjiOnly",
+                    "minusOnly"
+                  ],
+                  "type": "object"
+                },
+                "playOrder": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 4,
+                      "minimum": 1,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "positive": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "both": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "count": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "ginjiOnly": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "minusOnly": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "both",
+                    "count",
+                    "ginjiOnly",
+                    "minusOnly"
+                  ],
+                  "type": "object"
+                },
+                "sharedWithRepresentative": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "split": {
+                  "enum": [
+                    "win",
+                    "podium"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "primary",
+                    "secondary",
+                    "related",
+                    "common",
+                    "limit",
+                    "weak_symptom",
+                    "no_driver"
+                  ],
+                  "type": "string"
+                },
+                "symptomDifference": {
+                  "maximum": 3.0,
+                  "minimum": -3.0,
+                  "type": "number",
+                  "x-momo-finiteF64": true
+                }
+              },
+              "required": [
+                "category",
+                "classification",
+                "eventCount",
+                "eventSupport",
+                "examples",
+                "metrics",
+                "negative",
+                "playOrder",
+                "positive",
+                "sharedWithRepresentative",
+                "split",
+                "status",
+                "symptomDifference"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "player": {
+            "additionalProperties": false,
+            "properties": {
+              "memberId": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string",
+                "x-momo-maxUtf8Bytes": 4096
+              }
+            },
+            "required": [
+              "memberId"
+            ],
+            "type": "object"
+          },
+          "primaryCard": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "actionAdviceScore": {
+                    "maximum": 1.7976931348623157e+308,
+                    "minimum": -1.7976931348623157e+308,
+                    "type": "number",
+                    "x-momo-finiteF64": true
+                  },
+                  "actionHypothesis": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "avoidAction": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "cardId": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "category": {
+                    "enum": [
+                      "revenue",
+                      "destination",
+                      "assets",
+                      "playOrder",
+                      "ginji",
+                      "recovery",
+                      "destinationPositive",
+                      "accident"
+                    ],
+                    "type": "string"
+                  },
+                  "classification": {
+                    "enum": [
+                      "reproduce",
+                      "revise",
+                      "verify"
+                    ],
+                    "type": "string"
+                  },
+                  "conditionCoverage": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "distinctMatchCount": {
+                        "maximum": 1000000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "x-momo-integerToken": true
+                      },
+                      "overlappingMatchCount": {
+                        "maximum": 1000000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "x-momo-integerToken": true
+                      }
+                    },
+                    "required": [
+                      "distinctMatchCount",
+                      "overlappingMatchCount"
+                    ],
+                    "type": "object"
+                  },
+                  "dataReason": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "evidence": {
+                    "items": false,
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "denominator": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "label": {
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-momo-maxUtf8Bytes": 4096
+                          },
+                          "metricId": {
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-momo-maxUtf8Bytes": 4096
+                          },
+                          "qualityStatus": {
+                            "enum": [
+                              "ok",
+                              "reference",
+                              "no_target"
+                            ],
+                            "type": "string"
+                          },
+                          "stabilityBand": {
+                            "enum": [
+                              "high",
+                              "medium",
+                              "low"
+                            ],
+                            "type": "string"
+                          },
+                          "targetCount": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "unit": {
+                            "enum": [
+                              "rate",
+                              "score"
+                            ],
+                            "type": "string"
+                          },
+                          "value": {
+                            "maximum": 1.7976931348623157e+308,
+                            "minimum": -1.7976931348623157e+308,
+                            "type": "number",
+                            "x-momo-finiteF64": true
+                          }
+                        },
+                        "required": [
+                          "denominator",
+                          "label",
+                          "metricId",
+                          "qualityStatus",
+                          "stabilityBand",
+                          "targetCount",
+                          "unit",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "confidenceHigh": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maximum": 1.7976931348623157e+308,
+                                "minimum": -1.7976931348623157e+308,
+                                "type": "number",
+                                "x-momo-finiteF64": true
+                              }
+                            ]
+                          },
+                          "confidenceLow": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maximum": 1.7976931348623157e+308,
+                                "minimum": -1.7976931348623157e+308,
+                                "type": "number",
+                                "x-momo-finiteF64": true
+                              }
+                            ]
+                          },
+                          "denominator": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "effectEstimate": {
+                            "maximum": 1.7976931348623157e+308,
+                            "minimum": -1.7976931348623157e+308,
+                            "type": "number",
+                            "x-momo-finiteF64": true
+                          },
+                          "label": {
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-momo-maxUtf8Bytes": 4096
+                          },
+                          "method": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "const": "event_cluster_bootstrap_v1",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "metricId": {
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-momo-maxUtf8Bytes": 4096
+                          },
+                          "qualityStatus": {
+                            "enum": [
+                              "ok",
+                              "reference",
+                              "no_target"
+                            ],
+                            "type": "string"
+                          },
+                          "stability": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "maximum": 1.0,
+                                "minimum": 0.0,
+                                "type": "number",
+                                "x-momo-finiteF64": true
+                              }
+                            ]
+                          },
+                          "stabilityBand": {
+                            "enum": [
+                              "high",
+                              "medium",
+                              "low"
+                            ],
+                            "type": "string"
+                          },
+                          "supportCount": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "targetCount": {
+                            "maximum": 1000000,
+                            "minimum": 0,
+                            "type": "integer",
+                            "x-momo-integerToken": true
+                          },
+                          "unit": {
+                            "enum": [
+                              "score",
+                              "count"
+                            ],
+                            "type": "string"
+                          },
+                          "value": {
+                            "maximum": 1.7976931348623157e+308,
+                            "minimum": -1.7976931348623157e+308,
+                            "type": "number",
+                            "x-momo-finiteF64": true
+                          }
+                        },
+                        "required": [
+                          "confidenceHigh",
+                          "confidenceLow",
+                          "denominator",
+                          "effectEstimate",
+                          "label",
+                          "method",
+                          "metricId",
+                          "qualityStatus",
+                          "stability",
+                          "stabilityBand",
+                          "supportCount",
+                          "targetCount",
+                          "unit",
+                          "value"
+                        ],
+                        "type": "object"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "evidenceStrength": {
+                    "enum": [
+                      "high",
+                      "medium",
+                      "low"
+                    ],
+                    "type": "string"
+                  },
+                  "heading": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "plainReason": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "postMatchCheck": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "qualityStatus": {
+                    "enum": [
+                      "ok",
+                      "reference",
+                      "no_target"
+                    ],
+                    "type": "string"
+                  },
+                  "recommendedAction": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  },
+                  "relatedCategories": {
+                    "items": {
+                      "enum": [
+                        "revenue",
+                        "destination",
+                        "assets",
+                        "playOrder",
+                        "ginji",
+                        "recovery",
+                        "destinationPositive",
+                        "accident"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 7,
+                    "type": "array"
+                  },
+                  "stabilityBand": {
+                    "enum": [
+                      "high",
+                      "medium",
+                      "low"
+                    ],
+                    "type": "string"
+                  },
+                  "supportCount": {
+                    "maximum": 1000000,
+                    "minimum": 0,
+                    "type": "integer",
+                    "x-momo-integerToken": true
+                  },
+                  "targetCount": {
+                    "maximum": 1000000,
+                    "minimum": 0,
+                    "type": "integer",
+                    "x-momo-integerToken": true
+                  },
+                  "triggerCondition": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-momo-maxUtf8Bytes": 4096
+                  }
+                },
+                "required": [
+                  "actionAdviceScore",
+                  "actionHypothesis",
+                  "avoidAction",
+                  "cardId",
+                  "category",
+                  "classification",
+                  "conditionCoverage",
+                  "dataReason",
+                  "evidence",
+                  "evidenceStrength",
+                  "heading",
+                  "plainReason",
+                  "postMatchCheck",
+                  "qualityStatus",
+                  "recommendedAction",
+                  "relatedCategories",
+                  "stabilityBand",
+                  "supportCount",
+                  "targetCount",
+                  "triggerCondition"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "secondaryCards": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "actionAdviceScore": {
+                  "maximum": 1.7976931348623157e+308,
+                  "minimum": -1.7976931348623157e+308,
+                  "type": "number",
+                  "x-momo-finiteF64": true
+                },
+                "actionHypothesis": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "avoidAction": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "cardId": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "category": {
+                  "enum": [
+                    "revenue",
+                    "destination",
+                    "assets",
+                    "playOrder",
+                    "ginji",
+                    "recovery",
+                    "destinationPositive",
+                    "accident"
+                  ],
+                  "type": "string"
+                },
+                "classification": {
+                  "enum": [
+                    "reproduce",
+                    "revise",
+                    "verify"
+                  ],
+                  "type": "string"
+                },
+                "conditionCoverage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "distinctMatchCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    },
+                    "overlappingMatchCount": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  },
+                  "required": [
+                    "distinctMatchCount",
+                    "overlappingMatchCount"
+                  ],
+                  "type": "object"
+                },
+                "dataReason": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "evidence": {
+                  "items": false,
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "denominator": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "integer",
+                          "x-momo-integerToken": true
+                        },
+                        "label": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-momo-maxUtf8Bytes": 4096
+                        },
+                        "metricId": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-momo-maxUtf8Bytes": 4096
+                        },
+                        "qualityStatus": {
+                          "enum": [
+                            "ok",
+                            "reference",
+                            "no_target"
+                          ],
+                          "type": "string"
+                        },
+                        "stabilityBand": {
+                          "enum": [
+                            "high",
+                            "medium",
+                            "low"
+                          ],
+                          "type": "string"
+                        },
+                        "targetCount": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "integer",
+                          "x-momo-integerToken": true
+                        },
+                        "unit": {
+                          "enum": [
+                            "rate",
+                            "score"
+                          ],
+                          "type": "string"
+                        },
+                        "value": {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      },
+                      "required": [
+                        "denominator",
+                        "label",
+                        "metricId",
+                        "qualityStatus",
+                        "stabilityBand",
+                        "targetCount",
+                        "unit",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "confidenceHigh": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          ]
+                        },
+                        "confidenceLow": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "maximum": 1.7976931348623157e+308,
+                              "minimum": -1.7976931348623157e+308,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          ]
+                        },
+                        "denominator": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "integer",
+                          "x-momo-integerToken": true
+                        },
+                        "effectEstimate": {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        },
+                        "label": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-momo-maxUtf8Bytes": 4096
+                        },
+                        "method": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "const": "event_cluster_bootstrap_v1",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "metricId": {
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-momo-maxUtf8Bytes": 4096
+                        },
+                        "qualityStatus": {
+                          "enum": [
+                            "ok",
+                            "reference",
+                            "no_target"
+                          ],
+                          "type": "string"
+                        },
+                        "stability": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "maximum": 1.0,
+                              "minimum": 0.0,
+                              "type": "number",
+                              "x-momo-finiteF64": true
+                            }
+                          ]
+                        },
+                        "stabilityBand": {
+                          "enum": [
+                            "high",
+                            "medium",
+                            "low"
+                          ],
+                          "type": "string"
+                        },
+                        "supportCount": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "integer",
+                          "x-momo-integerToken": true
+                        },
+                        "targetCount": {
+                          "maximum": 1000000,
+                          "minimum": 0,
+                          "type": "integer",
+                          "x-momo-integerToken": true
+                        },
+                        "unit": {
+                          "enum": [
+                            "score",
+                            "count"
+                          ],
+                          "type": "string"
+                        },
+                        "value": {
+                          "maximum": 1.7976931348623157e+308,
+                          "minimum": -1.7976931348623157e+308,
+                          "type": "number",
+                          "x-momo-finiteF64": true
+                        }
+                      },
+                      "required": [
+                        "confidenceHigh",
+                        "confidenceLow",
+                        "denominator",
+                        "effectEstimate",
+                        "label",
+                        "method",
+                        "metricId",
+                        "qualityStatus",
+                        "stability",
+                        "stabilityBand",
+                        "supportCount",
+                        "targetCount",
+                        "unit",
+                        "value"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "evidenceStrength": {
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ],
+                  "type": "string"
+                },
+                "heading": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "plainReason": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "postMatchCheck": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "qualityStatus": {
+                  "enum": [
+                    "ok",
+                    "reference",
+                    "no_target"
+                  ],
+                  "type": "string"
+                },
+                "recommendedAction": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                },
+                "relatedCategories": {
+                  "items": {
+                    "enum": [
+                      "revenue",
+                      "destination",
+                      "assets",
+                      "playOrder",
+                      "ginji",
+                      "recovery",
+                      "destinationPositive",
+                      "accident"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 7,
+                  "type": "array"
+                },
+                "stabilityBand": {
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ],
+                  "type": "string"
+                },
+                "supportCount": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-momo-integerToken": true
+                },
+                "targetCount": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer",
+                  "x-momo-integerToken": true
+                },
+                "triggerCondition": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-momo-maxUtf8Bytes": 4096
+                }
+              },
+              "required": [
+                "actionAdviceScore",
+                "actionHypothesis",
+                "avoidAction",
+                "cardId",
+                "category",
+                "classification",
+                "conditionCoverage",
+                "dataReason",
+                "evidence",
+                "evidenceStrength",
+                "heading",
+                "plainReason",
+                "postMatchCheck",
+                "qualityStatus",
+                "recommendedAction",
+                "relatedCategories",
+                "stabilityBand",
+                "supportCount",
+                "targetCount",
+                "triggerCondition"
+              ],
+              "type": "object"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
+          "uncompared": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "category": {
+                  "enum": [
+                    "revenue",
+                    "destination",
+                    "assets",
+                    "playOrder",
+                    "ginji",
+                    "recovery",
+                    "destinationPositive",
+                    "accident"
+                  ],
+                  "type": "string"
+                },
+                "negativeCount": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "playOrder": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 4,
+                      "minimum": 1,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "positiveCount": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-momo-integerToken": true
+                    }
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "no_matches",
+                    "too_few",
+                    "one_sided",
+                    "insufficient_orders",
+                    "tied_orders"
+                  ],
+                  "type": "string"
+                },
+                "split": {
+                  "enum": [
+                    "win",
+                    "podium"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category",
+                "negativeCount",
+                "playOrder",
+                "positiveCount",
+                "reason",
+                "split"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "type": "array"
+          }
+        },
+        "required": [
+          "comparisons",
+          "player",
+          "primaryCard",
+          "secondaryCards",
+          "uncompared"
+        ],
+        "type": "object"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
+    "schemaVersion": {
+      "const": 8,
+      "minimum": 0,
+      "type": "integer",
+      "x-momo-integerToken": true
+    },
+    "scope": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "overall",
+              "type": "string"
+            },
+            "matchCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            }
+          },
+          "required": [
+            "kind",
+            "matchCount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "season",
+              "type": "string"
+            },
+            "matchCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            },
+            "seasonMasterId": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "x-momo-maxUtf8Bytes": 4096
+            }
+          },
+          "required": [
+            "kind",
+            "matchCount",
+            "seasonMasterId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "map",
+              "type": "string"
+            },
+            "mapMasterId": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "x-momo-maxUtf8Bytes": 4096
+            },
+            "matchCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            }
+          },
+          "required": [
+            "kind",
+            "mapMasterId",
+            "matchCount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "season_map",
+              "type": "string"
+            },
+            "mapMasterId": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "x-momo-maxUtf8Bytes": 4096
+            },
+            "matchCount": {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer",
+              "x-momo-integerToken": true
+            },
+            "seasonMasterId": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "x-momo-maxUtf8Bytes": 4096
+            }
+          },
+          "required": [
+            "kind",
+            "mapMasterId",
+            "matchCount",
+            "seasonMasterId"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "required": [
+    "baseline",
+    "commonPlaybookTopics",
+    "dataQuality",
+    "opponentComparisons",
+    "playbookByPlayer",
+    "schemaVersion",
+    "scope"
+  ],
+  "title": "Series Analysis Review Resource v8",
+  "type": "object"
+}

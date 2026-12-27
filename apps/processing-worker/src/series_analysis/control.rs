@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::worker::{ControlOutcome, PostCommitEffects};
 
-pub(crate) const ALGORITHM_VERSION: &str = "series-analysis-v21";
+pub(crate) const ALGORITHM_VERSION: &str = "series-analysis-v22";
 
 mod capability;
 mod claim;

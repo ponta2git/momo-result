@@ -101,13 +101,14 @@ impl<'a> MatchContextIndex<'a> {
 /// close-finish and blowout features in every scope that contains it.
 pub(super) fn build(
     scope: &ScopeRef,
-    group: &[&PlayerMatchInput],
+    game: &super::MatchGroup<'_>,
     index: &MatchContextIndex<'_>,
     aggregate_item_ids: &AggregateItemIds,
     gap_thresholds: AssetGapThresholds,
-    match_id: &str,
     match_index: usize,
 ) -> Value {
+    let match_id = game.match_id;
+    let group = game.player_matches.as_slice();
     let revenue_ranks = competition_ranks_by_match(group, |row| row.revenue_man_yen);
     let mut ordered_group = group.to_vec();
     ordered_group.sort_by(|left, right| {
@@ -132,6 +133,10 @@ pub(super) fn build(
             json!({
                 "memberId": row.member_id,
                 "rank": row.rank,
+                "playOrder": row.play_order,
+                "destinationCount": row.incidents.destination,
+                "minusStationCount": row.incidents.minus_station,
+                "cardShopCount": row.incidents.card_shop,
                 "totalAssetsManYen": row.total_assets_man_yen,
                 "revenueManYen": row.revenue_man_yen,
                 "revenueRank": competition_rank_for(&revenue_ranks, row),
@@ -144,13 +149,43 @@ pub(super) fn build(
             })
         })
         .collect::<Vec<_>>();
-    let focused = ordered_group
+    let focused = focused_items(
+        &ordered_group,
+        index,
+        &revenue_ranks,
+        aggregate_item_ids,
+        match_id,
+    );
+    json!({
+        "schemaVersion": MATCH_CONTEXT_SCHEMA_VERSION,
+        "scope": scope_summary_json(scope, index.match_count),
+        "matchId": match_id,
+        "sourceMatchRevision": group.first().map_or(0, |row| row.match_revision).to_string(),
+        "match": {
+            "matchIndex": match_index,
+            "eventIndex": game.event_index,
+            "playedAt": group.first().map(|row| &row.played_at),
+            "players": players,
+            "focusedItemIds": focused,
+            "features": match_features(group, gap_thresholds),
+        },
+    })
+}
+
+fn focused_items(
+    ordered_group: &[&PlayerMatchInput],
+    index: &MatchContextIndex<'_>,
+    revenue_ranks: &crate::competition_rank::CompetitionRanks<'_>,
+    aggregate_item_ids: &AggregateItemIds,
+    match_id: &str,
+) -> Vec<String> {
+    ordered_group
         .iter()
         .flat_map(|row| {
             let history = index
                 .player_history
                 .get(&(row.match_id.as_str(), row.member_id.as_str()));
-            let revenue_rank = competition_rank_for(&revenue_ranks, row).and_then(|rank| {
+            let revenue_rank = competition_rank_for(revenue_ranks, row).and_then(|rank| {
                 (1..=4).find(|expected| (rank - f64::from(*expected)).abs() < f64::EPSILON)
             });
             let mut item_ids = vec![
@@ -192,20 +227,7 @@ pub(super) fn build(
         })
         .chain(std::iter::once(format!("match:{match_id}")))
         .filter(|item_id| aggregate_item_ids.contains(item_id))
-        .collect::<Vec<_>>();
-    json!({
-        "schemaVersion": MATCH_CONTEXT_SCHEMA_VERSION,
-        "scope": scope_summary_json(scope, index.match_count),
-        "matchId": match_id,
-        "sourceMatchRevision": group.first().map_or(0, |row| row.match_revision).to_string(),
-        "match": {
-            "matchIndex": match_index,
-            "playedAt": group.first().map(|row| &row.played_at),
-            "players": players,
-            "focusedItemIds": focused,
-            "features": match_features(group, gap_thresholds),
-        },
-    })
+        .collect()
 }
 
 fn match_features(group: &[&PlayerMatchInput], gap_thresholds: AssetGapThresholds) -> Vec<Value> {

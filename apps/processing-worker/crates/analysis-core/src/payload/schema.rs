@@ -8,6 +8,7 @@ use crate::contract::{
 use crate::expected_rank_gap::{self, Item, Variable};
 
 mod achievements;
+mod opponent;
 mod outlook;
 mod radar;
 
@@ -433,6 +434,7 @@ const REVIEW_BODY_FIELDS: &[Field] = &[
     field("baseline", &BASELINE),
     field("commonPlaybookTopics", &COMMON_TOPICS),
     field("playbookByPlayer", &PLAYBOOKS),
+    field("opponentComparisons", &opponent::COMPARISONS),
     field("dataQuality", &DATA_QUALITY),
 ];
 
@@ -793,6 +795,10 @@ const GAP_EVIDENCE_DRILLDOWN_FIELDS: &[Field] = &[
 const GAP_EVIDENCE_DRILLDOWN: Schema = Schema::Object(GAP_EVIDENCE_DRILLDOWN_FIELDS);
 
 const CONTEXT_PLAYER_FIELDS: &[Field] = &[
+    field("playOrder", &PLAY_ORDER),
+    field("destinationCount", &I32),
+    field("minusStationCount", &I32),
+    field("cardShopCount", &I32),
     field("memberId", &ID),
     field("rank", &RANK),
     field("totalAssetsManYen", &I32),
@@ -846,6 +852,7 @@ const CONTEXT_FEATURES: Schema = Schema::Array {
     maximum: 6,
 };
 const CONTEXT_MATCH_FIELDS: &[Field] = &[
+    field("eventIndex", &INDEX),
     field("matchIndex", &INDEX),
     field("playedAt", &NULLABLE_ID),
     field("players", &CONTEXT_PLAYERS),
@@ -2273,7 +2280,7 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("aggregate fixture is not JSON: {error}"));
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v7.json"
+            "review-payload-v8.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         let drilldown: Value = serde_json::from_str(include_str!(concat!(
@@ -2283,7 +2290,7 @@ mod json_schema_export_tests {
         .unwrap_or_else(|error| panic!("drilldown fixture is not JSON: {error}"));
         let match_context: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../../docs/schemas/fixtures/series-analysis/",
-            "match-context-payload-v1.json"
+            "match-context-payload-v2.json"
         )))
         .unwrap_or_else(|error| panic!("match-context fixture is not JSON: {error}"));
 
@@ -2296,7 +2303,7 @@ mod json_schema_export_tests {
                 .unwrap_or_else(|| panic!("fixture version is required")) = json!(version);
             assert!(validate_aggregate(&obsolete).is_err());
         }
-        for version in [1, 2, 3, 4, 5, 6] {
+        for version in 1..REVIEW_SCHEMA_VERSION {
             let mut obsolete = review.clone();
             *obsolete
                 .get_mut("schemaVersion")

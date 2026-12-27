@@ -4,13 +4,7 @@ use serde_json::{Value, json};
 
 use super::{CompetitionRanks, Driver, PlayerMatchInput, driver_value, natural_value};
 
-#[derive(Clone, Copy)]
-struct Observation<'a> {
-    row: &'a PlayerMatchInput,
-    index: usize,
-    score: f64,
-    distance: f64,
-}
+use crate::compute::examples::{Observation, closest_pair, sort_by_score};
 
 pub(super) fn pairs(
     driver: Driver,
@@ -35,7 +29,7 @@ fn observations<'a>(
     baseline: &[&PlayerMatchInput],
     driver: Driver,
     ranks: &CompetitionRanks<'_>,
-) -> Option<Vec<Observation<'a>>> {
+) -> Option<Vec<Observation<&'a PlayerMatchInput>>> {
     // The outcome split preserves scope order. Resolve one-based scope indices in a single pass.
     let mut matches = baseline.iter().enumerate();
     let mut items = Vec::with_capacity(group.len());
@@ -48,51 +42,16 @@ fn observations<'a>(
             distance: 0.0,
         });
     }
-    items.sort_unstable_by(|left, right| left.score.total_cmp(&right.score));
-    let median = f64::midpoint(
-        items.get(items.len().checked_sub(1)? / 2)?.score,
-        items.get(items.len() / 2)?.score,
-    );
-    for item in &mut items {
-        item.distance = (item.score - median).abs();
-    }
+    sort_by_score(&mut items)?;
     Some(items)
 }
 
-/// Sweep the two sorted groups once. For each higher value, only the closest eligible
-/// lower value can improve the pair. Equal scores are evidence for neither direction.
-fn closest_pair<'a>(
-    higher: &[Observation<'a>],
-    lower: &[Observation<'a>],
-) -> Option<(Observation<'a>, Observation<'a>)> {
-    let mut remaining = lower.iter().copied().peekable();
-    let mut closest = None::<Observation<'_>>;
-    higher
-        .iter()
-        .copied()
-        .filter_map(|high| {
-            while let Some(low) = remaining.next_if(|low| low.score < high.score) {
-                if closest.is_none_or(|old| {
-                    low.distance
-                        .total_cmp(&old.distance)
-                        .then_with(|| old.index.cmp(&low.index))
-                        .is_lt()
-                }) {
-                    closest = Some(low);
-                }
-            }
-            closest.map(|low| (high, low))
-        })
-        .min_by(|(a, b), (c, d)| {
-            (a.distance + b.distance)
-                .total_cmp(&(c.distance + d.distance))
-                .then_with(|| c.index.min(d.index).cmp(&a.index.min(b.index)))
-                .then_with(|| c.index.max(d.index).cmp(&a.index.max(b.index)))
-        })
-}
-
-fn pair_json(driver: Driver, positive: Observation<'_>, negative: Observation<'_>) -> Value {
-    let example = |item: Observation<'_>| {
+fn pair_json(
+    driver: Driver,
+    positive: Observation<&PlayerMatchInput>,
+    negative: Observation<&PlayerMatchInput>,
+) -> Value {
+    let example = |item: Observation<&PlayerMatchInput>| {
         json!({
             "matchId": item.row.match_id,
             "matchIndex": item.index,

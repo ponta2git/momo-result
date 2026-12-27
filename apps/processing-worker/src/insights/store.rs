@@ -78,10 +78,16 @@ pub(super) async fn scan(client: &mut Client) -> Result<Next> {
         return Ok(Next::Idle);
     }
     recovery::sweep(&tx).await?;
+    // The active slot belongs to the title, across configuration changes. A replacement
+    // may retire its predecessor only after the title switches to this worker's version.
+    // The dispatch fence still requires both versions to match before leasing any work.
     let action = if let Some(batch) = tx
         .query_opt(
-            "SELECT id FROM series_insight_batches WHERE status = 'running' AND config_key=$1
-         ORDER BY created_at, id LIMIT 1 FOR UPDATE",
+            "SELECT b.id FROM series_insight_batches b
+             WHERE b.status='running' AND (b.config_key=$1 OR EXISTS (
+                 SELECT 1 FROM series_insight_controls c
+                 WHERE c.game_title_id=b.game_title_id AND c.config_key=$1 FOR SHARE))
+             ORDER BY b.created_at, b.id LIMIT 1 FOR UPDATE OF b",
             &[&CONFIG],
         )
         .await?

@@ -1,6 +1,6 @@
 use super::*;
 
-async fn labels(client: &mut Client, lease: &Lease) -> TestResult<material::Labels> {
+pub(super) async fn labels(client: &mut Client, lease: &Lease) -> TestResult<material::Labels> {
     let mut rows = material::prepare(
         client,
         lease.artifact,
@@ -151,20 +151,25 @@ impl Context<'_> {
         Ok(())
     }
 
-    async fn rollover(&self, client: &mut Client, short: bool) -> TestResult {
+    pub(super) async fn reserve_pair(
+        &self,
+        client: &mut Client,
+        months_ago: i32,
+    ) -> TestResult<Uuid> {
         let request = self.submit(client, "rebuild", BATCH).await?;
         let tx = client.transaction().await?;
         tx.execute(
             "INSERT INTO series_insight_budgets(month)
-             VALUES((date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo')-interval '1 month')::date)
+             VALUES((date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo')-make_interval(months => $1))::date)
              ON CONFLICT DO NOTHING",
-            &[],
+            &[&months_ago],
         )
         .await?;
         let batch:Uuid=tx.query_one(
             "INSERT INTO series_insight_batches(id,game_title_id,artifact_id,config_key,mode,status,
                 target_count,required_micros)
-             VALUES(gen_random_uuid(),$1,$2,'review-insight-v2','rebuild','preparing',2,$3) RETURNING id",
+             SELECT gen_random_uuid(),game_title_id,$2,config_key,'rebuild','preparing',2,$3
+             FROM series_insight_controls WHERE game_title_id=$1 RETURNING id",
             &[&self.title,&self.artifact,&(2*ONE)]
         ).await?.try_get(0)?;
         tx.execute(
@@ -176,9 +181,9 @@ impl Context<'_> {
             "INSERT INTO series_insight_attempts(id,batch_id,game_title_id,artifact_id,scope_key,
                 member_id,binding,month,max_micros)
              SELECT gen_random_uuid(),$1,game_title_id,artifact_id,scope_key,member_id,'synthetic',
-                (date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo')-interval '1 month')::date,$3
+                (date_trunc('month',now() AT TIME ZONE 'Asia/Tokyo')-make_interval(months => $4))::date,$3
              FROM series_insight_readings WHERE artifact_id=$2 LIMIT 2",
-            &[&batch, &self.artifact, &ONE],
+            &[&batch, &self.artifact, &ONE, &months_ago],
         )
         .await?;
         tx.execute(
@@ -187,6 +192,11 @@ impl Context<'_> {
         )
         .await?;
         tx.commit().await?;
+        Ok(batch)
+    }
+
+    async fn rollover(&self, client: &mut Client, short: bool) -> TestResult {
+        let batch = self.reserve_pair(client, 1).await?;
         let spent = 18 * ACTUAL;
         Self::limit(client, spent + 2 * ONE - i64::from(short)).await?;
         let next = store::scan(client).await?;

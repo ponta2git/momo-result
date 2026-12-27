@@ -123,7 +123,8 @@ export const seriesAnalysisKeys = {
     ["series-analysis", "artifact", "v3", "outlook-examples", "http-v1", params] as const,
   aggregate: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "aggregate", "http-v5", params] as const,
-  review: (params: unknown) => ["series-analysis", "artifact", "v3", "review", params] as const,
+  reviewRoot: () => ["series-analysis", "artifact", "v3", "review"] as const,
+  review: (params: unknown) => [...seriesAnalysisKeys.reviewRoot(), "read-result", params] as const,
   drilldown: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "drilldown", params] as const,
   matchContextRoot: () => ["series-analysis", "artifact", "v3", "match-context"] as const,

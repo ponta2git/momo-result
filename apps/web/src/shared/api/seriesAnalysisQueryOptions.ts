@@ -1,5 +1,6 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
+import { normalizeUnknownApiError } from "@/shared/api/problemDetails";
 import { seriesAnalysisKeys } from "@/shared/api/queryKeys";
 import {
   getSeriesAnalysisAdminOverview,
@@ -113,14 +114,25 @@ export function seriesAnalysisReviewQueryOptions(
 ) {
   return queryOptions({
     queryKey: seriesAnalysisKeys.review(query),
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       if (!query) throw new Error("series analysis review query is not ready");
-      return getSeriesAnalysisReview(query, { signal });
+      try {
+        return await getSeriesAnalysisReview(query, { signal });
+      } catch (error) {
+        const problem = normalizeUnknownApiError(error);
+        // Replace the cached publication on withdrawal. A later transient error must not
+        // restore the last response, including its previously authorised match examples.
+        if (problem.status === 401 || problem.status === 403 || problem.status === 410) {
+          return { unavailable: problem };
+        }
+        throw error;
+      }
     },
     enabled: enabled && query !== undefined,
     placeholderData: keepPreviousData,
     retry: false,
-    staleTime: immutableArtifactStaleTime,
+    // The reading and the previous edition's eligibility may change after publication.
+    staleTime: 0,
   });
 }
 

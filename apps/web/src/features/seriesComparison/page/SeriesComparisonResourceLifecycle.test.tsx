@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw/http";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { SeriesComparisonPage } from "@/features/seriesComparison/page/SeriesComparisonPage";
+import { invalidateAfterMatchUpdated } from "@/shared/api/cacheInvalidation";
 import type { ProblemDetails } from "@/shared/api/problemDetails";
 import { decodeSeriesAnalysisArtifact } from "@/shared/api/seriesAnalysisArtifactDecoder";
 import { createDeferred } from "@/test/deferred";
@@ -12,6 +13,7 @@ import {
   analysisArtifact,
   makeSeriesAnalysisAggregate,
   makeSeriesAnalysisReview,
+  makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisStatus,
 } from "@/test/msw/seriesAnalysisFixtures";
 import { server } from "@/test/msw/server";
@@ -86,6 +88,81 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(hypothesis.closest("[inert]")).toBeNull();
     await user.click(screen.getByRole("button", { name: "根拠と反例" }));
     expect(within(screen.getByRole("dialog")).getByText("平均 2.33回")).toBeInTheDocument();
+  });
+
+  it.each([403, 410])(
+    "withdraws previous readings after definitive HTTP %s even when recovery fails",
+    async (status) => {
+      const user = userEvent.setup();
+      let requests = 0;
+      server.use(
+        http.get("/api/analytics/series-comparison/v3/review", () => {
+          requests++;
+          if (requests === 1) return HttpResponse.json(makeFourPlayerSeriesAnalysisReview());
+          if (requests === 2)
+            return status === 410 ? expiredArtifact() : new HttpResponse(null, { status });
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
+      const { queryClient } = renderPage("/analytics/series#review-member-member_otaka");
+      await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
+      expect(screen.getByRole("article")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "表示を更新" }));
+      await waitFor(() => expect(requests).toBe(status === 410 ? 3 : 2));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
+      const retry = await screen.findByRole("button", { name: "戦績データを再読み込み" });
+      await user.click(retry);
+      await waitFor(() => expect(requests).toBe(status === 410 ? 4 : 3));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    },
+  );
+
+  it("revalidates previous readings after an uncited match changes while viewing a match", async () => {
+    const user = userEvent.setup();
+    let requests = 0;
+    server.use(
+      http.get("/api/analytics/series-comparison/v3/review", () => {
+        const response = makeFourPlayerSeriesAnalysisReview();
+        if (++requests > 1) for (const member of response.players) member.previous = null;
+        return HttpResponse.json(response);
+      }),
+    );
+    const { queryClient } = renderPage("/analytics/series#review-member-member_otaka");
+    await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
+    await user.click(screen.getByRole("tab", { name: "分析する" }));
+    await screen.findByRole("heading", { name: "順位と基礎比較" });
+    await act(async () => invalidateAfterMatchUpdated(queryClient, "match-5"));
+    await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
+    await screen.findByText(/考察を作成中です/u);
+    expect(requests).toBe(2);
+    expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
+  });
+
+  it("reads newly completed answers on return even when the analysis version has not changed", async () => {
+    const user = userEvent.setup();
+    let ready = false;
+    server.use(
+      http.get("/api/analytics/series-comparison/v3/review", () => {
+        const response = makeSeriesAnalysisReview();
+        if (!ready) {
+          for (const player of response.players) {
+            player.status = "generating";
+            player.current = null;
+          }
+        }
+        return HttpResponse.json(response);
+      }),
+    );
+    renderPage();
+    await screen.findByText(/考察を作成中です/u);
+    await user.click(screen.getByRole("tab", { name: "分析する" }));
+    await screen.findByRole("heading", { name: "順位と基礎比較" });
+    ready = true;
+    await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
+    expect(await screen.findByText("先着の見込みが変わるときにカードを切る")).toBeVisible();
   });
 
   it("does not present the previous scope as results for a failed new selection", async () => {
@@ -269,7 +346,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(attempts).toBe(2);
   });
 
-  it("loads only the active review, then loads aggregate after switching views", async () => {
+  it("loads only the active view and refreshes the mutable review on return", async () => {
     const user = userEvent.setup();
     const aggregateResponseGate = createDeferred();
     const aggregateIds: Array<string | null> = [];
@@ -311,11 +388,14 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(aggregateIds).toEqual([analysisArtifact.artifactId]);
     await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
     expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(reviewIds).toEqual([analysisArtifact.artifactId, analysisArtifact.artifactId]),
+    );
     await user.click(screen.getByRole("tab", { name: "分析する" }));
     expect(await screen.findByRole("tabpanel", { name: "今の差" })).toBeInTheDocument();
 
     expect(aggregateIds).toEqual([analysisArtifact.artifactId]);
-    expect(reviewIds).toEqual([analysisArtifact.artifactId]);
+    expect(reviewIds).toHaveLength(2);
   });
 
   it("keeps the focused disclosure usable while refreshing status and then the same publication", async () => {

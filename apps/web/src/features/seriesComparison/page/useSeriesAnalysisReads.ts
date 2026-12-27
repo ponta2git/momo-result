@@ -43,6 +43,7 @@ type SeriesAnalysisReads = {
   active: SeriesAnalysisReadActivity & { failed: boolean };
   aggregate: SeriesComparisonAggregate | undefined;
   review: SeriesComparisonReviewV3 | undefined;
+  reviewWithdrawn: boolean;
   outlook: SeriesAnalysisOutlookSummary | undefined;
   scope: SeriesAnalysisReadActivity & { state: SeriesAnalysisScopeStatus["state"] | undefined };
   matchContext: {
@@ -143,6 +144,18 @@ export function useSeriesAnalysisReads({
     [activeView, aggregateParams, outlookParams, reviewParams],
   );
   const matchContext = readSeriesAnalysisMatchContext(matchContextQuery);
+  const withdrawal =
+    reviewParams &&
+    !reviewQuery.isPlaceholderData &&
+    reviewQuery.data &&
+    "unavailable" in reviewQuery.data
+      ? reviewQuery.data.unavailable
+      : undefined;
+  const activeError = activeQuery.error ?? withdrawal;
+  const activeFailed = shouldShowQueryError({
+    error: activeError,
+    isFetching: activeQuery.isFetching,
+  });
   const refreshActive = useCallback(async () => {
     if (activeView === "outlook") await refetchOutlook();
     else if (activeView === "review") await refetchReview();
@@ -168,7 +181,7 @@ export function useSeriesAnalysisReads({
   });
   useAnalysisArtifactRecovery({
     artifactId: activeQueryParams?.artifactId,
-    error: activeQuery.error,
+    error: activeError,
     resourceId: JSON.stringify([activeResourceKind, activeQueryParams]),
     refreshResource: refreshActive,
     refreshPublication,
@@ -240,7 +253,7 @@ export function useSeriesAnalysisReads({
   ]);
 
   const resourceFailed = useRetryNotice(
-    shouldShowQueryError(activeQuery),
+    activeFailed,
     activeQuery.isFetching,
     `${activeView}:${seriesAnalysisScopeSignature(selection)}:${publishedArtifactId ?? ""}`,
   );
@@ -254,13 +267,14 @@ export function useSeriesAnalysisReads({
     plan,
     publishedArtifactId,
     active: {
-      failed: shouldShowQueryError(activeQuery),
+      failed: activeFailed,
       fetching: activeQuery.isFetching,
       hasData: activeQuery.data !== undefined,
       loading: isInitialQueryLoading(activeQuery),
     },
     aggregate: aggregateQuery.data,
-    review: reviewQuery.data,
+    review: reviewQuery.data && "players" in reviewQuery.data ? reviewQuery.data : undefined,
+    reviewWithdrawn: withdrawal !== undefined,
     outlook: outlookQuery.data,
     scope: {
       state: scopeQuery.data?.state,

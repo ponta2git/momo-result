@@ -75,14 +75,17 @@ export function useSeriesAnalysisDisplay({
     resolution: bundleResolution,
     selection,
   });
-  const nextAcceptedBundle =
-    adoption.bundle && !sameSeriesAnalysisDisplayBundle(acceptedBundle, adoption.bundle)
+  const nextAcceptedBundle = reads.reviewWithdrawn
+    ? undefined
+    : adoption.bundle && !sameSeriesAnalysisDisplayBundle(acceptedBundle, adoption.bundle)
       ? adoption.bundle
       : acceptedBundle;
   if (nextAcceptedBundle !== acceptedBundle) setAcceptedBundle(nextAcceptedBundle);
 
   // Controls stay urgent while a new immutable snapshot renders in the background.
-  const deferredBundle = useDeferredValue(nextAcceptedBundle);
+  const deferred = useDeferredValue(nextAcceptedBundle);
+  // A deferred render may still hold the retired article while publication recovery runs.
+  const deferredBundle = nextAcceptedBundle ? deferred : undefined;
   // A definitive invalidation cannot reappear through a deferred predecessor.
   if (matchContext.unavailable && !contextInvalidationPending) {
     setContextInvalidationPending(true);

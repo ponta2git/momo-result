@@ -278,10 +278,6 @@ function Reading({
         </div>
       </div>
       <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
-        <div className="grid gap-1">
-          <h3 className={contentText.heading}>手番の前に確かめること</h3>
-          <p>{answer.question}</p>
-        </div>
         <ReviewChoices
           proposal={answer}
           citations={citations}

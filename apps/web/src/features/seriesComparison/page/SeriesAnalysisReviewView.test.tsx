@@ -54,6 +54,10 @@ describe("ReviewView", () => {
     const { review, answer, first, second } = sampleProposal();
     renderReview(review);
     expect(screen.getByRole("heading", { name: answer.headline })).toBeVisible();
+    const branch = within(screen.getByRole("region", { name: "状況で選ぶ手" }));
+    expect(branch.getByRole("heading", { name: answer.question })).toBeVisible();
+    expect(branch.getByText(first.switch)).toBeVisible();
+    expect(branch.getByText(second.switch)).toBeVisible();
     for (const text of [
       answer.observation,
       answer.mechanism,
@@ -78,7 +82,9 @@ describe("ReviewView", () => {
     }
     await user.click(screen.getByRole("button", { name: "別の見方" }));
     expect(screen.getByText(answer.alternative)).toBeVisible();
-    await user.click(screen.getByText(first.choose));
+    await user.click(
+      branch.getByRole("button", { name: `得失と手番直後の判断（${first.choose}）` }),
+    );
     for (const text of [first.goal, first.benefit, first.concession, first.watch, first.switch]) {
       expect(screen.getByText(text)).toBeVisible();
     }
@@ -104,9 +110,62 @@ describe("ReviewView", () => {
     expect(choices.getByText("赤マスのある近道なら先着を狙える")).toBeVisible();
     expect(choices.getByText("赤マスに止まると買い物の資金が減ります。")).toBeVisible();
     expect(choices.getByText("相手に援助金を譲るかもしれません。")).toBeVisible();
+    expect(choices.getAllByText("手を変える目安")).toHaveLength(2);
+    expect(choices.getByText("先着されたら、新しい目的地までの距離を見直します。")).toBeVisible();
     await user.click(choices.getByRole("button", { name: /利点と手番直後の判断.*優勝/u }));
     expect(choices.getByText("援助金を自分の物件購入に使えます。")).toBeVisible();
     expect(choices.queryByText("次の目的地を追う準備ができます。")).not.toBeInTheDocument();
+  });
+
+  it("shows each priority and change of plan beside the condition when several may apply", async () => {
+    const user = userEvent.setup();
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "list";
+    answer.question = "相手の先着を防ぐか、次の移動手段を確保するか？";
+    Object.assign(first, {
+      when: "相手が目的地に近い",
+      goal: "先着の機会を残す",
+      choose: "目的地に近づく",
+      switch: "相手の先着が確実なら売り場へ向かう",
+    });
+    Object.assign(second, {
+      when: "移動カードが足りない",
+      goal: "次の移動手段を残す",
+      choose: "途中の売り場に寄る",
+      switch: "直行なら先着できる場合は寄り道をやめる",
+    });
+    renderReview(review);
+    const choices = within(screen.getByRole("region", { name: "選べる手" }));
+    expect(choices.getByText(/複数の条件が同時に当てはまるとき/u)).toBeVisible();
+    for (const action of answer.actions) {
+      const item = choices.getByText(action.when).closest("li");
+      if (!item) throw new Error("Missing choice");
+      for (const text of [action.goal, action.choose, action.switch]) {
+        expect(within(item).getByText(text)).toBeVisible();
+      }
+      await user.click(within(item).getByRole("button"));
+      expect(within(item).getByText(action.watch)).toBeVisible();
+      for (const text of [action.goal, action.switch])
+        expect(screen.getAllByText(text)).toHaveLength(1);
+    }
+  });
+
+  it("states identical cues only once across actions and their details", async () => {
+    const user = userEvent.setup();
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "tradeoff";
+    second.when = first.when;
+    second.switch = first.switch;
+    renderReview(review);
+    expect(screen.getByText(first.when)).toBeVisible();
+    expect(screen.getByText(first.switch)).toBeVisible();
+    expect(screen.getByText(answer.question)).toBeVisible();
+    for (const button of screen.getAllByRole("button", { name: /利点と手番直後の判断/u })) {
+      await user.click(button);
+    }
+    expect(screen.getByText(first.watch)).toBeVisible();
+    expect(screen.getByText(second.watch)).toBeVisible();
+    expect(screen.getAllByText(first.switch)).toHaveLength(1);
   });
 
   it("clarifies the previous match within the selected scope only for a reading citing H6", () => {
@@ -131,6 +190,9 @@ describe("ReviewView", () => {
       if (presentation === "single") answer.actions = [first];
       renderReview(review);
       expect(screen.getByText(first.choose)).toBeVisible();
+      expect(screen.getByText(first.switch)).toBeVisible();
+      if (presentation === "single")
+        expect(screen.queryByText(/複数の条件/u)).not.toBeInTheDocument();
       expect(screen.queryByText(second.choose) !== null).toBe(presentation === "list");
       expect(screen.queryByRole("region", { name: "状況で選ぶ手" })).not.toBeInTheDocument();
       expect(
@@ -221,7 +283,9 @@ describe("ReviewView", () => {
     first.refs = [citation.id];
     renderReview(review);
     expect(screen.getByText(answer.headline)).toBeVisible();
-    await user.click(screen.getByText(first.choose));
+    await user.click(
+      screen.getByRole("button", { name: `得失と手番直後の判断（${first.choose}）` }),
+    );
     await user.click(screen.getByRole("button", { name: "この手の根拠" }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByText("目的地への到着回数")).not.toBeInTheDocument();

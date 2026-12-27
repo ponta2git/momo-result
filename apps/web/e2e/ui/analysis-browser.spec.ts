@@ -110,6 +110,8 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(tradeoff.getByRole("heading", { name: "優勝を狙う" })).toBeVisible();
   await expect(tradeoff.getByRole("heading", { name: "下位を避ける" })).toBeVisible();
   await expect(tradeoff.getByText("引き受けるリスク")).toHaveCount(2);
+  await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
+  await expect(tradeoff.getByText("手を変える目安")).toHaveCount(2);
   await page.setViewportSize({ height: 844, width: 390 });
   await people.getByText("いーゆー", { exact: true }).click();
   await expect(people.getByRole("radio", { name: "いーゆー" })).toBeFocused();
@@ -120,10 +122,16 @@ test("distinguishes priorities from board conditions and restores the exact acti
   );
   const reviewUrl = page.url();
   const branches = review.getByRole("region", { name: "状況で選ぶ手" });
-  const hand = branches.getByRole("button", { name: /使っても先着は難しい/u });
+  const question = "カードを使うと、相手の手番より先に目的地へ届きそうですか？";
+  await expect(branches.getByRole("heading", { name: question })).toBeVisible();
+  await expect(review.getByText(question)).toHaveCount(1);
+  await expect(branches.getByText("手を変える目安")).toHaveCount(2);
+  const second = branches.getByRole("listitem").filter({ hasText: "使っても先着は難しい" });
+  await expect(second.getByText("相手が遠回りしたら、先着できるか考え直します。")).toBeVisible();
+  const hand = second.getByRole("button", { name: /カードを残して赤マスを避ける/u });
   await hand.press("Enter");
   await expect(hand).toHaveAttribute("aria-expanded", "true");
-  await expect(branches.getByText("手を変える目安")).toBeVisible();
+  await expect(second.getByText("手を変える目安")).toHaveCount(1);
   const trigger = branches.getByRole("button", { name: "この手の根拠" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "この手の根拠" });

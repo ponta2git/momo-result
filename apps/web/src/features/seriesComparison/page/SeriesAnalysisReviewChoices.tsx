@@ -15,6 +15,15 @@ const headings = {
   list: "選べる手",
 } satisfies Record<ReviewProposal["presentation"], string>;
 
+function ActionFact({ label, value }: { label: string; value: string }) {
+  return (
+    <p className="grid min-w-0 gap-0.5">
+      <span className={contentText.supporting}>{label}</span>
+      <span>{value}</span>
+    </p>
+  );
+}
+
 export function ReviewChoices({
   proposal,
   citations,
@@ -27,12 +36,18 @@ export function ReviewChoices({
   description: string;
 }) {
   const navigation = useSeriesAnalysisNavigation();
-  const { actions, presentation } = proposal;
+  const { actions, presentation, question } = proposal;
   const compare = presentation === "tradeoff";
   const branch = presentation === "branch";
+  const list = presentation === "list";
+  const first = actions[0];
+  const sharedWhen = compare || (list && actions.every(({ when }) => when === first?.when));
+  const sharedSwitch =
+    actions.length > 1 && actions.every((action) => action.switch === first?.switch);
+  const details = compare ? "利点と手番直後の判断" : "得失と手番直後の判断";
   return (
     <section aria-label={headings[presentation]} className="@container/choices grid min-w-0 gap-2">
-      <h3 className={cn(contentText.heading, "flex items-center gap-2")}>
+      <h3 className={cn(contentText.heading, "flex min-w-0 items-start gap-2 text-pretty")}>
         {branch || compare ? (
           <svg
             aria-hidden="true"
@@ -53,16 +68,24 @@ export function ReviewChoices({
             />
           </svg>
         ) : null}
-        {headings[presentation]}
+        {compare ? headings.tradeoff : question}
       </h3>
-      {compare ? <p>{actions[0]?.when}</p> : null}
+      {compare ? <p>{question}</p> : null}
+      {sharedWhen && first && first.when !== question ? (
+        <ActionFact label="共通の場面" value={first.when} />
+      ) : null}
+      {list && !sharedWhen ? (
+        <p>
+          複数の条件が同時に当てはまるときは、何を優先するか、どこで手を変えるかを比べましょう。
+        </p>
+      ) : null}
       <ul
         className={cn(
-          "grid min-w-0",
+          "grid min-w-0 gap-y-2",
           compare
-            ? "gap-x-5 gap-y-2 border-y border-border @sm/choices:grid-cols-2"
+            ? "gap-x-5 border-y border-border @sm/choices:grid-cols-2"
             : branch
-              ? "ml-2"
+              ? "ml-2 gap-y-0"
               : "divide-y divide-border",
         )}
       >
@@ -72,9 +95,10 @@ export function ReviewChoices({
             <li
               key={actionKey}
               className={cn(
-                "relative min-w-0",
+                "relative grid min-w-0 content-start gap-2 pt-2",
                 compare &&
-                  "row-span-4 grid grid-rows-subgrid border-t border-border py-3 first:border-0 @sm/choices:border-0",
+                  "grid-rows-subgrid border-t border-border py-3 first:border-0 @sm/choices:border-0",
+                compare && (sharedSwitch ? "row-span-4" : "row-span-5"),
                 branch && "pl-5",
               )}
             >
@@ -93,44 +117,33 @@ export function ReviewChoices({
               {compare ? (
                 <>
                   <h4 className={contentText.compactPrimary}>{action.goal}</h4>
-                  <p>
-                    <span className={cn(contentText.supporting, "block")}>選ぶ手</span>
-                    {action.choose}
-                  </p>
-                  <p>
-                    <span className={cn(contentText.supporting, "block")}>引き受けるリスク</span>
-                    {action.concession}
-                  </p>
+                  <ActionFact label="選ぶ手" value={action.choose} />
+                  <ActionFact label="引き受けるリスク" value={action.concession} />
                 </>
-              ) : null}
+              ) : (
+                <>
+                  {sharedWhen || action.when === question ? null : <p>{action.when}</p>}
+                  <h4 className={contentText.compactPrimary}>{action.choose}</h4>
+                  {list ? <ActionFact label="優先すること" value={action.goal} /> : null}
+                </>
+              )}
+              {sharedSwitch ? null : <ActionFact label="手を変える目安" value={action.switch} />}
               <Disclosure
                 defaultOpen={navigation?.isReviewExpanded(actionKey)}
                 onOpenChange={(open) => navigation?.rememberReviewExpanded(actionKey, open)}
                 panelPadding="sm"
-                summary={
-                  compare ? (
-                    <span>
-                      利点と手番直後の判断<span className="sr-only">（{action.goal}）</span>
-                    </span>
-                  ) : (
-                    <span className="grid gap-1">
-                      <span className={contentText.body}>{action.when}</span>
-                      <span className={contentText.compactPrimary}>{action.choose}</span>
-                      <span className={contentText.supporting}>得失と手番直後の判断</span>
-                    </span>
-                  )
-                }
+                summary={details}
+                ariaLabel={`${details}（${compare ? action.goal : action.choose}）`}
               >
                 <FactList
                   ariaLabel={`${action.choose}の詳しい判断`}
                   items={[
-                    ...(compare ? [] : [{ id: "goal", label: "狙い", value: action.goal }]),
+                    ...(compare || list ? [] : [{ id: "goal", label: "狙い", value: action.goal }]),
                     { id: "benefit", label: "利点", value: action.benefit },
                     ...(compare
                       ? []
                       : [{ id: "risk", label: "引き受けるリスク", value: action.concession }]),
                     { id: "watch", label: "手番の直後", value: action.watch },
-                    { id: "switch", label: "手を変える目安", value: action.switch },
                   ]}
                 />
                 <ReviewEvidence
@@ -146,6 +159,7 @@ export function ReviewChoices({
           );
         })}
       </ul>
+      {sharedSwitch && first ? <ActionFact label="手を変える目安" value={first.switch} /> : null}
     </section>
   );
 }

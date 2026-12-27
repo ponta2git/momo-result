@@ -347,6 +347,37 @@ fn tied_rows(tied: i32) -> Vec<ComputedResource> {
 }
 
 #[test]
+fn digest_counts_each_game_with_a_non_winning_revenue_leader_once() {
+    const FLAG: &str = "revenue_top_no_win";
+    // Without overrides, the fourth-place player alone has the highest revenue.
+    for (tied, expected) in [
+        (0, vec!["member-4"]),
+        (1, vec![]),
+        (2, vec!["member-2"]),
+        (4, vec!["member-2", "member-3", "member-4"]),
+    ] {
+        let resources = tied_rows(tied);
+        let context = &match_context(&resources, &ScopeRef::Overall, "match-1").payload;
+        let players = array(context, "/match/features")
+            .iter()
+            .find(|feature| field(feature, "/featureCode") == FLAG)
+            .map(|feature| field(feature, "/memberIds"));
+        let flagged = !expected.is_empty();
+        assert_eq!(players.cloned(), flagged.then(|| json!(expected)));
+        let digest = field(&overall_aggregate(&resources).payload, "/matchDigest");
+        assert_eq!(
+            array(digest, "/recent/0/flags").contains(&json!(FLAG)),
+            flagged,
+            "tied={tied}"
+        );
+        assert_eq!(
+            field(digest, "/flagCounts").get(FLAG).cloned(),
+            flagged.then(|| json!(1))
+        );
+    }
+}
+
+#[test]
 fn top_counts_include_all_equal_maxima_even_when_the_average_rank_is_an_integer() {
     for tied in [3, 4] {
         let resources = tied_rows(tied);

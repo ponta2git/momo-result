@@ -497,7 +497,7 @@ fn timeline_rows(groups: &[MatchGroup<'_>]) -> Vec<Value> {
                 .map(|row| i64::from(row.incidents.suri_no_ginji))
                 .sum::<i64>();
             let mut flags = Vec::new();
-            if winner.is_some_and(|row| !revenue_leaders.contains(&row.member_id)) {
+            if winner.is_some_and(|row| revenue_leaders.iter().any(|id| id != &row.member_id)) {
                 flags.push("revenue_top_no_win");
             }
             if ginji >= 2 {

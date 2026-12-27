@@ -334,6 +334,107 @@ fn a_second_measured_difference_needs_its_own_evidence() -> Result<(), PrepareEr
 }
 
 #[test]
+fn opponent_gaps_do_not_establish_subgroup_gaps() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let cases = [
+        (
+            "/answer/observation",
+            "目的地未達の試合に限ると、ハルより上位のときは物件収益順位の差が有利でした。",
+        ),
+        (
+            "/answer/observation",
+            "優勝した試合ではハルとの到着回数の差が有利でした。",
+        ),
+        (
+            "/answer/observation",
+            "目的地未達の全試合でハルとの物件収益順位の差が有利です。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "入賞した試合に絞ると、ハルとの到着回数の差が目立ちました。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "銀次の被害があった試合では、ハルとの到着差が大きめでした。",
+        ),
+        (
+            "/answer/observation",
+            "目的地に着けなかった試合では物件収益順位の差が有利でした。",
+        ),
+    ];
+    for (path, words) in cases {
+        let mut raw = proposal(&prepared);
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(words);
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(
+            result.err().map(|e| e.code),
+            Some("condition_mismatch"),
+            "{words}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_overall_comparison_can_inform_a_future_goal() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    for (path, words) in [
+        (
+            "/answer/observation",
+            "全試合でハルより上位だったときは到着回数の差が有利でした。",
+        ),
+        (
+            "/answer/observation",
+            "ハルより下位だった試合に限ると、到着回数は少なめでした。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "優勝を狙うなら、ハルとの到着差を重視します。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "次に目的地に着けなかったときは、ハルとの到着差を見て方針を選びます。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "銀次の被害があった試合でも、次の目的地への到着を優先する手があります。",
+        ),
+    ] {
+        let mut raw = proposal(&prepared);
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(words);
+        let actual = prepared.validate(prepared.binding(), &raw);
+        assert!(actual.is_ok(), "{words}: {actual:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_citations_do_not_establish_the_intersection() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+        "status": "hold",
+        "hold": "銀次の被害があった試合では、ハルとの到着回数の差はありません。",
+        "holdRefs": ["H5", "X-D"],
+        "check": "銀次の被害があったときの到着回数を確認します。"
+    });
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(result.err().map(|e| e.code), Some("condition_mismatch"));
+    for words in [
+        "銀次の被害があった試合では到着回数を比べられません。全試合ではハルより上位のときに到着差が有利でした。",
+        "銀次の被害があった試合はなく、全試合ではハルより上位のときに到着差が有利でした。",
+        "銀次の被害があった試合では、ハルとの到着差を確認できませんでした。",
+        "銀次の被害があった試合では、ハルとの到着差を確認できなかった。",
+    ] {
+        *raw.pointer_mut("/answer/hold")
+            .ok_or(PrepareError::Evidence)? = json!(words);
+        let accepted = prepared.validate(prepared.binding(), &raw);
+        assert!(accepted.is_ok(), "{words}: {accepted:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn opponent_metrics_cannot_be_swapped_within_one_field() -> Result<(), PrepareError> {
     let prepared = trial().prepare()?;
     let mut raw = proposal(&prepared);

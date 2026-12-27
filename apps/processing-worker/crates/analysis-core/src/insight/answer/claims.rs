@@ -77,18 +77,106 @@ fn supports<'a>(
     related
 }
 
-fn claims_equality(words: &str) -> bool {
-    words.split(['。', '!', '?']).any(|sentence| {
-        [
-            "差はありません",
-            "差がありません",
-            "差はない",
-            "差がない",
-            "差がなかった",
-        ]
+fn claims_equality(sentence: &str) -> bool {
+    [
+        "差はありません",
+        "差がありません",
+        "差はありませんでした",
+        "差がありませんでした",
+        "差はない",
+        "差がない",
+        "差がなかった",
+    ]
+    .iter()
+    .any(|ending| sentence.ends_with(ending))
+}
+
+// An opponent comparison splits every game at the two players' final ranks.
+// It never measures the same difference just among winners or inside H1–H8.
+// Match explicit reports of a result, not the situation proposed for next time.
+fn restricted_comparison(sentence: &str) -> bool {
+    let result = sentence.strip_suffix("です").unwrap_or(sentence);
+    let reported = [
+        "でした",
+        "ました",
+        "だった",
+        "かった",
+        "多い",
+        "少ない",
+        "高い",
+        "低い",
+        "大きい",
+        "小さい",
+        "有利",
+        "不利",
+        "傾向",
+        "差があります",
+        "差がある",
+    ]
+    .iter()
+    .any(|ending| result.ends_with(ending));
+    let uncertain = ["ませんでした", "できなかった", "分からなかった"]
         .iter()
-        .any(|ending| sentence.ends_with(ending))
+        .any(|ending| sentence.ends_with(ending));
+    if !claims_equality(sentence) && (!reported || uncertain) {
+        return false;
+    }
+    ["試合", "とき", "時"].iter().any(|marker| {
+        sentence
+            .match_indices(marker)
+            .any(|(start, _)| sentence.get(..start).is_some_and(subgroup_label))
     })
+}
+
+fn subgroup_label(prefix: &str) -> bool {
+    let prefix = prefix.strip_suffix('全').unwrap_or(prefix);
+    let group = prefix.strip_suffix('の').unwrap_or(prefix);
+    let group = group.strip_suffix("した").unwrap_or(group);
+    [
+        "優勝",
+        "勝利",
+        "優勝以外",
+        "優勝できなかった",
+        "入賞",
+        "入賞できなかった",
+        "収益上位",
+        "目的地未達",
+        "目的地に着けなかった",
+        "目的地に到着しなかった",
+        "目的地に到着できなかった",
+        "低資産",
+        "苦手番手",
+        "銀次の被害があった",
+        "銀次に遭った",
+        "前戦が下位",
+        "目的地に到着",
+        "目的地に着いた",
+        "事故があった",
+    ]
+    .iter()
+    .any(|label| group.ends_with(label))
+}
+
+fn mixes_groups(words: &str, sources: &[&Source]) -> bool {
+    if !sources.iter().any(|s| s.opponent.is_some()) {
+        return false;
+    }
+    let opponent_only = sources.iter().all(|s| s.opponent.is_some());
+    // A standard condition may be reported separately in the same field.
+    words
+        .split(['。', '!', '?'])
+        .flat_map(|s| s.split("一方"))
+        .flat_map(|s| s.split("、全試合で"))
+        .flat_map(|s| s.split(",全試合で"))
+        .any(|clause| {
+            restricted_comparison(clause)
+                && (opponent_only
+                    || sources.iter().any(|s| {
+                        s.opponent
+                            .as_deref()
+                            .is_some_and(|name| clause.contains(&fold(name)))
+                    }))
+        })
 }
 
 pub(super) fn check(
@@ -102,7 +190,9 @@ pub(super) fn check(
         .filter_map(|key| prepared.sources.get(*key))
         .collect::<Vec<_>>();
     let words = fold(words);
-    if sources.iter().all(|s| s.usage == EvidenceUse::Uncompared) && claims_equality(&words) {
+    if sources.iter().all(|s| s.usage == EvidenceUse::Uncompared)
+        && words.split(['。', '!', '?']).any(claims_equality)
+    {
         return Err(invalid(field, "insufficient_evidence"));
     }
     let topics = METRICS
@@ -114,6 +204,9 @@ pub(super) fn check(
     }
     if !opponents_match(&words, &topics, &prepared.opponents, &sources) {
         return Err(invalid(field, "opponent_mismatch"));
+    }
+    if mixes_groups(&words, &sources) {
+        return Err(invalid(field, "condition_mismatch"));
     }
     Ok(())
 }

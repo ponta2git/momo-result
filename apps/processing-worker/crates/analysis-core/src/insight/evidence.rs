@@ -265,6 +265,42 @@ fn achievements(target: &Target, snapshot: Snapshot<'_>) -> Result<Value> {
     Ok(json!({"earned":count(player,"earnedPoints")?,"total":total}))
 }
 
+// The turn used for advice must describe the very games shown in the aggregate.
+// Reconcile the small distribution before passing the most recent rows to the model.
+fn check_history(subject: &str, contexts: &[Value], cells: &[Value], ranks: &[u64]) -> Result<()> {
+    let mut turns = [(0u32, 0u32, 0u32); 4];
+    let mut totals = [0u64; 4];
+    for context in contexts {
+        let p = member(rows(context.get("match").ok_or(BAD)?, "players")?, subject)?;
+        let place = u32::try_from(count(p, "rank")?).map_err(|_err| BAD)?;
+        let index =
+            |key| usize::try_from(count(p, key)?.checked_sub(1).ok_or(BAD)?).map_err(|_err| BAD);
+        *totals.get_mut(index("rank")?).ok_or(BAD)? += 1;
+        let (n, sum, podium) = turns.get_mut(index("playOrder")?).ok_or(BAD)?;
+        *n += 1;
+        *sum += place;
+        *podium += u32::from(place <= 2);
+    }
+    if totals != ranks || cells.len() != 4 {
+        return Err(BAD);
+    }
+    for (offset, (cell, (n, sum, podium))) in cells.iter().zip(turns).enumerate() {
+        let agrees = |key, part: u32| -> Result<bool> {
+            Ok(number(cell, key)?.map_or(n == 0, |value| {
+                n != 0 && (value - f64::from(part) / f64::from(n)).abs() <= 8.0 * f64::EPSILON
+            }))
+        };
+        if usize::try_from(count(cell, "playOrder")?).ok() != Some(offset + 1)
+            || count(cell, "targetCount")? != u64::from(n)
+            || !agrees("rankAverage", sum)?
+            || !agrees("podiumRate", podium)?
+        {
+            return Err(BAD);
+        }
+    }
+    Ok(())
+}
+
 fn history(target: &Target, snapshot: Snapshot<'_>) -> Result<Value> {
     let source = snapshot.aggregate;
     let order = member(rows(source, "playOrderComparison")?, &target.subject)?;
@@ -283,12 +319,12 @@ fn history(target: &Target, snapshot: Snapshot<'_>) -> Result<Value> {
         .iter()
         .map(|cell| count(cell, "count"))
         .collect::<Result<Vec<_>>>()?;
-    if ranks.len() != 4
-        || by_order.len() != 4
-        || usize::try_from(ranks.iter().sum::<u64>()).ok() != Some(snapshot.contexts.len())
-    {
-        return Err(BAD);
-    }
+    check_history(
+        &target.subject,
+        snapshot.contexts,
+        rows(order, "cells")?,
+        &ranks,
+    )?;
     let start = snapshot.contexts.len().saturating_sub(RECENT_RANK_WINDOW);
     let recent = snapshot
         .contexts

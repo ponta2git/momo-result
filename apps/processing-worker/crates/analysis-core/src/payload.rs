@@ -756,6 +756,13 @@ fn validate_match_context<'a>(
                 .ok_or(PayloadError::InvalidSchema)
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
+    for player in players {
+        let id = required_string(player.get("memberId"))?;
+        let order = required_u64(player.get("playOrder"))?;
+        if !focused_ids.contains(format!("play-order:{id}:{order}").as_str()) {
+            return Err(PayloadError::ReferenceMismatch);
+        }
+    }
     let minimum_focused_count = players.len().saturating_mul(2);
     let maximum_focused_count = players.len().saturating_mul(12).saturating_add(1);
     if players.len() > 4
@@ -1668,6 +1675,30 @@ mod tests {
             )?;
         }
         validator.finish()
+    }
+
+    #[test]
+    fn swapped_turns_do_not_match_the_focused_items() {
+        let resources = compute_all(&input(8));
+        let mut changed = overall_resource(
+            &resources,
+            &ComputedResourceKind::MatchContext {
+                match_id: "match-1".into(),
+            },
+        );
+        for (path, order) in [
+            ("/match/players/0/playOrder", 2),
+            ("/match/players/1/playOrder", 1),
+        ] {
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = Value::from(order);
+        }
+        assert!(matches!(
+            validate_with_replacement(&resources, &changed),
+            Err(PayloadError::ReferenceMismatch)
+        ));
     }
 
     #[test]

@@ -421,3 +421,23 @@ fn same_scope_and_players_from_another_title_are_ineligible() -> Result<(), Prep
     assert_eq!(scenario.prepare().err(), Some(PrepareError::Scope));
     Ok(())
 }
+
+#[test]
+fn changed_turn_after_publication_cannot_contradict_order_history() -> Result<(), PrepareError> {
+    let mut scenario = trial();
+    let context = scenario.contexts.last_mut().ok_or(PrepareError::Evidence)?;
+    for p in context
+        .pointer_mut("/match/players")
+        .and_then(Value::as_array_mut)
+        .ok_or(PrepareError::Evidence)?
+    {
+        let value = p.get_mut("playOrder").ok_or(PrepareError::Evidence)?;
+        if *value == 1 {
+            *value = json!(2);
+        } else if *value == 2 {
+            *value = json!(1);
+        }
+    }
+    assert_eq!(scenario.prepare().err(), Some(PrepareError::Evidence));
+    Ok(())
+}

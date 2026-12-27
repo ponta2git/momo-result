@@ -25,7 +25,8 @@ private[postgres] object PostgresMatchInsightReservation:
       case true =>
         // Hold the intake setting until commit, including when a concurrent pause wins the race.
         sql"""
-          SELECT c.ocr_enabled, g.layout_family, a.login_enabled
+          SELECT c.ocr_enabled AND c.config_key = ${PostgresInsightSchema.ConfigKey},
+                 g.layout_family, a.login_enabled
           FROM series_insight_controls c
           JOIN game_titles g ON g.id = c.game_title_id
           JOIN momo_login_accounts a ON a.id = ${ids.lookup(

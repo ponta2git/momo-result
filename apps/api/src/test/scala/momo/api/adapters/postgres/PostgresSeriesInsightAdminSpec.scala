@@ -119,6 +119,36 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         )
     }
 
+  test("an unsupported configuration still allows shutdown but never accepts or enables work"):
+    withLedger {
+      for
+        _ <- seedSeason
+        enabled <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <- useConfig("fixture-next")
+        future <- overview
+        denied <- request(fill(future), operator, "a" * 64)
+        stopped <- configure(
+          manual.copy(
+            expectedVersion = enabled.version,
+            manualEnabled = false,
+            dispatchEnabled = false
+          ),
+          admin
+        ).map(assertRight)
+        restart <- configure(manual.copy(expectedVersion = stopped.version), admin)
+        latest <- overview
+        count <- requestCount
+      yield
+        assert(!future.supported)
+        assertEquals(future.controls, enabled)
+        assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(stopped, disabled.copy(version = stopped.version))
+        assertEquals(restart.left.map(_.code), Left("CONFLICT"))
+        assert(!latest.supported)
+        assertEquals(latest.controls, stopped)
+        assertEquals(count, 0)
+    }
+
   test("counts only populated scopes and rejects stale or unconfirmed work without side effects"):
     withLedger {
       for
@@ -176,12 +206,15 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         existing <- preview("east")
         extra <- preview("west")
         invalid <- preview("unknown")
+        _ <- useConfig("fixture-next")
+        unsupported <- preview("east")
         count <- requestCount
       yield
         assertEquals(closed, ReservationEstimate(false, 0, 0L))
         assertEquals(existing, ReservationEstimate(true, 32, 4480000L))
         assertEquals(extra, ReservationEstimate(true, 36, 5040000L))
-        assertEquals(invalid, ReservationEstimate(false, 0, 0L))
+        assertEquals(invalid, closed)
+        assertEquals(unsupported, closed)
         assertEquals(count, 0)
     }
 
@@ -270,7 +303,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         latest <- overview
         _ <- useConfig("fixture-next")
         changed <- overview
-        _ <- useConfig(PostgresSeriesInsightOverview.ConfigKey)
+        _ <- useConfig(PostgresInsightSchema.ConfigKey)
         _ <- republish
         next <- overview
       yield
@@ -337,14 +370,11 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(revoked.latestRequestStatus, Some("cancelled"))
     }
 
-  test("a stale publication without queued analysis never creates an open-ended reservation"):
+  private def assertUnavailable(change: => IO[Unit]): IO[Unit] =
     withLedger {
       for
         _ <- ready
-        _ <- sql"""
-          UPDATE series_analysis_title_states SET input_revision = input_revision + 1,
-            pending_work = false WHERE current_artifact_id = $publication
-        """.update.run.transact(transactor)
+        _ <- change
         current <- overview
         rejected <- request(fill(current), operator, "e" * 64)
         count <- requestCount
@@ -352,6 +382,31 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(current.analysisStatus, "unavailable")
         assertEquals(rejected.left.map(_.code), Left("CONFLICT"))
         assertEquals(count, 0)
+    }
+
+  test("a stale publication without queued analysis never creates an open-ended reservation"):
+    assertUnavailable {
+      sql"""
+        UPDATE series_analysis_title_states SET input_revision = input_revision + 1,
+          pending_work = false WHERE current_artifact_id = $publication
+      """.update.run.transact(transactor).void
+    }
+
+  test("a failed radar update cannot reuse an older publication with the same input revision"):
+    assertUnavailable {
+      sql"""
+        INSERT INTO series_radar_title_states(game_title_id, generation)
+        SELECT game_title_id, 2 FROM series_analysis_title_states WHERE current_artifact_id = $publication
+      """.update.run.transact(transactor).void
+    }
+
+  test("an unsupported contract is not current even when artifact and title versions match"):
+    assertUnavailable {
+      sql"""
+        UPDATE series_analysis_title_states
+        SET validation_contract_id = 'previous-reader-contract', current_artifact_id = NULL
+        WHERE current_artifact_id = $publication
+      """.update.run.transact(transactor) *> republish
     }
 
   test("a rebuild waiting for normal analysis never binds to the previous success"):

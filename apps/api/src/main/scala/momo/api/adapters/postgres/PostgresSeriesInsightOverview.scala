@@ -8,6 +8,8 @@ import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
+import momo.api.adapters.postgres.PostgresInsightSchema.ConfigKey
+import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 import momo.api.domain.SeriesAnalysisScope
 import momo.api.domain.SeriesInsight.*
 import momo.api.util.Sha256
@@ -16,7 +18,6 @@ private[postgres] object PostgresSeriesInsightOverview:
   // A ceiling for confirmation only. The dispatcher must independently price the actual inputs.
   private val MaxTargetMicros = 140000L
   private val DefaultLimitMicros = 20000000L
-  val ConfigKey = "review-insight-v2"
 
   final case class Snapshot(revision: Long, artifact: Option[UUID], overview: Overview)
   private final case class Source(
@@ -59,46 +60,64 @@ private[postgres] object PostgresSeriesInsightOverview:
   def preview(title: UUID, scope: SeriesAnalysisScope)(using ids: PostgresIdentities)
       : ConnectionIO[ReservationEstimate] =
     sql"""
-      SELECT s.id, m.id FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
-      JOIN series_insight_controls c ON c.game_title_id = s.game_title_id AND c.ocr_enabled
-      WHERE s.game_title_id = $title
+      SELECT ${countTargets(title, fr"UNION ALL SELECT s.id, m.id")}
+      FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
+      JOIN series_insight_controls c ON c.game_title_id = s.game_title_id
+      WHERE s.game_title_id = $title AND c.ocr_enabled AND c.config_key = $ConfigKey
         AND s.id = ${ids.lookup(Entity.SeasonMasters, scope.seasonMasterId.map(_.value))}
         AND m.id = ${ids.lookup(Entity.MapMasters, scope.mapMasterId.map(_.value))}
-    """.query[(UUID, UUID)].option.flatMap {
-      case Some((season, mapId)) =>
-        source(title, fr"UNION ALL SELECT $season, $mapId").map(s =>
-          ReservationEstimate(true, s.targets, MaxTargetMicros * s.targets)
-        )
-      case None => ReservationEstimate(false, 0, 0L).pure[ConnectionIO]
+    """.query[Int].option.map {
+      case Some(n) => ReservationEstimate(true, n, MaxTargetMicros * n)
+      case None => ReservationEstimate(false, 0, 0L)
     }
 
-  // The four players share each nonempty scope. Never synthesize missing season/map pairs.
-  private def source(title: UUID, extra: Fragment): ConnectionIO[Source] =
+  // A preview includes the unconfirmed pair. A pending recalculation uses the committed matches.
+  private def countTargets(title: UUID, extra: Fragment): Fragment =
+    fr"""(SELECT (4 * count(*))::int FROM (
+      SELECT 1 FROM (
+        SELECT season_master_id, map_master_id FROM matches WHERE game_title_id = $title
+        $extra
+      ) included
+      GROUP BY GROUPING SETS ((),(season_master_id),(map_master_id),(season_master_id,map_master_id))
+      HAVING count(*) > 0
+    ) scopes)"""
+
+  // Reuse the same validated non-empty scope index as the Worker for a current publication.
+  private def source(title: UUID): ConnectionIO[Source] =
     sql"""
-      SELECT coalesce(s.input_revision,0),
-        CASE WHEN a.status = 'published' AND a.input_revision = s.input_revision
-          AND a.algorithm_version = s.algorithm_version
-          AND a.artifact_schema_version = s.artifact_schema_version
-          AND a.validation_contract_id IS NOT DISTINCT FROM s.validation_contract_id
-          THEN s.current_artifact_id END,
-        coalesce(s.pending_work, false) OR EXISTS (
-          SELECT 1 FROM series_analysis_jobs j WHERE j.game_title_id = $title
-            AND j.work_kind = 'analysis' AND j.status IN ('queued','running')
-        ),
-        m.targets
-      FROM (
-        SELECT (4 * count(*))::int AS targets FROM (
-          SELECT 1 FROM (
-            SELECT season_master_id, map_master_id FROM matches WHERE game_title_id = $title
-            $extra
-          ) included
-          GROUP BY GROUPING SETS ((),(season_master_id),(map_master_id),(season_master_id,map_master_id))
-          HAVING count(*) > 0
-        ) scopes
-      ) m
-      LEFT JOIN series_analysis_title_states s ON s.game_title_id = $title
-      LEFT JOIN series_analysis_artifact_identities i ON i.id = s.current_artifact_id AND i.game_title_id = $title
-      LEFT JOIN series_analysis_artifacts a ON a.id = i.legacy_id
+      WITH source AS (
+        SELECT coalesce(s.input_revision,0) AS revision,
+          CASE WHEN a.status = 'published' AND a.input_revision = s.input_revision
+            AND a.algorithm_version = s.algorithm_version
+            AND a.algorithm_version = (SELECT algorithm_version FROM series_analysis_release_state WHERE singleton_key = 'current')
+            AND a.artifact_schema_version = s.artifact_schema_version
+            AND a.validation_contract_id = s.validation_contract_id
+            AND a.artifact_schema_version = ${SeriesAnalysisArtifactContract.ArtifactSchemaVersion}
+            AND a.validation_contract_id = ${SeriesAnalysisArtifactContract.ValidationContractId}
+            AND a.radar_generation = coalesce(r.generation, 0)
+            AND a.radar_basis_id IS NOT DISTINCT FROM b.legacy_id
+            AND a.match_context_chunk_count BETWEEN 0 AND 100000
+            AND cardinality(a.scope_keys) <= a.match_context_chunk_count
+            AND (cardinality(a.scope_keys) = 0) = (a.match_context_chunk_count = 0)
+            AND a.aggregate_chunk_count = greatest(1, cardinality(a.scope_keys))
+            AND a.review_chunk_count = a.aggregate_chunk_count
+            THEN s.current_artifact_id END AS published,
+          coalesce(s.pending_work, false) OR EXISTS (
+            SELECT 1 FROM series_analysis_jobs j WHERE j.game_title_id = $title
+              AND j.work_kind = 'analysis' AND j.status IN ('queued','running')
+          ) AS updating,
+          cardinality(a.scope_keys) AS scopes
+        FROM (VALUES ($title)) AS t(id)
+        LEFT JOIN series_analysis_title_states s ON s.game_title_id = t.id
+        LEFT JOIN series_analysis_artifact_identities i ON i.id = s.current_artifact_id AND i.game_title_id = t.id
+        LEFT JOIN series_analysis_artifacts a ON a.id = i.legacy_id AND a.game_title_id = i.legacy_game_title_id
+        LEFT JOIN series_radar_title_states r ON r.game_title_id = t.id
+        LEFT JOIN series_radar_basis_identities b ON b.id = r.desired_basis_id
+      )
+      SELECT revision, published, updating,
+        CASE WHEN published IS NOT NULL AND NOT updating THEN 4 * scopes
+          ELSE ${countTargets(title, Fragment.empty)} END
+      FROM source
     """.query[Source].unique
 
   private def activity(
@@ -161,7 +180,7 @@ private[postgres] object PostgresSeriesInsightOverview:
     for
       settings <- controls(title)
       (flags, key) = settings
-      state <- source(title, Fragment.empty)
+      state <- source(title)
       work <- activity(title, state.artifact, key)
       last <- batch(title)
       funds <- budget
@@ -189,7 +208,7 @@ private[postgres] object PostgresSeriesInsightOverview:
         state.artifact,
         Overview(
           flags,
-          supported,
+          supported && key == ConfigKey,
           state.targets,
           reusable,
           inProgress,

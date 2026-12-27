@@ -9,7 +9,8 @@ import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
-import momo.api.adapters.postgres.PostgresSeriesInsightOverview.{ConfigKey, Snapshot}
+import momo.api.adapters.postgres.PostgresInsightSchema.ConfigKey
+import momo.api.adapters.postgres.PostgresSeriesInsightOverview.Snapshot
 import momo.api.domain.SeriesInsight.*
 import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.domain.{OcrLayoutFamily, SeriesAnalysisScope}
@@ -98,10 +99,17 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
       current <- EitherT.liftF(PostgresSeriesInsightOverview.controls(title))
+      (flags, key) = current
       _ <- EitherT.cond[ConnectionIO](
-        current._1.version == command.expectedVersion,
+        flags.version == command.expectedVersion,
         (),
         AppError.Conflict("Review the updated insight controls.")
+      )
+      // An older API may pause a rollout, but cannot enable work under an unknown configuration.
+      _ <- EitherT.cond[ConnectionIO](
+        key == ConfigKey || !command.enablesNewFeatures(flags),
+        (),
+        AppError.Conflict("The active insight configuration is unsupported.")
       )
       saved <- EitherT.liftF(saveControls(command, title, account))
     yield saved).value

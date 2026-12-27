@@ -8,6 +8,8 @@ import org.typelevel.doobie.implicits.*
  * against a partially installed ledger, even when the original storage tables already exist.
  */
 private[postgres] object PostgresInsightSchema:
+  val ConfigKey = "review-insight-v2"
+
   val available: ConnectionIO[Boolean] = sql"""
     SELECT EXISTS (
       SELECT 1 FROM pg_catalog.pg_trigger

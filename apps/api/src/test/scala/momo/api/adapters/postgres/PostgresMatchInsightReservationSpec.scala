@@ -64,7 +64,7 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
       _ = assertEquals(available, migrated)
       _ <- if migrated then
         sql"""INSERT INTO series_insight_controls(game_title_id,changed_by,config_key,ocr_enabled)
-          SELECT ${title.id},id,'synthetic',true FROM momo_login_accounts
+          SELECT ${title.id},id,${PostgresInsightSchema.ConfigKey},true FROM momo_login_accounts
           WHERE legacy_id='account_ponta'""".update.run.transact(transactor).void
       else IO.unit
     yield title -> migrated
@@ -205,6 +205,24 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
         assertEquals(jsonField[String](receipt, "insightReservation"), "unavailable")
         assertEquals(confirmed, 1L)
         assertEquals(count, 0L)
+    }
+
+  test("a newer insight configuration preserves the match without scheduling incompatible work"):
+    httpAppResource("ocr-reservation-config").use { app =>
+      for
+        (title, migrated) <- setup
+        _ = assume(migrated, "Requires the momo-db insight ledger migrations")
+        body <- draft(title, 1, true)
+        _ <- sql"""UPDATE series_insight_controls SET config_key='fixture-next'
+          WHERE game_title_id=${title.id}""".update.run.transact(transactor)
+        saved <- save(app, body, fresh)
+        counts <- sql"""SELECT (SELECT count(*) FROM matches),
+          (SELECT count(*) FROM series_analysis_job_requests),
+          (SELECT count(*) FROM series_insight_requests WHERE game_title_id=${title.id})"""
+          .query[(Long, Long, Long)].unique.transact(transactor)
+      yield
+        assertEquals(jsonField[String](saved, "insightReservation"), "unavailable")
+        assertEquals(counts, (1L, 1L, 0L))
     }
 
   test("a reservation rejects missing keys, manual drafts, unsupported and mismatched titles"):

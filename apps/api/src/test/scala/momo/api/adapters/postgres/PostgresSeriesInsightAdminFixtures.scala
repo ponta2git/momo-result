@@ -131,7 +131,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
       SELECT $artifact, g.legacy_id, s.input_revision, s.algorithm_version, s.artifact_schema_version,
-             $digest, $digest, 8, 0, 0, 0, 3, 4, 30, 30, ARRAY(SELECT key FROM $scopes)
+             $digest, $digest, 8, 8, 0, 16, 3, 4, 78, 78, ARRAY(SELECT key FROM $scopes)
       FROM series_analysis_title_states s JOIN game_titles g ON g.id = s.game_title_id
       WHERE g.legacy_id = ${title.value}
     """.update.run *>
@@ -140,6 +140,22 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
          decoded_bytes, item_count, nesting_depth, checksum)
       SELECT $artifact, key, kind, season, map_key, $payload, 2, 2, 4, 1, $digest FROM $scopes
+    """.update.run *>
+      sql"""
+      INSERT INTO series_analysis_scope_review_artifacts
+        (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
+         decoded_bytes, item_count, nesting_depth, checksum)
+      SELECT $artifact, key, kind, season, map_key, $payload, 2, 2, 4, 1, $digest FROM $scopes
+    """.update.run *>
+      sql"""
+      INSERT INTO series_analysis_match_context_artifacts
+        (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, match_id,
+         source_match_revision, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)
+      SELECT $artifact, key, kind, season, map_key, m.legacy_id, 1, $payload, 2, 2, 1, 1, $digest
+      FROM $scopes CROSS JOIN matches m
+      JOIN season_masters s ON s.id = m.season_master_id
+      JOIN map_masters p ON p.id = m.map_master_id
+      WHERE (season IS NULL OR season = s.legacy_id) AND (map_key IS NULL OR map_key = p.legacy_id)
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_outlook_summary_artifacts
@@ -155,7 +171,8 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
     """.update.run *>
       sql"""
       UPDATE series_analysis_artifacts SET validation_contract_id = (
-        SELECT validation_contract_id FROM series_analysis_release_state WHERE singleton_key = 'current'
+        SELECT validation_contract_id FROM series_analysis_title_states s
+        JOIN game_titles g ON g.id = s.game_title_id WHERE g.legacy_id = ${title.value}
       ) WHERE id = $artifact
     """.update.run *>
       sql"""

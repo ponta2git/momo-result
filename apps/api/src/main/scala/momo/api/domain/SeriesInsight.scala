@@ -12,7 +12,11 @@ object SeriesInsight:
       manualEnabled: Boolean,
       dispatchEnabled: Boolean,
       readingEnabled: Boolean,
-  )
+  ):
+    def enablesNewFeatures(current: Controls): Boolean = (ocrEnabled && !current.ocrEnabled) ||
+      (manualEnabled && !current.manualEnabled) ||
+      (dispatchEnabled && !current.dispatchEnabled) || (readingEnabled && !current.readingEnabled)
+
   final case class Controls(
       version: Option[String],
       ocrEnabled: Boolean,

@@ -4,10 +4,10 @@ use futures_util::TryStreamExt;
 use momo_analysis_core::{
     canonical::sha256_prefixed,
     contract::{MAXIMUM_SCHEMA_CHUNK_BYTES, ScopeRef},
-    insight::{self, Map, Rules, Snapshot, Target},
+    insight::{self, Map, MatchContext, Rules, Snapshot, Target},
     model::MAXIMUM_PLAYER_MATCH_ROWS,
 };
-use serde_json::Value;
+use serde::de::DeserializeOwned;
 use tokio_postgres::{
     Row, Transaction,
     types::{ToSql, Type},
@@ -50,9 +50,7 @@ pub(super) async fn prepare(
     let mut contexts = contexts(tx, &publication.artifact, key, item_count / 4, limit).await?;
     DECODER
         .run(move || {
-            contexts.sort_by_cached_key(|value| {
-                value.pointer("/match/matchIndex").and_then(Value::as_u64)
-            });
+            contexts.sort_unstable_by_key(MatchContext::match_index);
             let aggregate = decode(&row, "aggregate_payload", "aggregate_checksum")?;
             let review = decode(&row, "review_payload", "review_checksum")?;
             let achievements = (scope == ScopeRef::Overall)
@@ -127,7 +125,11 @@ pub(super) fn region(row: &Row) -> Result<Option<Map>, MaterialError> {
 
 // The full validator attested the original canonical bytes before publication. Verify
 // the immutable resource checksum on read and let analysis-core check the joined facts.
-fn decode(row: &Row, payload: &str, checksum: &str) -> Result<Value, MaterialError> {
+fn decode<T: DeserializeOwned>(
+    row: &Row,
+    payload: &str,
+    checksum: &str,
+) -> Result<T, MaterialError> {
     let bytes = row.try_get::<_, &[u8]>(payload)?;
     if sha256_prefixed(bytes) != row.try_get::<_, &str>(checksum)? {
         return Err(INVALID);
@@ -141,7 +143,7 @@ async fn contexts(
     key: &str,
     count: usize,
     limit: i64,
-) -> Result<Vec<Value>, MaterialError> {
+) -> Result<Vec<MatchContext>, MaterialError> {
     let parameters: [(&(dyn ToSql + Sync), Type); 3] = [
         (&artifact, Type::TEXT),
         (&key, Type::TEXT),
@@ -179,27 +181,18 @@ async fn contexts(
     Ok(result)
 }
 
-async fn decode_batch(rows: Vec<Row>) -> Result<Vec<Value>, MaterialError> {
+async fn decode_batch(rows: Vec<Row>) -> Result<Vec<MatchContext>, MaterialError> {
     DECODER
         .run(move || {
             rows.into_iter()
                 .map(|row| {
-                    let mut context = decode(&row, "payload", "checksum")?;
-                    if context.get("matchId").and_then(Value::as_str)
-                        != Some(row.try_get("match_id")?)
-                        || context.get("sourceMatchRevision").and_then(Value::as_str)
-                            != Some(row.try_get("source_match_revision")?)
+                    let context: MatchContext = decode(&row, "payload", "checksum")?;
+                    if context.match_id() != row.try_get::<_, &str>("match_id")?
+                        || context.source_revision()
+                            != row.try_get::<_, &str>("source_match_revision")?
                     {
                         return Err(INVALID);
                     }
-                    // Keep the game and player facts; the UI's potentially large lists of links
-                    // and display features are not inputs to the evidence index.
-                    let game = context
-                        .get_mut("match")
-                        .and_then(Value::as_object_mut)
-                        .ok_or(INVALID)?;
-                    game.remove("focusedItemIds");
-                    game.remove("features");
                     Ok(context)
                 })
                 .collect()

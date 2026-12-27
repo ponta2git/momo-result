@@ -5,9 +5,11 @@
 //! input and schema. Match identifiers and dates are added to citations locally.
 
 mod answer;
+mod context;
 mod evidence;
 mod schema;
 
+pub use context::MatchContext;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -59,7 +61,7 @@ pub struct Snapshot<'a> {
     pub input_revision: i64,
     pub aggregate: &'a Value,
     pub review: &'a Value,
-    pub contexts: &'a [Value],
+    pub contexts: &'a [MatchContext],
     pub achievements: Option<&'a Value>,
 }
 
@@ -140,7 +142,7 @@ pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, Prep
         "contract": ARTIFACT_VALIDATION_CONTRACT_ID, "target":target,
         "game":snapshot.game_title_id, "revision": snapshot.input_revision,
         "request": request, "citations":sources.values().map(|s| &s.citation).collect::<Vec<_>>(),
-        "matches":snapshot.contexts.iter().map(|c| (c.get("matchId"),c.get("sourceMatchRevision"))).collect::<Vec<_>>()
+        "matches":snapshot.contexts.iter().map(|c| (c.match_id(),c.source_revision())).collect::<Vec<_>>()
     });
     let binding =
         sha256_prefixed(&canonicalize_value(&local).map_err(|_error| PrepareError::Evidence)?);

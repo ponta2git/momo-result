@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{EvidenceUse, Metric, PrepareError, Snapshot, Source, Target};
+use super::{
+    EvidenceUse, MatchContext, Metric, PrepareError, Snapshot, Source, Target, context::Player,
+};
 use crate::{
     compute::RECENT_RANK_WINDOW,
-    contract::{
-        AGGREGATE_SCHEMA_VERSION, MATCH_CONTEXT_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION, ScopeRef,
-    },
+    contract::{AGGREGATE_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION, ScopeRef},
 };
 
 mod condition;
@@ -97,12 +97,12 @@ impl Metric {
         }
     }
 
-    const fn field(self) -> &'static str {
+    fn value(self, player: &Player) -> f64 {
         match self {
-            Self::Revenue => "revenueRank",
-            Self::Destination => "destinationCount",
-            Self::Minus => "minusStationCount",
-            Self::Shop => "cardShopCount",
+            Self::Revenue => player.revenue_rank,
+            Self::Destination => f64::from(player.destination_count),
+            Self::Minus => f64::from(player.minus_station_count),
+            Self::Shop => f64::from(player.card_shop_count),
         }
     }
 
@@ -119,7 +119,7 @@ impl Metric {
 /// The outbound tuple never contains a local identifier or the time of play.
 struct Examples<'a> {
     target: &'a Target,
-    matches: &'a [Value],
+    matches: &'a [MatchContext],
     metric: Metric,
     opponent: Option<&'a str>,
     local: Vec<Value>,
@@ -147,27 +147,24 @@ impl Examples<'_> {
             .and_then(|n| n.checked_sub(1))
             .ok_or(BAD)?;
         let context = self.matches.get(offset).ok_or(BAD)?;
-        let game = context.get("match").ok_or(BAD)?;
-        let players = rows(game, "players")?;
-        let player = member(players, &self.target.subject)?;
+        let player = context.player(&self.target.subject)?;
         let rank = count(example, "rank")?;
         let value = number(example, "value")?.ok_or(BAD)?;
-        let played_at = name(game, "playedAt")?;
-        let match_id = name(context, "matchId")?;
-        let event = count(game, "eventIndex")?;
-        if count(game, "matchIndex")? != index
-            || count(player, "rank")? != rank
-            || number(player, self.metric.field())? != Some(value)
+        let played_at = context.played_at();
+        let match_id = context.match_id();
+        let event = u64::from(context.event_index());
+        // Match order is checked for every context before building examples.
+        if u64::from(player.rank) != rank || self.metric.value(player).to_bits() != value.to_bits()
         {
             return Err(BAD);
         }
         let (other_rank, other_value) = if let Some(other_id) = self.opponent {
-            let other = member(players, other_id)?;
+            let other = context.player(other_id)?;
             let other_rank = count(example, "opponentRank")?;
             let other_value = number(example, "opponentValue")?.ok_or(BAD)?;
             if event != count(example, "eventIndex")?
-                || count(other, "rank")? != other_rank
-                || number(other, self.metric.field())? != Some(other_value)
+                || u64::from(other.rank) != other_rank
+                || self.metric.value(other).to_bits() != other_value.to_bits()
             {
                 return Err(BAD);
             }
@@ -198,10 +195,10 @@ fn private_label(target: &Target, snapshot: Snapshot<'_>) -> bool {
             || ["seasonMasterId", "mapMasterId"]
                 .iter()
                 .any(|key| scope.get(*key).and_then(Value::as_str) == Some(label))
-            || snapshot.contexts.iter().any(|context| {
-                context.get("matchId").and_then(Value::as_str) == Some(label)
-                    || context.pointer("/match/playedAt").and_then(Value::as_str) == Some(label)
-            })
+            || snapshot
+                .contexts
+                .iter()
+                .any(|context| context.match_id() == label || context.played_at() == label)
     })
 }
 
@@ -233,11 +230,11 @@ fn check_scope(target: &Target, snapshot: Snapshot<'_>) -> Result<()> {
         || snapshot.review.get("schemaVersion") != Some(&json!(REVIEW_SCHEMA_VERSION))
         || snapshot.aggregate.get("scope") != Some(&scope)
         || snapshot.review.get("scope") != Some(&scope)
-        || snapshot.contexts.iter().enumerate().any(|(index, c)| {
-            c.get("schemaVersion") != Some(&json!(MATCH_CONTEXT_SCHEMA_VERSION))
-                || c.get("scope") != Some(&scope)
-                || c.pointer("/match/matchIndex") != Some(&json!(index + 1))
-        })
+        || snapshot
+            .contexts
+            .iter()
+            .enumerate()
+            .any(|(index, c)| !c.belongs_to(&scope, index + 1))
     {
         return Err(PrepareError::Scope);
     }
@@ -267,16 +264,20 @@ fn achievements(target: &Target, snapshot: Snapshot<'_>) -> Result<Value> {
 
 // The turn used for advice must describe the very games shown in the aggregate.
 // Reconcile the small distribution before passing the most recent rows to the model.
-fn check_history(subject: &str, contexts: &[Value], cells: &[Value], ranks: &[u64]) -> Result<()> {
+fn check_history(
+    subject: &str,
+    contexts: &[MatchContext],
+    cells: &[Value],
+    ranks: &[u64],
+) -> Result<()> {
     let mut turns = [(0u32, 0u32, 0u32); 4];
     let mut totals = [0u64; 4];
     for context in contexts {
-        let p = member(rows(context.get("match").ok_or(BAD)?, "players")?, subject)?;
-        let place = u32::try_from(count(p, "rank")?).map_err(|_err| BAD)?;
-        let index =
-            |key| usize::try_from(count(p, key)?.checked_sub(1).ok_or(BAD)?).map_err(|_err| BAD);
-        *totals.get_mut(index("rank")?).ok_or(BAD)? += 1;
-        let (n, sum, podium) = turns.get_mut(index("playOrder")?).ok_or(BAD)?;
+        let p = context.player(subject)?;
+        let place = u32::from(p.rank);
+        let index = |n| usize::from(n).checked_sub(1).ok_or(BAD);
+        *totals.get_mut(index(p.rank)?).ok_or(BAD)? += 1;
+        let (n, sum, podium) = turns.get_mut(index(p.play_order)?).ok_or(BAD)?;
         *n += 1;
         *sum += place;
         *podium += u32::from(place <= 2);
@@ -332,16 +333,15 @@ fn history(target: &Target, snapshot: Snapshot<'_>) -> Result<Value> {
         .ok_or(BAD)?
         .iter()
         .map(|context| {
-            let game = context.get("match").ok_or(BAD)?;
-            let p = member(rows(game, "players")?, &target.subject)?;
+            let p = context.player(&target.subject)?;
             Ok(json!([
-                count(game, "eventIndex")?,
-                count(p, "playOrder")?,
-                count(p, "rank")?,
-                number(p, "revenueRank")?,
-                count(p, "destinationCount")?,
-                count(p, "minusStationCount")?,
-                count(p, "cardShopCount")?
+                context.event_index(),
+                p.play_order,
+                p.rank,
+                p.revenue_rank,
+                p.destination_count,
+                p.minus_station_count,
+                p.card_shop_count
             ]))
         })
         .collect::<Result<Vec<_>>>()?;

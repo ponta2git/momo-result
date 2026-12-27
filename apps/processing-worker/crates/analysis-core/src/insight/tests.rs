@@ -110,6 +110,13 @@ fn trial() -> Trial {
 
 impl Trial {
     fn prepare(&self) -> Result<Prepared, PrepareError> {
+        let contexts = self
+            .contexts
+            .iter()
+            .cloned()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_err| PrepareError::Evidence)?;
         prepare(
             &self.target,
             Snapshot {
@@ -117,7 +124,7 @@ impl Trial {
                 input_revision: 7,
                 aggregate: &self.aggregate,
                 review: &self.review,
-                contexts: &self.contexts,
+                contexts: &contexts,
                 achievements: Some(&json!({"gameTitleId":"local-wrong-title","summaries":[]})),
             },
         )
@@ -523,6 +530,57 @@ fn wrong_scope_tampered_examples_and_stale_artifacts_are_rejected() -> Result<()
         }
     }
     assert_eq!(scenario.prepare().err(), Some(PrepareError::Evidence));
+    Ok(())
+}
+
+#[test]
+fn context_projection_requires_complete_local_identities_and_exactly_four_players()
+-> Result<(), PrepareError> {
+    for key in ["matchId", "sourceMatchRevision"] {
+        let mut data = trial();
+        let first = data
+            .contexts
+            .first_mut()
+            .and_then(Value::as_object_mut)
+            .ok_or(PrepareError::Evidence)?;
+        first.remove(key);
+        assert_eq!(data.prepare().err(), Some(PrepareError::Evidence));
+    }
+    let mut data = trial();
+    let players = data
+        .contexts
+        .first_mut()
+        .and_then(|v| v.pointer_mut("/match/players"))
+        .and_then(Value::as_array_mut)
+        .ok_or(PrepareError::Evidence)?;
+    players.push(players.first().ok_or(PrepareError::Evidence)?.clone());
+    assert_eq!(data.prepare().err(), Some(PrepareError::Evidence));
+    Ok(())
+}
+
+#[test]
+fn display_context_is_inert_but_a_source_revision_changes_the_binding() -> Result<(), PrepareError>
+{
+    let mut data = trial();
+    let original = data.prepare()?;
+    for context in &mut data.contexts {
+        let game = context
+            .get_mut("match")
+            .and_then(Value::as_object_mut)
+            .ok_or(PrepareError::Evidence)?;
+        game.insert("features".into(), json!([{"display":"not exported"}]));
+        game.insert("focusedItemIds".into(), json!(["display-only"]));
+    }
+    assert_eq!(data.prepare()?.binding(), original.binding());
+    let rev = data
+        .contexts
+        .first_mut()
+        .and_then(|v| v.get_mut("sourceMatchRevision"))
+        .ok_or(PrepareError::Evidence)?;
+    *rev = json!("987654");
+    let revised = data.prepare()?;
+    assert_eq!(revised.request().input, original.request().input);
+    assert_ne!(revised.binding(), original.binding());
     Ok(())
 }
 

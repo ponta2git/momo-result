@@ -39,6 +39,8 @@ enum CalculationError {
     Compute(#[from] momo_analysis_core::compute::ComputeError),
     #[error("evidence failed validation")]
     Validation(#[from] momo_analysis_core::payload::PayloadError),
+    #[error("incomplete match context")]
+    Context(#[from] serde_json::Error),
 }
 
 fn run(job: Job) -> Result<Value, &'static str> {
@@ -85,7 +87,9 @@ fn run(job: Job) -> Result<Value, &'static str> {
             match r.kind {
                 ComputedResourceKind::Aggregate => aggregate = Some(r.payload),
                 ComputedResourceKind::Review => review = Some(r.payload),
-                ComputedResourceKind::MatchContext { .. } => contexts.push(r.payload),
+                ComputedResourceKind::MatchContext { .. } => {
+                    contexts.push(serde_json::from_value(r.payload)?);
+                }
                 ComputedResourceKind::Drilldown { .. }
                 | ComputedResourceKind::OutlookSummary
                 | ComputedResourceKind::OutlookReference { .. }

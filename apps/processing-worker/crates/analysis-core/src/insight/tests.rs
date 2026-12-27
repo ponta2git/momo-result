@@ -1,0 +1,376 @@
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "test setup propagates fixture errors while assertions identify the failing public contract"
+)]
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use super::{PrepareError, Prepared, Rules, Snapshot, Target, prepare};
+use crate::{
+    compute::{ComputedResourceKind, compute_all},
+    contract::ScopeRef,
+    model::{AnalysisInput, IncidentCounts, PlayerMatchInput},
+};
+
+struct Trial {
+    target: Target,
+    review: Value,
+    aggregate: Value,
+    contexts: Vec<Value>,
+}
+
+fn trial() -> Trial {
+    let names = ["あおい", "ハル", "カエデ", "ソラ"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, display)| (format!("local-player-{index}"), display.to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    // The subject and a third player tie for revenue. Reverse the trend
+    // on the last two games to provide a real counterexample.
+    let player_matches = (0..8)
+        .flat_map(|game| {
+            let wins = game % 2 == 0;
+            let aligned = wins != (game >= 6);
+            (0..4).map(move |player| {
+                let rank = match player {
+                    0 if wins => 1,
+                    0 => 4,
+                    1 => 2,
+                    2 if wins => 4,
+                    2 => 1,
+                    _ => 3,
+                };
+                let revenue = match player {
+                    0 | 2 if aligned => 200,
+                    0 | 2 => 0,
+                    1 => 100,
+                    _ => 50,
+                };
+                PlayerMatchInput {
+                    match_id: format!("local-game-{game}"),
+                    match_revision: 1,
+                    played_at: format!("2026-01-0{}T00:00:00.000000Z", game + 1),
+                    held_event_id: format!("local-event-{}", game / 2),
+                    match_no_in_event: game % 2 + 1,
+                    season_master_id: "local-season".into(),
+                    map_master_id: "local-map".into(),
+                    owner_member_id: "local-player-0".into(),
+                    member_id: format!("local-player-{player}"),
+                    play_order: player + 1,
+                    rank,
+                    total_assets_man_yen: 1000 - rank * 100,
+                    revenue_man_yen: revenue,
+                    incidents: IncidentCounts {
+                        destination: i32::from((player == 0) == aligned),
+                        ..IncidentCounts::default()
+                    },
+                }
+            })
+        })
+        .collect();
+    let data = AnalysisInput {
+        game_title_id: "local-title".into(),
+        input_revision: 7,
+        player_matches,
+    };
+    let target = Target {
+        rule_set: Rules::Momotetsu2OneYear,
+        artifact: "local-artifact".into(),
+        scope: ScopeRef::Season {
+            season_master_id: "local-season".into(),
+        },
+        map: None,
+        subject: "local-player-0".into(),
+        names,
+    };
+    let mut result = Trial {
+        target,
+        aggregate: Value::Null,
+        review: Value::Null,
+        contexts: Vec::new(),
+    };
+    for entry in compute_all(&data)
+        .into_iter()
+        .filter(|e| e.scope == result.target.scope)
+    {
+        match entry.kind {
+            ComputedResourceKind::Review => result.review = entry.payload,
+            ComputedResourceKind::Aggregate => result.aggregate = entry.payload,
+            ComputedResourceKind::MatchContext { .. } => result.contexts.push(entry.payload),
+            ComputedResourceKind::Drilldown { .. }
+            | ComputedResourceKind::OutlookReference { .. }
+            | ComputedResourceKind::OutlookSummary
+            | ComputedResourceKind::Achievements => {}
+        }
+    }
+    result
+}
+
+impl Trial {
+    fn prepare(&self) -> Result<Prepared, PrepareError> {
+        prepare(
+            &self.target,
+            Snapshot {
+                game_title_id: "local-title",
+                input_revision: 7,
+                aggregate: &self.aggregate,
+                review: &self.review,
+                contexts: &self.contexts,
+                achievements: Some(&json!({"gameTitleId":"local-wrong-title","summaries":[]})),
+            },
+        )
+    }
+}
+
+fn proposal(p: &Prepared) -> Value {
+    let condition = p.primary.as_deref().unwrap_or("H5");
+    json!({
+        "reviews":[{"condition":condition,"refs":[condition],"verdict":"保留","judgment":"まだ慎重に試す段階です。","caveat":"条件の偏りがあります。"}],
+        "answer":{
+            "status":"proposal","presentation":"single",
+            "headline":"今の先着を狙えるかでカードを使い分ける",
+            "observation":"ハルより上位で終えた試合では、到着回数の差が有利でした。",
+            "mechanism":"先着すれば相手の買い物の機会を減らせそうです。",
+            "reasoning":"相手が先着すると、今の目的地へ近づいた意味が薄れます。",
+            "alternative":"手札に余裕があった可能性もあります。",
+            "question":"カードを使えば届きそうですか？","check":"到着回数を確認します。",
+            "limitations":"手札は未記録です。","evidence":["X-D","X-R"],
+            "actions":[{"when":"カードで届く","goal":"先着を狙う","choose":"目的地へ進む",
+                "benefit":"援助金を得られます。","concession":"次に使う手を失います。",
+                "watch":"ほかの相手の位置を見ます。","switch":"先着されたら補充を優先します。",
+                "refs":["X-D"],"basis":"ハルとの到着差に注目しました。","far":"補充します。","after":"先着を急ぎます。"}]
+        }
+    })
+}
+
+#[test]
+fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), PrepareError> {
+    let mut scenario = trial();
+    scenario
+        .aggregate
+        .as_object_mut()
+        .ok_or(PrepareError::Evidence)?
+        .insert("hasMemo".into(), json!("local-notes"));
+    let prepared = scenario.prepare()?;
+    let request = prepared.request();
+    let wire = request.input.to_string();
+    for forbidden in [
+        "local-",
+        "2026-01-",
+        "matchId",
+        "sourceMatchRevision",
+        "hasMemo",
+        "owner",
+        "playedAt",
+    ] {
+        assert!(
+            !wire.contains(forbidden),
+            "private evidence must not reach a request"
+        );
+    }
+    assert!(
+        wire.contains("ハル"),
+        "approved display names must be usable"
+    );
+    assert_eq!(
+        request.input.pointer("/history/achievements"),
+        Some(&Value::Null)
+    );
+    let reading = prepared.validate(prepared.binding(), &proposal(&prepared));
+    assert!(reading.is_ok(), "valid input must project: {reading:?}");
+    let reading = json!(reading.ok());
+    assert_eq!(
+        reading.pointer("/citations/0/groups/0/count"),
+        Some(&json!(4))
+    );
+    assert_eq!(
+        reading.pointer("/citations/0/examples/2/kind"),
+        Some(&json!("counter"))
+    );
+    assert_eq!(
+        reading.pointer("/citations/1/examples/0/value"),
+        Some(&json!(1.5))
+    );
+    assert!(
+        reading.pointer("/citations/1/examples/0/matchId").is_some(),
+        "local citation must link to a match"
+    );
+    for field in [
+        "reviews",
+        "basis",
+        "far",
+        "after",
+        "opponentComparisons",
+        "playbookByPlayer",
+    ] {
+        assert!(
+            !reading.to_string().contains(field),
+            "internal evidence is not public"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn each_field_requires_its_own_source_and_safe_content() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let proposal = proposal(&prepared);
+    for (path, value, code) in [
+        ("/answer/actions/0/refs", json!([]), "missing_reference"),
+        ("/answer/actions/0/refs", json!(["X-R"]), "metric_mismatch"),
+        (
+            "/answer/actions/0/refs",
+            json!(["Z-D"]),
+            "unrelated_reference",
+        ),
+        (
+            "/answer/observation",
+            json!("カエデとの到着差があります。"),
+            "opponent_mismatch",
+        ),
+        (
+            "/answer/evidence",
+            json!(["X-D", "X-D"]),
+            "duplicate_reference",
+        ),
+        ("/answer/evidence", json!(["H5"]), "insufficient_evidence"),
+        ("/reviews/0/refs", json!(["X-D"]), "condition_mismatch"),
+        (
+            "/answer/reasoning",
+            json!("収益順位が二位でした。"),
+            "restricted_text",
+        ),
+        (
+            "/answer/alternative",
+            json!("収益順位が１．５位でした。"),
+            "restricted_text",
+        ),
+        (
+            "/answer/observation",
+            json!("試合数が少ないです。"),
+            "limitations_in_body",
+        ),
+        (
+            "/answer/actions/0/after",
+            json!("冬 眠カードを使います。"),
+            "forbidden_action",
+        ),
+        (
+            "/answer/actions/0/choose",
+            json!("相手を眠らせる"),
+            "forbidden_action",
+        ),
+        (
+            "/answer/mechanism",
+            json!("勝因はカードを使ったことです。"),
+            "unrecorded_fact",
+        ),
+        ("/answer/presentation", json!({"html":"x"}), "shape"),
+    ] {
+        let mut raw = proposal.clone();
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = value;
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(result.err().map(|reason| reason.code), Some(code), "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn no_group_supports_a_hold_but_never_an_action() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+        "status":"hold","hold":"銀次の被害がある試合がありません。","holdRefs":["H5"],"check":"次に被害の有無を確認します。"
+    });
+    let hold = prepared.validate(prepared.binding(), &raw);
+    assert!(hold.is_ok(), "holding is a valid decision: {hold:?}");
+    *raw.pointer_mut("/answer/holdRefs")
+        .ok_or(PrepareError::Evidence)? = json!(["missing"]);
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(result.err().map(|e| e.code), Some("unknown_reference"));
+    Ok(())
+}
+
+#[test]
+fn invalid_hint_falls_back_without_losing_the_hands() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    let mut second = raw
+        .pointer("/answer/actions/0")
+        .ok_or(PrepareError::Evidence)?
+        .clone();
+    *second.get_mut("goal").ok_or(PrepareError::Evidence)? = json!("余裕を残す");
+    *second.get_mut("choose").ok_or(PrepareError::Evidence)? = json!("温存する");
+    raw.pointer_mut("/answer/actions")
+        .and_then(Value::as_array_mut)
+        .ok_or(PrepareError::Evidence)?
+        .push(second);
+    for (hint, expected) in [
+        ("single", "list"),
+        ("branch", "list"),
+        ("tradeoff", "tradeoff"),
+        ("unknown", "list"),
+    ] {
+        *raw.pointer_mut("/answer/presentation")
+            .ok_or(PrepareError::Evidence)? = json!(hint);
+        let answer = prepared
+            .validate(prepared.binding(), &raw)
+            .ok()
+            .map(|r| r.answer)
+            .unwrap_or_default();
+        assert_eq!(answer.get("presentation"), Some(&json!(expected)));
+        assert_eq!(
+            answer
+                .get("actions")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+    }
+    *raw.pointer_mut("/answer/actions/1/when")
+        .ok_or(PrepareError::Evidence)? = json!("先着が難しい");
+    *raw.pointer_mut("/answer/presentation")
+        .ok_or(PrepareError::Evidence)? = json!("branch");
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(
+        result
+            .ok()
+            .and_then(|r| r.answer.get("presentation").cloned()),
+        Some(json!("branch"))
+    );
+    Ok(())
+}
+
+#[test]
+fn wrong_scope_tampered_examples_and_stale_artifacts_are_rejected() -> Result<(), PrepareError> {
+    let mut scenario = trial();
+    let original = scenario.prepare()?;
+    scenario.target.artifact = "other-artifact".into();
+    let next = scenario.prepare()?;
+    assert_eq!(
+        next.validate(original.binding(), &proposal(&original))
+            .err()
+            .map(|e| e.code),
+        Some("stale_source")
+    );
+    scenario.target.scope = ScopeRef::Overall;
+    assert_eq!(scenario.prepare().err(), Some(PrepareError::Scope));
+    scenario.target.scope = ScopeRef::Season {
+        season_master_id: "local-season".into(),
+    };
+    for context in &mut scenario.contexts {
+        let players = context
+            .pointer_mut("/match/players")
+            .and_then(Value::as_array_mut)
+            .ok_or(PrepareError::Evidence)?;
+        for player in players {
+            *player
+                .get_mut("revenueRank")
+                .ok_or(PrepareError::Evidence)? = json!(1.0);
+        }
+    }
+    assert_eq!(scenario.prepare().err(), Some(PrepareError::Evidence));
+    Ok(())
+}

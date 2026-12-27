@@ -327,7 +327,7 @@ async fn verify_preparation_boundaries(
     Ok(())
 }
 
-async fn publish(
+pub(super) async fn publish(
     primary: &mut Client,
     config: &AnalysisConsumerConfig,
     claim: &ClaimedJob,
@@ -388,7 +388,11 @@ async fn publish(
     .value)
 }
 
-async fn next_job(client: &Client, previous: &ClaimedJob, label: &str) -> SmokeResult<ClaimedJob> {
+pub(super) async fn next_job(
+    client: &Client,
+    previous: &ClaimedJob,
+    label: &str,
+) -> SmokeResult<ClaimedJob> {
     let next = ClaimedJob {
         work_kind: String::from("analysis"),
         radar_operation_id: None,
@@ -396,6 +400,7 @@ async fn next_job(client: &Client, previous: &ClaimedJob, label: &str) -> SmokeR
         radar_generation: 0,
         job_id: format!("analysis-notification-{label}"),
         attempt_id: format!("analysis-notification-attempt-{label}"),
+        attempt_no: 1,
         fencing_token: previous.fencing_token + 1,
         ..previous.clone()
     };

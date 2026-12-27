@@ -38,6 +38,7 @@ mod claim_wait;
 mod fencing;
 mod finalization;
 mod heartbeat;
+mod insights;
 mod notifications;
 mod radar;
 mod transitions;

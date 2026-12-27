@@ -1244,7 +1244,7 @@ final class PostgresMatchesRepositorySpec extends PostgresMatchFixtures
         )
       yield
         assertEquals(visibleBefore.map(_.map(_.imageId)), Right(List(imageId)))
-        assertEquals(confirmed.map(_.id), Right(rec.id))
+        assertEquals(confirmed.map(_.record.id), Right(rec.id))
         assertEquals(found.map(_.id), Some(rec.id))
         assertEquals(draft.flatMap(_.sourceImagesDeletedAt), Some(confirmedAt))
         assertEquals(pending.map(_.status), Some(SourceImageStatus.DeletePending))

@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.format.DateTimeParseException
 
 import cats.syntax.all.*
+import io.circe.syntax.*
 
 import momo.api.domain.ids.*
 import momo.api.domain.{IncidentCounts, MatchNoteBody, MatchNoteVersion, PlayerResult}
@@ -14,12 +15,14 @@ import momo.api.endpoints.{
   UpdateMatchRequest
 }
 import momo.api.errors.AppError
+import momo.api.repositories.OcrInsightReservation
 import momo.api.usecases.matches.{
   ConfirmMatchCommand,
   MatchDraftRefs,
   ReplaceMatchNoteCommand,
   UpdateMatchCommand
 }
+import momo.api.util.{IdempotencyKey, Sha256}
 
 /** DTO ↔ usecase command conversions for `MatchesEndpoints`. */
 object MatchCodec:
@@ -46,7 +49,10 @@ object MatchCodec:
       )
     }
 
-  def toConfirmCommand(request: ConfirmMatchRequest): Either[AppError, ConfirmMatchCommand] =
+  def toConfirmCommand(
+      request: ConfirmMatchRequest,
+      idempotencyKey: Option[String],
+  ): Either[AppError, ConfirmMatchCommand] =
     for
       heldEventId <- BoundaryId.required("heldEventId", request.heldEventId)(HeldEventId.fromString)
       gameTitleId <- BoundaryId.required("gameTitleId", request.gameTitleId)(GameTitleId.fromString)
@@ -68,6 +74,16 @@ object MatchCodec:
       noteBody <- request.noteBody.fold(Right(None))(MatchNoteBody.fromString)
         .leftMap(AppError.ValidationFailed.apply)
       achievements <- AchievementCodec.additions(request.achievements.getOrElse(Nil))
+      reservation <- request.reserveInsight.filter(identity).traverse { _ =>
+        idempotencyKey.filterNot(_.isBlank).toRight(
+          AppError.ValidationFailed("Idempotency-Key is required for reserveInsight.")
+        ).map { key =>
+          OcrInsightReservation(
+            Sha256.hexUtf8("POST /api/matches\u001f" + IdempotencyKey.canonical(key)),
+            Sha256.hexUtf8(request.asJson.noSpacesSortKeys),
+          )
+        }
+      }
     yield ConfirmMatchCommand(
       heldEventId = heldEventId,
       matchNoInEvent = request.matchNoInEvent,
@@ -85,6 +101,7 @@ object MatchCodec:
       players = players,
       noteBody = noteBody,
       achievements = achievements,
+      reservation = reservation,
     )
 
   def toReplaceNoteCommand(

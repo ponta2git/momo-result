@@ -6,7 +6,6 @@ import cats.MonadThrow
 import cats.effect.MonadCancelThrow
 import cats.syntax.applicative.*
 import cats.syntax.apply.*
-import cats.syntax.functor.*
 import org.typelevel.doobie.*
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
@@ -15,20 +14,22 @@ import org.typelevel.doobie.util.fragments
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMatchWriteOps.insertMatchCascade
 import momo.api.adapters.postgres.PostgresMeta.given
-import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchMutation
+import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.enqueueMatchRequests
 import momo.api.domain.ids.*
 import momo.api.domain.{
   AchievementMutationContext,
   AddMatchAchievement,
   MatchDraftConfirmability,
   MatchDraftStatus,
-  MatchRecord
+  MatchRecord,
+  OcrLayoutFamily
 }
 import momo.api.errors.{AppError, AppException}
 import momo.api.repositories.{
   MatchConfirmationRepository,
   MatchConfirmationResult,
   MatchDraftConfirmation,
+  OcrInsightReservation,
   RepositoryResult
 }
 
@@ -55,8 +56,15 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       achievements: List[AddMatchAchievement],
   ): F[Either[AppError, MatchConfirmationResult]] =
     val program = draft match
-      case None => insert(record, updatedAt, achievements).as(MatchConfirmationResult.Confirmed)
+      case None => insert(record, updatedAt, achievements, None)
       case Some(expected) =>
+        val ocrGuard = if expected.reservation.isEmpty then Fragment.empty
+        else fr"""
+          AND game_title_id = ${ids.lookup(Entity.GameTitles, record.gameTitleId.value)}
+          AND (layout_family IS NULL OR layout_family = ${OcrLayoutFamily.Momotetsu2.wire})
+          AND (total_assets_draft_id IS NOT NULL OR revenue_draft_id IS NOT NULL
+            OR incident_log_draft_id IS NOT NULL)
+        """
         for
           updatedImages <-
           (fr"""
@@ -79,30 +87,31 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
               "match_drafts",
               "incident_log_draft_id"
             )} IS NOT DISTINCT FROM ${expected.incidentLogDraftId}
-              AND """ ++ fragments.in(fr"status", MatchDraftConfirmability.statuses) ++ fr"""
+              AND """ ++ fragments.in(fr"status", MatchDraftConfirmability.statuses) ++ ocrGuard ++
+            fr"""
             RETURNING total_assets_image_id, revenue_image_id, incident_log_image_id
           """).query[ConfirmedDraftSourceImagesRow].option
-          _ <- updatedImages match
+          result <- updatedImages match
             case Some(images) =>
               PostgresOcrSubmissions.abortForDrafts(List(expected.draftId), updatedAt) *>
                 PostgresSourceImageLifecycle.stageDeletion(images.imageIds, updatedAt) *>
-                insert(record, updatedAt, achievements) *> attachConfirmedMatch(expected, record) *>
+                insert(record, updatedAt, achievements, expected.reservation) <*
+                attachConfirmedMatch(expected, record) <*
                 PostgresResultNotificationCancellation.draftsUnavailable(
                   List(expected.draftId),
                   updatedAt
                 )
-            case None => ().pure[ConnectionIO]
-        yield
-          if updatedImages.nonEmpty then MatchConfirmationResult.Confirmed
-          else MatchConfirmationResult.DraftSnapshotMismatch
+            case None => MatchConfirmationResult.DraftSnapshotMismatch.pure[ConnectionIO]
+        yield result
     RepositoryResult.capture((PostgresAchievementMatchLocks.lockEvents(List(record.heldEventId)) *>
       program).transact(transactor))
 
   private def insert(
       record: MatchRecord,
       updatedAt: Instant,
-      achievements: List[AddMatchAchievement]
-  ): ConnectionIO[Unit] =
+      achievements: List[AddMatchAchievement],
+      reservation: Option[OcrInsightReservation],
+  ): ConnectionIO[MatchConfirmationResult] =
     (for
       before <- PostgresAchievementMatchLocks.affectedTitles(List(record.heldEventId))
       _ <- insertMatchCascade(record, updatedAt)
@@ -120,12 +129,18 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
         items,
         AchievementMutationContext(record.createdByAccountId, updatedAt)
       )
-      _ <- enqueueMatchMutation(before :+ record.gameTitleId)
+      requests <- enqueueMatchRequests(before :+ record.gameTitleId)
       _ <- PostgresSeriesPlayerRadarMutationOps.changed(before :+ record.gameTitleId, None)
-    yield ())
+      result <- reservation match
+        case None => MatchConfirmationResult.Confirmed.pure[ConnectionIO]
+        case Some(intent) => PostgresMatchInsightReservation.reserve(record, requests, intent)
+            .map(MatchConfirmationResult.ConfirmedWithReservation.apply)
+    yield result)
       .exceptSomeSqlState {
         case state if isForeignKeyViolation(state) =>
-          conflict[Unit]("Match prerequisites changed before confirmation completed.")
+          conflict[MatchConfirmationResult](
+            "Match prerequisites changed before confirmation completed."
+          )
       }
 
   private def attachConfirmedMatch(

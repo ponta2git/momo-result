@@ -189,6 +189,7 @@ describe("ReviewView", () => {
       player.status = status;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));

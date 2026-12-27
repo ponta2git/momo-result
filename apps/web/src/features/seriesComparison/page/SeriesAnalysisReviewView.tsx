@@ -151,9 +151,10 @@ function PlayerReview({
   );
   const past = previous && showPrevious ? previous : null;
   const reading = current ?? past?.reading;
-  const stamp = past
-    ? `前回分・${formatDateTime(past.artifact.publishedAt)}公開・${past.matchCount}戦`
-    : `${matchCount}戦`;
+  const previousStamp = previous
+    ? `${formatDateTime(previous.artifact.publishedAt)}公開・${previous.matchCount}戦`
+    : undefined;
+  const stamp = past ? `前回分・${previousStamp}` : `${matchCount}戦`;
   const identity = JSON.stringify([
     contentIdentity,
     memberId,
@@ -165,7 +166,11 @@ function PlayerReview({
     <>
       {!current && status !== "ready" ? (
         <Notice
-          title={past ? `前回の考察を表示中（${scope}・${stamp}）` : undefined}
+          title={
+            previous
+              ? `${past ? "前回の考察を表示中" : "前回の考察があります"}（${scope}・${previousStamp}）`
+              : undefined
+          }
           tone={past ? "warning" : "info"}
           action={
             <div className="flex flex-wrap gap-2">

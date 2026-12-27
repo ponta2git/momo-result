@@ -15,6 +15,9 @@ import (
 	"slices"
 )
 
+// Match the Rust insight adapter's exclusive byte limit, including the job envelope.
+const documentLimit = 64 << 20
+
 type pack struct {
 	Version      string                     `json:"version"`
 	Binding      string                     `json:"binding"`
@@ -40,17 +43,53 @@ type report struct {
 
 type runner func(job, any) error
 
-func invoke(engine string) runner {
+// Use a named buffer so io.Copy cannot bypass Write via bytes.Buffer.ReadFrom.
+type boundedDocument struct {
+	body  bytes.Buffer
+	limit int
+}
+
+func (d *boundedDocument) Write(p []byte) (int, error) {
+	if len(p) >= d.limit-d.body.Len() {
+		return 0, io.ErrShortWrite
+	}
+	return d.body.Write(p)
+}
+
+func readLocal(path string, limit int) (json.RawMessage, error) {
+	invalid := errors.New("cannot read local JSON input")
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, invalid
+	}
+	defer file.Close()
+	// Reject large files early. Also bound the stream if its size changes.
+	if info, err := file.Stat(); err != nil || info.Size() >= int64(limit) {
+		return nil, invalid
+	}
+	doc := boundedDocument{limit: limit}
+	if _, err := io.Copy(&doc, file); err != nil || !json.Valid(doc.body.Bytes()) {
+		return nil, invalid
+	}
+	return doc.body.Bytes(), nil
+}
+
+func invoke(engine string, limit int) runner {
 	return func(j job, out any) error {
-		body, err := json.Marshal(j)
-		if err != nil || len(body) >= 64<<20 {
+		// Encoder appends a newline which is not part of the adapter request.
+		input := boundedDocument{limit: limit + 1}
+		encoder := json.NewEncoder(&input)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(j); err != nil {
 			return errors.New("invalid local request or size")
 		}
+		input.body.Truncate(input.body.Len() - 1)
+		output := boundedDocument{limit: limit}
 		cmd := exec.Command(engine)
-		cmd.Stdin = bytes.NewReader(body)
+		cmd.Stdin = &input.body
+		cmd.Stdout = &output
 		cmd.Stderr = io.Discard
-		raw, err := cmd.Output()
-		if err != nil || json.Unmarshal(raw, out) != nil {
+		if err := cmd.Run(); err != nil || json.Unmarshal(output.body.Bytes(), out) != nil {
 			return errors.New("calculation or validation failed")
 		}
 		return nil
@@ -144,14 +183,14 @@ func execute() error {
 	var files [3]json.RawMessage
 	for i, path := range []string{*source, *compare, *answer} {
 		if path != "" {
-			data, err := os.ReadFile(path)
-			if err != nil || !json.Valid(data) {
-				return errors.New("cannot read local JSON input")
+			data, err := readLocal(path, documentLimit)
+			if err != nil {
+				return err
 			}
 			files[i] = data
 		}
 	}
-	result, err := evaluate(invoke(*engine), files[0], files[1], files[2])
+	result, err := evaluate(invoke(*engine, documentLimit), files[0], files[1], files[2])
 	if err != nil {
 		return err
 	}

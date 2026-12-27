@@ -48,7 +48,7 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
         SELECT $id,algorithm_version,artifact_schema_version,validation_contract_id,'initial'
         FROM series_analysis_release_state WHERE singleton_key='current'""".update.run *>
       sql"""INSERT INTO map_masters(id,legacy_id,game_title_id,name,display_order)
-        VALUES (gen_random_uuid(),${s"map-$legacy"},$id,'東',1)""".update.run *>
+        VALUES (gen_random_uuid(),${s"map-$legacy"},$id,'東日本',1)""".update.run *>
       sql"""INSERT INTO season_masters(id,legacy_id,game_title_id,name,display_order)
         VALUES (gen_random_uuid(),${s"season-$legacy"},$id,'春',1)""".update.run)
       .transact(transactor).as(Title(id, legacy, layout))
@@ -207,14 +207,13 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
         assertEquals(count, 0L)
     }
 
-  test("a newer insight configuration preserves the match without scheduling incompatible work"):
-    httpAppResource("ocr-reservation-config").use { app =>
+  private def assertUnavailableReservation(change: Title => IO[Unit]): IO[Unit] =
+    httpAppResource("ocr-reservation-unavailable").use { app =>
       for
         (title, migrated) <- setup
         _ = assume(migrated, "Requires the momo-db insight ledger migrations")
         body <- draft(title, 1, true)
-        _ <- sql"""UPDATE series_insight_controls SET config_key='fixture-next'
-          WHERE game_title_id=${title.id}""".update.run.transact(transactor)
+        _ <- change(title)
         saved <- save(app, body, fresh)
         counts <- sql"""SELECT (SELECT count(*) FROM matches),
           (SELECT count(*) FROM series_analysis_job_requests),
@@ -223,6 +222,18 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
       yield
         assertEquals(jsonField[String](saved, "insightReservation"), "unavailable")
         assertEquals(counts, (1L, 1L, 0L))
+    }
+
+  test("a newer insight configuration preserves the match without scheduling incompatible work"):
+    assertUnavailableReservation { title =>
+      sql"""UPDATE series_insight_controls SET config_key='fixture-next'
+        WHERE game_title_id=${title.id}""".update.run.transact(transactor).void
+    }
+
+  test("confirmation checks the newly inserted match even when its map had no previous matches"):
+    assertUnavailableReservation { title =>
+      sql"""UPDATE map_masters SET name='未分類'
+        WHERE game_title_id=${title.id}""".update.run.transact(transactor).void
     }
 
   test("a reservation rejects missing keys, manual drafts, unsupported and mismatched titles"):

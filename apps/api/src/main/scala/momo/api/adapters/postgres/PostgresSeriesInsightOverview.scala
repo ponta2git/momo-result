@@ -25,10 +25,14 @@ private[postgres] object PostgresSeriesInsightOverview:
       published: Option[UUID],
       updating: Boolean,
       targets: Int,
+      supportedMaps: Boolean,
   ):
-    val artifact: Option[UUID] = published.filterNot(_ => updating)
+    val artifact: Option[UUID] = published.filter(_ => supportedMaps && !updating)
     val status: String =
-      if updating then "updating" else if artifact.isDefined then "current" else "unavailable"
+      if !supportedMaps then "unavailable"
+      else if updating then "updating"
+      else if artifact.isDefined then "current"
+      else "unavailable"
 
   private final case class Activity(
       reusable: Int,
@@ -64,6 +68,8 @@ private[postgres] object PostgresSeriesInsightOverview:
       FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
       JOIN series_insight_controls c ON c.game_title_id = s.game_title_id
       WHERE s.game_title_id = $title AND c.ocr_enabled AND c.config_key = $ConfigKey
+        AND ${PostgresInsightMaps.region(fr"m.name")} IS NOT NULL
+        AND ${PostgresInsightMaps.supportsMatches(fr"$title")}
         AND s.id = ${ids.lookup(Entity.SeasonMasters, scope.seasonMasterId.map(_.value))}
         AND m.id = ${ids.lookup(Entity.MapMasters, scope.mapMasterId.map(_.value))}
     """.query[Int].option.map {
@@ -83,7 +89,7 @@ private[postgres] object PostgresSeriesInsightOverview:
     ) scopes)"""
 
   // Reuse the same validated non-empty scope index as the Worker for a current publication.
-  private def source(title: UUID): ConnectionIO[Source] =
+  private def source(title: UUID, supported: Boolean): ConnectionIO[Source] =
     sql"""
       WITH source AS (
         SELECT coalesce(s.input_revision,0) AS revision,
@@ -106,7 +112,7 @@ private[postgres] object PostgresSeriesInsightOverview:
             SELECT 1 FROM series_analysis_jobs j WHERE j.game_title_id = $title
               AND j.work_kind = 'analysis' AND j.status IN ('queued','running')
           ) AS updating,
-          cardinality(a.scope_keys) AS scopes
+          a.scope_keys
         FROM (VALUES ($title)) AS t(id)
         LEFT JOIN series_analysis_title_states s ON s.game_title_id = t.id
         LEFT JOIN series_analysis_artifact_identities i ON i.id = s.current_artifact_id AND i.game_title_id = t.id
@@ -115,8 +121,14 @@ private[postgres] object PostgresSeriesInsightOverview:
         LEFT JOIN series_radar_basis_identities b ON b.id = r.desired_basis_id
       )
       SELECT revision, published, updating,
-        CASE WHEN published IS NOT NULL AND NOT updating THEN 4 * scopes
-          ELSE ${countTargets(title, Fragment.empty)} END
+        CASE WHEN published IS NOT NULL AND NOT updating THEN 4 * cardinality(scope_keys)
+          ELSE ${countTargets(title, Fragment.empty)} END,
+        CASE WHEN NOT $supported THEN true
+          WHEN published IS NOT NULL AND NOT updating THEN ${PostgresInsightMaps.supportsPublication(
+        title,
+        fr"source.scope_keys"
+      )}
+          ELSE ${PostgresInsightMaps.supportsMatches(fr"$title")} END
       FROM source
     """.query[Source].unique
 
@@ -180,7 +192,7 @@ private[postgres] object PostgresSeriesInsightOverview:
     for
       settings <- controls(title)
       (flags, key) = settings
-      state <- source(title)
+      state <- source(title, supported)
       work <- activity(title, state.artifact, key)
       last <- batch(title)
       funds <- budget

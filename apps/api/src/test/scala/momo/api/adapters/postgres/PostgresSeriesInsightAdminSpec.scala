@@ -45,6 +45,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
     PostgresSeriesInsightAdminOps.request(cmd, actor, key).transact(transactor)
   private def enable: IO[Controls] = configure(manual, admin).map(assertRight)
   private def ready: IO[Overview] = seedSeason *> enable *> overview
+  private def preview(map: String): IO[ReservationEstimate] =
+    val scope = SeriesAnalysisScope.SeasonMap(
+      SeasonMasterId.unsafeFromString("summer"),
+      MapMasterId.unsafeFromString(map),
+    )
+    PostgresSeriesInsightAdminOps.preview(title, scope).transact(transactor).map(assertRight)
   private def maps = new PostgresMapMastersRepository[IO](transactor, identitySchema)
   private def west: IO[MapMaster] =
     maps.find(MapMasterId.unsafeFromString("west")).map(_.getOrElse(fail("missing west map")))
@@ -192,12 +198,6 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
 
   test("OCR estimates count a new season and map pair once, without persisting a request"):
     withLedger {
-      def preview(map: String): IO[ReservationEstimate] =
-        val scope = SeriesAnalysisScope.SeasonMap(
-          SeasonMasterId.unsafeFromString("summer"),
-          MapMasterId.unsafeFromString(map),
-        )
-        PostgresSeriesInsightAdminOps.preview(title, scope).transact(transactor).map(assertRight)
       for
         _ <- seedSeason
         closed <- preview("west")
@@ -215,6 +215,49 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(extra, ReservationEstimate(true, 36, 5040000L))
         assertEquals(invalid, closed)
         assertEquals(unsupported, closed)
+        assertEquals(count, 0)
+    }
+
+  test("only maps in the requested population affect availability, including the unconfirmed pair"):
+    withLedger {
+      for
+        _ <- seedSeason
+        enabled <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <- sql"""
+          INSERT INTO map_masters(id, legacy_id, game_title_id, name, display_order)
+          SELECT gen_random_uuid(), 'unused:' || legacy_id, id, '未使用', 3
+          FROM game_titles WHERE legacy_id IN (${title.value}, ${other.value})
+        """.update.run.transact(transactor)
+        current <- overview
+        existing <- preview("east")
+        candidate <- preview(s"unused:${title.value}")
+        map <- west
+        _ <- maps.update(map.copy(name = "未分類")).map(assertRight)
+        blocked <- overview
+        stale <- request(fill(current), admin, "m" * 64)
+        afterRename <- preview("east")
+        _ <- sql"""
+          UPDATE series_analysis_title_states SET pending_work = true WHERE current_artifact_id = $publication
+        """.update.run.transact(transactor)
+        pending <- overview
+        rejected <- request(rebuild(pending), operator, "n" * 64)
+        _ <- maps.update(map.copy(name = "\u0085\u2003西日本編\u202f")).map(assertRight)
+        restored <- overview
+        again <- preview("east")
+        count <- requestCount
+      yield
+        assertEquals(current.analysisStatus, "current")
+        assert(existing.available)
+        assert(!candidate.available)
+        assertEquals(blocked.analysisStatus, "unavailable")
+        assertEquals(blocked.controls, enabled)
+        assert(blocked.supported)
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assert(!afterRename.available)
+        assertEquals(pending.analysisStatus, "unavailable")
+        assertEquals(rejected.left.map(_.code), Left("CONFLICT"))
+        assertEquals(restored.analysisStatus, "updating")
+        assertEquals(again, existing)
         assertEquals(count, 0)
     }
 

@@ -327,7 +327,7 @@ async fn verify_preparation_boundaries(
     Ok(())
 }
 
-pub(super) async fn publish(
+pub(crate) async fn publish(
     primary: &mut Client,
     config: &AnalysisConsumerConfig,
     claim: &ClaimedJob,
@@ -498,7 +498,7 @@ async fn capture(
     Ok(())
 }
 
-pub(super) fn config(
+pub(crate) fn config(
     database_url: &str,
     notifications: NotificationSink,
     directory: &Path,

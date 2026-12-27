@@ -39,17 +39,17 @@ mod fencing;
 mod finalization;
 mod heartbeat;
 mod insights;
-mod notifications;
+pub(crate) mod notifications;
 mod radar;
 mod transitions;
 
-const TITLE_ID: &str = "analysis-stage-smoke-title";
+pub(crate) const TITLE_ID: &str = "analysis-stage-smoke-title";
 const JOB_ID: &str = "analysis-stage-smoke-job";
-const OLD_ATTEMPT_ID: &str = "analysis-stage-smoke-attempt-1";
+pub(crate) const OLD_ATTEMPT_ID: &str = "analysis-stage-smoke-attempt-1";
 const NEW_ATTEMPT_ID: &str = "analysis-stage-smoke-attempt-2";
 const OLD_WORKER_ID: &str = "analysis-stage-smoke-worker-1";
 const NEW_WORKER_ID: &str = "analysis-stage-smoke-worker-2";
-const OLD_FENCE: i64 = 1_000_001;
+pub(crate) const OLD_FENCE: i64 = 1_000_001;
 const NEW_FENCE: i64 = 1_000_002;
 const MATCH_ID: &str = "analysis-stage-smoke-match";
 const EVENT_ID: &str = "analysis-stage-smoke-event";
@@ -330,7 +330,11 @@ async fn real_postgres_keeps_staging_separate_from_fenced_publication() -> Smoke
     Ok(())
 }
 
-fn claim(attempt_id: &str, attempt_no: i32, fencing_token: i64) -> SmokeResult<ClaimedJob> {
+pub(crate) fn claim(
+    attempt_id: &str,
+    attempt_no: i32,
+    fencing_token: i64,
+) -> SmokeResult<ClaimedJob> {
     Ok(ClaimedJob {
         work_kind: String::from("analysis"),
         radar_operation_id: None,
@@ -602,7 +606,7 @@ async fn stage_with_control_lock_probe(
     Ok(())
 }
 
-async fn prepare_owned_attempt(client: &Client) -> SmokeResult {
+pub(crate) async fn prepare_owned_attempt(client: &Client) -> SmokeResult {
     client
         .batch_execute(&format!(
             r"
@@ -1119,7 +1123,7 @@ async fn assert_current(client: &Client, expected: Option<&str>) -> SmokeResult 
     Ok(())
 }
 
-async fn cleanup_database(client: &Client) -> SmokeResult {
+pub(crate) async fn cleanup_database(client: &Client) -> SmokeResult {
     client
         .batch_execute(&format!(
             r"

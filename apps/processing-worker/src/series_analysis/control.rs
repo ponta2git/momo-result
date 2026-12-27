@@ -19,7 +19,7 @@ mod transaction;
 mod vocabulary;
 
 #[cfg(test)]
-mod integration_tests;
+pub(crate) mod integration_tests;
 
 pub(crate) use capability::{
     CAPABILITY_FRESH_SECONDS, admit_capability, capability_row_id, mark_draining,

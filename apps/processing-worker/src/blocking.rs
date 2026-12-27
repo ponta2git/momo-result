@@ -27,20 +27,20 @@ pub(crate) fn has_pending_work() -> bool {
     HEAVY_WORK.pending.load(Ordering::Acquire)
 }
 
-struct BlockingWork {
+pub(crate) struct BlockingWork {
     permit: Mutex<()>,
     pending: AtomicBool,
 }
 
 impl BlockingWork {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             permit: Mutex::const_new(()),
             pending: AtomicBool::new(false),
         }
     }
 
-    async fn run<T, F>(&'static self, operation: F) -> Result<T, JoinError>
+    pub(crate) async fn run<T, F>(&'static self, operation: F) -> Result<T, JoinError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,

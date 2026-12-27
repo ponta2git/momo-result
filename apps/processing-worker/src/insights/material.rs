@@ -209,7 +209,18 @@ enum Phase {
 }
 
 pub(super) async fn current(tx: &Transaction<'_>, id: Uuid) -> Result<bool, tokio_postgres::Error> {
-    Ok(header(tx, id, Phase::Admission, false).await?.is_some())
+    Ok(target_count(tx, id).await?.is_some())
+}
+
+/// Scope keys on a validated publication index exactly the non-empty scopes.
+pub(super) async fn target_count(
+    tx: &Transaction<'_>,
+    id: Uuid,
+) -> Result<Option<i32>, tokio_postgres::Error> {
+    header(tx, id, Phase::Admission, false)
+        .await?
+        .map(|row| row.try_get("target_count"))
+        .transpose()
 }
 
 pub(super) async fn dispatchable(

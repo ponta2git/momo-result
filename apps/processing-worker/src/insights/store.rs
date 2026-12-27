@@ -71,7 +71,7 @@ async fn gate(client: &mut Client) -> Result<Transaction<'_>> {
     Ok(tx)
 }
 
-pub(super) async fn scan(client: &mut Client) -> Result<Next> {
+pub(super) async fn scan(client: &mut Client, ceiling: i64) -> Result<Next> {
     if !installed(client).await? {
         return Ok(Next::Idle);
     }
@@ -96,7 +96,7 @@ pub(super) async fn scan(client: &mut Client) -> Result<Next> {
     {
         recovery::advance(&tx, batch.try_get(0)?).await?
     } else {
-        admission::candidate(&tx).await?
+        admission::candidate(&tx, ceiling).await?
     };
     tx.commit().await?;
     Ok(action)

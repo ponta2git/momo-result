@@ -6,7 +6,7 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
     assert_eq!(held, 0);
     context.submit(client, "rebuild", BATCH).await?;
     context.tick().await?;
-    let Next::Deliver(lease) = store::scan(client).await? else {
+    let Next::Deliver(lease) = store::scan(client, ONE).await? else {
         return Err("missing lease for settlement".into());
     };
     let labels = recovery::labels(client, &lease).await?;
@@ -70,11 +70,11 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
         &[&lease.attempt],
     ).await?.try_get(0)?;
     assert_eq!(n, 1);
-    let Next::Deliver(next) = store::scan(client).await? else {
+    let Next::Deliver(next) = store::scan(client, ONE).await? else {
         return Err("expected the remaining unsent targets".into());
     };
     lost_authorization(context, client, &next, spent + ACTUAL).await?;
-    let Next::Deliver(remaining) = store::scan(client).await? else {
+    let Next::Deliver(remaining) = store::scan(client, ONE).await? else {
         return Err("expected the rest after a known non-delivery".into());
     };
     let remaining_labels = recovery::labels(client, &remaining).await?;

@@ -48,7 +48,7 @@ async fn real_postgres_books_and_settles() -> TestResult {
     let mut client = crate::identity::fixtures::connect(&database).await?;
     if !store::installed(&client).await? {
         assert!(
-            matches!(store::scan(&mut client).await?, Next::Idle),
+            matches!(store::scan(&mut client, ONE).await?, Next::Idle),
             "pre-ledger runtime must be idle"
         );
         return Ok(());
@@ -88,7 +88,7 @@ async fn real_postgres_books_and_settles() -> TestResult {
         context.verify_timeouts(&mut client).await?;
         context.verify_coalescing(&mut client).await?;
         context.verify_admission(&mut client).await?;
-        context.verify_delivery(&client).await?;
+        context.verify_delivery(&mut client).await?;
         context.verify_recovery(&mut client).await?;
         handover::verify(&context, &mut client).await?;
         settlement::verify(&context, &mut client).await
@@ -117,7 +117,7 @@ async fn assert_standby(client: &mut Client) -> TestResult {
             &[],
         )
         .await?;
-    let scan = store::scan(client).await;
+    let scan = store::scan(client, ONE).await;
     client.execute(
         "UPDATE series_analysis_release_state SET algorithm_version=$1 WHERE singleton_key='current'",
         &[&algorithm],
@@ -191,7 +191,10 @@ impl Context<'_> {
     async fn verify_admission(&self, client: &mut Client) -> TestResult {
         Self::limit(client, BATCH - 1).await?;
         let insufficient = self.submit(client, "fill", BATCH).await?;
-        assert!(self.tick().await?, "admission examined");
+        assert!(
+            matches!(store::scan(client, ONE).await?, Next::Progress),
+            "with no existing readings, reject before expensive pricing"
+        );
         let row=client.query_one(
             "SELECT b.status,b.required_micros,b.available_micros FROM series_insight_requests r
              JOIN series_insight_batches b ON b.id=r.batch_id WHERE r.id=$1", &[&insufficient]).await?;
@@ -220,7 +223,7 @@ impl Context<'_> {
         let first = self.submit(client, "fill", BATCH).await?;
         let second = self.submit(client, "fill", BATCH).await?;
         assert_standby(client).await?;
-        let Next::Plan(plan) = store::scan(client).await? else {
+        let Next::Plan(plan) = store::scan(client, ONE).await? else {
             return Err("no work to price".into());
         };
         let mut peer = postgres::connect(self.database).await?;
@@ -283,7 +286,7 @@ impl Context<'_> {
         Ok(())
     }
 
-    async fn verify_delivery(&self, client: &Client) -> TestResult {
+    async fn verify_delivery(&self, client: &mut Client) -> TestResult {
         let valid = json!({
             "reviews":[{"condition":"H5","refs":["H5"],"verdict":"保留","judgment":"まだ慎重に試す段階です。","caveat":"条件の偏りがあります。"}],
             "answer":{"status":"hold","hold":"この条件での比較材料が足りません。","holdRefs":["H5"],"check":"次に被害の有無を確認します。"}
@@ -312,6 +315,21 @@ impl Context<'_> {
             )
             .await?;
         assert_eq!(no_op.try_get::<_, i32>(0)?, 0);
+
+        // The same remaining budget permits the zero-target fill above but
+        // cannot fund a fresh rebuild, even with every old reading present.
+        let rebuild = self.submit(client, "rebuild", BATCH).await?;
+        assert!(matches!(store::scan(client, ONE).await?, Next::Progress));
+        let refusal = client
+            .query_one(
+                "SELECT b.required_micros FROM series_insight_requests r
+             JOIN series_insight_batches b ON b.id=r.batch_id
+             WHERE r.id=$1 AND b.status='insufficient'",
+                &[&rebuild],
+            )
+            .await?;
+        assert_eq!(refusal.try_get::<_, i64>(0)?, BATCH);
+        assert_eq!(Self::funds(client).await?, (0, 16 * ACTUAL));
 
         Self::limit(client, 20_000_000).await?;
         self.submit(client, "rebuild", BATCH).await?;

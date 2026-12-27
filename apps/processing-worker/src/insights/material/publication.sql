@@ -1,7 +1,8 @@
 -- scope_keys is the validated index of non-empty scopes. An empty title retains its
 -- overall aggregate/review for ordinary readers, but has no generation targets.
 -- A dispatch fence needs only the existence check, not the scope list under its lock.
-SELECT a.id, a.game_title_id, a.input_revision, CASE WHEN $6 THEN a.scope_keys END AS scope_keys
+SELECT a.id, a.game_title_id, a.input_revision, cardinality(a.scope_keys) * 4 AS target_count,
+       CASE WHEN $6 THEN a.scope_keys END AS scope_keys
 FROM series_analysis_artifact_identities i
 JOIN series_analysis_title_states s
   ON (s.current_artifact_id, s.game_title_id) = (i.id, i.game_title_id)

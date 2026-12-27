@@ -9,7 +9,7 @@ impl Context<'_> {
     // durable ownership token are still current, so recovery can be immediate.
     pub(super) async fn verify_timeouts(&self, client: &mut Client) -> TestResult {
         let request = self.submit(client, "fill", BATCH).await?;
-        let Next::Plan(plan) = store::scan(client).await? else {
+        let Next::Plan(plan) = store::scan(client, ONE).await? else {
             return Err("missing pricing candidate".into());
         };
         time::pause();
@@ -29,7 +29,7 @@ impl Context<'_> {
 
         self.submit(client, "fill", BATCH).await?;
         assert!(self.tick().await?, "a new request can proceed");
-        let Next::Deliver(lease) = store::scan(client).await? else {
+        let Next::Deliver(lease) = store::scan(client, ONE).await? else {
             return Err("missing delivery candidate".into());
         };
         let worker = postgres::connect(self.database).await?;
@@ -63,7 +63,7 @@ impl Context<'_> {
                 &[&self.artifact],
             ).await?;
             assert_eq!(mode.try_get::<_, String>(0)?, "rebuild");
-            let Next::Deliver(lease) = store::scan(client).await? else {
+            let Next::Deliver(lease) = store::scan(client, ONE).await? else {
                 return Err("missing merged lease".into());
             };
             assert_eq!(lease.siblings.len(), 3, "three others queued in this scope");
@@ -93,7 +93,7 @@ impl Context<'_> {
         assert_eq!(statuses.try_get::<_, String>(0)?, "attached");
         assert_eq!(statuses.try_get::<_, String>(1)?, "reconfirm");
         assert_eq!(Self::funds(client).await?, (BATCH, 0));
-        let Next::Deliver(lease) = store::scan(client).await? else {
+        let Next::Deliver(lease) = store::scan(client, ONE).await? else {
             return Err("missing independent lease".into());
         };
         store::cancel(client, &lease, "count_failed").await?;

@@ -7,7 +7,7 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 use super::{CONFIG, Next, Publication, Result, balance, writer};
-use crate::insights::Error;
+use crate::insights::{Error, material};
 
 pub(in crate::insights) struct Target {
     pub(in crate::insights) scope: String,
@@ -16,12 +16,13 @@ pub(in crate::insights) struct Target {
     pub(in crate::insights) maximum: i64,
 }
 
-pub(super) async fn candidate(tx: &Transaction<'_>) -> Result<Next> {
+pub(super) async fn candidate(tx: &Transaction<'_>, ceiling: i64) -> Result<Next> {
     // A confirmed rebuild covers every target. An OCR request may have joined
     // the same publication while its administrator was waiting for analysis.
     let row = tx
         .query_opt(
-            "SELECT r.id, r.game_title_id, r.artifact_id, r.operation = 'rebuild'
+            "SELECT r.id, r.game_title_id, r.artifact_id, r.operation = 'rebuild',
+           EXISTS (SELECT 1 FROM series_insight_readings p WHERE p.artifact_id=r.artifact_id)
          FROM series_insight_requests r
          JOIN series_analysis_title_states s USING (game_title_id)
          JOIN series_insight_controls c USING (game_title_id)
@@ -39,12 +40,32 @@ pub(super) async fn candidate(tx: &Transaction<'_>) -> Result<Next> {
     let Some(item) = row else {
         return Ok(Next::Idle);
     };
-    Ok(Next::Plan(Publication {
+    let plan = Publication {
         anchor: item.try_get(0)?,
         title: item.try_get(1)?,
         artifact: item.try_get(2)?,
         rebuild: item.try_get(3)?,
-    }))
+    };
+    // Only full rebuilds and publications without readings have an exact size
+    // before preparing bindings. Never reject a fill on its full roster cost.
+    let has_readings = item.try_get::<_, bool>(4)?;
+    if (plan.rebuild || !has_readings)
+        && let Some(count) = material::target_count(tx, plan.artifact).await?
+        && count > 0
+    {
+        let amount = i64::from(count).checked_mul(ceiling).ok_or(Error::Bound)?;
+        let available = balance(tx).await?;
+        if amount > available {
+            // The writer gate excludes new readings. Recheck the sponsor and
+            // publication under the same locks as the ordinary admission path.
+            let ids = sponsors(tx, plan).await?;
+            if !ids.is_empty() && material::current(tx, plan.artifact).await? {
+                record(tx, plan, &ids, count, amount, Some(available)).await?;
+            }
+            return Ok(Next::Progress);
+        }
+    }
+    Ok(Next::Plan(plan))
 }
 
 async fn sponsors(tx: &Transaction<'_>, plan: Publication) -> Result<Vec<Uuid>> {
@@ -159,7 +180,7 @@ pub(in crate::insights) async fn admit(
 ) -> Result<()> {
     let tx = writer(client).await?;
     let ids = sponsors(&tx, plan).await?;
-    if ids.is_empty() || !crate::insights::material::current(&tx, plan.artifact).await? {
+    if ids.is_empty() || !material::current(&tx, plan.artifact).await? {
         return Ok(tx.commit().await?);
     }
     without_reusable(&tx, plan, &mut targets).await?;
@@ -168,16 +189,31 @@ pub(in crate::insights) async fn admit(
         .iter()
         .try_fold(0_i64, |sum, t| sum.checked_add(t.maximum))
         .ok_or(Error::Bound)?;
-    let admitted = confirmed(&tx, &ids, count, amount).await?;
-    if admitted.is_empty() {
-        return Ok(tx.commit().await?);
-    }
-    let mode = if plan.rebuild { "rebuild" } else { "fill" };
     let short = if amount > 0 {
         Some(balance(&tx).await?).filter(|v| *v < amount)
     } else {
         None
     };
+    if let Some(batch) = record(&tx, plan, &ids, count, amount, short).await? {
+        reserve(&tx, batch, &targets).await?;
+    }
+    Ok(tx.commit().await?)
+}
+
+/// Return a batch only when it needs attempts reserved before this commit.
+async fn record(
+    tx: &Transaction<'_>,
+    plan: Publication,
+    ids: &[Uuid],
+    count: i32,
+    amount: i64,
+    short: Option<i64>,
+) -> Result<Option<Uuid>> {
+    let admitted = confirmed(tx, ids, count, amount).await?;
+    if admitted.is_empty() {
+        return Ok(None);
+    }
+    let mode = if plan.rebuild { "rebuild" } else { "fill" };
     let (status, code) = match (count, short) {
         (0, _) => ("succeeded", "already_covered"),
         (_, Some(_)) => ("insufficient", "budget_insufficient"),
@@ -198,10 +234,7 @@ pub(in crate::insights) async fn admit(
          SELECT gen_random_uuid(),game_title_id,id,$3 FROM linked",
         &[&batch,&admitted,&code],
     ).await?;
-    if status == "preparing" {
-        reserve(&tx, batch, &targets).await?;
-    }
-    Ok(tx.commit().await?)
+    Ok((status == "preparing").then_some(batch))
 }
 
 async fn reserve(tx: &Transaction<'_>, batch: Uuid, targets: &[Target]) -> Result<()> {

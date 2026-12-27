@@ -52,7 +52,7 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
                 .await?;
         }
         assert!(
-            matches!(store::scan(&mut replacement).await?, Next::Idle),
+            matches!(store::scan(&mut replacement, ONE).await?, Next::Idle),
             "another version still owns the title"
         );
         assert_eq!(Context::funds(client).await?, (2 * ONE, spent));
@@ -60,7 +60,7 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
         configure(client, context.title, momo_analysis_core::insight::VERSION).await?;
         assert!(
             matches!(
-                store::scan(&mut replacement).await?,
+                store::scan(&mut replacement, ONE).await?,
                 Next::Idle | Next::Progress
             ),
             "a replacement cannot dispatch old material"

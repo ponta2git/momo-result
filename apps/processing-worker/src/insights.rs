@@ -138,7 +138,7 @@ async fn step(
 ) -> Result<bool> {
     let (mut client, next) = within(60, async {
         let mut client = postgres::connect(database).await?;
-        let next = store::scan(&mut client).await?;
+        let next = store::scan(&mut client, provider.ceiling()).await?;
         Ok((client, next))
     })
     .await?;

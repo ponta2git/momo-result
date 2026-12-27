@@ -27,13 +27,13 @@ impl Context<'_> {
              WHERE id=(SELECT id FROM series_insight_attempts WHERE artifact_id=$1 AND status='queued'
                ORDER BY scope_key,member_id LIMIT 1) RETURNING id",&[&self.artifact]
         ).await?.try_get(0)?;
-        let Next::Deliver(lease) = store::scan(client).await? else {
+        let Next::Deliver(lease) = store::scan(client, ONE).await? else {
             return Err("lease not reclaimed".into());
         };
         assert_eq!(lease.attempt, expired);
         let mut peer = postgres::connect(self.database).await?;
         assert!(
-            matches!(store::scan(&mut peer).await?, Next::Idle),
+            matches!(store::scan(&mut peer, ONE).await?, Next::Idle),
             "second worker must not send"
         );
         let original = labels(client, &lease).await?;
@@ -43,7 +43,7 @@ impl Context<'_> {
              WHERE id=$1 AND lease_id=$2",&[&lease.attempt,&lease.token]
         ).await?;
         time::sleep(Duration::from_millis(75)).await;
-        store::scan(&mut peer).await?;
+        store::scan(&mut peer, ONE).await?;
         store::finish(
             client,
             &lease,
@@ -84,7 +84,7 @@ impl Context<'_> {
         for after_send in [false, true] {
             self.submit(client, "rebuild", BATCH).await?;
             self.tick().await?;
-            let Next::Deliver(lease) = store::scan(client).await? else {
+            let Next::Deliver(lease) = store::scan(client, ONE).await? else {
                 return Err("missing lease for map change".into());
             };
             assert!(
@@ -201,7 +201,7 @@ impl Context<'_> {
         let batch = self.reserve_pair(client, 1).await?;
         let spent = 18 * ACTUAL;
         Self::limit(client, spent + 2 * ONE - i64::from(short)).await?;
-        let next = store::scan(client).await?;
+        let next = store::scan(client, ONE).await?;
         if short {
             assert!(
                 matches!(next, Next::Progress),
@@ -234,7 +234,7 @@ impl Context<'_> {
     async fn revoke(&self, client: &mut Client) -> TestResult {
         self.submit(client, "rebuild", BATCH).await?;
         self.tick().await?;
-        let Next::Deliver(lease) = store::scan(client).await? else {
+        let Next::Deliver(lease) = store::scan(client, ONE).await? else {
             return Err("no lease for pause".into());
         };
         let original = labels(client, &lease).await?;
@@ -257,7 +257,7 @@ impl Context<'_> {
             .await?;
         self.submit(client, "rebuild", BATCH).await?;
         self.tick().await?;
-        let Next::Deliver(active) = store::scan(client).await? else {
+        let Next::Deliver(active) = store::scan(client, ONE).await? else {
             return Err("no lease for race".into());
         };
         let active_labels = labels(client, &active).await?;

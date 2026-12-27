@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::super::names::fold;
 use super::{
     BAD, EvidenceUse, Examples, Metric, Result, Snapshot, Source, Target, add, count, name, number,
     rows,
@@ -89,7 +90,7 @@ impl Comparison<'_> {
             Source {
                 citation: json!({"id":id,"label":label,"comparison":comparison,"groups":groups,
                 "unit":format!("差（{}）",metric.unit()),"examples":examples.local}),
-                opponent: Some(self.display.to_owned()),
+                opponent: Some(fold(self.display)),
                 metric: Some(metric),
                 usage,
             },
@@ -106,11 +107,10 @@ pub(super) fn build(
     target: &Target,
     snapshot: Snapshot<'_>,
     sources: &mut BTreeMap<String, Source>,
-) -> Result<(Value, Vec<String>)> {
+) -> Result<Value> {
     let comparisons = rows(snapshot.review, "opponentComparisons")?;
     let heads = rows(snapshot.aggregate.get("headToHead").ok_or(BAD)?, "entries")?;
     let mut opponents = Vec::new();
-    let mut names = Vec::new();
     for ((other, display), alias) in target
         .names
         .iter()
@@ -137,16 +137,12 @@ pub(super) fn build(
         if metrics.len() != 4 {
             return Err(BAD);
         }
-        names.push(display.clone());
         opponents.push(json!({"alias":alias,"displayName":display,"quality":name(pair,"qualityStatus")?,
             "betterRankRate":number(head,"betterRankRate")?,"rankDiff":number(head,"averageRankDiff")?,
             "assetDiff":number(head,"averageAssetsDiff")?,"metrics":metrics}));
     }
-    Ok((
-        json!({
-            "read":"対象の全試合。上位率、平均順位差（相手−本人）、平均資産差（本人−相手、万円）。本人が相手より上位のaheadと下位のbehindは[戦数,開催数,本人平均,相手平均,差平均,差が正,同じ,負の戦数]。差はRとMで相手−本人、DとSで本人−相手。contrastはaheadの差平均からbehindを引いた値。withinは同一開催、omitは開催を順に除いた結果で[正,ゼロ,負,比較不能]の開催数。supportはcontrastの向きと合う例。referenceは少数のため試す候補に限ります。",
-            "players":opponents
-        }),
-        names,
-    ))
+    Ok(json!({
+        "read":"対象の全試合。上位率、平均順位差（相手−本人）、平均資産差（本人−相手、万円）。本人が相手より上位のaheadと下位のbehindは[戦数,開催数,本人平均,相手平均,差平均,差が正,同じ,負の戦数]。差はRとMで相手−本人、DとSで本人−相手。contrastはaheadの差平均からbehindを引いた値。withinは同一開催、omitは開催を順に除いた結果で[正,ゼロ,負,比較不能]の開催数。supportはcontrastの向きと合う例。referenceは少数のため試す候補に限ります。",
+        "players":opponents
+    }))
 }

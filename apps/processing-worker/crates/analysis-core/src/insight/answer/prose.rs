@@ -3,33 +3,50 @@
 //! from word counts or require particular phrasing for an otherwise valid play.
 use serde_json::Value;
 
-use super::{Result, contains, fold, invalid};
+use super::{DisplayNames, Result, contains, fold, invalid};
 
-fn numeric(text: &str) -> bool {
+fn numeric(text: &str, names: &DisplayNames) -> bool {
+    let mut opponents = names.opponents_in(text);
+    let mut end = 0;
     text.char_indices().any(|(offset, ch)| {
-        ch.is_numeric()
-            || ("〇零一二三四五六七八九十百千万".contains(ch)
-                && text.get(offset + ch.len_utf8()..).is_some_and(|tail| {
-                    [
-                        "位",
-                        "番手",
-                        "戦",
-                        "試合",
-                        "件",
-                        "割",
-                        "回",
-                        "組",
-                        "万円",
-                        "円",
-                        "勝",
-                        "敗",
-                        "％",
-                        "%",
-                        "ポイント",
-                    ]
-                    .iter()
-                    .any(|suffix| tail.starts_with(suffix))
-                }))
+        // Allow digits inside an identified name such as Player2. Pure
+        // numbers, condition references and quantities remain restricted.
+        if ch.is_numeric() && offset >= end {
+            let Some((start, name)) = opponents.find(|(i, name)| *i + name.len() > offset) else {
+                return true;
+            };
+            if offset < start
+                || !name.starts_with(char::is_alphabetic)
+                || name
+                    .strip_prefix('H')
+                    .is_some_and(|rest| rest.starts_with(char::is_numeric))
+            {
+                return true;
+            }
+            end = start + name.len();
+        }
+        (ch.is_numeric() || "〇零一二三四五六七八九十百千万".contains(ch))
+            && text.get(offset + ch.len_utf8()..).is_some_and(|tail| {
+                [
+                    "位",
+                    "番手",
+                    "戦",
+                    "試合",
+                    "件",
+                    "割",
+                    "回",
+                    "組",
+                    "万円",
+                    "円",
+                    "勝",
+                    "敗",
+                    "％",
+                    "%",
+                    "ポイント",
+                ]
+                .iter()
+                .any(|suffix| tail.starts_with(suffix))
+            })
     })
 }
 
@@ -52,7 +69,7 @@ fn banned_card(text: &str) -> bool {
 
 // Only clear lexical conflicts are blocked here. Strategic quality and free
 // paraphrases still need a reader's judgment in the pre-release comparison.
-pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String]) -> Result<()> {
+pub(super) fn validate(value: &Value, field: &'static str, names: &DisplayNames) -> Result<()> {
     let Some(fields) = value.as_object() else {
         return Err(invalid(field, "shape"));
     };
@@ -90,7 +107,7 @@ pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String])
         {
             return Err(invalid(field, "forbidden_action"));
         }
-        if numeric(&s)
+        if numeric(&s, names)
             || contains(
                 &s,
                 &[
@@ -127,7 +144,7 @@ pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String])
             return Err(invalid(field, "limitations_in_body"));
         }
         if field != "reviews" && !matches!(key.as_str(), "basis" | "far" | "after") {
-            public_copy(&s, key, field, opponents)?;
+            public_copy(&s, key, field, names)?;
         }
         recorded(&s, field)?;
     }
@@ -185,7 +202,7 @@ fn recorded(words: &str, field: &'static str) -> Result<()> {
     Ok(())
 }
 
-fn public_copy(words: &str, key: &str, field: &'static str, opponents: &[String]) -> Result<()> {
+fn public_copy(words: &str, key: &str, field: &'static str, names: &DisplayNames) -> Result<()> {
     let line = words.trim_end_matches(['。', '!', '?']);
     if key == "question"
         && matches!(
@@ -207,24 +224,21 @@ fn public_copy(words: &str, key: &str, field: &'static str, opponents: &[String]
         if describes_processing(sentence) {
             return Err(invalid(field, "processing_comment"));
         }
-        let names_actor = std::iter::once("あなた")
-            .chain(opponents.iter().map(String::as_str))
-            .any(|actor| {
+        if contains(
+            sentence,
+            &[
+                "な性格です",
+                "な性格なので",
+                "タイプの人です",
+                "タイプです",
+                "癖があります",
+            ],
+        ) && (contains(sentence, &["あなたは", "あなたが"])
+            || names.opponents_in(sentence).any(|(at, actor)| {
                 sentence
-                    .split_once(actor)
-                    .is_some_and(|(_, rest)| rest.starts_with(['は', 'が']))
-            });
-        if names_actor
-            && contains(
-                sentence,
-                &[
-                    "な性格です",
-                    "な性格なので",
-                    "タイプの人です",
-                    "タイプです",
-                    "癖があります",
-                ],
-            )
+                    .get(at + actor.len()..)
+                    .is_some_and(|tail| tail.starts_with(['は', 'が']))
+            }))
         {
             return Err(invalid(field, "unsupported_trait"));
         }

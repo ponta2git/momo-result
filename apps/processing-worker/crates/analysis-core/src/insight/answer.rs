@@ -4,7 +4,11 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{EvidenceUse, Metric, Prepared, Reading, Rejection, Source, schema};
+use super::{
+    EvidenceUse, Metric, Prepared, Reading, Rejection, Source,
+    names::{DisplayNames, fold},
+    schema,
+};
 
 mod claims;
 mod prose;
@@ -22,20 +26,6 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v.get(k)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
-}
-
-/// Compare labels without affecting the displayed text.
-fn fold(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| {
-            !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
-        })
-        .map(|c| match c {
-            '！'..='～' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
-            _ => c,
-        })
-        .collect()
 }
 
 fn contains(text: &str, cues: &[&str]) -> bool {
@@ -77,7 +67,7 @@ fn reviews(prepared: &Prepared, items: &[Value]) -> Result<()> {
     }
     let mut reviewed = BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
-        prose::validate(item, "reviews", &prepared.opponents)?;
+        prose::validate(item, "reviews", &prepared.names)?;
         let condition = text(item, "condition");
         let ids = references(
             prepared,
@@ -143,7 +133,7 @@ fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> 
     }
     let mut distinct = BTreeSet::new();
     for action in actions {
-        prose::validate(action, "actions", &prepared.opponents)?;
+        prose::validate(action, "actions", &prepared.names)?;
         let refs = references(prepared, list(action, "refs"), "actions", true)?;
         if !refs.iter().all(|id| evidence.contains(id)) {
             return Err(invalid("actions", "unrelated_reference"));
@@ -189,7 +179,7 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading> {
         .get_mut("answer")
         .map(Value::take)
         .ok_or_else(|| invalid("answer", "shape"))?;
-    prose::validate(&answer, "answer", &prepared.opponents)?;
+    prose::validate(&answer, "answer", &prepared.names)?;
     let ids = if text(&answer, "status") == "proposal" {
         proposal(prepared, &answer)?
     } else {

@@ -7,6 +7,7 @@
 mod answer;
 mod context;
 mod evidence;
+mod names;
 mod schema;
 
 pub use context::MatchContext;
@@ -90,7 +91,7 @@ pub struct Prepared {
     request: Request,
     sources: BTreeMap<String, Source>,
     primary: Option<String>,
-    opponents: Vec<String>,
+    names: names::DisplayNames,
 }
 
 struct Source {
@@ -124,11 +125,11 @@ enum Metric {
 /// Fails closed on an inconsistent snapshot, a scope mismatch, a missing reference
 /// or restricted text. A missing metric group is valid evidence for withholding advice.
 pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, PrepareError> {
+    let names = names::DisplayNames::new(target)?;
     let evidence::Material {
         input,
         sources,
         primary,
-        opponents,
     } = evidence::build(target, snapshot)?;
     let request = Request {
         version: VERSION,
@@ -151,7 +152,7 @@ pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, Prep
         request,
         sources,
         primary,
-        opponents,
+        names,
     })
 }
 

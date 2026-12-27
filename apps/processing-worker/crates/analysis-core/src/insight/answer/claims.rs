@@ -1,8 +1,6 @@
 //! Bind explicit measurements in a single field to its own citations. These
 //! checks intentionally do not infer the meaning of a strategic paraphrase.
-use std::cmp::Reverse;
-
-use super::{EvidenceUse, Metric, Prepared, Result, Source, contains, fold, invalid};
+use super::{DisplayNames, EvidenceUse, Metric, Prepared, Result, Source, contains, fold, invalid};
 
 const METRICS: [Metric; 4] = [
     Metric::Revenue,
@@ -96,15 +94,15 @@ fn claims_equality(sentence: &str) -> bool {
 fn supports_equality(
     clause: &str,
     topics: &[Metric],
-    opponents: &[String],
+    names: &DisplayNames,
     sources: &[&Source],
 ) -> bool {
     let compared = sources
         .iter()
         .copied()
         .filter(|s| s.usage != EvidenceUse::Uncompared);
-    if opponents.iter().any(|name| clause.contains(&fold(name))) {
-        return opponents_match(clause, topics, opponents, &compared.collect::<Vec<_>>());
+    if names.opponents_in(clause).next().is_some() {
+        return opponents_match(clause, topics, names, &compared.collect::<Vec<_>>());
     }
     // An unnamed claim about a standard condition cannot borrow the
     // all-games comparison for a player named elsewhere in the field.
@@ -191,19 +189,14 @@ fn comparison_clauses(words: &str) -> impl Iterator<Item = &str> {
         .flat_map(|s| s.split(",全試合で"))
 }
 
-fn mixes_groups(words: &str, sources: &[&Source]) -> bool {
+fn mixes_groups(words: &str, names: &DisplayNames, sources: &[&Source]) -> bool {
     if !sources.iter().any(|s| s.opponent.is_some()) {
         return false;
     }
     let opponent_only = sources.iter().all(|s| s.opponent.is_some());
     comparison_clauses(words).any(|clause| {
         restricted_comparison(clause)
-            && (opponent_only
-                || sources.iter().any(|s| {
-                    s.opponent
-                        .as_deref()
-                        .is_some_and(|name| clause.contains(&fold(name)))
-                }))
+            && (opponent_only || names.opponents_in(clause).next().is_some())
     })
 }
 
@@ -225,7 +218,7 @@ pub(super) fn check(
     if sources.iter().any(|s| s.usage == EvidenceUse::Uncompared)
         && comparison_clauses(&words).any(|clause| {
             claims_equality(clause)
-                && !supports_equality(clause, &topics, &prepared.opponents, &sources)
+                && !supports_equality(clause, &topics, &prepared.names, &sources)
         })
     {
         return Err(invalid(field, "insufficient_evidence"));
@@ -233,10 +226,10 @@ pub(super) fn check(
     if !supports(&words, &topics, sources.iter().copied()) {
         return Err(invalid(field, "metric_mismatch"));
     }
-    if !opponents_match(&words, &topics, &prepared.opponents, &sources) {
+    if !opponents_match(&words, &topics, &prepared.names, &sources) {
         return Err(invalid(field, "opponent_mismatch"));
     }
-    if mixes_groups(&words, &sources) {
+    if mixes_groups(&words, &prepared.names, &sources) {
         return Err(invalid(field, "condition_mismatch"));
     }
     Ok(())
@@ -245,32 +238,10 @@ pub(super) fn check(
 fn opponents_match(
     words: &str,
     topics: &[Metric],
-    opponents: &[String],
+    names: &DisplayNames,
     sources: &[&Source],
 ) -> bool {
-    let mut names = opponents
-        .iter()
-        .map(|display| (fold(display), display))
-        .filter(|(name, _)| !name.is_empty() && words.contains(name))
-        .collect::<Vec<_>>();
-    if names.is_empty() {
-        return true;
-    }
-    // Prefer the complete name when one player's name is a prefix of another.
-    names.sort_unstable_by_key(|(name, _)| Reverse(name.len()));
-    let mut end = 0;
-    let mut actors = words
-        .char_indices()
-        .filter_map(|(i, _)| {
-            if i < end {
-                return None;
-            }
-            let tail = words.get(i..)?;
-            let (name, display) = names.iter().find(|(name, _)| tail.starts_with(name))?;
-            end = i + name.len();
-            Some((i, *display))
-        })
-        .peekable();
+    let mut actors = names.opponents_in(words).peekable();
     let mut start = 0;
     while let Some((position, actor)) = actors.next() {
         // The measured quantity may precede or follow the name. Delimit clauses
@@ -287,7 +258,7 @@ fn opponents_match(
         let local = sources
             .iter()
             .copied()
-            .filter(|s| s.opponent.as_ref() == Some(actor));
+            .filter(|s| s.opponent.as_deref() == Some(actor));
         if !supports(phrase, topics, local) {
             return false;
         }

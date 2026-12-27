@@ -504,6 +504,85 @@ fn overlapping_names_are_resolved_before_checking_their_citations() -> Result<()
 }
 
 #[test]
+fn folded_labels_must_still_identify_four_distinct_players() {
+    let mut fixture = trial();
+    for label in ["ハ ル", "あお\u{200b}い", " \u{200d}"] {
+        fixture
+            .target
+            .names
+            .insert("local-player-2".into(), label.into());
+        assert_eq!(fixture.prepare().err(), Some(PrepareError::Scope));
+    }
+    let names = &mut fixture.target.names;
+    names.insert("local-player-1".into(), "Player 2".into());
+    names.insert("local-player-2".into(), "Ｐｌａｙｅｒ２".into());
+    assert_eq!(fixture.prepare().err(), Some(PrepareError::Scope));
+}
+
+#[test]
+fn the_subjects_longer_name_is_not_an_opponent_reference() -> Result<(), PrepareError> {
+    let mut fixture = trial();
+    fixture
+        .target
+        .names
+        .insert("local-player-0".into(), "ハルカ".into());
+    let prepared = fixture.prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.pointer_mut("/answer/observation")
+        .ok_or(PrepareError::Evidence)? =
+        json!("ハルカがカエデより上位の試合では到着回数の差が有利でした。");
+    *raw.pointer_mut("/answer/evidence")
+        .ok_or(PrepareError::Evidence)? = json!(["Y-D"]);
+    *raw.pointer_mut("/answer/actions/0/refs")
+        .ok_or(PrepareError::Evidence)? = json!(["Y-D"]);
+    *raw.pointer_mut("/answer/actions/0/basis")
+        .ok_or(PrepareError::Evidence)? = json!("カエデとの到着差を重視します。");
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert!(result.is_ok(), "only Kaede needs a citation: {result:?}");
+    Ok(())
+}
+
+#[test]
+fn display_name_digits_are_not_a_license_to_quote_numbers() -> Result<(), PrepareError> {
+    let mut fixture = trial();
+    let names = &mut fixture.target.names;
+    names.insert("local-player-1".into(), "ハル２".into());
+    names.insert("local-player-2".into(), "1".into());
+    names.insert("local-player-3".into(), "H3".into());
+    let prepared = fixture.prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.pointer_mut("/answer/observation")
+        .ok_or(PrepareError::Evidence)? =
+        json!("ハル２より上位の試合では、到着回数の差が有利でした。");
+    *raw.pointer_mut("/answer/actions/0/basis")
+        .ok_or(PrepareError::Evidence)? = json!("ハル2との到着差を重視します。");
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert!(result.is_ok(), "digits inside an opponent name: {result:?}");
+    let reading = json!(result.ok());
+    assert_eq!(
+        reading.pointer("/answer/observation"),
+        raw.pointer("/answer/observation")
+    );
+    assert_eq!(
+        reading.pointer("/citations/0/label"),
+        Some(&json!("ハル２との目的地到着回数の差"))
+    );
+    for (words, code) in [
+        ("ハル２とは２回の差でした。", "restricted_text"),
+        ("ハル２位の記録です。", "restricted_text"),
+        ("1位を狙います。", "restricted_text"),
+        ("H3が参考です。", "restricted_text"),
+        ("ハル２を冬眠させます。", "forbidden_action"),
+    ] {
+        *raw.pointer_mut("/answer/reasoning")
+            .ok_or(PrepareError::Evidence)? = json!(words);
+        let rejected = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(rejected.err().map(|e| e.code), Some(code), "{words}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_missing_comparison_does_not_establish_a_tie() -> Result<(), PrepareError> {
     let prepared = trial().prepare()?;
     let mut raw = proposal(&prepared);

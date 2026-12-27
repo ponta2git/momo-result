@@ -1,7 +1,7 @@
 //! The only export path is a whitelist projection. Never walk a display/API
 //! payload to sanitize it: a newly added note flag or name field must be inert.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -23,7 +23,6 @@ pub(super) struct Material {
     pub(super) input: Value,
     pub(super) sources: BTreeMap<String, Source>,
     pub(super) primary: Option<String>,
-    pub(super) opponents: Vec<String>,
 }
 
 fn rows<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
@@ -222,10 +221,6 @@ fn check_scope(target: &Target, snapshot: Snapshot<'_>) -> Result<()> {
         || snapshot.input_revision < 0
         || snapshot.contexts.is_empty()
         || target.map.is_some() != is_map
-        || target.names.len() != 4
-        || !target.names.contains_key(&target.subject)
-        || target.names.values().collect::<BTreeSet<_>>().len() != 4
-        || target.names.values().any(|n| n.trim().is_empty())
         || snapshot.aggregate.get("schemaVersion") != Some(&json!(AGGREGATE_SCHEMA_VERSION))
         || snapshot.review.get("schemaVersion") != Some(&json!(REVIEW_SCHEMA_VERSION))
         || snapshot.aggregate.get("scope") != Some(&scope)
@@ -368,7 +363,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
     check_scope(target, snapshot)?;
     let mut sources = BTreeMap::new();
     let (standard, primary) = condition::build(target, snapshot, &mut sources)?;
-    let (comparison, opponents) = opponent::build(target, snapshot, &mut sources)?;
+    let comparison = opponent::build(target, snapshot, &mut sources)?;
     let period = match target.scope {
         ScopeRef::Overall | ScopeRef::Map { .. } => "通算",
         ScopeRef::Season { .. } | ScopeRef::SeasonMap { .. } => "指定シーズン",
@@ -387,6 +382,5 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         input,
         sources,
         primary,
-        opponents,
     })
 }

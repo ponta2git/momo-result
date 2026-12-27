@@ -18,6 +18,7 @@ use super::{
 mod handover;
 mod recovery;
 mod reservations;
+mod settlement;
 
 const ONE: i64 = 140_000;
 const BATCH: i64 = 16 * ONE;
@@ -88,7 +89,8 @@ async fn real_postgres_books_and_settles() -> TestResult {
         context.verify_admission(&mut client).await?;
         context.verify_delivery(&client).await?;
         context.verify_recovery(&mut client).await?;
-        handover::verify(&context, &mut client).await
+        handover::verify(&context, &mut client).await?;
+        settlement::verify(&context, &mut client).await
     }
     .await;
     client.execute(

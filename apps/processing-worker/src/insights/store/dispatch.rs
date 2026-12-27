@@ -6,7 +6,10 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 use super::{Lease, Result, authorized, event, recovery, writer};
-use crate::insights::material::{Labels, MaterialError};
+use crate::insights::{
+    Error,
+    material::{Labels, MaterialError},
+};
 
 pub(in crate::insights) enum Receipt {
     Accepted {
@@ -105,6 +108,28 @@ pub(in crate::insights) async fn begin(
 }
 
 pub(in crate::insights) async fn finish(
+    client: &mut Client,
+    lease: &Lease,
+    labels: &Labels,
+    receipt: &Receipt,
+) -> Result<()> {
+    // A lock timeout or a deadlock aborts this transaction unambiguously.
+    // Keep the receipt, recheck ownership and start a fresh transaction. Never
+    // retry an uncertain commit, the provider call or the send authorization.
+    for delay in [50, 100] {
+        match record_receipt(client, lease, labels, receipt).await {
+            Err(Error::Database(error) | Error::Material(MaterialError::Database(error)))
+                if crate::postgres::is_lock_contention(&error) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            result => return result,
+        }
+    }
+    record_receipt(client, lease, labels, receipt).await
+}
+
+async fn record_receipt(
     client: &mut Client,
     lease: &Lease,
     labels: &Labels,

@@ -153,7 +153,11 @@ describe("series analysis section navigation", () => {
       const router = await setup({ url: initialUrl, response });
       await user.click(screen.getByRole("radio", { name: "ぽんた" }));
       expect(router.state.location.hash).toBe("#review-member-member_ponta");
-      await user.click(screen.getByRole("button", { name: "別の見方" }));
+      // The router can publish its hash before React replaces the previous player's buttons.
+      expect(await screen.findByRole("heading", { name: /ぽんた.*AIの考察/u })).toBeVisible();
+      const alternative = screen.getByRole("button", { name: "別の見方" });
+      await user.click(alternative);
+      expect(alternative).toHaveAttribute("aria-expanded", "true");
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       const link = { name: "第10戦の試合結果を開く" };
       await user.click(within(await screen.findByRole("dialog")).getByRole("link", link));

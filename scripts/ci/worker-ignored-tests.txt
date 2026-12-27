@@ -1,4 +1,6 @@
 analysis identity::schema::tests::real_postgres_requires_complete_canonical_columns_and_relationships
+analysis insights::tests::real_postgres_books_and_settles
+analysis insights::material::tests::real_postgres_rebuilds_the_same_insight_for_each_published_target
 analysis notifications::bounds_tests::real_postgres_preparation_enforces_complete_jsonb_limits
 analysis notifications::store::tests::real_postgres_result_delivery_preserves_receipts_parts_and_ownership
 analysis series_analysis::control::integration_tests::heartbeat::real_postgres_heartbeat_owns_deadline_and_connection

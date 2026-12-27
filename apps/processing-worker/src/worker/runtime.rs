@@ -396,6 +396,7 @@ struct Runtime {
     submissions_dirty: bool,
     rescan_requested: bool,
     notifications: Option<NotificationHandle>,
+    insights: Option<crate::insights::Driver>,
     wake: Option<WakeReceiver>,
 }
 
@@ -420,6 +421,7 @@ impl Runtime {
             submissions_dirty: false,
             rescan_requested: false,
             notifications: None,
+            insights: None,
             wake: None,
         }
     }
@@ -431,6 +433,15 @@ impl Runtime {
         let (sink, driver) = NotificationDriver::start(config, database, self.stopped.clone());
         self.notifications = Some(driver);
         sink
+    }
+
+    fn rescan_deliveries(&self) {
+        if let Some(notifications) = &self.notifications {
+            notifications.rescan();
+        }
+        if let Some(driver) = &self.insights {
+            driver.rescan();
+        }
     }
 
     const fn stopping(&self) -> bool {
@@ -528,6 +539,7 @@ impl Runtime {
                     if matches!(observation,Observation::Idle|Observation::Drain) { return Ok(None); }
                 }
                 () = async { match &mut self.notifications { Some(handle)=>handle.completed().await, None=>std::future::pending().await } } => {}
+                () = async { match &mut self.insights { Some(handle)=>handle.completed().await, None=>std::future::pending().await } } => {}
                 result = &mut guarded => return match result { Ok(result)=>result.map(Some), Err(_panic)=>Err(WorkerError::Panicked) },
                 hint=async {match &mut self.wake {Some(wake)=>wake.recv().await,None=>std::future::pending().await}}=>{
                     if hint.is_none() {self.wake=None;self.fail(PostCommitSinkClosed.into());}
@@ -768,10 +780,19 @@ async fn finish(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<
     runtime.returned = None;
 
     let graceful_until = runtime.graceful_deadline();
-    if let (Some(sender), Some(graceful_until), Some(deadline)) =
-        (&mut runtime.notifications, graceful_until, runtime.deadline)
-    {
-        sender.drain_until(graceful_until, deadline).await;
+    if let (Some(graceful), Some(deadline)) = (graceful_until, runtime.deadline) {
+        tokio::join!(
+            async {
+                if let Some(sender) = &mut runtime.notifications {
+                    sender.drain_until(graceful, deadline).await;
+                }
+            },
+            async {
+                if let Some(driver) = &mut runtime.insights {
+                    driver.drain(graceful, deadline).await;
+                }
+            }
+        );
     }
     runtime.failure.take().map_or(Ok(()), Err)
 }
@@ -840,6 +861,8 @@ async fn bootstrap(
         work.ocr = Some(images);
         runtime.submissions = Some(submissions);
     }
+    runtime.insights =
+        crate::insights::Driver::start(&config.database_url, runtime.stopped.clone());
     drop(config);
     tracing::info!(event="processing_scheduler_ready",worker_id=%work.settings.worker_id,"durable processing runtime is ready");
     Ok(())
@@ -859,13 +882,14 @@ async fn drive(runtime: &mut Runtime, state: &mut Option<WorkState>) -> Result<(
     while !runtime.stopping() {
         let ticket = runtime.monitor.scan_ticket();
         if notified_generation.is_none_or(|last| !ticket.same_generation(last)) {
-            if let Some(notifications) = &runtime.notifications {
-                notifications.rescan();
-            }
+            runtime.rescan_deliveries();
             notified_generation = Some(ticket);
         }
         if let Some(runner) = runtime.returned.take() {
             work.restore(runner);
+            if let Some(driver) = &runtime.insights {
+                driver.rescan();
+            }
         }
         runtime.admissions_open = work
             .analysis

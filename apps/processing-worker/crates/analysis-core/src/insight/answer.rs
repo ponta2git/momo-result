@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::{Metric, Prepared, Reading, Rejection, Source, schema};
 
+mod prose;
+
 type Result<T> = std::result::Result<T, Rejection>;
 
 const fn invalid(field: &'static str, code: &'static str) -> Rejection {
@@ -35,164 +37,6 @@ fn fold(value: &str) -> String {
 
 fn contains(text: &str, cues: &[&str]) -> bool {
     cues.iter().any(|cue| text.contains(cue))
-}
-
-fn numeric(text: &str) -> bool {
-    text.char_indices().any(|(offset, ch)| {
-        ch.is_numeric()
-            || ("〇零一二三四五六七八九十百千万".contains(ch)
-                && text.get(offset + ch.len_utf8()..).is_some_and(|tail| {
-                    [
-                        "位",
-                        "番手",
-                        "戦",
-                        "試合",
-                        "件",
-                        "割",
-                        "回",
-                        "組",
-                        "万円",
-                        "円",
-                        "勝",
-                        "敗",
-                        "％",
-                        "%",
-                        "ポイント",
-                    ]
-                    .iter()
-                    .any(|suffix| tail.starts_with(suffix))
-                }))
-    })
-}
-
-// Only clear lexical conflicts are blocked here. Strategic quality and free
-// paraphrases still need a reader's judgment in the pre-release comparison.
-fn prose(value: &Value, field: &'static str) -> Result<()> {
-    let Some(fields) = value.as_object() else {
-        return Err(invalid(field, "shape"));
-    };
-    for (key, item) in fields {
-        if matches!(
-            key.as_str(),
-            "status"
-                | "condition"
-                | "verdict"
-                | "presentation"
-                | "evidence"
-                | "refs"
-                | "holdRefs"
-                | "actions"
-        ) {
-            continue;
-        }
-        let raw = item.as_str().unwrap_or_default();
-        let s = fold(raw);
-        if s.is_empty() || raw.chars().any(char::is_control) || raw.len() > 4096 {
-            return Err(invalid(field, "prose"));
-        }
-        if contains(
-            &s,
-            &[
-                "冬眠",
-                "とうみん",
-                "トウミン",
-                "眠らせ",
-                "眠らす",
-                "相手を寝か",
-                "全員を休ま",
-                "行動不能",
-                "全員の動きを止",
-            ],
-        ) {
-            return Err(invalid(field, "forbidden_action"));
-        }
-        if numeric(&s)
-            || contains(
-                &s,
-                &[
-                    "X-",
-                    "Y-",
-                    "Z-",
-                    "<",
-                    ">",
-                    "://",
-                    "@",
-                    "\u{202e}",
-                    "試合メモ",
-                    "下書き",
-                ],
-            )
-        {
-            return Err(invalid(field, "restricted_text"));
-        }
-        if field != "reviews"
-            && !matches!(key.as_str(), "limitations" | "hold")
-            && contains(
-                &s,
-                &[
-                    "試合数が少",
-                    "比較できません",
-                    "分析の限界",
-                    "記録されていま",
-                    "未記録",
-                    "反例が",
-                    "限られた試合",
-                ],
-            )
-        {
-            return Err(invalid(field, "limitations_in_body"));
-        }
-        recorded(&s, field)?;
-    }
-    Ok(())
-}
-
-fn recorded(words: &str, field: &'static str) -> Result<()> {
-    for sentence in words.split(['。', '!', '?']) {
-        if contains(
-            sentence,
-            &[
-                "必ず勝",
-                "確実に勝",
-                "勝因は",
-                "敗因は",
-                "原因です",
-                "使ったから勝",
-                "おかげで勝て",
-                "せいで負け",
-            ],
-        ) || (contains(
-            sentence,
-            &[
-                "カードを使った",
-                "カードを使いまし",
-                "手札にあった",
-                "手札を温存した",
-                "手札を残した",
-                "を買いました",
-                "直行しました",
-                "を選びました",
-                "手札が多かった",
-            ],
-        ) && !contains(
-            sentence,
-            &[
-                "可能性",
-                "かもしれ",
-                "なら",
-                "とすれば",
-                "と仮定",
-                "とき",
-                "場合",
-                "としても",
-                "分かりません",
-                "わかりません",
-            ],
-        )) {
-            return Err(invalid(field, "unrecorded_fact"));
-        }
-    }
-    Ok(())
 }
 
 fn mentions(metric: Metric, words: &str) -> bool {
@@ -270,7 +114,7 @@ fn reviews(prepared: &Prepared, items: &[Value]) -> Result<()> {
     }
     let mut reviewed = BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
-        prose(item, "reviews")?;
+        prose::validate(item, "reviews", &prepared.opponents)?;
         let condition = text(item, "condition");
         let ids = references(
             prepared,
@@ -294,13 +138,27 @@ fn reviews(prepared: &Prepared, items: &[Value]) -> Result<()> {
     Ok(())
 }
 
+// Unify superficial differences before testing whether two choices really
+// have distinct conditions. Leave semantic paraphrases to the instructed model.
+fn label(action: &Value, field: &str) -> String {
+    let value = fold(text(action, field));
+    let label = value.trim_end_matches(['。', '!', '?']);
+    if field == "when" {
+        return ["とき", "場合"]
+            .iter()
+            .find_map(|suffix| label.strip_suffix(suffix))
+            .unwrap_or(label)
+            .to_owned();
+    }
+    label.to_owned()
+}
+
 fn layout(answer: &Value) -> &'static str {
     match (text(answer, "presentation"), list(answer, "actions")) {
         (_, [_]) => "single",
-        ("branch", [a, b]) if fold(text(a, "when")) != fold(text(b, "when")) => "branch",
+        ("branch", [a, b]) if label(a, "when") != label(b, "when") => "branch",
         ("tradeoff", [a, b])
-            if fold(text(a, "when")) == fold(text(b, "when"))
-                && fold(text(a, "goal")) != fold(text(b, "goal")) =>
+            if label(a, "when") == label(b, "when") && label(a, "goal") != label(b, "goal") =>
         {
             "tradeoff"
         }
@@ -322,13 +180,13 @@ fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> 
     }
     let mut distinct = BTreeSet::new();
     for action in actions {
-        prose(action, "actions")?;
+        prose::validate(action, "actions", &prepared.opponents)?;
         let refs = references(prepared, list(action, "refs"), "actions", true)?;
         if !refs.iter().all(|id| evidence.contains(id)) {
             return Err(invalid("actions", "unrelated_reference"));
         }
         claim(prepared, &refs, text(action, "basis"), "basis")?;
-        if !distinct.insert(fold(text(action, "choose"))) {
+        if !distinct.insert(label(action, "choose")) {
             return Err(invalid("actions", "duplicate_action"));
         }
     }
@@ -368,7 +226,7 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading> {
         .get_mut("answer")
         .map(Value::take)
         .ok_or_else(|| invalid("answer", "shape"))?;
-    prose(&answer, "answer")?;
+    prose::validate(&answer, "answer", &prepared.opponents)?;
     let ids = if text(&answer, "status") == "proposal" {
         proposal(prepared, &answer)?
     } else {

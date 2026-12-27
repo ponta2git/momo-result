@@ -307,6 +307,9 @@ fn invalid_hint_falls_back_without_losing_the_hands() -> Result<(), PrepareError
         .and_then(Value::as_array_mut)
         .ok_or(PrepareError::Evidence)?
         .push(second);
+    // A grammatical suffix and punctuation do not create a second situation.
+    *raw.pointer_mut("/answer/actions/1/when")
+        .ok_or(PrepareError::Evidence)? = json!("カードで届くとき。");
     for (hint, expected) in [
         ("single", "list"),
         ("branch", "list"),
@@ -439,5 +442,72 @@ fn changed_turn_after_publication_cannot_contradict_order_history() -> Result<()
         }
     }
     assert_eq!(scenario.prepare().err(), Some(PrepareError::Evidence));
+    Ok(())
+}
+
+#[test]
+fn player_copy_distinguishes_risk_from_outcome() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    for (path, invalid, code, accepted) in [
+        (
+            "/answer/reasoning",
+            "ハルがカードで先着できるようになると、もうこの目的地を狙えません。",
+            "assumed_arrival",
+            "先に動く人が先着できそうでも、外せば今の目的地を狙えます。",
+        ),
+        (
+            "/answer/actions/0/after",
+            "次の人が届きそうなら、目的地が変わります。",
+            "assumed_arrival",
+            "次の人が届きそうです。実際に先着されれば、目的地が変わります。",
+        ),
+        (
+            "/answer/alternative",
+            "相手が先着を狙えると、目的地は変わります。",
+            "assumed_arrival",
+            "相手が先着を狙える場面でも、実際に先着したときに目的地が変わります。",
+        ),
+        (
+            "/answer/question",
+            "どの手を選びますか？",
+            "missing_decision",
+            "今、移動カードを使うか温存するか？",
+        ),
+        (
+            "/answer/actions/0/switch",
+            "状況に応じて切り替えます。",
+            "missing_trigger",
+            "届きそうな相手が増えたら、補充を見送り目的地へ進みます。",
+        ),
+        (
+            "/answer/mechanism",
+            "両方とも分析できます。",
+            "processing_comment",
+            "直行なら、相手に先着の機会を渡さずに済むかもしれません。",
+        ),
+        (
+            "/answer/limitations",
+            "このモデルでは選択を推定していません。",
+            "processing_comment",
+            "手札が分からないので、その場でカードを使えたかは分かりません。",
+        ),
+        (
+            "/answer/observation",
+            "ハルは目的地を急ぐタイプです。",
+            "unsupported_trait",
+            "ハルを上回った試合では、到着回数の差も有利でした。",
+        ),
+    ] {
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(invalid);
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(result.err().map(|e| e.code), Some(code), "{path}");
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(accepted);
+        let positive = prepared.validate(prepared.binding(), &raw);
+        assert!(
+            positive.is_ok(),
+            "valid conditional or strategic detail in {path}: {positive:?}"
+        );
+    }
     Ok(())
 }

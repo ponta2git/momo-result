@@ -19,7 +19,7 @@ use crate::{
     contract::{ARTIFACT_VALIDATION_CONTRACT_ID, ScopeRef},
 };
 
-const VERSION: &str = "review-insight-v1";
+const VERSION: &str = "review-insight-v2";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

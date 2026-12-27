@@ -1,0 +1,307 @@
+//! Narrow rejection rules for definite contradictions and non-player copy.
+//! The prompt guides qualitative choices. Do not infer semantic correctness
+//! from word counts or require particular phrasing for an otherwise valid play.
+use serde_json::Value;
+
+use super::{Result, contains, fold, invalid};
+
+fn numeric(text: &str) -> bool {
+    text.char_indices().any(|(offset, ch)| {
+        ch.is_numeric()
+            || ("〇零一二三四五六七八九十百千万".contains(ch)
+                && text.get(offset + ch.len_utf8()..).is_some_and(|tail| {
+                    [
+                        "位",
+                        "番手",
+                        "戦",
+                        "試合",
+                        "件",
+                        "割",
+                        "回",
+                        "組",
+                        "万円",
+                        "円",
+                        "勝",
+                        "敗",
+                        "％",
+                        "%",
+                        "ポイント",
+                    ]
+                    .iter()
+                    .any(|suffix| tail.starts_with(suffix))
+                }))
+    })
+}
+
+// Only clear lexical conflicts are blocked here. Strategic quality and free
+// paraphrases still need a reader's judgment in the pre-release comparison.
+pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String]) -> Result<()> {
+    let Some(fields) = value.as_object() else {
+        return Err(invalid(field, "shape"));
+    };
+    for (key, item) in fields {
+        if matches!(
+            key.as_str(),
+            "status"
+                | "condition"
+                | "verdict"
+                | "presentation"
+                | "evidence"
+                | "refs"
+                | "holdRefs"
+                | "actions"
+        ) {
+            continue;
+        }
+        let raw = item.as_str().unwrap_or_default();
+        let s = fold(raw);
+        if s.is_empty() || raw.chars().any(char::is_control) || raw.len() > 4096 {
+            return Err(invalid(field, "prose"));
+        }
+        if contains(
+            &s,
+            &[
+                "冬眠",
+                "とうみん",
+                "トウミン",
+                "眠らせ",
+                "眠らす",
+                "相手を寝か",
+                "全員を休ま",
+                "行動不能",
+                "全員の動きを止",
+            ],
+        ) {
+            return Err(invalid(field, "forbidden_action"));
+        }
+        if numeric(&s)
+            || contains(
+                &s,
+                &[
+                    "X-",
+                    "Y-",
+                    "Z-",
+                    "<",
+                    ">",
+                    "://",
+                    "@",
+                    "\u{202e}",
+                    "試合メモ",
+                    "下書き",
+                ],
+            )
+        {
+            return Err(invalid(field, "restricted_text"));
+        }
+        if field != "reviews"
+            && !matches!(key.as_str(), "limitations" | "hold")
+            && contains(
+                &s,
+                &[
+                    "試合数が少",
+                    "比較できません",
+                    "分析の限界",
+                    "記録されていま",
+                    "未記録",
+                    "反例が",
+                    "限られた試合",
+                ],
+            )
+        {
+            return Err(invalid(field, "limitations_in_body"));
+        }
+        if field != "reviews" && !matches!(key.as_str(), "basis" | "far" | "after") {
+            public_copy(&s, key, field, opponents)?;
+        }
+        recorded(&s, field)?;
+    }
+    Ok(())
+}
+
+fn recorded(words: &str, field: &'static str) -> Result<()> {
+    for sentence in words.split(['。', '!', '?']) {
+        if assumes_arrival(sentence) {
+            return Err(invalid(field, "assumed_arrival"));
+        }
+        if contains(
+            sentence,
+            &[
+                "必ず勝",
+                "確実に勝",
+                "勝因は",
+                "敗因は",
+                "原因です",
+                "使ったから勝",
+                "おかげで勝て",
+                "せいで負け",
+            ],
+        ) || (contains(
+            sentence,
+            &[
+                "カードを使った",
+                "カードを使いまし",
+                "手札にあった",
+                "手札を温存した",
+                "手札を残した",
+                "を買いました",
+                "直行しました",
+                "を選びました",
+                "手札が多かった",
+            ],
+        ) && !contains(
+            sentence,
+            &[
+                "可能性",
+                "かもしれ",
+                "なら",
+                "とすれば",
+                "と仮定",
+                "とき",
+                "場合",
+                "としても",
+                "分かりません",
+                "わかりません",
+            ],
+        )) {
+            return Err(invalid(field, "unrecorded_fact"));
+        }
+    }
+    Ok(())
+}
+
+fn public_copy(words: &str, key: &str, field: &'static str, opponents: &[String]) -> Result<()> {
+    let line = words.trim_end_matches(['。', '!', '?']);
+    if key == "question"
+        && matches!(
+            line,
+            "選ぶ手" | "状況で選ぶ手" | "どうしますか" | "どちらにしますか" | "どの手を選びますか"
+        )
+    {
+        return Err(invalid("question", "missing_decision"));
+    }
+    if key == "switch"
+        && matches!(
+            line,
+            "状況次第です" | "臨機応変に" | "臨機応変に対応します" | "状況に応じて切り替えます"
+        )
+    {
+        return Err(invalid("switch", "missing_trigger"));
+    }
+    for sentence in words.split(['。', '!', '?']) {
+        if describes_processing(sentence) {
+            return Err(invalid(field, "processing_comment"));
+        }
+        let names_actor = std::iter::once("あなた")
+            .chain(opponents.iter().map(String::as_str))
+            .any(|actor| {
+                sentence
+                    .split_once(actor)
+                    .is_some_and(|(_, rest)| rest.starts_with(['は', 'が']))
+            });
+        if names_actor
+            && contains(
+                sentence,
+                &[
+                    "な性格です",
+                    "な性格なので",
+                    "タイプの人です",
+                    "タイプです",
+                    "癖があります",
+                ],
+            )
+        {
+            return Err(invalid(field, "unsupported_trait"));
+        }
+    }
+    Ok(())
+}
+
+// A concrete limitation belongs in the evidence panel. A status report on
+// the engine or an unexplained assertion of comparability never helps a move.
+fn describes_processing(sentence: &str) -> bool {
+    if contains(
+        sentence,
+        &[
+            "推論エンジン",
+            "推測エンジン",
+            "生成モデル",
+            "このモデルでは",
+            "このAIでは",
+            "出力スキーマ",
+        ],
+    ) {
+        return true;
+    }
+    [
+        "比較できます",
+        "比較ができます",
+        "比較可能です",
+        "分析できます",
+    ]
+    .iter()
+    .any(|ending| {
+        sentence.strip_suffix(ending).is_some_and(|prefix| {
+            matches!(
+                prefix,
+                "" | "いずれも" | "どちらも" | "両方とも" | "すべて" | "全て"
+            )
+        })
+    })
+}
+
+// Only reject explicit assertions that merely being in reach has already
+// changed the destination. A conditional on a completed arrival is sound.
+fn assumes_arrival(sentence: &str) -> bool {
+    if ![
+        "目的地が変わります",
+        "目的地が変わってしまいます",
+        "目的地が変わる",
+        "目的地は変わります",
+        "目的地を狙えません",
+        "目的地を狙えない",
+        "目的地は狙えません",
+        "目的地を狙えなくなります",
+        "目的地は狙えなくなります",
+    ]
+    .iter()
+    .any(|ending| sentence.ends_with(ending))
+    {
+        return false;
+    }
+    [
+        "先着できるように",
+        "先着できそう",
+        "先着しそう",
+        "先着を狙え",
+        "届きそう",
+        "届く可能性",
+        "到着を狙え",
+        "到着できそう",
+    ]
+    .iter()
+    .any(|cue| {
+        sentence.rsplit_once(cue).is_some_and(|(_, tail)| {
+            !contains(
+                tail,
+                &[
+                    "先着されると",
+                    "先着された",
+                    "先着されれば",
+                    "先着した",
+                    "先着すれば",
+                    "先着すると",
+                    "到着した",
+                    "到着すれば",
+                    "到着すると",
+                    "着いた",
+                    "着けば",
+                    "着くと",
+                    "届けば",
+                    "届いた",
+                    "入れば",
+                    "入った",
+                ],
+            )
+        })
+    })
+}

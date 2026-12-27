@@ -21,15 +21,15 @@ private[api] object SeriesAnalysisArtifactContract:
   locally:
     val fields = Set("$comment", "artifactSchemaVersion", "contractVersion", "validationContractId")
     if !Contract.asObject.exists(_.keys.toSet == fields) ||
-      !Contract.hcursor.get[Int]("contractVersion").contains(2) || ArtifactSchemaVersion != 15 ||
+      !Contract.hcursor.get[Int]("contractVersion").contains(2) || ArtifactSchemaVersion != 16 ||
       !ValidationContractId.matches("^[a-z0-9][a-z0-9._-]{0,127}$")
     then sys.error("Unsupported Series analysis publication contract")
 
   val OwnerSchemaFiles: Map[SeriesAnalysisChunkKind, String] = Map(
     SeriesAnalysisChunkKind.Aggregate -> "series-analysis-aggregate-v8.schema.json",
-    SeriesAnalysisChunkKind.Review -> "series-analysis-review-v7.schema.json",
+    SeriesAnalysisChunkKind.Review -> "series-analysis-review-v8.schema.json",
     SeriesAnalysisChunkKind.Drilldown -> "series-analysis-drilldown-v4.schema.json",
-    SeriesAnalysisChunkKind.MatchContext -> "series-analysis-match-context-v1.schema.json",
+    SeriesAnalysisChunkKind.MatchContext -> "series-analysis-match-context-v2.schema.json",
     SeriesAnalysisChunkKind.OutlookSummary -> "series-analysis-outlook-summary-v1.schema.json",
     SeriesAnalysisChunkKind.OutlookReference -> "series-analysis-outlook-reference-v1.schema.json",
     SeriesAnalysisChunkKind.Achievements -> "series-analysis-achievements-v2.schema.json",

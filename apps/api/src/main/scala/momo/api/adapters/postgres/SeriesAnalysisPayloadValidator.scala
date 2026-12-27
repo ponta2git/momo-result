@@ -12,7 +12,10 @@ import tools.jackson.core.JacksonException
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.node.JsonNodeFactory
 
-import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
+import momo.api.contracts.seriesanalysis.{
+  SeriesAnalysisArtifactContract,
+  SeriesAnalysisReviewSchema
+}
 import momo.api.domain.{
   SeriesAnalysisChunkKind,
   SeriesAnalysisChunkRequest,
@@ -42,6 +45,8 @@ private[postgres] object SeriesAnalysisPayloadValidator:
   private val JsonReader = NodeReader.builder().build()
   private val SchemaFiles = SeriesAnalysisArtifactContract.OwnerSchemaFiles
   private val Schemas = SchemaFiles.view.mapValues(loadSchema).toMap
+  private lazy val PublicReading =
+    Registry.getSchema(SeriesAnalysisReviewSchema.reading.noSpaces, InputFormat.JSON)
   private val MaximumTextBytes = ownerMaximumTextBytes(SchemaFiles.values.toSet)
 
   private[postgres] def ensureReady(): Unit =
@@ -77,8 +82,24 @@ private[postgres] object SeriesAnalysisPayloadValidator:
     schema.initializeValidators()
     schema
 
+  /** Rust checks interpretation and evidence. Never pass internal fields or dangling refs through. */
+  def validReading(json: Json): Boolean =
+    stringsWithinOwnerBounds(json) && conforms(json, PublicReading) && {
+      val root = json.hcursor
+      val answer = root.downField("answer")
+      val ids = root.get[List[Json]]("citations").getOrElse(Nil)
+        .flatMap(_.hcursor.get[String]("id").toOption)
+      val refs = answer.get[List[String]]("evidence").orElse(answer.get[List[String]]("holdRefs"))
+        .getOrElse(Nil) ++ answer.get[List[Json]]("actions").getOrElse(Nil)
+        .flatMap(_.hcursor.get[List[String]]("refs").getOrElse(Nil))
+      ids.distinct.size == ids.size && ids.toSet == refs.toSet
+    }
+
   private def validateShape(json: Json, kind: SeriesAnalysisChunkKind): Boolean =
-    try Schemas(kind).validate(json.foldWith(SchemaTree), OutputFormat.BOOLEAN).booleanValue()
+    conforms(json, Schemas(kind))
+
+  private def conforms(json: Json, schema: Schema): Boolean =
+    try schema.validate(json.foldWith(SchemaTree), OutputFormat.BOOLEAN).booleanValue()
     catch case _: JacksonException => false
 
   /** Share the bounded Circe tree's strings with the temporary schema tree. */

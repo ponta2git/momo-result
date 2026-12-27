@@ -148,7 +148,13 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
         .excludedContext(artifact, loaded.request.scope, matchId, reason).asRight
     case PostgresSeriesAnalysisChunkOps.ChunkMaterial.Stored(row, matchSnapshot) =>
       PostgresSeriesAnalysisChunkCodec
-        .decode(row, loaded.request, readConfig, matchSnapshot.map(_.sourceMatchRevision))
+        .decode(
+          row,
+          loaded.request,
+          readConfig,
+          matchSnapshot.map(_.sourceMatchRevision),
+          loaded.reviewSupported
+        )
         .flatMap(PostgresSeriesAnalysisOutlookProjection(_, loaded.request.projection))
         .flatMap(chunk =>
           matchSnapshot.fold(chunk.asRight[AppError])(snapshot =>

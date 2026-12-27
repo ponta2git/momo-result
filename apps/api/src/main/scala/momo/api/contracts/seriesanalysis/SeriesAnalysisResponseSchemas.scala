@@ -16,7 +16,7 @@ private[api] object SeriesAnalysisResponseSchemas:
   private val SchemaResourceDirectory = "/momo/api/series-analysis-schemas"
   private val Draft202012 = "https://json-schema.org/draft/2020-12/schema"
 
-  private val TextSchema = Json.obj(
+  private[seriesanalysis] val TextSchema = Json.obj(
     "maxLength" -> Json.fromInt(4096),
     "minLength" -> Json.fromInt(1),
     "type" -> Json.fromString("string"),
@@ -158,6 +158,12 @@ private[api] object SeriesAnalysisResponseSchemas:
     val response =
       if resource.chunkKind == SeriesAnalysisChunkKind.MatchContext then
         matchContextResponseSchema(owner)
+      else if resource eq reviewV3 then
+        responseSchema(objectSchema(List(
+          "schemaVersion" -> requiredProperty(owner, "schemaVersion", "review"),
+          "scope" -> requiredProperty(owner, "scope", "review"),
+          "players" -> SeriesAnalysisReviewSchema.players(ArtifactSchema),
+        )))
       else if resource eq outlookWindow then responseSchema(outlookWindowSchema(owner))
       else if resource eq outlookExamples then responseSchema(outlookExamplesSchema(owner))
       else if resource eq achievements then achievementResponseSchema(owner)
@@ -263,8 +269,35 @@ private[api] object SeriesAnalysisResponseSchemas:
       ("examples" -> requiredProperty(owner, "examples", "outlook reference"))
   )
 
+  // The API and the JSON projection share the same public match fields. New owner fields
+  // stay private unless the reader explicitly publishes them.
+  private[api] val matchFields =
+    List("features", "focusedItemIds", "matchIndex", "playedAt", "players")
+  private[api] val matchPlayerFields = List(
+    "memberId",
+    "rank",
+    "previousRank",
+    "revenueAssetRate",
+    "revenueManYen",
+    "revenueRank",
+    "totalAssetsManYen",
+    "cumulativeAverageAfter",
+    "cumulativeAverageBefore",
+    "cumulativeAverageDelta",
+    "cumulativeAverageDirection"
+  )
+
   private def matchContextResponseSchema(owner: Json): Json =
-    val includedBase = owner.mapObject(
+    def select(value: Json, keys: List[String]): Json = objectSchema(
+      keys.map(name => name -> requiredProperty(value, name, "match context"))
+    )
+    val matched = select(requiredProperty(owner, "match", "match context"), matchFields)
+    val players = requiredProperty(matched, "players", "match")
+    val playerSchema = objectValue(players, "players")("items")
+      .getOrElse(sys.error("Match player schema is missing."))
+    val publicPlayers = players.mapObject(_.add("items", select(playerSchema, matchPlayerFields)))
+    val publicMatch = replaceProperty(matched, "players", publicPlayers, "match")
+    val includedBase = replaceProperty(owner, "match", publicMatch, "match context").mapObject(
       _.remove("$comment").remove("$id").remove("$schema")
     )
     val includedEnvelope = addResponseEnvelope(addMemberDisplayNames(includedBase))
@@ -458,7 +491,7 @@ private[api] object SeriesAnalysisResponseSchemas:
     )
   )
 
-  private def objectSchema(fields: List[(String, Json)]): Json = Json.obj(
+  private[seriesanalysis] def objectSchema(fields: List[(String, Json)]): Json = Json.obj(
     "additionalProperties" -> Json.False,
     "properties" -> Json.obj(fields*),
     "required" -> Json.fromValues(fields.map((name, _) => Json.fromString(name))),

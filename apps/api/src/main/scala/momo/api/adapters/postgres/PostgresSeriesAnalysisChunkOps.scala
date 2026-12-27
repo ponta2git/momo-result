@@ -18,6 +18,7 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       request: SeriesAnalysisChunkRequest,
       material: ChunkMaterial,
       displayMetadata: Option[DisplayMetadata] = None,
+      reviewSupported: Boolean = false,
   )
 
   enum ChunkMaterial:
@@ -151,22 +152,29 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       (request.kind == SeriesAnalysisChunkKind.OutlookSummary ||
         request.kind == SeriesAnalysisChunkKind.Achievements) &&
         request.scope == SeriesAnalysisScope.Overall
+    val reviewLayout = if request.kind == SeriesAnalysisChunkKind.Review then
+      fr"""(SELECT layout_family FROM game_titles WHERE id = ${identities.lookup(
+          Entity.GameTitles,
+          request.gameTitleId.value
+        )} AND char_length(layout_family) <= ${PostgresReadBudget.KeyCodePoints})"""
+    else fr"NULL::text"
     val query = fr"SELECT" ++ exists ++ fr"," ++ memberExists ++
       fr", ${request.scope.key} = ANY(a.scope_keys)," ++
-      storedColumns(config) ++ fr"," ++ memberColumns ++
+      storedColumns(config) ++ fr"," ++ memberColumns ++ fr"," ++ reviewLayout ++
       readableArtifact(request) ++ chunkJoin(request) ++ memberJoin
     query.query[(
         Boolean,
         Boolean,
         Option[Boolean],
         Option[SeriesAnalysisStoredChunk],
-        Option[MemberDisplayNameRow]
+        Option[MemberDisplayNameRow],
+        Option[String]
     )].unique.map {
-      case (false, _, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
-      case (_, false, _, _, _) =>
+      case (false, _, _, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
+      case (_, false, _, _, _, _) =>
         AppError.NotFound("member", request.memberId.fold("")(_.value)).asLeft
-      case (_, _, _, None, _) => AppError.AnalysisArtifactExpired().asLeft
-      case (_, _, indexed, Some(row), _)
+      case (_, _, _, None, _, _) => AppError.AnalysisArtifactExpired().asLeft
+      case (_, _, indexed, Some(row), _, _)
           if row.scopeKind.isEmpty &&
             (overallOutlook ||
               (indexed.contains(true) &&
@@ -176,15 +184,17 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
                   request.kind == SeriesAnalysisChunkKind.Achievements ||
                   request.kind == SeriesAnalysisChunkKind.OutlookReference))) =>
         AppError.Internal("A published analysis scope resource is missing.").asLeft
-      case (_, _, Some(false), Some(row), _) if row.scopeKind.nonEmpty && !overallOutlook =>
+      case (_, _, Some(false), Some(row), _, _) if row.scopeKind.nonEmpty && !overallOutlook =>
         AppError.Internal("The published analysis scope index is inconsistent.").asLeft
-      case (_, _, _, Some(row), member) =>
+      case (_, _, _, Some(row), member, layout) =>
         val metadata = Option.when(preloadDisplayMetadata)(DisplayMetadata(
           member.toList.map(value => value.id -> value.displayName).toMap,
           Some("総合"),
           Map.empty,
         ))
-        LoadedChunk(request, ChunkMaterial.Stored(row, None), metadata).asRight
+        val supported =
+          layout.flatMap(OcrLayoutFamily.fromLegacy).contains(OcrLayoutFamily.Momotetsu2)
+        LoadedChunk(request, ChunkMaterial.Stored(row, None), metadata, supported).asRight
     }
 
   /**
@@ -206,6 +216,13 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
 
   private def readableArtifact(request: SeriesAnalysisChunkRequest)(using
       identities: PostgresIdentities): Fragment =
+    val current = identities.wireReference(Entity.AnalysisArtifacts, fr"s.current_artifact_id")
+    val pointer = if request.kind == SeriesAnalysisChunkKind.Review then fr"AND a.id =" ++ current
+    else
+      fr"AND a.id IN (" ++ current ++ fr"," ++ identities.wireReference(
+        Entity.AnalysisArtifacts,
+        fr"s.previous_artifact_id"
+      ) ++ fr")"
     fr"""
     FROM (VALUES (${identities.lookup(
         Entity.GameTitles,
@@ -217,12 +234,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
      AND a.id = ${request.artifactId}
      AND a.status = 'published'
      AND
-  """ ++ readableContract ++
+  """ ++ readableContract ++ pointer ++
       fr"""
-     AND a.id IN (${identities.wireReference(
-          Entity.AnalysisArtifacts,
-          fr"s.current_artifact_id"
-        )}, ${identities.wireReference(Entity.AnalysisArtifacts, fr"s.previous_artifact_id")})
      LEFT JOIN series_radar_bases rb ON rb.id = a.radar_basis_id AND rb.game_title_id = a.game_title_id
   """
 

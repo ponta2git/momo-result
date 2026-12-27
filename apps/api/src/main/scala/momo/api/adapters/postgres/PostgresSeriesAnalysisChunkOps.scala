@@ -147,11 +147,15 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
     val memberJoin = if preloadDisplayMetadata then
       fr"LEFT JOIN members snapshot_member ON snapshot_member.id = ${identities.lookup(Entity.Members, request.memberId.map(_.value))}"
     else Fragment.empty
-    // An empty title has no aggregate scope index, but its no-target outlook summary is mandatory.
+    // Rust omits zero-game scopes from the index but still stores the overall resources.
     val overallOutlook =
       (request.kind == SeriesAnalysisChunkKind.OutlookSummary ||
         request.kind == SeriesAnalysisChunkKind.Achievements) &&
         request.scope == SeriesAnalysisScope.Overall
+    def emptyOverall(row: SeriesAnalysisStoredChunk): Boolean =
+      request.scope == SeriesAnalysisScope.Overall && row.itemCount.contains(0) &&
+        (request.kind == SeriesAnalysisChunkKind.Aggregate ||
+          request.kind == SeriesAnalysisChunkKind.Review)
     val reviewLayout = if request.kind == SeriesAnalysisChunkKind.Review then
       fr"""(SELECT layout_family FROM game_titles WHERE id = ${identities.lookup(
           Entity.GameTitles,
@@ -184,7 +188,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
                   request.kind == SeriesAnalysisChunkKind.Achievements ||
                   request.kind == SeriesAnalysisChunkKind.OutlookReference))) =>
         AppError.Internal("A published analysis scope resource is missing.").asLeft
-      case (_, _, Some(false), Some(row), _, _) if row.scopeKind.nonEmpty && !overallOutlook =>
+      case (_, _, Some(false), Some(row), _, _)
+          if row.scopeKind.nonEmpty && !overallOutlook && !emptyOverall(row) =>
         AppError.Internal("The published analysis scope index is inconsistent.").asLeft
       case (_, _, _, Some(row), member, layout) =>
         val metadata = Option.when(preloadDisplayMetadata)(DisplayMetadata(

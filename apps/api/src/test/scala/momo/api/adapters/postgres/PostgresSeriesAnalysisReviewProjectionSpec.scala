@@ -78,6 +78,13 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
     Some(previous)
   )
 
+  test("a nonempty scope cannot silently discard its player list"):
+    val missing = chunk.copy(
+      payload = payload.mapObject(_.add("playbookByPlayer", Json.arr())),
+      memberIds = Nil,
+    )
+    assert(PostgresSeriesAnalysisReviewProjection(missing, true, Map.empty).isLeft)
+
   test("only the selected player may read the eligible previous proposal, with its own sources"):
     List(Generating, Failed, BudgetShortfall).foreach { state =>
       val result = render(pending.copy(status = state))

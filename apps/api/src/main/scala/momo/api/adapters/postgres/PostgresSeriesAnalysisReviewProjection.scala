@@ -58,7 +58,7 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
       ids <- entries.traverse(_.hcursor.downField("player").get[String]("memberId").leftMap(_ =>
         invalid
       ))
-      _ <- Either.cond(ids.nonEmpty && ids.sorted == chunk.memberIds, (), invalid)
+      _ <- Either.cond(ids.isEmpty == (count == 0) && ids.sorted == chunk.memberIds, (), invalid)
       players = ids.map(member =>
         player(chunk, member, count, supported, publications.get(member))
       )

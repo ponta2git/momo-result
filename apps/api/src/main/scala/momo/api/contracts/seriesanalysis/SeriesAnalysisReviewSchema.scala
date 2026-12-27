@@ -93,5 +93,5 @@ private[api] object SeriesAnalysisReviewSchema:
       "current" -> nullable(reading),
       "previous" -> nullable(previous),
     ))
-    arrayOf(player, 1).mapObject(_.add("maxItems", Json.fromInt(4)))
+    arrayOf(player, 0).mapObject(_.add("maxItems", Json.fromInt(4)))
 end SeriesAnalysisReviewSchema

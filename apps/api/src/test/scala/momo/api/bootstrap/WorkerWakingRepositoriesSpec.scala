@@ -93,7 +93,7 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
         closed.update(_ + 1),
       )
       analysis = WorkerWakingRepositories.seriesAnalysis(
-        seriesAnalysisRepository(recalculationResult),
+        seriesAnalysisRepository(recalculationResult, UnsupportedAnalysisRepositories.insights[IO]),
         sink,
         closed.update(_ + 1),
       )
@@ -112,6 +112,73 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
         effects,
         List.fill(2)("signal"),
       )
+
+  test(
+    "accepted insight requests and enabled dispatch wake the worker, reads and rejections do not"
+  ):
+    import SeriesInsight.*
+    val fill = Request(titleId, "fill", "estimate", 4, 560000L, false)
+    val resume = Configure(titleId, None, false, false, true, false)
+    val rejected = AppError.Conflict("stale")
+    for
+      sink <- RecordingSink.create
+      recalculation <- Ref.of[IO, Either[AppError, SeriesAnalysisRecalculationAccepted]](
+        Right(acceptedRecalculation)
+      )
+      submit <- Ref.of[IO, Either[AppError, Accepted]](Left(rejected))
+      settings <- Ref.of[IO, Either[AppError, Controls]](Left(rejected))
+      delegate = new SeriesInsightRepository[IO]:
+        private val unused = UnsupportedAnalysisRepositories.insights[IO]
+        export unused.{overview, settlements}
+        def preview(title: GameTitleId, scope: SeriesAnalysisScope) =
+          IO.pure(Right(ReservationEstimate(true, 4, 560000L)))
+        def settle(command: SeriesInsightSettlement.Command, actor: AccountId, keyHash: String) =
+          IO.pure(Right(SeriesInsightSettlement.Receipt(
+            command.attemptRef,
+            "2026-08",
+            command.action,
+            command.basis,
+            command.amountMicros,
+            command.reasonCode,
+            now
+          )))
+        def request(command: Request, actor: AccountId, keyHash: String) = submit.get
+        def configure(command: Configure, actor: AccountId) = settings.get
+      api = WorkerWakingRepositories.seriesAnalysis(
+        seriesAnalysisRepository(recalculation, delegate),
+        sink,
+        IO.unit
+      ).insights
+      _ <- api.preview(titleId, SeriesAnalysisScope.Overall)
+      _ <- api.settle(
+        SeriesInsightSettlement.Command(
+          "a" * 64,
+          "resolve",
+          "no_delivery",
+          0L,
+          "provider_not_received"
+        ),
+        accountId,
+        "settle"
+      )
+      _ <- api.request(fill, accountId, "denied")
+      _ <- api.configure(resume, accountId)
+      _ <- settings.set(Right(disabled))
+      _ <- api.configure(resume.copy(dispatchEnabled = false), accountId)
+      quiet <- sink.effects
+      _ <- submit.set(Right(Accepted("first", "ready")))
+      receipt <- api.request(fill, accountId, "first")
+      _ <- submit.set(Right(Accepted("second", "waiting")))
+      _ <- api.request(fill, accountId, "second")
+      intake <- sink.effects
+      _ <- settings.set(Right(disabled.copy(dispatchEnabled = true)))
+      _ <- api.configure(resume, accountId)
+      enabled <- sink.effects
+    yield
+      assertEquals(quiet, Nil)
+      assertEquals(receipt, Right(Accepted("first", "ready")))
+      assertEquals(intake, List.fill(2)("signal"))
+      assertEquals(enabled, List.fill(3)("signal"))
 
   test("a failed local analysis hint preserves the committed mutation result"):
     for
@@ -222,10 +289,10 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
     ): IO[Either[AppError, MatchConfirmationResult]] = result.get
 
   private def seriesAnalysisRepository(
-      result: Ref[IO, Either[AppError, SeriesAnalysisRecalculationAccepted]]
+      result: Ref[IO, Either[AppError, SeriesAnalysisRecalculationAccepted]],
+      administration: SeriesInsightRepository[IO],
   ): SeriesAnalysisRepository[IO] = new SeriesAnalysisRepository[IO]:
-    override def insights: SeriesInsightRepository[IO] =
-      UnsupportedAnalysisRepositories.insights[IO]
+    override val insights: SeriesInsightRepository[IO] = administration
     override def options: IO[Either[AppError, SeriesAnalysisOptions]] =
       IO.raiseError(new AssertionError("unused"))
     override def status(gameTitleId: GameTitleId): IO[Either[AppError, SeriesAnalysisStatus]] =

@@ -193,7 +193,7 @@ private[bootstrap] object WorkerWakingRepositories:
   ): SeriesAnalysisRepository[F] =
     val wake = WakeAfterCommit(sink, onSinkFailure)
     new SeriesAnalysisRepository[F]:
-      override def insights: SeriesInsightRepository[F] = delegate.insights
+      override val insights: SeriesInsightRepository[F] = wakingInsights(delegate.insights, wake)
       override def options: F[Either[AppError, SeriesAnalysisOptions]] = delegate.options
 
       override def status(
@@ -225,6 +225,27 @@ private[bootstrap] object WorkerWakingRepositories:
       ): F[Either[AppError, SeriesAnalysisRecalculationAccepted]] = wake(
         delegate.requestAllRecalculation(requestedBy, idempotencyKeyHash),
       )(_.isRight)
+
+  private def wakingInsights[F[_]](
+      delegate: SeriesInsightRepository[F],
+      wake: WakeAfterCommit[F],
+  ): SeriesInsightRepository[F] =
+    new SeriesInsightRepository[F]:
+      export delegate.{preview, overview, settlements, settle}
+
+      def request(
+          command: SeriesInsight.Request,
+          actor: AccountId,
+          keyHash: String,
+      ): F[Either[AppError, SeriesInsight.Accepted]] =
+        wake(delegate.request(command, actor, keyHash))(_.isRight)
+
+      // Existing reservations may be waiting for dispatch even when both intake switches are off.
+      def configure(
+          command: SeriesInsight.Configure,
+          actor: AccountId,
+      ): F[Either[AppError, SeriesInsight.Controls]] =
+        wake(delegate.configure(command, actor))(_.exists(_.dispatchEnabled))
 
   def seriesPlayerRadar[F[_]: Async: LoggerFactory](
       delegate: SeriesPlayerRadarRepository[F],

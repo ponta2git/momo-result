@@ -25,6 +25,14 @@ const BATCH: i64 = 16 * ONE;
 const ACTUAL: i64 = 39_000;
 
 #[tokio::test]
+async fn an_interrupted_scan_does_not_stop_recovery() {
+    let interrupted =
+        supervise(async { std::panic::resume_unwind(Box::new("interrupted operation")) }).await;
+    assert!(matches!(interrupted, Err(Error::Interrupted)));
+    assert!(matches!(supervise(async { Ok(true) }).await, Ok(true)));
+}
+
+#[tokio::test]
 async fn late_commit_cannot_authorize_a_send() {
     time::pause();
     let delayed = confirmed_in_time(async {

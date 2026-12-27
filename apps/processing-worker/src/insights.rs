@@ -7,8 +7,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use futures_util::FutureExt;
 use momo_analysis_core::insight::Prepared;
-use std::{sync::Arc, time::Duration};
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::{
     sync::{Notify, watch},
@@ -34,6 +35,8 @@ enum Error {
     Bound,
     #[error("waiting for the active analysis release")]
     Standby,
+    #[error("insight scan interrupted")]
+    Interrupted,
     #[error("insight operation timed out")]
     Deadline,
 }
@@ -101,7 +104,8 @@ async fn run(
 ) {
     let mut pending = material::Pending::default();
     while !stopping(&stop) {
-        let delay = match step(&database, &provider, &stop, &mut pending).await {
+        let operation = step(&database, &provider, &stop, &mut pending);
+        let delay = match supervise(operation).await {
             Ok(true) => continue,
             Ok(false) | Err(Error::Standby) => Duration::from_secs(30),
             Err(error) => {
@@ -116,6 +120,15 @@ async fn run(
             () = time::sleep(delay)=>{},
         }
     }
+}
+
+// An unwind must not leave the only scanner dormant. Drop the whole
+// operation and its client, discard pending inputs in the error path above,
+// and recover exclusively from durable attempts on the next scan.
+fn supervise(operation: impl Future<Output = Result<bool>>) -> impl Future<Output = Result<bool>> {
+    AssertUnwindSafe(operation)
+        .catch_unwind()
+        .map(|outcome| outcome.unwrap_or(Err(Error::Interrupted)))
 }
 
 fn stopping(stop: &watch::Receiver<bool>) -> bool {

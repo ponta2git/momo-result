@@ -122,7 +122,7 @@ async fn authorized(tx: &Transaction<'_>, batch: Uuid) -> Result<bool> {
         )
         .await?;
     let Some(active) = row else { return Ok(false) };
-    Ok(super::material::current(tx, active.try_get(0)?).await?)
+    Ok(super::material::dispatchable(tx, active.try_get(0)?).await?)
 }
 
 async fn event(tx: &Transaction<'_>, attempt: Uuid, code: &str) -> Result<()> {

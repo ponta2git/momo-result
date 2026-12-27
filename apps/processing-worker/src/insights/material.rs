@@ -171,7 +171,14 @@ pub(super) async fn prepare<T: Send + 'static>(
         .await?;
     tx.batch_execute("SET LOCAL statement_timeout = '5s'")
         .await?;
-    let (publication, scopes) = publication(&tx, artifact).await?;
+    // The full roster is priced before booking. Only a delivery lease can
+    // request a subset of an already booked batch.
+    let phase = if only.is_some() {
+        Phase::Dispatch
+    } else {
+        Phase::Admission
+    };
+    let (publication, scopes) = publication(&tx, artifact, phase).await?;
     let mut results = Vec::new();
     for key in scopes {
         if only.is_some_and(|(selected, _)| key != selected) {
@@ -196,13 +203,26 @@ pub(super) async fn prepare<T: Send + 'static>(
     Ok(results)
 }
 
+enum Phase {
+    Admission,
+    Dispatch,
+}
+
 pub(super) async fn current(tx: &Transaction<'_>, id: Uuid) -> Result<bool, tokio_postgres::Error> {
-    Ok(header(tx, id, false).await?.is_some())
+    Ok(header(tx, id, Phase::Admission, false).await?.is_some())
+}
+
+pub(super) async fn dispatchable(
+    tx: &Transaction<'_>,
+    id: Uuid,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(header(tx, id, Phase::Dispatch, false).await?.is_some())
 }
 
 async fn header(
     tx: &Transaction<'_>,
     id: Uuid,
+    phase: Phase,
     include_scopes: bool,
 ) -> Result<Option<Row>, tokio_postgres::Error> {
     let limit = i64::try_from(MAXIMUM_PLAYER_MATCH_ROWS).unwrap_or(i64::MAX);
@@ -215,6 +235,7 @@ async fn header(
             (&ARTIFACT_VALIDATION_CONTRACT_ID, Type::TEXT),
             (&limit, Type::INT8),
             (&include_scopes, Type::BOOL),
+            (&matches!(phase, Phase::Dispatch), Type::BOOL),
         ],
     )
     .await
@@ -223,8 +244,11 @@ async fn header(
 async fn publication(
     tx: &Transaction<'_>,
     id: Uuid,
+    phase: Phase,
 ) -> Result<(Arc<Publication>, Vec<String>), MaterialError> {
-    let row = header(tx, id, true).await?.ok_or(MaterialError::Invalid)?;
+    let row = header(tx, id, phase, true)
+        .await?
+        .ok_or(MaterialError::Invalid)?;
     let artifact: String = row.try_get("id")?;
     let scopes: Vec<String> = row.try_get("scope_keys")?;
     if scopes.iter().collect::<BTreeSet<_>>().len() != scopes.len()

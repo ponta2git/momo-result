@@ -27,6 +27,7 @@ async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> 
     let (title, artifact) = fixture::publish(&mut client, &url).await?;
     let estimates = prepare(&mut client, artifact, None, inspect).await?;
     verify_dispatch(&mut client, title, artifact, &estimates).await?;
+    verify_additions(&mut client, title, artifact).await?;
     verify_map(&mut client, title, artifact, &estimates).await?;
 
     // A new request can supersede an artifact even before its pointer is replaced.
@@ -134,6 +135,63 @@ async fn verify_dispatch(
         pending.players.is_empty(),
         "do not prepare other players for a single fill"
     );
+    Ok(())
+}
+
+// An already booked batch may use its publication until a newer one replaces it,
+// but only if the outstanding changes are demonstrably new matches.
+async fn verify_additions(client: &mut Client, title: Uuid, artifact: Uuid) -> TestResult {
+    let tx = client.transaction().await?;
+    tx.execute(
+        "UPDATE series_analysis_title_states SET input_revision = input_revision + 1 WHERE game_title_id = $1",
+        &[&title],
+    ).await?;
+    tx.execute(
+        "WITH added AS (
+           INSERT INTO matches (id,legacy_id,held_event_id,legacy_held_event_id,match_no_in_event,
+              game_title_id,layout_family,season_master_id,owner_member_id,map_master_id,played_at,
+              created_by_account_id,created_by_member_id)
+           SELECT pg_temp.fixture_uuid('matches','insight-added'),'insight-added',
+              held_event_id,legacy_held_event_id,match_no_in_event+1,game_title_id,layout_family,
+              season_master_id,owner_member_id,map_master_id,played_at,created_by_account_id,created_by_member_id
+           FROM matches WHERE game_title_id=$1 RETURNING id
+         )
+         INSERT INTO match_players (match_id,member_id,play_order,rank,total_assets_man_yen,revenue_man_yen)
+         SELECT added.id,p.member_id,p.play_order,p.rank,p.total_assets_man_yen,p.revenue_man_yen
+         FROM added CROSS JOIN matches m JOIN match_players p ON p.match_id=m.id WHERE m.game_title_id=$1",
+        &[&title],
+    ).await?;
+    assert!(!dispatchable(&tx, artifact).await?, "missing history");
+    tx.execute(
+        "INSERT INTO series_analysis_job_requests
+           (id,legacy_id,game_title_id,legacy_game_title_id,input_revision,algorithm_version,
+            artifact_schema_version,validation_contract_id,trigger,status)
+         SELECT pg_temp.fixture_uuid('series_analysis_job_requests','insight-appended'),'insight-appended',
+            s.game_title_id,g.legacy_id,s.input_revision,s.algorithm_version,s.artifact_schema_version,
+            s.validation_contract_id,'match_mutation','pending'
+         FROM series_analysis_title_states s JOIN game_titles g ON g.id=s.game_title_id WHERE s.game_title_id=$1",
+        &[&title],
+    ).await?;
+    assert!(!current(&tx, artifact).await?, "do not start a new batch");
+    assert!(
+        dispatchable(&tx, artifact).await?,
+        "only a new match, still published"
+    );
+    tx.execute(
+        "UPDATE matches SET analysis_revision=1 WHERE legacy_id='insight-added'",
+        &[],
+    )
+    .await?;
+    assert!(!dispatchable(&tx, artifact).await?, "could be a transfer");
+    tx.execute("UPDATE matches SET analysis_revision=CASE WHEN legacy_id='insight-added' THEN 0 ELSE analysis_revision+1 END WHERE game_title_id=$1", &[&title]).await?;
+    assert!(!dispatchable(&tx, artifact).await?, "old result revised");
+    tx.execute(
+        "DELETE FROM matches WHERE game_title_id=$1 AND legacy_id<>'insight-added'",
+        &[&title],
+    )
+    .await?;
+    assert!(!dispatchable(&tx, artifact).await?, "old result missing");
+    tx.rollback().await?;
     Ok(())
 }
 

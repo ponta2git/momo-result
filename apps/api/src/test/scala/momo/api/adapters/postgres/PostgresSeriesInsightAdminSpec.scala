@@ -314,7 +314,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       for
         initial <- ready
         accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
-        _ <- recordAttempt(accepted.requestId, unknown = true)
+        _ <- recordAttempt(accepted.requestId, "overall", Some("delivery_unknown"))
         view <- overview
         replay <- request(fill(initial), admin, "a" * 64).map(assertRight)
         rejected <-
@@ -367,7 +367,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       for
         initial <- ready
         accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
-        _ <- startBatch(accepted.requestId, batchId, 3).transact(transactor)
+        _ <- startBatch(accepted.requestId, batchId, 3, "overall").transact(transactor)
         // One attempt was charged in the original month. The remaining two could not roll over.
         _ <-
         (sql"""
@@ -402,7 +402,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       for
         initial <- ready
         accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
-        _ <- recordAttempt(accepted.requestId, unknown = false)
+        _ <- recordAttempt(accepted.requestId, "overall", None)
         view <- overview
         stale <- request(fill(initial), admin, "b" * 64)
         _ <- useConfig("fixture-next")

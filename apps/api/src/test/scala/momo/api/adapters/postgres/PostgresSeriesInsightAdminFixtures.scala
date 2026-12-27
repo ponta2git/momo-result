@@ -70,13 +70,13 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
   protected def seedSeason: IO[Unit] =
     (sql"""
       INSERT INTO map_masters(id, legacy_id, game_title_id, name, display_order)
-      SELECT gen_random_uuid(), v.label, g.id, v.label, v.display_order
-      FROM game_titles g CROSS JOIN (VALUES ('east', 1), ('west', 2)) v(label, display_order)
+      SELECT gen_random_uuid(), v.label, g.id, v.name, v.display_order
+      FROM game_titles g CROSS JOIN (VALUES ('east', '東日本', 1), ('west', '西日本', 2)) v(label, name, display_order)
       WHERE g.legacy_id = ${title.value}
     """.update.run *> sql"""
       INSERT INTO season_masters(id, legacy_id, game_title_id, name, display_order)
-      SELECT gen_random_uuid(), v.label, g.id, v.label, v.display_order
-      FROM game_titles g CROSS JOIN (VALUES ('spring', 1), ('summer', 2)) v(label, display_order)
+      SELECT gen_random_uuid(), v.label, g.id, v.name, v.display_order
+      FROM game_titles g CROSS JOIN (VALUES ('spring:east', '春', 1), ('summer', '夏', 2)) v(label, name, display_order)
       WHERE g.legacy_id = ${title.value}
     """.update.run *> sql"""
       INSERT INTO held_events(id, legacy_id, held_date_iso, start_at)
@@ -89,8 +89,8 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       SELECT gen_random_uuid(), 'insight-match-' || v.n, e.id, e.legacy_id, v.n, g.id,
              g.layout_family, s.id, m.id, a.player_member_id, a.id,
              e.start_at + v.n * interval '1 hour'
-      FROM (VALUES (1, 'spring', 'east'), (2, 'spring', 'east'),
-                   (3, 'spring', 'west'), (4, 'summer', 'east')) v(n, season, map_key)
+      FROM (VALUES (1, 'spring:east', 'east'), (2, 'spring:east', 'east'),
+                   (3, 'spring:east', 'west'), (4, 'summer', 'east')) v(n, season, map_key)
       JOIN season_masters s ON s.legacy_id = v.season
       JOIN map_masters m ON m.legacy_id = v.map_key
       JOIN game_titles g ON g.id = s.game_title_id AND g.id = m.game_title_id
@@ -108,7 +108,17 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
   protected def useConfig(key: String): IO[Unit] =
     sql"UPDATE series_insight_controls SET config_key = $key".update.run.void.transact(transactor)
 
-  // Only the publication header and canonical identity are read by the management queries.
+  // Match the non-empty populations above. The colon in a legacy ID is intentional.
+  private val scopes = fr"""
+    (VALUES ('overall','overall',NULL,NULL),
+      ('season:spring:east','season','spring:east',NULL), ('season:summer','season','summer',NULL),
+      ('map:east','map',NULL,'east'), ('map:west','map',NULL,'west'),
+      ('season_map:spring:east:east','season_map','spring:east','east'),
+      ('season_map:spring:east:west','season_map','spring:east','west'),
+      ('season_map:summer:east','season_map','summer','east')
+    ) scopes(key,kind,season,map_key)
+  """
+
   private def publish(id: UUID): ConnectionIO[Unit] =
     val artifact = id.toString
     val payload = "{}".getBytes(StandardCharsets.UTF_8)
@@ -121,18 +131,21 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
       SELECT $artifact, ${title.value}, 1, algorithm_version, artifact_schema_version,
-             $digest, $digest, 1, 0, 0, 0, 1, 4, 12, 12, ARRAY['overall']
+             $digest, $digest, 8, 0, 0, 0, 3, 4, 30, 30, ARRAY(SELECT key FROM $scopes)
       FROM series_analysis_release_state WHERE singleton_key = 'current'
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_scope_aggregate_artifacts
-        (artifact_id, scope_key, scope_kind, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)
-      VALUES ($artifact, 'overall', 'overall', $payload, 2, 2, 0, 1, $digest)
+        (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
+         decoded_bytes, item_count, nesting_depth, checksum)
+      SELECT $artifact, key, kind, season, map_key, $payload, 2, 2, 4, 1, $digest FROM $scopes
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_outlook_summary_artifacts
-        (artifact_id, scope_key, scope_kind, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)
-      VALUES ($artifact, 'overall', 'overall', $payload, 2, 2, 0, 1, $digest)
+        (artifact_id, scope_key, scope_kind, season_master_id, payload, encoded_bytes,
+         decoded_bytes, item_count, nesting_depth, checksum)
+      SELECT $artifact, key, kind, season, $payload, 2, 2, 0, 1, $digest
+      FROM $scopes WHERE kind IN ('overall','season')
     """.update.run *> sql"""
       INSERT INTO series_analysis_outlook_reference_artifacts
         (artifact_id, scope_key, scope_kind, member_id, payload, encoded_bytes, decoded_bytes,
@@ -163,21 +176,25 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
     """.update.run.void.transact(transactor)
 
   protected def startFullBatch(requestId: String): IO[Unit] =
-    startBatch(requestId, UUID.randomUUID(), 32).transact(transactor)
+    startBatch(requestId, UUID.randomUUID(), 32, "overall").transact(transactor)
 
   // Exercise the owner guards and cost postings in a single transaction. No provider is called.
-  protected def recordAttempt(requestId: String, unknown: Boolean): IO[Unit] =
+  protected def recordAttempt(
+      requestId: String,
+      scope: String,
+      unknownCause: Option[String],
+  ): IO[Unit] =
     val batch = UUID.randomUUID()
-    val outcome =
-      if unknown then
+    val outcome = unknownCause match
+      case Some(cause) =>
         sql"""
-          UPDATE series_insight_attempts SET status = 'unknown', failure_code = 'delivery_uncertain',
+          UPDATE series_insight_attempts SET status = 'unknown', failure_code = $cause,
             lease_id = NULL, lease_until = NULL
           WHERE batch_id = $batch
         """.update.run *> sql"""
           UPDATE series_insight_batches SET status = 'failed', finished_at = now() WHERE id = $batch
         """.update.run
-      else
+      case None =>
         sql"""
           UPDATE series_insight_attempts SET status = 'succeeded', charged_micros = 12000,
             lease_id = NULL, lease_until = NULL, finished_at = now()
@@ -191,10 +208,15 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
           sql"""
           UPDATE series_insight_batches SET status = 'succeeded', finished_at = now() WHERE id = $batch
         """.update.run
-    (startBatch(requestId, batch, 1) *> outcome).void.transact(transactor)
+    (startBatch(requestId, batch, 1, scope) *> outcome).void.transact(transactor)
 
   // With the complete scope list one attempt is sending, one leased and the rest queued.
-  protected def startBatch(requestId: String, batch: UUID, size: Int): ConnectionIO[Unit] =
+  protected def startBatch(
+      requestId: String,
+      batch: UUID,
+      size: Int,
+      firstScope: String,
+  ): ConnectionIO[Unit] =
     val request = UUID.fromString(requestId)
     (sql"""
       INSERT INTO series_insight_budgets(month)
@@ -211,12 +233,10 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       sql"""
       INSERT INTO series_insight_attempts(id, batch_id, game_title_id, artifact_id, scope_key,
         member_id, binding, month, max_micros)
-      SELECT gen_random_uuid(), b.id, b.game_title_id, b.artifact_id, s.key, m.id, 'fixture',
+      SELECT gen_random_uuid(), b.id, b.game_title_id, b.artifact_id, scopes.key, m.id, 'fixture',
              date_trunc('month', now() AT TIME ZONE 'Asia/Tokyo')::date, 140000
-      FROM series_insight_batches b CROSS JOIN members m
-      CROSS JOIN (VALUES ('overall'), ('season:spring'), ('season:summer'), ('map:east'), ('map:west'),
-        ('season_map:spring:east'), ('season_map:spring:west'), ('season_map:summer:east')) s(key)
-      WHERE b.id = $batch ORDER BY (s.key = 'overall') DESC, s.key, m.legacy_id LIMIT $size
+      FROM series_insight_batches b CROSS JOIN members m CROSS JOIN $scopes
+      WHERE b.id = $batch ORDER BY (scopes.key = $firstScope) DESC, scopes.key, m.legacy_id LIMIT $size
     """.update.run *> sql"""
       UPDATE series_insight_batches SET status = 'running' WHERE id = $batch
     """.update.run *>

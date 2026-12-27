@@ -62,7 +62,7 @@ final class PostgresSeriesInsightSettlementSpec extends PostgresSeriesInsightAdm
   private def uncertain: IO[String] =
     for
       request <- pending
-      _ <- recordAttempt(request, unknown = true)
+      _ <- recordAttempt(request, "overall", Some("delivery_unknown"))
       page <-
         PostgresSeriesInsightSettlements.read(unknown, admin).transact(transactor).map(assertRight)
     yield page.items.headOption.map(_.attemptRef).getOrElse(fail("missing unresolved charge"))
@@ -137,7 +137,7 @@ final class PostgresSeriesInsightSettlementSpec extends PostgresSeriesInsightAdm
           )
           _ = assertEquals(jsonField[String](row, "attemptRef"), ref)
           _ = assert(ref.matches("[0-9a-f]{64}"))
-          _ = assertEquals(jsonField[String](row, "cause"), "other")
+          _ = assertEquals(jsonField[String](row, "cause"), "unconfirmed")
           _ = assertEquals(jsonField[Long](row, "maxMicros"), max)
           _ <-
             List(path.withQueryParam("after", ref), path.withQueryParam("gameTitleId", other.value))
@@ -171,6 +171,30 @@ final class PostgresSeriesInsightSettlementSpec extends PostgresSeriesInsightAdm
           assertEquals(balance, (max, 0L))
           assertEquals(count, 0L)
       }
+    }
+
+  test("billing uses the published scope even with delimiters and never invents it after cleanup"):
+    withLedger {
+      def attempt = PostgresSeriesInsightSettlements.read(unknown, admin)
+        .transact(
+          transactor
+        ).map(assertRight).map(_.items.headOption.getOrElse(fail("missing charge")))
+      for
+        id <- pending
+        _ <- recordAttempt(id, "season_map:spring:east:west", Some("usage_unknown"))
+        sent <- attempt
+        _ <- republish *> republish
+        _ <- sql"DELETE FROM series_analysis_artifacts WHERE id = ${publication.toString}"
+          .update.run.transact(transactor)
+        expired <- attempt
+        result <- decide(estimate(sent.attemptRef), fresh)
+      yield
+        assertEquals(sent.cause, "unconfirmed")
+        assertEquals(sent.scopeKind, "season_map")
+        assertEquals(sent.seasonName, Some("春"))
+        assertEquals(sent.mapName, Some("西日本"))
+        assertEquals(expired, sent.copy(seasonName = None, mapName = None))
+        assertEquals(assertRight(result).amountMicros, max)
     }
 
   test("a maximum is corrected once on the original month even after shutdown and republication"):

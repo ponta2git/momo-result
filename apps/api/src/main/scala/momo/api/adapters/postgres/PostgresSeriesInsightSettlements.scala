@@ -46,15 +46,17 @@ private[postgres] object PostgresSeriesInsightSettlements:
       fr"""AND (a.sent_at,a.id) < (SELECT a.sent_at,a.id FROM series_insight_attempts a
             WHERE a.status IN ('unknown','settled') AND $reference = $ref)"""
     )
+    // Scope keys are opaque beyond the kind prefix. The original typed fields can
+    // contain colons. If the publication has expired, don't guess a pair of names.
     sql"""
       SELECT $reference, LEFT(g.name,$NameMaxCodePoints), LEFT(m.display_name,$NameMaxCodePoints),
         CASE WHEN split_part(a.scope_key,':',1) IN ('overall','season','map','season_map')
           THEN split_part(a.scope_key,':',1) ELSE 'other' END,
         LEFT(s.name,$NameMaxCodePoints), LEFT(p.name,$NameMaxCodePoints),
         a.sent_at, to_char(a.month,'YYYY-MM'), a.max_micros,
-        CASE a.failure_code WHEN 'dispatch_expired' THEN 'timeout'
-          WHEN 'charge_unconfirmed' THEN 'unconfirmed'
-          WHEN 'charge_out_of_range' THEN 'amount_mismatch' ELSE 'other' END,
+        CASE WHEN a.failure_code = 'dispatch_expired' THEN 'timeout'
+          WHEN a.failure_code IN ('delivery_unknown','usage_unknown','charge_unconfirmed') THEN 'unconfirmed'
+          WHEN a.failure_code = 'charge_out_of_range' THEN 'amount_mismatch' ELSE 'other' END,
         r.basis, r.amount_micros, r.reason_code, r.decided_at, LEFT(initial.display_name,$NameMaxCodePoints),
         c.basis, c.amount_micros, c.reason_code, c.decided_at, LEFT(revised.display_name,$NameMaxCodePoints)
       FROM series_insight_attempts a
@@ -64,12 +66,14 @@ private[postgres] object PostgresSeriesInsightSettlements:
       LEFT JOIN momo_login_accounts revised ON revised.id = c.decided_by
       LEFT JOIN game_titles g ON g.id = a.game_title_id
       LEFT JOIN members m ON m.id = a.member_id
-      LEFT JOIN season_masters s ON s.game_title_id = a.game_title_id
-        AND split_part(a.scope_key,':',1) IN ('season','season_map')
-        AND s.legacy_id = split_part(a.scope_key,':',2)
-      LEFT JOIN map_masters p ON p.game_title_id = a.game_title_id
-        AND split_part(a.scope_key,':',1) IN ('map','season_map')
-        AND p.legacy_id = split_part(a.scope_key,':',CASE WHEN a.scope_key LIKE 'map:%' THEN 2 ELSE 3 END)
+      LEFT JOIN series_analysis_artifact_identities i
+        ON (i.id,i.game_title_id) = (a.artifact_id,a.game_title_id)
+      LEFT JOIN series_analysis_scope_aggregate_artifacts scope
+        ON (scope.artifact_id,scope.scope_key) = (i.legacy_id,a.scope_key)
+      LEFT JOIN season_masters s
+        ON (s.game_title_id,s.legacy_id) = (a.game_title_id,scope.season_master_id)
+      LEFT JOIN map_masters p
+        ON (p.game_title_id,p.legacy_id) = (a.game_title_id,scope.map_master_id)
       WHERE $byState $byTitle $after
       ORDER BY a.sent_at DESC, a.id DESC LIMIT ${PageSize + 1}
     """.query[Attempt].to[List].map(_.map(row =>

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{Metric, PrepareError, Snapshot, Source, Target};
+use super::{EvidenceUse, Metric, PrepareError, Snapshot, Source, Target};
 use crate::{
     compute::RECENT_RANK_WINDOW,
     contract::{

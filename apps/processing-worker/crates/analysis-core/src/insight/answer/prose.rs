@@ -33,6 +33,23 @@ fn numeric(text: &str) -> bool {
     })
 }
 
+// The ban must survive separators, mixed scripts and half-width kana. Fold
+// only the syllables needed here, without touching names or rendered copy.
+fn banned_card(text: &str) -> bool {
+    let compact = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| match c {
+            'ト' | 'ﾄ' => 'と',
+            'ウ' | 'ｳ' => 'う',
+            'ミ' | 'ﾐ' => 'み',
+            'ン' | 'ﾝ' => 'ん',
+            _ => c,
+        })
+        .collect::<String>();
+    contains(&compact, &["冬眠", "とうみん"])
+}
+
 // Only clear lexical conflicts are blocked here. Strategic quality and free
 // paraphrases still need a reader's judgment in the pre-release comparison.
 pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String]) -> Result<()> {
@@ -58,20 +75,19 @@ pub(super) fn validate(value: &Value, field: &'static str, opponents: &[String])
         if s.is_empty() || raw.chars().any(char::is_control) || raw.len() > 4096 {
             return Err(invalid(field, "prose"));
         }
-        if contains(
-            &s,
-            &[
-                "冬眠",
-                "とうみん",
-                "トウミン",
-                "眠らせ",
-                "眠らす",
-                "相手を寝か",
-                "全員を休ま",
-                "行動不能",
-                "全員の動きを止",
-            ],
-        ) {
+        if banned_card(&s)
+            || contains(
+                &s,
+                &[
+                    "眠らせ",
+                    "眠らす",
+                    "相手を寝か",
+                    "全員を休ま",
+                    "行動不能",
+                    "全員の動きを止",
+                ],
+            )
+        {
             return Err(invalid(field, "forbidden_action"));
         }
         if numeric(&s)

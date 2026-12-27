@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{
-    BAD, Examples, Metric, Result, Snapshot, Source, Target, add, count, name, number, rows,
+    BAD, EvidenceUse, Examples, Metric, Result, Snapshot, Source, Target, add, count, name, number,
+    rows,
 };
 
 fn signs(value: &Value) -> Result<[u64; 4]> {
@@ -59,8 +60,12 @@ impl Comparison<'_> {
             opponent: Some(self.other),
             local: Vec::new(),
         };
-        let eligible = contrast.is_some_and(|d| d != 0.0);
-        let (support, counter) = if eligible {
+        let usage = match contrast {
+            None => EvidenceUse::Uncompared,
+            Some(0.0) => EvidenceUse::Context,
+            Some(_) => EvidenceUse::Action,
+        };
+        let (support, counter) = if usage == EvidenceUse::Action {
             let support = examples.pair(row.get(pro), "support")?;
             if support.is_null() {
                 return Err(BAD);
@@ -86,11 +91,11 @@ impl Comparison<'_> {
                 "unit":format!("差（{}）",metric.unit()),"examples":examples.local}),
                 opponent: Some(self.display.to_owned()),
                 metric: Some(metric),
-                eligible,
+                usage,
             },
         )?;
         Ok(
-            json!({"ref":id,"metric":metric.key(),"use":eligible,"ahead":group(ahead)?,"behind":group(behind)?,
+            json!({"ref":id,"metric":metric.key(),"use":usage == EvidenceUse::Action,"ahead":group(ahead)?,"behind":group(behind)?,
             "contrast":contrast,"within":signs(row.get("within").ok_or(BAD)?)?,"omit":signs(row.get("omit").ok_or(BAD)?)?,
             "support":support,"counter":counter}),
         )

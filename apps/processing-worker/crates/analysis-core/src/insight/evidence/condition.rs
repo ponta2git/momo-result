@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{
-    BAD, Examples, Metric, Result, Snapshot, Source, Target, add, count, name, number, rows,
+    BAD, EvidenceUse, Examples, Metric, Result, Snapshot, Source, Target, add, count, name, number,
+    rows,
 };
 
 fn condition(row: &Value) -> Result<(&'static str, &'static str)> {
@@ -85,7 +86,11 @@ fn material(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("uncompared");
-    let eligible = metric.is_some() && matches!(state, "primary" | "secondary" | "common");
+    let usage = match (metric, state) {
+        (None, _) => EvidenceUse::Uncompared,
+        (Some(_), "primary" | "secondary" | "common") => EvidenceUse::Action,
+        (Some(_), _) => EvidenceUse::Context,
+    };
     let (support, counter, examples) = if let Some(m) = metric {
         let mut pairs = Examples {
             target,
@@ -133,11 +138,11 @@ fn material(
             citation: json!({"id":id,"label":condition_label,"comparison":comparison,"groups":groups,"unit":unit,"examples":examples}),
             opponent: None,
             metric,
-            eligible,
+            usage,
         },
     )?;
     Ok(json!({
-        "ref":id,"condition":condition_label,"split":split,"n":sizes,"use":eligible,"state":state,
+        "ref":id,"condition":condition_label,"split":split,"n":sizes,"use":usage == EvidenceUse::Action,"state":state,
         "reason":row.get("reason").and_then(Value::as_str),"class":row.get("classification").and_then(Value::as_str),
         "acrossEvents":row.get("eventSupport").and_then(Value::as_str),
         "events":row.get("eventCount").and_then(Value::as_u64),

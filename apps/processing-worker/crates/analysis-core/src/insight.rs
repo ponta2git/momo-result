@@ -19,7 +19,8 @@ use crate::{
     contract::{ARTIFACT_VALIDATION_CONTRACT_ID, ScopeRef},
 };
 
-const VERSION: &str = "review-insight-v2";
+/// Shared version of the generation material and the validated reading.
+pub const VERSION: &str = "review-insight-v2";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -28,7 +29,7 @@ pub enum Rules {
     Momotetsu2OneYear,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Map {
     #[serde(rename = "東日本")]
     East,
@@ -94,7 +95,16 @@ struct Source {
     citation: Value,
     opponent: Option<String>,
     metric: Option<Metric>,
-    eligible: bool,
+    usage: EvidenceUse,
+}
+
+/// A measured tie and an unavailable comparison can both justify a hold,
+/// but only the former contains evidence of an actual comparison.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EvidenceUse {
+    Uncompared,
+    Context,
+    Action,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

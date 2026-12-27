@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{Metric, Prepared, Reading, Rejection, Source, schema};
+use super::{EvidenceUse, Metric, Prepared, Reading, Rejection, Source, schema};
 
+mod claims;
 mod prose;
 
 type Result<T> = std::result::Result<T, Rejection>;
@@ -27,7 +28,9 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 fn fold(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}' | '\u{feff}'))
+        .filter(|c| {
+            !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+        })
         .map(|c| match c {
             '！'..='～' => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
             _ => c,
@@ -37,46 +40,6 @@ fn fold(value: &str) -> String {
 
 fn contains(text: &str, cues: &[&str]) -> bool {
     cues.iter().any(|cue| text.contains(cue))
-}
-
-fn mentions(metric: Metric, words: &str) -> bool {
-    match metric {
-        Metric::Revenue => words.contains("収益"),
-        Metric::Destination => contains(words, &["到着", "先着", "目的地に着"]),
-        Metric::Minus => contains(words, &["赤マス", "マイナス駅"]),
-        Metric::Shop => contains(words, &["売り場", "売場"]),
-    }
-}
-
-fn claim(prepared: &Prepared, ids: &[&str], words: &str, field: &'static str) -> Result<()> {
-    let sources = ids
-        .iter()
-        .filter_map(|key| prepared.sources.get(*key))
-        .collect::<Vec<_>>();
-    let measured = [
-        Metric::Revenue,
-        Metric::Destination,
-        Metric::Minus,
-        Metric::Shop,
-    ]
-    .into_iter()
-    .any(|m| mentions(m, words));
-    let matching = |s: &&Source| !measured || s.metric.is_some_and(|m| mentions(m, words));
-    if measured && sources.iter().any(|s| s.metric.is_some()) && !sources.iter().any(matching) {
-        return Err(invalid(field, "metric_mismatch"));
-    }
-    for opponent in &prepared.opponents {
-        if words.contains(opponent)
-            && !sources
-                .iter()
-                .copied()
-                .filter(matching)
-                .any(|s| s.opponent.as_ref() == Some(opponent))
-        {
-            return Err(invalid(field, "opponent_mismatch"));
-        }
-    }
-    Ok(())
 }
 
 fn references<'a>(
@@ -100,7 +63,7 @@ fn references<'a>(
             if !seen.insert(id) {
                 return Err(invalid(field, "duplicate_reference"));
             }
-            if actionable && !source.eligible {
+            if actionable && source.usage != EvidenceUse::Action {
                 return Err(invalid(field, "insufficient_evidence"));
             }
             Ok(id)
@@ -133,7 +96,7 @@ fn reviews(prepared: &Prepared, items: &[Value]) -> Result<()> {
         {
             return Err(invalid("reviews", "condition_mismatch"));
         }
-        claim(prepared, &ids, text(item, "judgment"), "reviews")?;
+        claims::check(prepared, &ids, text(item, "judgment"), "reviews")?;
     }
     Ok(())
 }
@@ -168,7 +131,7 @@ fn layout(answer: &Value) -> &'static str {
 
 fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> {
     let evidence = references(prepared, list(answer, "evidence"), "evidence", true)?;
-    claim(
+    claims::check(
         prepared,
         &evidence,
         text(answer, "observation"),
@@ -185,7 +148,7 @@ fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> 
         if !refs.iter().all(|id| evidence.contains(id)) {
             return Err(invalid("actions", "unrelated_reference"));
         }
-        claim(prepared, &refs, text(action, "basis"), "basis")?;
+        claims::check(prepared, &refs, text(action, "basis"), "basis")?;
         if !distinct.insert(label(action, "choose")) {
             return Err(invalid("actions", "duplicate_action"));
         }
@@ -231,7 +194,7 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading> {
         proposal(prepared, &answer)?
     } else {
         let refs = references(prepared, list(&answer, "holdRefs"), "holdRefs", false)?;
-        claim(prepared, &refs, text(&answer, "hold"), "hold")?;
+        claims::check(prepared, &refs, text(&answer, "hold"), "hold")?;
         refs
     };
     let citations = ids

@@ -294,6 +294,154 @@ fn no_group_supports_a_hold_but_never_an_action() -> Result<(), PrepareError> {
 }
 
 #[test]
+fn a_second_measured_difference_needs_its_own_evidence() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    for (path, invalid, valid) in [
+        (
+            "/answer/observation",
+            "ハルを上回った試合では到着回数が多く、マイナス駅の回数が少なめでした。",
+            "ハルを上回った試合では、到着回数と物件収益順位の差が有利でした。",
+        ),
+        (
+            "/answer/actions/0/basis",
+            "ハルとの到着差とカード売り場の利用回数に注目します。",
+            "ハルとの到着差を重視し、売り場を経由する余裕を見ます。",
+        ),
+    ] {
+        let mut raw = proposal(&prepared);
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(invalid);
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(
+            result.err().map(|e| e.code),
+            Some("metric_mismatch"),
+            "{path}"
+        );
+        *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!(valid);
+        let accepted = prepared.validate(prepared.binding(), &raw);
+        assert!(
+            accepted.is_ok(),
+            "valid distinct facts or tactical use: {accepted:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn opponent_metrics_cannot_be_swapped_within_one_field() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.pointer_mut("/answer/evidence")
+        .ok_or(PrepareError::Evidence)? = json!(["X-D", "Z-R"]);
+    for invalid in [
+        "ハルとの収益順位の差と、ソラとの到着回数の差が目立ちました。",
+        "ハルとの収益順位差とソラとの到着回数の差が目立ちました。",
+        "到着回数はソラより多く、物件収益順位の差はハルより有利でした。",
+        "ハルを上回った試合では、収益順位の差が、ソラを上回った試合では、到着回数の差が目立ちました。",
+        "ソラとハルとの到着回数の差が目立ちました。",
+    ] {
+        *raw.pointer_mut("/answer/observation")
+            .ok_or(PrepareError::Evidence)? = json!(invalid);
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(
+            result.err().map(|e| e.code),
+            Some("opponent_mismatch"),
+            "{invalid}"
+        );
+    }
+    for valid in [
+        "ハルとの到着回数の差と、ソラとの収益順位の差が目立ちました。",
+        "ハルとの到着回数の差とソラとの収益順位差が目立ちました。",
+        "到着回数はハルより多く、物件収益順位の差はソラより有利でした。",
+        "ハルを上回った試合では、到着回数の差が、ソラを上回った試合では、収益順位の差が目立ちました。",
+    ] {
+        *raw.pointer_mut("/answer/observation")
+            .ok_or(PrepareError::Evidence)? = json!(valid);
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert!(result.is_ok(), "matched evidence: {result:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn overlapping_names_are_resolved_before_checking_their_citations() -> Result<(), PrepareError> {
+    let mut scenario = trial();
+    scenario
+        .target
+        .names
+        .insert("local-player-2".into(), "ハルカ".into());
+    let prepared = scenario.prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.pointer_mut("/answer/observation")
+        .ok_or(PrepareError::Evidence)? =
+        json!("ハルカを上回った試合では、到着回数の差が有利でした。");
+    let wrong = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(wrong.err().map(|e| e.code), Some("opponent_mismatch"));
+    *raw.pointer_mut("/answer/evidence")
+        .ok_or(PrepareError::Evidence)? = json!(["Y-D"]);
+    *raw.pointer_mut("/answer/actions/0/refs")
+        .ok_or(PrepareError::Evidence)? = json!(["Y-D"]);
+    *raw.pointer_mut("/answer/actions/0/basis")
+        .ok_or(PrepareError::Evidence)? = json!("ハルカとの到着差に注目しています。");
+    let accepted = prepared.validate(prepared.binding(), &raw);
+    assert!(
+        accepted.is_ok(),
+        "a distinct shorter name need not be cited: {accepted:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_missing_comparison_does_not_establish_a_tie() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+        "status":"hold","hold":"銀次の被害がある試合では差がありません。",
+        "holdRefs":["H5"],"check":"次に被害の有無を確認します。"
+    });
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(result.err().map(|e| e.code), Some("insufficient_evidence"));
+    for reason in [
+        "銀次の被害がある試合が少なく、差がないとは言えません。",
+        "銀次の被害がある試合がなく、到着回数の差を確かめられません。",
+    ] {
+        *raw.pointer_mut("/answer/hold")
+            .ok_or(PrepareError::Evidence)? = json!(reason);
+        let abstention = prepared.validate(prepared.binding(), &raw);
+        assert!(abstention.is_ok(), "valid abstention: {abstention:?}");
+    }
+    *raw.pointer_mut("/answer/hold")
+        .ok_or(PrepareError::Evidence)? = json!("ハルとのマイナス駅の回数には差がありません。");
+    *raw.pointer_mut("/answer/holdRefs")
+        .ok_or(PrepareError::Evidence)? = json!(["X-M"]);
+    let tie = prepared.validate(prepared.binding(), &raw);
+    assert!(tie.is_ok(), "actual tie: {tie:?}");
+    Ok(())
+}
+
+#[test]
+fn the_banned_card_is_rejected_across_scripts_and_separators() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    for name in [
+        "冬・眠",
+        "ﾄｳﾐﾝ",
+        "冬\u{200d}眠",
+        "とうミン",
+        "ト・ウ・ミ・ン",
+    ] {
+        *raw.pointer_mut("/answer/actions/0/choose")
+            .ok_or(PrepareError::Evidence)? = json!(format!("{name}カードを使う"));
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(
+            result.err().map(|e| e.code),
+            Some("forbidden_action"),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_hint_falls_back_without_losing_the_hands() -> Result<(), PrepareError> {
     let prepared = trial().prepare()?;
     let mut raw = proposal(&prepared);

@@ -2171,7 +2171,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3538,7 +3538,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3635,7 +3635,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3730,7 +3730,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3826,7 +3826,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3932,25 +3932,25 @@ export interface components {
                 matchIndex: number;
                 playedAt: null | string;
                 players: {
+                    memberId: string;
+                    rank: number;
+                    previousRank: null | number;
+                    revenueAssetRate: null | number;
+                    revenueManYen: number;
+                    revenueRank: null | number;
+                    totalAssetsManYen: number;
                     cumulativeAverageAfter: number;
                     cumulativeAverageBefore: null | number;
                     cumulativeAverageDelta: null | number;
                     /** @enum {string} */
                     cumulativeAverageDirection: "first_observation" | "improved" | "declined" | "unchanged";
-                    memberId: string;
-                    previousRank: null | number;
-                    rank: number;
-                    revenueAssetRate: null | number;
-                    revenueManYen: number;
-                    revenueRank: null | number;
-                    totalAssetsManYen: number;
                     displayName: string;
                 }[];
                 ownerMemberId: string;
             };
             matchId: string;
             /** @constant */
-            schemaVersion: 1;
+            schemaVersion: 2;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -3980,7 +3980,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3997,7 +3997,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4011,7 +4011,7 @@ export interface components {
             match: null;
             matchId: string;
             /** @constant */
-            schemaVersion: 1;
+            schemaVersion: 2;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -4088,7 +4088,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4211,7 +4211,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4254,7 +4254,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4289,273 +4289,9 @@ export interface components {
         SeriesAnalysisRecalculationRequest: {
             gameTitleId: string;
         };
-        /** Series Analysis Review Resource v7 */
         SeriesAnalysisReviewV3Response: {
-            baseline: {
-                matchCount: number;
-                playerCount: number;
-                /** @enum {string} */
-                qualityStatus: "ok" | "reference" | "no_target";
-            };
-            commonPlaybookTopics: {
-                /** @enum {string} */
-                category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                detail: string;
-                heading: string;
-                playerIds: string[];
-                topicId: string;
-            }[];
-            dataQuality: {
-                items: {
-                    denominator: number;
-                    hasTies: boolean;
-                    memberId: string;
-                    metricId: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    targetCount: number;
-                    displayName: string;
-                }[];
-                summary: {
-                    noTargetCount: number;
-                    okCount: number;
-                    referenceCount: number;
-                };
-            };
-            playbookByPlayer: {
-                comparisons: {
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    classification: null | ("reproduce" | "revise" | "verify");
-                    eventCount: number;
-                    eventSupport: null | ("consistent" | "small_group" | "event_dependent");
-                    examples: null | {
-                        counter: null | {
-                            negative: {
-                                matchId: string;
-                                matchIndex: number;
-                                playedAt: string;
-                                rank: number;
-                                value: number;
-                            };
-                            positive: {
-                                matchId: string;
-                                matchIndex: number;
-                                playedAt: string;
-                                rank: number;
-                                value: number;
-                            };
-                        };
-                        supporting: {
-                            negative: {
-                                matchId: string;
-                                matchIndex: number;
-                                playedAt: string;
-                                rank: number;
-                                value: number;
-                            };
-                            positive: {
-                                matchId: string;
-                                matchIndex: number;
-                                playedAt: string;
-                                rank: number;
-                                value: number;
-                            };
-                        };
-                    };
-                    metrics: {
-                        /** @enum {string} */
-                        decision: "selected" | "tie_break" | "weaker" | "below_threshold" | "non_positive" | "weak_symptom";
-                        effectEstimate: number;
-                        eventDirections: {
-                            favorable: number;
-                            tied: number;
-                            total: number;
-                            unfavorable: number;
-                        };
-                        /** @enum {string} */
-                        metricId: "playbook.driver.revenueRankScore" | "playbook.driver.destinationCount" | "playbook.driver.minusStationAvoidance" | "playbook.driver.cardShopCount";
-                        minimumEffect: number;
-                        negativeMean: number;
-                        pairs: {
-                            favorable: number;
-                            tied: number;
-                            total: number;
-                            unfavorable: number;
-                        };
-                        positiveMean: number;
-                        withinEventEffect: null | number;
-                        withinEventPairs: {
-                            favorable: number;
-                            tied: number;
-                            total: number;
-                            unfavorable: number;
-                        };
-                    }[];
-                    negative: {
-                        both: number;
-                        count: number;
-                        ginjiOnly: number;
-                        minusOnly: number;
-                    };
-                    playOrder: null | number;
-                    positive: {
-                        both: number;
-                        count: number;
-                        ginjiOnly: number;
-                        minusOnly: number;
-                    };
-                    sharedWithRepresentative: null | number;
-                    /** @enum {string} */
-                    split: "win" | "podium";
-                    /** @enum {string} */
-                    status: "primary" | "secondary" | "related" | "common" | "limit" | "weak_symptom" | "no_driver";
-                    symptomDifference: number;
-                }[];
-                player: {
-                    memberId: string;
-                    displayName: string;
-                };
-                primaryCard: null | {
-                    actionAdviceScore: number;
-                    actionHypothesis: string;
-                    avoidAction: string;
-                    cardId: string;
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    /** @enum {string} */
-                    classification: "reproduce" | "revise" | "verify";
-                    conditionCoverage: {
-                        distinctMatchCount: number;
-                        overlappingMatchCount: number;
-                    };
-                    dataReason: string;
-                    evidence: [
-                        {
-                            denominator: number;
-                            label: string;
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "rate" | "score";
-                            value: number;
-                        },
-                        {
-                            confidenceHigh: null | number;
-                            confidenceLow: null | number;
-                            denominator: number;
-                            effectEstimate: number;
-                            label: string;
-                            method: null | "event_cluster_bootstrap_v1";
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            stability: null | number;
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            supportCount: number;
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "score" | "count";
-                            value: number;
-                        }
-                    ];
-                    /** @enum {string} */
-                    evidenceStrength: "high" | "medium" | "low";
-                    heading: string;
-                    plainReason: string;
-                    postMatchCheck: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    recommendedAction: string;
-                    relatedCategories: ("revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident")[];
-                    /** @enum {string} */
-                    stabilityBand: "high" | "medium" | "low";
-                    supportCount: number;
-                    targetCount: number;
-                    triggerCondition: string;
-                };
-                secondaryCards: {
-                    actionAdviceScore: number;
-                    actionHypothesis: string;
-                    avoidAction: string;
-                    cardId: string;
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    /** @enum {string} */
-                    classification: "reproduce" | "revise" | "verify";
-                    conditionCoverage: {
-                        distinctMatchCount: number;
-                        overlappingMatchCount: number;
-                    };
-                    dataReason: string;
-                    evidence: [
-                        {
-                            denominator: number;
-                            label: string;
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "rate" | "score";
-                            value: number;
-                        },
-                        {
-                            confidenceHigh: null | number;
-                            confidenceLow: null | number;
-                            denominator: number;
-                            effectEstimate: number;
-                            label: string;
-                            method: null | "event_cluster_bootstrap_v1";
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            stability: null | number;
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            supportCount: number;
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "score" | "count";
-                            value: number;
-                        }
-                    ];
-                    /** @enum {string} */
-                    evidenceStrength: "high" | "medium" | "low";
-                    heading: string;
-                    plainReason: string;
-                    postMatchCheck: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    recommendedAction: string;
-                    relatedCategories: ("revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident")[];
-                    /** @enum {string} */
-                    stabilityBand: "high" | "medium" | "low";
-                    supportCount: number;
-                    targetCount: number;
-                    triggerCondition: string;
-                }[];
-                uncompared: {
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    negativeCount: null | number;
-                    playOrder: null | number;
-                    positiveCount: null | number;
-                    /** @enum {string} */
-                    reason: "no_matches" | "too_few" | "one_sided" | "insufficient_orders" | "tied_orders";
-                    /** @enum {string} */
-                    split: "win" | "podium";
-                }[];
-            }[];
             /** @constant */
-            schemaVersion: 7;
+            schemaVersion: 8;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -4581,11 +4317,143 @@ export interface components {
                 seasonMasterId: string;
                 displayName: string;
             };
+            players: {
+                memberId: string;
+                /** @enum {string} */
+                status: "ready" | "not_generated" | "unsupported" | "reserved" | "generating" | "failed" | "budget_shortfall";
+                current: {
+                    readingId: string;
+                    answer: {
+                        headline: string;
+                        observation: string;
+                        mechanism: string;
+                        reasoning: string;
+                        alternative: string;
+                        question: string;
+                        limitations: string;
+                        check: string;
+                        /** @enum {string} */
+                        status: "proposal";
+                        /** @enum {string} */
+                        presentation: "single" | "branch" | "tradeoff" | "list";
+                        actions: {
+                            when: string;
+                            goal: string;
+                            choose: string;
+                            benefit: string;
+                            concession: string;
+                            watch: string;
+                            switch: string;
+                            refs: string[];
+                        }[];
+                        evidence: string[];
+                    } | {
+                        hold: string;
+                        check: string;
+                        /** @enum {string} */
+                        status: "hold";
+                        holdRefs: string[];
+                    };
+                    citations: {
+                        id: string;
+                        label: string;
+                        comparison: string;
+                        unit: string;
+                        groups: {
+                            label: string;
+                            count: number;
+                            mean: number | null;
+                        }[];
+                        examples: {
+                            /** @enum {string} */
+                            kind: "support" | "counter";
+                            matchId: string;
+                            matchIndex: number;
+                            playedAt: string;
+                            rank: number;
+                            value: number;
+                            opponentRank: number | null;
+                            opponentValue: number | null;
+                        }[];
+                    }[];
+                } | null;
+                previous: {
+                    artifact: {
+                        algorithmVersion: string;
+                        artifactId: string;
+                        /** @constant */
+                        artifactSchemaVersion: 16;
+                        gameTitleId: string;
+                        inputRevision: string;
+                        publishedAt: string;
+                        radarBasisCreatedAt: string | null;
+                        radarBasisAppliedAt: string | null;
+                    };
+                    matchCount: number;
+                    reading: {
+                        readingId: string;
+                        answer: {
+                            headline: string;
+                            observation: string;
+                            mechanism: string;
+                            reasoning: string;
+                            alternative: string;
+                            question: string;
+                            limitations: string;
+                            check: string;
+                            /** @enum {string} */
+                            status: "proposal";
+                            /** @enum {string} */
+                            presentation: "single" | "branch" | "tradeoff" | "list";
+                            actions: {
+                                when: string;
+                                goal: string;
+                                choose: string;
+                                benefit: string;
+                                concession: string;
+                                watch: string;
+                                switch: string;
+                                refs: string[];
+                            }[];
+                            evidence: string[];
+                        } | {
+                            hold: string;
+                            check: string;
+                            /** @enum {string} */
+                            status: "hold";
+                            holdRefs: string[];
+                        };
+                        citations: {
+                            id: string;
+                            label: string;
+                            comparison: string;
+                            unit: string;
+                            groups: {
+                                label: string;
+                                count: number;
+                                mean: number | null;
+                            }[];
+                            examples: {
+                                /** @enum {string} */
+                                kind: "support" | "counter";
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                                opponentRank: number | null;
+                                opponentValue: number | null;
+                            }[];
+                        }[];
+                    };
+                } | null;
+                displayName: string;
+            }[];
             artifact: {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 15;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;

@@ -310,6 +310,8 @@ function SeriesComparisonPageContent() {
                       onOutlookPairChange={filters.updateOutlookPair}
                       ownerMetric={filters.selection.ownerMetric}
                       onOwnerMetricChange={filters.updateOwnerMetric}
+                      reviewDefaultMemberId={filters.reviewDefaultMemberId}
+                      onReviewMemberChange={filters.updateReviewMember}
                       expectedRankGapMemberId={filters.selection.expectedRankGapMemberId}
                       onExpectedRankGapMemberChange={filters.updateExpectedRankGapMember}
                       activeView={filters.activeView}

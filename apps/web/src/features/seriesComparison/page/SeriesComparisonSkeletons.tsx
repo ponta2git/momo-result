@@ -106,20 +106,17 @@ export function AnalysisSectionsSkeleton({ view }: { view: AnalysisViewId }) {
   );
 }
 
-/** Mirrors the four player columns that always follow the review help action. */
 export function ReviewSkeleton() {
   return (
-    <div aria-hidden="true" className="grid gap-6">
-      <div className="flex justify-end">
-        <Skeleton className="h-11 w-32 max-w-full pointer-fine:h-9" />
-      </div>
-      <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
-        {["first", "second", "third", "fourth"].map((player) => (
-          <div className="grid min-w-0 content-start gap-2" key={player}>
-            <Skeleton className="h-5 w-24 max-w-full" />
-            <Skeleton className="min-h-48" />
-          </div>
-        ))}
+    <div aria-hidden="true" className="grid min-w-0 gap-6">
+      <Skeleton className="h-11 w-80 max-w-full pointer-fine:h-9" />
+      <div className="grid min-w-0 gap-2 lg:grid-cols-2 lg:gap-8">
+        <div className="grid content-start gap-3">
+          <Skeleton className="h-5 w-32 max-w-full" />
+          <Skeleton className="h-7 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </div>
+        <Skeleton className="min-h-48" />
       </div>
     </div>
   );

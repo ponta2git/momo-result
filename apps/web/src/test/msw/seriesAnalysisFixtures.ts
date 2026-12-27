@@ -3,8 +3,8 @@ import type {
   SeriesAnalysisDrilldownV3,
   SeriesAnalysisMatchContextV3,
   SeriesAnalysisOptionsResponse,
-  SeriesAnalysisPlaybookComparison,
-  SeriesAnalysisPlaybookUncompared,
+  ReviewPlayer,
+  ReviewReading,
   SeriesAnalysisStatusResponse,
   SeriesComparisonAggregate,
   SeriesComparisonReviewV3,
@@ -14,9 +14,9 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v21",
+  algorithmVersion: "series-analysis-v22",
   artifactId: "artifact-current",
-  artifactSchemaVersion: 15,
+  artifactSchemaVersion: 16,
   gameTitleId: "gt_momotetsu_2",
   inputRevision: "12",
   publishedAt: "2026-08-09T01:02:03.000Z",
@@ -623,456 +623,161 @@ export function makeSeriesAnalysisAggregate(
   });
 }
 
-export function reviewMatch(matchIndex: number, rank: 1 | 2 | 3 | 4, value: number) {
-  return {
-    matchId: `match-${matchIndex}`,
-    matchIndex,
-    playedAt: `2026-07-${String(matchIndex).padStart(2, "0")}T12:00:00.000Z`,
-    rank,
-    value,
-  };
-}
-
-function reviewCounts(favorable: number, tied: number, unfavorable: number) {
-  return { favorable, tied, unfavorable, total: favorable + tied + unfavorable };
-}
-
-function missingPodiumComparison(
-  category: SeriesAnalysisPlaybookUncompared["category"],
-  reason: SeriesAnalysisPlaybookUncompared["reason"],
-  positiveCount: number | null,
-  negativeCount: number | null,
-): SeriesAnalysisPlaybookUncompared {
-  return { category, split: "podium", playOrder: null, positiveCount, negativeCount, reason };
-}
-
-function reviewUncompared(comparisons: readonly SeriesAnalysisPlaybookComparison[] = []) {
-  return [
-    missingPodiumComparison("assets", "one_sided", 0, 3),
-    missingPodiumComparison("playOrder", "insufficient_orders", null, null),
-    missingPodiumComparison("ginji", "too_few", 1, 1),
-    missingPodiumComparison("recovery", "one_sided", 3, 0),
-    missingPodiumComparison("destinationPositive", "one_sided", 6, 0),
-  ].filter(({ category }) => !comparisons.some((comparison) => comparison.category === category));
-}
-
-function weakDestinationComparison(): SeriesAnalysisPlaybookComparison {
-  const comparison = secondaryComparison("destination");
-  comparison.status = "weak_symptom";
-  comparison.symptomDifference = 0;
-  comparison.classification = null;
-  comparison.eventSupport = null;
-  comparison.examples = null;
-  for (const metric of comparison.metrics) metric.decision = "weak_symptom";
-  return comparison;
-}
-
-export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
-  return {
-    artifact: analysisArtifact,
-    baseline: { matchCount: 12, playerCount: 1, qualityStatus: "ok" },
-    commonPlaybookTopics: [],
-    dataQuality: { items: [], summary: quality },
-    playbookByPlayer: [
-      {
-        comparisons: [
-          {
-            category: "revenue",
-            classification: "verify",
-            eventCount: 3,
-            eventSupport: "consistent",
-            examples: {
-              supporting: { positive: reviewMatch(1, 1, 2), negative: reviewMatch(3, 3, 0) },
-              counter: { positive: reviewMatch(4, 1, 1), negative: reviewMatch(7, 2, 2) },
-            },
-            metrics: [
-              {
-                decision: "selected",
-                effectEstimate: 0.5,
-                eventDirections: reviewCounts(1, 0, 1),
-                metricId: "playbook.driver.destinationCount",
-                minimumEffect: 0.3,
-                negativeMean: 1,
-                pairs: reviewCounts(4, 1, 1),
-                positiveMean: 7 / 3,
-                withinEventEffect: 0,
-                withinEventPairs: reviewCounts(1, 0, 1),
-              },
-              {
-                decision: "tie_break",
-                effectEstimate: 0.5,
-                eventDirections: reviewCounts(1, 1, 0),
-                metricId: "playbook.driver.minusStationAvoidance",
-                minimumEffect: 0.5,
-                negativeMean: 1.5,
-                pairs: reviewCounts(3, 3, 0),
-                positiveMean: 1,
-                withinEventEffect: 0.5,
-                withinEventPairs: reviewCounts(1, 1, 0),
-              },
-              {
-                decision: "below_threshold",
-                effectEstimate: 1 / 6,
-                eventDirections: reviewCounts(0, 1, 1),
-                metricId: "playbook.driver.cardShopCount",
-                minimumEffect: 0.5,
-                negativeMean: 1,
-                pairs: reviewCounts(3, 1, 2),
-                positiveMean: 4 / 3,
-                withinEventEffect: -0.5,
-                withinEventPairs: reviewCounts(0, 1, 1),
-              },
-            ],
-            negative: { count: 2, ginjiOnly: 0, minusOnly: 2, both: 0 },
-            playOrder: null,
-            positive: { count: 3, ginjiOnly: 0, minusOnly: 3, both: 0 },
-            sharedWithRepresentative: null,
-            split: "win",
-            status: "primary",
-            symptomDifference: 4 / 15,
-          },
-          {
-            category: "accident",
-            classification: "reproduce",
-            eventCount: 4,
-            eventSupport: "consistent",
-            examples: {
-              supporting: { positive: reviewMatch(7, 2, 2), negative: reviewMatch(10, 4, 0) },
-              counter: null,
-            },
-            metrics: [
-              {
-                decision: "weaker",
-                effectEstimate: 1 / 3,
-                eventDirections: reviewCounts(2, 0, 1),
-                metricId: "playbook.driver.revenueRankScore",
-                minimumEffect: 0.3,
-                negativeMean: 3,
-                pairs: reviewCounts(10, 0, 5),
-                positiveMean: 1.8,
-                withinEventEffect: 0.5,
-                withinEventPairs: reviewCounts(3, 0, 1),
-              },
-              {
-                decision: "selected",
-                effectEstimate: 0.8,
-                eventDirections: reviewCounts(2, 1, 0),
-                metricId: "playbook.driver.destinationCount",
-                minimumEffect: 0.3,
-                negativeMean: 0,
-                pairs: reviewCounts(12, 3, 0),
-                positiveMean: 1.8,
-                withinEventEffect: 0.75,
-                withinEventPairs: reviewCounts(3, 1, 0),
-              },
-            ],
-            negative: { count: 3, ginjiOnly: 1, minusOnly: 2, both: 0 },
-            playOrder: null,
-            positive: { count: 5, ginjiOnly: 1, minusOnly: 4, both: 0 },
-            sharedWithRepresentative: 5,
-            split: "podium",
-            status: "related",
-            symptomDifference: 5 / 24,
-          },
-          weakDestinationComparison(),
-        ],
-        uncompared: reviewUncompared(),
-        player,
-        primaryCard: {
-          actionAdviceScore: 0.64,
-          actionHypothesis: "収益先行時は目的地0回で終えない。",
-          avoidAction: "収益だけで安全と見ない。",
-          cardId: "playbook:member_ponta:revenue",
-          category: "revenue",
-          classification: "verify",
-          conditionCoverage: { distinctMatchCount: 8, overlappingMatchCount: 5 },
-          dataReason: "収益上位5戦のうち2戦は勝ち切れていません。",
-          evidence: [
-            {
-              denominator: 12,
-              label: "条件内と本人基準の差",
-              metricId: "playbook.revenue.winRateDifference",
-              qualityStatus: "reference",
-              stabilityBand: "low",
-              targetCount: 5,
-              unit: "rate",
-              value: 0.266667,
-            },
-            {
-              confidenceHigh: null,
-              confidenceLow: null,
-              denominator: 5,
-              effectEstimate: 0.5,
-              label: "目的地回数差",
-              method: null,
-              metricId: "playbook.driver.destinationCount",
-              qualityStatus: "reference",
-              stabilityBand: "low",
-              targetCount: 5,
-              stability: null,
-              supportCount: 2,
-              unit: "count",
-              value: 1.333333,
-            },
-          ],
-          evidenceStrength: "low",
-          heading: "収益先行時の目的地",
-          plainReason: "収益だけでは順位を取り切れない試合があります。",
-          postMatchCheck: "収益上位時に目的地への到着回数と勝てたかを振り返る。",
-          qualityStatus: "reference",
-          recommendedAction: "目的地への到着を優先する。",
-          relatedCategories: ["accident"],
-          stabilityBand: "low",
-          supportCount: 2,
-          targetCount: 5,
-          triggerCondition: "収益で上位だが目的地到着がないとき。",
-        },
-        secondaryCards: [],
-      },
-    ],
-    schemaVersion: 7,
-    scope,
-  };
-}
-
 const fourPlayerReviewPlayers = [
   { displayName: "いーゆー", memberId: "member_eu" },
   { displayName: "ぽんた", memberId: "member_ponta" },
   { displayName: "あかねまみ", memberId: "member_akane_mami" },
   { displayName: "おーたか", memberId: "member_otaka" },
 ] as const;
-const secondaryReviewCategories = ["destination", "recovery"] as const;
 
-function secondaryComparison(
-  category: (typeof secondaryReviewCategories)[number],
-): SeriesAnalysisPlaybookComparison {
-  const useRank = category === "destination";
+function makeReading(readingId: string, tradeoff = false): ReviewReading {
+  const refs = ["arrival"];
   return {
-    category,
-    classification: "verify",
-    eventCount: useRank ? 4 : 3,
-    eventSupport: useRank ? "consistent" : "small_group",
-    examples: {
-      supporting: {
-        positive: reviewMatch(11, 2, useRank ? 3 : 0),
-        negative: useRank ? reviewMatch(10, 4, 4) : reviewMatch(3, 3, 1),
-      },
-      counter: useRank ? { positive: reviewMatch(11, 2, 3), negative: reviewMatch(3, 3, 1) } : null,
+    readingId,
+    answer: {
+      status: "proposal",
+      presentation: tradeoff ? "tradeoff" : "branch",
+      headline: tradeoff
+        ? "近道に入る前に、赤マスの後に残る資金を考える"
+        : "先着の見込みが変わるときにカードを切る",
+      observation: "勝った試合では、ほかの試合より目的地への到着が多い傾向があります。",
+      mechanism:
+        "相手より先に到着できれば、自分が援助金を得るうえに、相手がその資金を使って物件を買う機会も減らせます。",
+      reasoning: tradeoff
+        ? "赤マスで資金を失うと、次の目的地を追うカードまで買えなくなるかもしれません。近道を急ぐ価値は、損をした後に何を買えるかで変わります。"
+        : "相手に先着されれば目的地は変わります。距離を詰めても先着できないなら、次の目的地を追うためにカードを残す価値があります。",
+      alternative:
+        "移動手段に余裕があったからこそ、到着を重ねられたとも考えられます。代わりのカードが残るなら、今回の先着を優先しやすくなります。",
+      question: tradeoff
+        ? "相手が迫っています。赤マスに止まっても移動カードを買える余裕がありますか？"
+        : "カードを使うと、相手の手番より先に目的地へ届きそうですか？",
+      check: "到着回数と最終順位の関係を振り返ってみましょう。",
+      limitations: "手札や経路は記録していないため、どの移動手段が有利だったかは分かりません。",
+      evidence: refs,
+      actions: [
+        {
+          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "カードを使えば先着を狙える",
+          goal: "優勝を狙う",
+          choose: tradeoff ? "近道で目的地を狙う" : "移動カードで目的地へ向かう",
+          benefit: "援助金を自分の物件購入に使えます。",
+          concession: tradeoff
+            ? "赤マスに止まると買い物の資金が減ります。"
+            : "外すと次の移動手段が減ります。",
+          watch: "相手の次の手番で先着されそうかを見ます。",
+          switch: "先着されたら、新しい目的地までの距離を見直します。",
+          refs,
+        },
+        {
+          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "使っても先着は難しい",
+          goal: "下位を避ける",
+          choose: tradeoff ? "青マスに止まれる道を選ぶ" : "カードを残して赤マスを避ける",
+          benefit: "次の目的地を追う準備ができます。",
+          concession: "相手に援助金を譲るかもしれません。",
+          watch: "目的地に近い人と自分の位置を比べます。",
+          switch: "相手が遠回りしたら、先着できるか考え直します。",
+          refs,
+        },
+      ],
     },
-    metrics: [
+    citations: [
       {
-        decision: useRank ? "selected" : "non_positive",
-        effectEstimate: useRank ? 0.5 : -1,
-        eventDirections: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
-        metricId: "playbook.driver.revenueRankScore",
-        minimumEffect: 0.5,
-        negativeMean: useRank ? 3.25 : 1,
-        pairs: useRank ? reviewCounts(6, 0, 2) : reviewCounts(0, 0, 3),
-        positiveMean: 2.5,
-        withinEventEffect: useRank ? 1 : null,
-        withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
-      },
-      {
-        decision: useRank ? "tie_break" : "selected",
-        effectEstimate: useRank ? 0.5 : 2 / 3,
-        eventDirections: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
-        metricId: "playbook.driver.minusStationAvoidance",
-        minimumEffect: 0.5,
-        negativeMean: useRank ? 0.5 : 1,
-        pairs: useRank ? reviewCounts(4, 4, 0) : reviewCounts(2, 1, 0),
-        positiveMean: useRank ? 0 : 1 / 3,
-        withinEventEffect: useRank ? 1 : null,
-        withinEventPairs: useRank ? reviewCounts(1, 0, 0) : reviewCounts(0, 0, 0),
-      },
-      {
-        decision: useRank ? "below_threshold" : "tie_break",
-        effectEstimate: useRank ? 0.25 : 2 / 3,
-        eventDirections: useRank ? reviewCounts(0, 1, 0) : reviewCounts(0, 0, 0),
-        metricId: "playbook.driver.cardShopCount",
-        minimumEffect: useRank ? 0.3 : 0.5,
-        negativeMean: useRank ? 0.75 : 0,
-        pairs: useRank ? reviewCounts(2, 6, 0) : reviewCounts(2, 1, 0),
-        positiveMean: useRank ? 1 : 2 / 3,
-        withinEventEffect: useRank ? 0 : null,
-        withinEventPairs: useRank ? reviewCounts(0, 1, 0) : reviewCounts(0, 0, 0),
+        id: "arrival",
+        label: "目的地への到着回数",
+        comparison: "最終順位で分けた試合ごとの平均です。",
+        unit: "回",
+        groups: [
+          { label: "勝利", count: 3, mean: 7 / 3 },
+          { label: "非勝利", count: 9, mean: 1 },
+        ],
+        examples: [
+          {
+            kind: "support",
+            matchId: "match-7",
+            matchIndex: 7,
+            playedAt: "2026-07-07T12:00:00.000Z",
+            rank: 1,
+            value: 3,
+            opponentRank: null,
+            opponentValue: null,
+          },
+          {
+            kind: "counter",
+            matchId: "match-10",
+            matchIndex: 10,
+            playedAt: "2026-07-10T12:00:00.000Z",
+            rank: 4,
+            value: 3,
+            opponentRank: null,
+            opponentValue: null,
+          },
+        ],
       },
     ],
-    negative: useRank
-      ? { count: 4, ginjiOnly: 1, minusOnly: 2, both: 0 }
-      : { count: 1, ginjiOnly: 0, minusOnly: 1, both: 0 },
-    playOrder: null,
-    positive: useRank
-      ? { count: 2, ginjiOnly: 1, minusOnly: 0, both: 0 }
-      : { count: 3, ginjiOnly: 1, minusOnly: 1, both: 0 },
-    sharedWithRepresentative: null,
-    split: "podium",
-    status: "secondary",
-    symptomDifference: useRank ? -2 / 3 : 7 / 12,
+  };
+}
+
+export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
+  return {
+    artifact: { ...analysisArtifact },
+    scope: { ...scope },
+    schemaVersion: 8,
+    players: [{ ...player, status: "ready", current: makeReading("sample"), previous: null }],
   };
 }
 
 export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
   const response = makeSeriesAnalysisReview();
-  const sourceEntry = response.playbookByPlayer[0];
-  const sourceCard = sourceEntry?.primaryCard;
-  if (!sourceEntry || !sourceCard) throw new Error("review fixture requires a primary card");
-
-  response.baseline.playerCount = fourPlayerReviewPlayers.length;
-  response.playbookByPlayer = fourPlayerReviewPlayers.map((fixturePlayer) => {
-    const { displayName, memberId } = fixturePlayer;
-    const primaryCard = structuredClone(sourceCard);
-    primaryCard.cardId = `playbook:${memberId}:primary`;
-    const comparisons = structuredClone(
-      sourceEntry.comparisons.filter((item) => item.category !== "destination"),
-    );
-    const secondaryCards = secondaryReviewCategories.map((category, index) => {
-      const comparison = secondaryComparison(category);
-      comparisons.push(comparison);
-      const selected = comparison.metrics.find((metric) => metric.decision === "selected");
-      if (!selected) throw new Error("secondary fixture requires a selected metric");
-      const card = structuredClone(sourceCard);
-      const useRank = selected.metricId === "playbook.driver.revenueRankScore";
-      card.cardId = `playbook:${memberId}:secondary:${index + 1}`;
-      card.category = category;
-      card.actionHypothesis = `${displayName}の補助仮説${index + 1}。`;
-      card.heading = card.actionHypothesis;
-      card.relatedCategories = [];
-      card.targetCount = useRank ? 6 : 4;
-      card.supportCount = useRank ? 2 : 1;
-      card.conditionCoverage = { distinctMatchCount: card.targetCount, overlappingMatchCount: 0 };
-      card.triggerCondition = useRank ? "目的地に着けていないとき。" : "前戦が下位のとき。";
-      card.recommendedAction = useRank ? "物件購入で収益順位を守る。" : "マイナス駅を避ける。";
-      card.avoidAction = "移動距離だけで経路を選ぶこと。";
-      card.dataReason = "少数の試合に左右される可能性があります。";
-      card.postMatchCheck = "該当した試合で入賞できたかを振り返る。";
-      card.evidence[0] = {
-        ...card.evidence[0],
-        label: "条件内と本人基準の差",
-        metricId: `playbook.${category}.rankScoreDifference`,
-        targetCount: card.targetCount,
-        unit: "score",
-        value: comparison.symptomDifference,
-      };
-      card.evidence[1] = {
-        ...card.evidence[1],
-        denominator: card.targetCount,
-        effectEstimate: selected.effectEstimate,
-        label: useRank ? "物件収益順位スコア差" : "マイナス駅の平均回数差（下位 − 入賞）",
-        metricId: selected.metricId,
-        supportCount: card.supportCount,
-        targetCount: card.targetCount,
-        unit: useRank ? "score" : "count",
-        value: useRank ? 0.75 : 2 / 3,
-      };
-      return card;
-    });
-    return {
-      comparisons,
-      player: { displayName, memberId },
-      primaryCard,
-      secondaryCards,
-      uncompared: reviewUncompared(comparisons),
-    };
-  });
-  return response;
-}
-
-export function makeCommonTopicSeriesAnalysisReview(): SeriesComparisonReviewV3 {
-  const response = makeFourPlayerSeriesAnalysisReview();
-  const playerIds = response.playbookByPlayer.map((entry) => entry.player.memberId);
-  response.commonPlaybookTopics = [
-    {
-      category: "playOrder",
-      detail: "3人に共通する場面です。試す行動は人によって異なる場合があります。",
-      heading: "平均順位が低い番手での立ち回り",
-      playerIds: playerIds.slice(0, 3),
-      topicId: "common:playOrder",
-    },
-    {
-      category: "accident",
-      detail: "4人に共通する場面です。試す行動は人によって異なる場合があります。",
-      heading: "事故後の入賞圏維持",
-      playerIds,
-      topicId: "common:accident",
-    },
-  ];
-  for (const [index, entry] of response.playbookByPlayer.entries()) {
-    const { primaryCard, secondaryCards, comparisons } = entry;
-    const accident = comparisons.find((item) => item.category === "accident");
-    if (!primaryCard || !accident) throw new Error("missing accident fixture");
-    if (index < 2) {
-      // Reuse two different actions already present in the individual cards.
-      const category = index === 0 ? "recovery" : "destination";
-      const card = secondaryCards.find((item) => item.category === category);
-      const comparison = comparisons.find((item) => item.category === category);
-      if (!card || !comparison) throw new Error("missing secondary fixture");
-      comparison.category = "playOrder";
-      comparison.playOrder = index === 0 ? 4 : 2;
-      comparison.symptomDifference = index === 0 ? -0.25 : -2 / 3;
-      card.category = "playOrder";
-      card.heading =
-        index === 0
-          ? "4番手では、マイナス駅を避ける経路を選ぶ"
-          : "2番手では、物件購入で収益順位を守る";
-      card.actionHypothesis = card.heading;
-      card.triggerCondition = `${comparison.playOrder}番手で始まったとき。`;
-      card.evidence[0].metricId = "playbook.playOrder.rankScoreDifference";
-      card.evidence[0].value = comparison.symptomDifference;
-      if (index === 1) {
-        const revenue = comparisons.find((item) => item.category === "revenue");
-        if (!revenue) throw new Error("missing revenue fixture");
-        revenue.status = "secondary";
-        comparison.status = "primary";
-        entry.primaryCard = card;
-        secondaryCards[0] = primaryCard;
-        comparisons.push(weakDestinationComparison());
-      }
-      entry.uncompared = reviewUncompared(comparisons);
-      continue;
-    }
-
-    accident.status = "common";
-    accident.sharedWithRepresentative = null;
-    primaryCard.relatedCategories = [];
-    primaryCard.conditionCoverage = {
-      distinctMatchCount: primaryCard.targetCount,
-      overlappingMatchCount: 0,
-    };
+  response.players = fourPlayerReviewPlayers.map((person, index): ReviewPlayer => {
+    const reading = makeReading(`sample-${person.memberId}`, index === 1);
     if (index === 2) {
-      // The eight-game comparison also models a third action available only in the common topic.
-      const order = structuredClone(accident);
-      const [rank, visits] = order.metrics;
-      if (!rank || !visits) throw new Error("missing accident metrics");
-      comparisons.push({
-        ...order,
-        category: "playOrder",
-        classification: "revise",
-        playOrder: 3,
-        symptomDifference: -5 / 24,
-        examples: {
-          supporting: { positive: reviewMatch(8, 2, 2), negative: reviewMatch(5, 3, 0) },
-          counter: null,
+      reading.answer = {
+        status: "hold",
+        hold: "この条件では勝利した試合がなく、勝利時との比較ができません。",
+        holdRefs: ["arrival"],
+        check: "次に目的地へ到着した試合の順位を確認しましょう。",
+      };
+      reading.citations = [
+        {
+          id: "arrival",
+          label: "目的地への到着回数",
+          comparison: "勝利した試合とそれ以外の試合",
+          unit: "回",
+          groups: [
+            { label: "勝利", count: 0, mean: null },
+            { label: "非勝利", count: 12, mean: 1 },
+          ],
+          examples: [],
         },
-        metrics: [
-          rank,
-          {
-            decision: "non_positive",
-            effectEstimate: -4 / 15,
-            eventDirections: reviewCounts(1, 1, 1),
-            metricId: "playbook.driver.minusStationAvoidance",
-            minimumEffect: 0.3,
-            negativeMean: 2 / 3,
-            pairs: reviewCounts(2, 7, 6),
-            positiveMean: 1,
-            withinEventEffect: -0.25,
-            withinEventPairs: reviewCounts(1, 1, 2),
-          },
-          { ...visits, metricId: "playbook.driver.cardShopCount" },
-        ],
-      });
-      entry.uncompared = reviewUncompared(comparisons);
+      ];
     }
-  }
+    if (index === 3) {
+      return {
+        ...person,
+        status: "generating",
+        current: null,
+        previous: {
+          artifact: {
+            ...analysisArtifact,
+            artifactId: "previous",
+            inputRevision: "11",
+            publishedAt: "2026-08-01T12:00:00.000Z",
+          },
+          matchCount: 11,
+          reading: {
+            ...reading,
+            citations: reading.citations.map((c) => ({
+              ...c,
+              groups: [
+                { label: "勝利", count: 3, mean: 7 / 3 },
+                { label: "非勝利", count: 8, mean: 1 },
+              ],
+            })),
+          },
+        },
+      };
+    }
+    return { ...person, status: "ready", current: reading, previous: null };
+  });
   return response;
 }
 
@@ -1249,7 +954,7 @@ export function makeSeriesAnalysisMatchContext(): SeriesAnalysisMatchContextV3 {
       ],
     },
     matchId: "match-12",
-    schemaVersion: 1,
+    schemaVersion: 2,
     scope,
   };
 }
@@ -1290,7 +995,7 @@ export function makeSeriesAnalysisExcludedMatchContext(
     inclusion: { status },
     match: null,
     matchId,
-    schemaVersion: 1,
+    schemaVersion: 2,
     scope: { displayName: scope.displayName, kind: scope.kind },
   };
 }

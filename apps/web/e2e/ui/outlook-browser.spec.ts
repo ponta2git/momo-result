@@ -53,7 +53,7 @@ test("retains an edited outlook within comparison and resets it after match-list
   );
   const personalHeading = page
     .locator("#review-member-member_ponta")
-    .getByRole("heading", { name: "ぽんた", exact: true });
+    .getByRole("heading", { name: /ぽんた\s*の次戦に向けたAIの考察/u });
   await expect(personalHeading).toBeFocused();
   await expect(personalHeading).toBeInViewport();
   await page.goBack();

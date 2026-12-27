@@ -2,7 +2,7 @@ import type { Page, Route } from "@playwright/test";
 
 import {
   analysisArtifact,
-  makeCommonTopicSeriesAnalysisReview,
+  makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisAggregate,
   makeSeriesAnalysisDrilldown,
   makeSeriesAnalysisMatchContext,
@@ -21,12 +21,12 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     gameTitleId,
     inputRevision: "1",
   };
-  const reviewFixture = makeCommonTopicSeriesAnalysisReview();
+  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
     mapMasterId,
-    matchCount: reviewFixture.baseline.matchCount,
+    matchCount: reviewFixture.scope.matchCount,
     seasonMasterId,
   };
   const optionsFixture = makeSeriesAnalysisOptions();
@@ -67,17 +67,11 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   }
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
-  const firstReview = reviewFixture.playbookByPlayer[0];
-  const expandedReviewHypothesis = firstReview?.secondaryCards[0];
-  const example = firstReview?.comparisons.find((comparison) => comparison.status === "primary")
-    ?.examples?.supporting.positive;
-  const commonExample = reviewFixture.playbookByPlayer[2]?.comparisons.find(
-    (comparison) => comparison.category === "playOrder" && comparison.status === "common",
-  )?.examples?.supporting.positive;
-  if (!expandedReviewHypothesis || !example || !commonExample)
-    throw new Error("review navigation fixture requires a secondary card and an example match");
-  Object.assign(example, { matchId, matchIndex: 1 });
-  Object.assign(commonExample, { matchId, matchIndex: 1, playedAt: example.playedAt });
+  for (const player of reviewFixture.players) {
+    const example = (player.current ?? player.previous?.reading)?.citations[0]?.examples[0];
+    if (example) Object.assign(example, { matchId, matchIndex: 1 });
+    if (player.previous) player.previous.artifact.gameTitleId = gameTitleId;
+  }
   const matchContextFixture = makeSeriesAnalysisMatchContext();
   matchContextFixture.artifact = artifact;
   matchContextFixture.matchId = matchId;
@@ -189,7 +183,6 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
 
   return {
     analysisScope,
-    expandedReviewHypothesis,
     failCalculation: () => {
       statusPhase = "failed";
     },

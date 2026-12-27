@@ -77,17 +77,15 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       ),
     );
     renderPage();
-    const hypothesis = await screen.findByText("収益先行時は目的地0回で終えない。");
+    const hypothesis = await screen.findByText("先着の見込みが変わるときにカードを切る");
     nextPublication = true;
     await user.click(screen.getByRole("button", { name: "表示を更新" }));
     expect(await screen.findByText("最新の戦績データを取得できません")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "表示を更新" })).toBeEnabled());
     expect(hypothesis).toBeInTheDocument();
     expect(hypothesis.closest("[inert]")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    expect(
-      within(screen.getByRole("dialog")).getByText(/勝利3戦で平均2.33回、非勝利2戦で平均1回/u),
-    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+    expect(within(screen.getByRole("dialog")).getByText("平均 2.33回")).toBeInTheDocument();
   });
 
   it("does not present the previous scope as results for a failed new selection", async () => {
@@ -100,7 +98,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       ),
     );
     const { router } = renderPage();
-    await screen.findByText("収益先行時は目的地0回で終えない。");
+    await screen.findByText("先着の見込みが変わるときにカードを切る");
     await user.click(screen.getByRole("button", { name: "比較対象を変更" }));
     await selectOption(user, screen.getByRole("combobox", { name: "シーズン" }), "season_current");
     expect(await screen.findByText("戦績データを読み込めません")).toBeInTheDocument();
@@ -110,10 +108,8 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(new URLSearchParams(router.state.location.search).get("seasonMasterId")).toBe(
       "season_current",
     );
-    expect(screen.queryByText("収益先行時は目的地0回で終えない。")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "根拠・注意・試合後の確認" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("先着の見込みが変わるときにカードを切る")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "根拠と反例" })).not.toBeInTheDocument();
   });
 
   it("waits for the first publication without requesting unavailable review or aggregate data", async () => {
@@ -268,7 +264,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     expect(await screen.findByText("対象作品を読み込めません")).toBeInTheDocument();
     expect(screen.queryByText("登録されている作品がありません")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "比較対象を再読み込み" }));
-    expect(await screen.findByText("収益先行時は目的地0回で終えない。")).toBeInTheDocument();
+    expect(await screen.findByText("先着の見込みが変わるときにカードを切る")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "比較対象を再読み込み" })).not.toBeInTheDocument();
     expect(attempts).toBe(2);
   });
@@ -294,7 +290,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       "aria-selected",
       "true",
     );
-    expect(await screen.findByText("収益先行時は目的地0回で終えない。")).toBeInTheDocument();
+    expect(await screen.findByText("先着の見込みが変わるときにカードを切る")).toBeInTheDocument();
 
     expect(aggregateIds).toEqual([]);
     expect(reviewIds).toEqual([analysisArtifact.artifactId]);

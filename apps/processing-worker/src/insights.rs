@@ -197,14 +197,22 @@ async fn price(
     provider: &Provider,
     stop: &watch::Receiver<bool>,
 ) -> Result<()> {
-    let projected = time::timeout(
+    // A slow publication must not stay first in the ready queue forever.
+    // Only a revalidated sponsor may be failed. Shutdown leaves work intact.
+    let Ok(projected) = time::timeout(
         Duration::from_secs(90),
         material::prepare(client, plan.artifact, None, |input| {
             Provider::can_price(&input.prepared).then(|| input.prepared.binding().to_owned())
         }),
     )
     .await
-    .map_err(|_timeout| Error::Deadline)?;
+    else {
+        return if stopping(stop) {
+            Ok(())
+        } else {
+            store::reject(client, plan, "estimate_timeout").await
+        };
+    };
     let rows = match projected {
         Ok(rows) => rows,
         Err(error) if error.is_transient() => return Err(error.into()),
@@ -236,7 +244,7 @@ async fn preflight<'p>(
     lease: &Lease,
     pending: &mut material::Pending,
 ) -> Result<Option<(material::Input, provider::Counted<'p>)>> {
-    let item = time::timeout(
+    let Ok(item) = time::timeout(
         Duration::from_secs(60),
         pending.take(
             &mut client,
@@ -248,7 +256,12 @@ async fn preflight<'p>(
         ),
     )
     .await
-    .map_err(|_elapsed| Error::Deadline)?;
+    else {
+        if !stopping(stop) {
+            store::cancel(&mut client, lease, "material_timeout").await?;
+        }
+        return Ok(None);
+    };
     let input = match item {
         Ok(item)
             if item.prepared.binding() == lease.binding && provider.ceiling() == lease.maximum =>

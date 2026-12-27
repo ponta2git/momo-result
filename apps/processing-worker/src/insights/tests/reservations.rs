@@ -5,6 +5,46 @@ use super::*;
     reason = "exercise mixed OCR and manual intents independently from transport"
 )]
 impl Context<'_> {
+    // Expire only the in-memory deadline. The PostgreSQL clock and the
+    // durable ownership token are still current, so recovery can be immediate.
+    pub(super) async fn verify_timeouts(&self, client: &mut Client) -> TestResult {
+        let request = self.submit(client, "fill", BATCH).await?;
+        let Next::Plan(plan) = store::scan(client).await? else {
+            return Err("missing pricing candidate".into());
+        };
+        time::pause();
+        let (priced, ()) = tokio::join!(biased;
+            price(client, plan, &self.provider, &self.stop),
+            expire_materialization(),
+        );
+        priced?;
+        let row = client
+            .query_one(
+                "SELECT reason_code FROM series_insight_requests WHERE id=$1 AND status='failed'",
+                &[&request],
+            )
+            .await?;
+        assert_eq!(row.try_get::<_, String>(0)?, "estimate_timeout");
+        assert!(!self.tick().await?, "do not keep pricing the same request");
+
+        self.submit(client, "fill", BATCH).await?;
+        assert!(self.tick().await?, "a new request can proceed");
+        let Next::Deliver(lease) = store::scan(client).await? else {
+            return Err("missing delivery candidate".into());
+        };
+        let worker = postgres::connect(self.database).await?;
+        let mut pending = material::Pending::default();
+        time::pause();
+        let (result, ()) = tokio::join!(biased;
+            preflight(self.database, &self.provider, &self.stop, worker, &lease, &mut pending),
+            expire_materialization(),
+        );
+        assert!(result?.is_none(), "no count or delivery");
+        assert_eq!(Self::funds(client).await?, (0, 0));
+        assert!(!self.tick().await?, "no automatic retry");
+        Ok(())
+    }
+
     // The administrator may already be waiting for analysis when another result is
     // confirmed. Both reservations turn ready on the very same publication.
     pub(super) async fn verify_coalescing(&self, client: &mut Client) -> TestResult {
@@ -91,4 +131,9 @@ impl Context<'_> {
             .await?;
         Ok(reservation)
     }
+}
+
+async fn expire_materialization() {
+    time::advance(Duration::from_secs(91)).await;
+    time::resume();
 }

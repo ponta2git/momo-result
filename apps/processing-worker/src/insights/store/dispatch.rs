@@ -6,6 +6,7 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 use super::{Lease, Result, authorized, event, recovery, writer};
+use crate::insights::material::{Labels, MaterialError};
 
 pub(in crate::insights) enum Receipt {
     Accepted {
@@ -43,21 +44,45 @@ async fn owns(tx: &Transaction<'_>, lease: &Lease, status: &str) -> Result<bool>
         .is_some())
 }
 
-pub(in crate::insights) async fn before_count(client: &mut Client, lease: &Lease) -> Result<bool> {
-    let tx = writer(client).await?;
-    let allowed = owns(&tx, lease, "leased").await? && authorized(&tx, lease.batch).await?;
-    tx.commit().await?;
-    Ok(allowed)
+async fn allowed(tx: &Transaction<'_>, lease: &Lease, labels: &Labels) -> Result<bool> {
+    if !authorized(tx, lease.batch).await? {
+        return Ok(false);
+    }
+    match labels.matches(tx, &lease.scope).await {
+        Err(MaterialError::Invalid) => Ok(false),
+        result => Ok(result?),
+    }
 }
 
-pub(in crate::insights) async fn begin(client: &mut Client, lease: &Lease) -> Result<bool> {
+async fn check_lease(tx: &Transaction<'_>, lease: &Lease, labels: &Labels) -> Result<bool> {
+    if !owns(tx, lease, "leased").await? {
+        return Ok(false);
+    }
+    if !allowed(tx, lease, labels).await? {
+        recovery::halt(tx, lease.batch, "dispatch_revoked", None).await?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+pub(in crate::insights) async fn before_count(
+    client: &mut Client,
+    lease: &Lease,
+    labels: &Labels,
+) -> Result<bool> {
     let tx = writer(client).await?;
-    let allowed = if !owns(&tx, lease, "leased").await? {
-        false
-    } else if !authorized(&tx, lease.batch).await? {
-        recovery::halt(&tx, lease.batch, "dispatch_revoked", None).await?;
-        false
-    } else {
+    let valid = check_lease(&tx, lease, labels).await?;
+    tx.commit().await?;
+    Ok(valid)
+}
+
+pub(in crate::insights) async fn begin(
+    client: &mut Client,
+    lease: &Lease,
+    labels: &Labels,
+) -> Result<bool> {
+    let tx = writer(client).await?;
+    let started = if check_lease(&tx, lease, labels).await? {
         let changed = tx
             .execute(
                 "UPDATE series_insight_attempts SET status='sending',
@@ -72,14 +97,17 @@ pub(in crate::insights) async fn begin(client: &mut Client, lease: &Lease) -> Re
             event(&tx, lease.attempt, "dispatch_started").await?;
         }
         changed == 1
+    } else {
+        false
     };
     tx.commit().await?;
-    Ok(allowed)
+    Ok(started)
 }
 
 pub(in crate::insights) async fn finish(
     client: &mut Client,
     lease: &Lease,
+    labels: &Labels,
     receipt: &Receipt,
 ) -> Result<()> {
     // An in-flight request can still incur a charge after a promotion. Settle it
@@ -89,7 +117,7 @@ pub(in crate::insights) async fn finish(
         return Ok(tx.commit().await?);
     }
     let current =
-        super::release_allows_admission(&tx).await? && authorized(&tx, lease.batch).await?;
+        super::release_allows_admission(&tx).await? && allowed(&tx, lease, labels).await?;
     let (status, charge, code, field, reading) = match receipt {
         Receipt::Accepted { charge, reading } if current => {
             ("succeeded", Some(*charge), None, None, Some(reading))

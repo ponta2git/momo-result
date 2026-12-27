@@ -14,7 +14,7 @@ use super::{Error, Result};
 pub(super) use admission::{Target, admit, reject};
 pub(super) use dispatch::{Receipt, before_count, begin, cancel, finish};
 
-const CONFIG: &str = "review-insight-v2";
+use momo_analysis_core::insight::VERSION as CONFIG;
 
 #[derive(Clone, Copy)]
 pub(super) struct Publication {

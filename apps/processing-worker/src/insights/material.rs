@@ -8,7 +8,7 @@ use std::{
 
 use momo_analysis_core::{
     contract::{ARTIFACT_SCHEMA_VERSION, ARTIFACT_VALIDATION_CONTRACT_ID},
-    insight::{PrepareError, Prepared},
+    insight::{Map, PrepareError, Prepared},
     model::MAXIMUM_PLAYER_MATCH_ROWS,
 };
 use thiserror::Error;
@@ -56,13 +56,65 @@ struct Publication {
     members: BTreeMap<String, (Uuid, String)>,
 }
 
+/// The mutable labels used in one prepared input never travel to the ledger. Compare
+/// them again under the publication lock before either outward call and on receipt.
+pub(super) struct Labels {
+    publication: Arc<Publication>,
+    region: Option<Map>,
+}
+
+pub(super) struct Input {
+    pub(super) prepared: Prepared,
+    pub(super) labels: Labels,
+}
+
+impl Labels {
+    /// Read after locking the title, in a fresh `READ COMMITTED` statement. Renames
+    /// take the same lock when withdrawing readings, without revising the analysis.
+    pub(super) async fn matches(
+        &self,
+        tx: &Transaction<'_>,
+        key: &str,
+    ) -> Result<bool, MaterialError> {
+        let rows = tx
+            .query_typed(
+                include_str!("material/labels.sql"),
+                &[
+                    (&self.publication.artifact, Type::TEXT),
+                    (&key, Type::TEXT),
+                    (&self.publication.title, Type::TEXT),
+                ],
+            )
+            .await?;
+        if rows.len() != self.publication.members.len() {
+            return Ok(false);
+        }
+        for row in rows {
+            let Some((id, name)) = self
+                .publication
+                .members
+                .get(row.try_get::<_, &str>("legacy_id")?)
+            else {
+                return Ok(false);
+            };
+            if row.try_get::<_, Uuid>("id")? != *id
+                || row.try_get::<_, &str>("display_name")? != name
+                || scope::region(&row)? != self.region
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// Project each prepared input before moving to the next scope. Batch estimates retain
 /// only the caller's compact projection. A single dispatch can use the identity function.
 pub(super) async fn prepare<T>(
     client: &mut Client,
     artifact: Uuid,
     only: Option<(&str, Uuid)>,
-    mut project: impl FnMut(Prepared) -> T,
+    mut project: impl FnMut(Input) -> T,
 ) -> Result<Vec<(String, Uuid, T)>, MaterialError> {
     let tx = client
         .build_transaction()

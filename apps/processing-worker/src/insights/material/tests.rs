@@ -12,7 +12,8 @@ use serde_json::Value;
 #[tokio::test]
 #[ignore = "requires explicitly isolated ANALYSIS_CONTROL_SMOKE_DATABASE_URL"]
 async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> TestResult {
-    let inspect = |prepared: Prepared| {
+    let inspect = |input: Input| {
+        let prepared = input.prepared;
         (
             prepared.binding().to_owned(),
             prepared.request().input.clone(),
@@ -125,7 +126,7 @@ async fn verify_map(
             &[&title],
         )
         .await?;
-    let west = prepare(client, artifact, map_player, std::convert::identity).await?;
+    let west = prepare(client, artifact, map_player, |input| input.prepared).await?;
     let (_, _, prepared) = west.first().ok_or("missing western target")?;
     assert_ne!(
         binding,

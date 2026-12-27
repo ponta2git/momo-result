@@ -4,7 +4,7 @@ use futures_util::TryStreamExt;
 use momo_analysis_core::{
     canonical::sha256_prefixed,
     contract::{MAXIMUM_SCHEMA_CHUNK_BYTES, ScopeRef},
-    insight::{self, Map, Prepared, Rules, Snapshot, Target},
+    insight::{self, Map, Rules, Snapshot, Target},
     model::MAXIMUM_PLAYER_MATCH_ROWS,
 };
 use serde_json::Value;
@@ -14,7 +14,7 @@ use tokio_postgres::{
 };
 use uuid::Uuid;
 
-use super::{MaterialError, Publication};
+use super::{Input, Labels, MaterialError, Publication};
 use crate::blocking::BlockingWork;
 
 const INVALID: MaterialError = MaterialError::Invalid;
@@ -27,7 +27,7 @@ pub(super) async fn prepare(
     publication: Arc<Publication>,
     key: &str,
     only: Option<Uuid>,
-) -> Result<Vec<(Uuid, Prepared)>, MaterialError> {
+) -> Result<Vec<(Uuid, Input)>, MaterialError> {
     let limit = i64::try_from(MAXIMUM_SCHEMA_CHUNK_BYTES).map_err(|_err| INVALID)?;
     let row = tx
         .query_typed_opt(
@@ -83,7 +83,14 @@ pub(super) async fn prepare(
             for (legacy, (member, _)) in &publication.members {
                 if only.is_none_or(|id| id == *member) {
                     target.subject.clone_from(legacy);
-                    players.push((*member, insight::prepare(&target, snapshot)?));
+                    let input = Input {
+                        prepared: insight::prepare(&target, snapshot)?,
+                        labels: Labels {
+                            publication: Arc::clone(&publication),
+                            region: map,
+                        },
+                    };
+                    players.push((*member, input));
                 }
             }
             Ok(players)
@@ -94,13 +101,7 @@ pub(super) async fn prepare(
 fn scope_identity(row: &Row) -> Result<(ScopeRef, Option<Map>), MaterialError> {
     let season = row.try_get::<_, Option<String>>("season_master_id")?;
     let map = row.try_get::<_, Option<String>>("map_master_id")?;
-    let name = row.try_get::<_, Option<&str>>("map_name")?;
-    let region = match (map.is_some(), name.map(str::trim)) {
-        (false, None) => None,
-        (true, Some("東日本" | "東日本編")) => Some(Map::East),
-        (true, Some("西日本" | "西日本編")) => Some(Map::West),
-        _ => return Err(INVALID),
-    };
+    let region = region(row)?;
     let scope = match (season, map) {
         (None, None) => ScopeRef::Overall,
         (Some(season_master_id), None) => ScopeRef::Season { season_master_id },
@@ -111,6 +112,17 @@ fn scope_identity(row: &Row) -> Result<(ScopeRef, Option<Map>), MaterialError> {
         },
     };
     Ok((scope, region))
+}
+
+pub(super) fn region(row: &Row) -> Result<Option<Map>, MaterialError> {
+    let mapped = row.try_get::<_, Option<&str>>("map_master_id")?.is_some();
+    let name = row.try_get::<_, Option<&str>>("map_name")?;
+    match (mapped, name.map(str::trim)) {
+        (false, None) => Ok(None),
+        (true, Some("東日本" | "東日本編")) => Ok(Some(Map::East)),
+        (true, Some("西日本" | "西日本編")) => Ok(Some(Map::West)),
+        _ => Err(INVALID),
+    }
 }
 
 // The full validator attested the original canonical bytes before publication. Verify

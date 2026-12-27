@@ -188,7 +188,7 @@ impl Provider {
 }
 
 fn bodies(request: &Request) -> Option<(Vec<u8>, Vec<u8>)> {
-    if request.version != "review-insight-v2" {
+    if request.version != momo_analysis_core::insight::VERSION {
         return None;
     }
     // Serialize only the projected inputs. Neither the local binding nor citations travel.

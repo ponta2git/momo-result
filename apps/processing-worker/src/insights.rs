@@ -145,7 +145,8 @@ async fn price(
 ) -> Result<()> {
     let projected = time::timeout(
         Duration::from_secs(90),
-        material::prepare(client, plan.artifact, None, |item| {
+        material::prepare(client, plan.artifact, None, |input| {
+            let item = input.prepared;
             provider
                 .max_micros(&item)
                 .map(|maximum| (item.binding().to_owned(), maximum))
@@ -199,12 +200,17 @@ async fn deliver(
         Err(error) if error.is_transient() => return Err(error.into()),
         Err(_invalid) => None,
     };
-    let Some(item) = item
-        .filter(|p| p.binding() == lease.binding && provider.max_micros(p) == Some(lease.maximum))
+    let Some(material::Input {
+        prepared: item,
+        labels,
+    }) = item.filter(|source| {
+        source.prepared.binding() == lease.binding
+            && provider.max_micros(&source.prepared) == Some(lease.maximum)
+    })
     else {
         return store::cancel(&mut client, lease, "material_changed").await;
     };
-    if stopping(stop) || !store::before_count(&mut client, lease).await? {
+    if stopping(stop) || !store::before_count(&mut client, lease, &labels).await? {
         return Ok(());
     }
     drop(client);
@@ -221,7 +227,7 @@ async fn deliver(
     if stopping(stop) {
         return Ok(());
     }
-    let allowed = confirmed_in_time(store::begin(&mut writer, lease)).await?;
+    let allowed = confirmed_in_time(store::begin(&mut writer, lease, &labels)).await?;
     drop(writer);
     if !allowed {
         return Ok(());
@@ -231,7 +237,7 @@ async fn deliver(
     let outcome = provider.send(counted).await;
     let receipt = validate(&item, lease, outcome);
     let mut settlement = postgres::connect(database).await?;
-    store::finish(&mut settlement, lease, &receipt).await
+    store::finish(&mut settlement, lease, &labels, &receipt).await
 }
 
 /// Reserve time for the HTTP operation and settlement within the 180s sending lease.

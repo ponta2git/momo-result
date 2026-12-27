@@ -1,5 +1,17 @@
 use super::*;
 
+async fn labels(client: &mut Client, lease: &Lease) -> TestResult<material::Labels> {
+    let mut rows = material::prepare(
+        client,
+        lease.artifact,
+        Some((&lease.scope, lease.member)),
+        |input| input.labels,
+    )
+    .await?;
+    let (_, _, metadata) = rows.pop().ok_or("expected a target")?;
+    Ok(metadata)
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "separate the recovery scenarios from the HTTP fixture"
@@ -22,6 +34,7 @@ impl Context<'_> {
             matches!(store::scan(&mut peer).await?, Next::Idle),
             "second worker must not send"
         );
+        let original = labels(client, &lease).await?;
         // Simulate a crash after the send fence using a short DB-clock lease.
         client.execute(
             "UPDATE series_insight_attempts SET status='sending',lease_until=clock_timestamp()+interval '50 milliseconds'
@@ -32,6 +45,7 @@ impl Context<'_> {
         store::finish(
             client,
             &lease,
+            &original,
             &Receipt::Rejected {
                 charge: ACTUAL,
                 code: "late",
@@ -60,7 +74,81 @@ impl Context<'_> {
         self.rollover(client, false).await?;
         self.rollover(client, true).await?;
         self.revoke(client).await?;
-        self.unknown(client).await
+        self.unknown(client).await?;
+        self.check_map_fences(client).await
+    }
+
+    async fn check_map_fences(&self, client: &mut Client) -> TestResult {
+        for after_send in [false, true] {
+            self.submit(client, "rebuild", BATCH).await?;
+            self.tick().await?;
+            let Next::Deliver(lease) = store::scan(client).await? else {
+                return Err("missing lease for map change".into());
+            };
+            assert!(
+                lease.scope.starts_with("map:"),
+                "first target must be a map"
+            );
+            let original = labels(client, &lease).await?;
+            // Renaming alone does not advance the analysis revision.
+            client
+                .execute(
+                    "UPDATE map_masters SET name = '東日本編' WHERE game_title_id=$1",
+                    &[&self.title],
+                )
+                .await?;
+            assert!(
+                store::before_count(client, &lease, &original).await?,
+                "same region"
+            );
+            if after_send {
+                assert!(
+                    store::begin(client, &lease, &original).await?,
+                    "send authorized"
+                );
+            }
+            client
+                .execute(
+                    "UPDATE map_masters SET name = '西日本編' WHERE game_title_id=$1",
+                    &[&self.title],
+                )
+                .await?;
+            if after_send {
+                store::finish(
+                    client,
+                    &lease,
+                    &original,
+                    &Receipt::Accepted {
+                        charge: ACTUAL,
+                        reading: json!({"answer":{}, "citations":[]}),
+                    },
+                )
+                .await?;
+                let saved = client
+                    .query_opt(
+                        "SELECT 1 FROM series_insight_readings WHERE attempt_id=$1",
+                        &[&lease.attempt],
+                    )
+                    .await?;
+                assert!(saved.is_none(), "old map must not publish");
+            } else {
+                assert!(
+                    !store::begin(client, &lease, &original).await?,
+                    "changed map cannot send"
+                );
+            }
+            assert_eq!(
+                Self::funds(client).await?,
+                (0, (20 + i64::from(after_send)) * ACTUAL)
+            );
+            client
+                .execute(
+                    "UPDATE map_masters SET name = '東日本' WHERE game_title_id=$1",
+                    &[&self.title],
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     async fn rollover(&self, client: &mut Client, short: bool) -> TestResult {
@@ -137,6 +225,7 @@ impl Context<'_> {
         let Next::Deliver(lease) = store::scan(client).await? else {
             return Err("no lease for pause".into());
         };
+        let original = labels(client, &lease).await?;
         client
             .execute(
                 "UPDATE series_insight_controls SET enabled=false WHERE game_title_id=$1",
@@ -144,7 +233,7 @@ impl Context<'_> {
             )
             .await?;
         assert!(
-            !store::begin(client, &lease).await?,
+            !store::begin(client, &lease, &original).await?,
             "pause is binding up to the fence"
         );
         assert_eq!(Self::funds(client).await?, (0, 18 * ACTUAL));
@@ -159,9 +248,13 @@ impl Context<'_> {
         let Next::Deliver(active) = store::scan(client).await? else {
             return Err("no lease for race".into());
         };
-        assert!(store::begin(client, &active).await?, "first fence");
+        let active_labels = labels(client, &active).await?;
         assert!(
-            !store::begin(client, &active).await?,
+            store::begin(client, &active, &active_labels).await?,
+            "first fence"
+        );
+        assert!(
+            !store::begin(client, &active, &active_labels).await?,
             "repeated fence must fail"
         );
         client
@@ -173,6 +266,7 @@ impl Context<'_> {
         store::finish(
             client,
             &active,
+            &active_labels,
             &Receipt::Accepted {
                 charge: ACTUAL,
                 reading: json!({"answer":{},"citations":[]}),

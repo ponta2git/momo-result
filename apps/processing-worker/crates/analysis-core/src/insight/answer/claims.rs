@@ -91,6 +91,31 @@ fn claims_equality(sentence: &str) -> bool {
     .any(|ending| sentence.ends_with(ending))
 }
 
+// A hold can cite both a missing comparison and a measured one. Recheck the
+// clause reporting a tie against only the measured sources for its subject.
+fn supports_equality(
+    clause: &str,
+    topics: &[Metric],
+    opponents: &[String],
+    sources: &[&Source],
+) -> bool {
+    let compared = sources
+        .iter()
+        .copied()
+        .filter(|s| s.usage != EvidenceUse::Uncompared);
+    if opponents.iter().any(|name| clause.contains(&fold(name))) {
+        return opponents_match(clause, topics, opponents, &compared.collect::<Vec<_>>());
+    }
+    // An unnamed claim about a standard condition cannot borrow the
+    // all-games comparison for a player named elsewhere in the field.
+    let has_condition = sources.iter().any(|s| s.opponent.is_none());
+    supports(
+        clause,
+        topics,
+        compared.filter(|s| !has_condition || s.opponent.is_none()),
+    )
+}
+
 // An opponent comparison splits every game at the two players' final ranks.
 // It never measures the same difference just among winners or inside H1–H8.
 // Match explicit reports of a result, not the situation proposed for next time.
@@ -157,26 +182,29 @@ fn subgroup_label(prefix: &str) -> bool {
     .any(|label| group.ends_with(label))
 }
 
-fn mixes_groups(words: &str, sources: &[&Source]) -> bool {
-    if !sources.iter().any(|s| s.opponent.is_some()) {
-        return false;
-    }
-    let opponent_only = sources.iter().all(|s| s.opponent.is_some());
-    // A standard condition may be reported separately in the same field.
+// A standard condition or another opponent may be reported separately in the same field.
+fn comparison_clauses(words: &str) -> impl Iterator<Item = &str> {
     words
         .split(['。', '!', '?'])
         .flat_map(|s| s.split("一方"))
         .flat_map(|s| s.split("、全試合で"))
         .flat_map(|s| s.split(",全試合で"))
-        .any(|clause| {
-            restricted_comparison(clause)
-                && (opponent_only
-                    || sources.iter().any(|s| {
-                        s.opponent
-                            .as_deref()
-                            .is_some_and(|name| clause.contains(&fold(name)))
-                    }))
-        })
+}
+
+fn mixes_groups(words: &str, sources: &[&Source]) -> bool {
+    if !sources.iter().any(|s| s.opponent.is_some()) {
+        return false;
+    }
+    let opponent_only = sources.iter().all(|s| s.opponent.is_some());
+    comparison_clauses(words).any(|clause| {
+        restricted_comparison(clause)
+            && (opponent_only
+                || sources.iter().any(|s| {
+                    s.opponent
+                        .as_deref()
+                        .is_some_and(|name| clause.contains(&fold(name)))
+                }))
+    })
 }
 
 pub(super) fn check(
@@ -190,15 +218,18 @@ pub(super) fn check(
         .filter_map(|key| prepared.sources.get(*key))
         .collect::<Vec<_>>();
     let words = fold(words);
-    if sources.iter().all(|s| s.usage == EvidenceUse::Uncompared)
-        && words.split(['。', '!', '?']).any(claims_equality)
-    {
-        return Err(invalid(field, "insufficient_evidence"));
-    }
     let topics = METRICS
         .into_iter()
         .filter(|&m| contains(&words, labels(m)))
         .collect::<Vec<_>>();
+    if sources.iter().any(|s| s.usage == EvidenceUse::Uncompared)
+        && comparison_clauses(&words).any(|clause| {
+            claims_equality(clause)
+                && !supports_equality(clause, &topics, &prepared.opponents, &sources)
+        })
+    {
+        return Err(invalid(field, "insufficient_evidence"));
+    }
     if !supports(&words, &topics, sources.iter().copied()) {
         return Err(invalid(field, "metric_mismatch"));
     }

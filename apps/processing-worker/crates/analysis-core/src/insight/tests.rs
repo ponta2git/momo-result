@@ -22,6 +22,10 @@ struct Trial {
 }
 
 fn trial() -> Trial {
+    trial_with_top_two([1, 2])
+}
+
+fn trial_with_top_two([subject, haru]: [i32; 2]) -> Trial {
     let names = ["あおい", "ハル", "カエデ", "ソラ"]
         .into_iter()
         .enumerate()
@@ -31,14 +35,15 @@ fn trial() -> Trial {
     // on the last two games to provide a real counterexample.
     let player_matches = (0..8)
         .flat_map(|game| {
-            let wins = game % 2 == 0;
-            let aligned = wins != (game >= 6);
+            let top_two = game % 2 == 0;
+            let aligned = top_two != (game >= 6);
             (0..4).map(move |player| {
                 let rank = match player {
-                    0 if wins => 1,
+                    0 if top_two => subject,
                     0 => 4,
+                    1 if top_two => haru,
                     1 => 2,
-                    2 if wins => 4,
+                    2 if top_two => 4,
                     2 => 1,
                     _ => 3,
                 };
@@ -502,27 +507,57 @@ fn overlapping_names_are_resolved_before_checking_their_citations() -> Result<()
 fn a_missing_comparison_does_not_establish_a_tie() -> Result<(), PrepareError> {
     let prepared = trial().prepare()?;
     let mut raw = proposal(&prepared);
-    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
-        "status":"hold","hold":"銀次の被害がある試合では差がありません。",
-        "holdRefs":["H5"],"check":"次に被害の有無を確認します。"
-    });
-    let result = prepared.validate(prepared.binding(), &raw);
-    assert_eq!(result.err().map(|e| e.code), Some("insufficient_evidence"));
-    for reason in [
-        "銀次の被害がある試合が少なく、差がないとは言えません。",
-        "銀次の被害がある試合がなく、到着回数の差を確かめられません。",
-    ] {
-        *raw.pointer_mut("/answer/hold")
-            .ok_or(PrepareError::Evidence)? = json!(reason);
-        let abstention = prepared.validate(prepared.binding(), &raw);
-        assert!(abstention.is_ok(), "valid abstention: {abstention:?}");
+    for refs in [json!(["H5"]), json!(["H5", "X-D"])] {
+        *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+            "status":"hold","hold":"銀次の被害がある試合では差がありません。",
+            "holdRefs":refs,"check":"次に被害の有無を確認します。"
+        });
+        let result = prepared.validate(prepared.binding(), &raw);
+        assert_eq!(result.err().map(|e| e.code), Some("insufficient_evidence"));
+        for reason in [
+            "銀次の被害がある試合が少なく、差がないとは言えません。",
+            "銀次の被害がある試合がなく、到着回数の差を確かめられません。",
+        ] {
+            *raw.pointer_mut("/answer/hold")
+                .ok_or(PrepareError::Evidence)? = json!(reason);
+            let abstention = prepared.validate(prepared.binding(), &raw);
+            assert!(abstention.is_ok(), "valid abstention: {abstention:?}");
+        }
     }
     *raw.pointer_mut("/answer/hold")
         .ok_or(PrepareError::Evidence)? = json!("ハルとのマイナス駅の回数には差がありません。");
+    for refs in [json!(["X-M"]), json!(["H5", "X-M"])] {
+        *raw.pointer_mut("/answer/holdRefs")
+            .ok_or(PrepareError::Evidence)? = refs;
+        let tie = prepared.validate(prepared.binding(), &raw);
+        assert!(tie.is_ok(), "actual tie: {tie:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn each_opponents_tie_requires_its_own_comparison() -> Result<(), PrepareError> {
+    // The subject always finishes below Haru, but not always below Kaede.
+    let prepared = trial_with_top_two([2, 1]).prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+        "status":"hold",
+        "hold":"ハルとの到着回数の差はありません。カエデより上位だった試合では到着回数の差は有利でした。",
+        "holdRefs":["X-D", "Y-D"],"check":"次に到着回数を確認します。"
+    });
+    let result = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(result.err().map(|e| e.code), Some("insufficient_evidence"));
     *raw.pointer_mut("/answer/holdRefs")
-        .ok_or(PrepareError::Evidence)? = json!(["X-M"]);
-    let tie = prepared.validate(prepared.binding(), &raw);
-    assert!(tie.is_ok(), "actual tie: {tie:?}");
+        .ok_or(PrepareError::Evidence)? = json!(["X-D", "Y-M"]);
+    for words in [
+        "ハルとの到着回数は比べられません。カエデとのマイナス駅の回数には差がありません。",
+        "ハルとの到着回数は比べられない一方、カエデとのマイナス駅の回数には差がありません。",
+    ] {
+        *raw.pointer_mut("/answer/hold")
+            .ok_or(PrepareError::Evidence)? = json!(words);
+        let accepted = prepared.validate(prepared.binding(), &raw);
+        assert!(accepted.is_ok(), "{words}: {accepted:?}");
+    }
     Ok(())
 }
 

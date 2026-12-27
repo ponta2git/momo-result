@@ -224,6 +224,8 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
   private def seriesAnalysisRepository(
       result: Ref[IO, Either[AppError, SeriesAnalysisRecalculationAccepted]]
   ): SeriesAnalysisRepository[IO] = new SeriesAnalysisRepository[IO]:
+    override def insights: SeriesInsightRepository[IO] =
+      UnsupportedAnalysisRepositories.insights[IO]
     override def options: IO[Either[AppError, SeriesAnalysisOptions]] =
       IO.raiseError(new AssertionError("unused"))
     override def status(gameTitleId: GameTitleId): IO[Either[AppError, SeriesAnalysisStatus]] =

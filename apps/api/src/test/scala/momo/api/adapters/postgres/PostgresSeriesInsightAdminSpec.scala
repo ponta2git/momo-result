@@ -1,0 +1,365 @@
+package momo.api.adapters.postgres
+
+import cats.effect.IO
+import cats.syntax.all.*
+import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.postgres.implicits.*
+
+import momo.api.domain.SeriesAnalysisScope
+import momo.api.domain.SeriesInsight.*
+import momo.api.domain.ids.{AccountId, MapMasterId, SeasonMasterId}
+import momo.api.errors.AppError
+import momo.api.testing.AppErrorAssertions.assertRight
+import momo.api.testing.TestTags
+
+final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFixtures:
+  override protected def databaseTag: munit.Tag = TestTags.CanonicalDbIntegration
+  override protected def identitySchema: PostgresIdentities = PostgresIdentities.Canonical
+
+  private val manual = Configure(
+    title,
+    None,
+    ocrEnabled = false,
+    manualEnabled = true,
+    dispatchEnabled = true,
+    readingEnabled = false,
+  )
+  private def fill(view: Overview): Request =
+    Request(title, "fill", view.fill.quote, view.fill.targets, view.fill.maxMicros, false)
+  private def rebuild(view: Overview): Request =
+    Request(
+      title,
+      "rebuild",
+      view.rebuild.quote,
+      view.rebuild.targets,
+      view.rebuild.maxMicros,
+      true
+    )
+  private def overview: IO[Overview] =
+    PostgresSeriesInsightAdminOps.overview(title).transact(transactor).map(assertRight)
+  private def configure(cmd: Configure, actor: AccountId): IO[Either[AppError, Controls]] =
+    PostgresSeriesInsightAdminOps.configure(cmd, actor).transact(transactor)
+  private def request(cmd: Request, actor: AccountId, key: String): IO[Either[AppError, Accepted]] =
+    PostgresSeriesInsightAdminOps.request(cmd, actor, key).transact(transactor)
+  private def enable: IO[Controls] = configure(manual, admin).map(assertRight)
+  private def ready: IO[Overview] = seedSeason *> enable *> overview
+  private def requestCount: IO[Int] =
+    sql"SELECT count(*)::int FROM series_insight_requests".query[Int].unique.transact(transactor)
+
+  test(
+    "the pinned pre-ledger database stays unavailable while an installed ledger starts disabled"
+  ):
+    for
+      _ <- seedTitles
+      installed <- ledgerInstalled
+      detected <- PostgresInsightSchema.available.transact(transactor)
+      _ = assertEquals(detected, installed)
+      result <- PostgresSeriesInsightAdminOps.overview(title).transact(transactor)
+      _ <-
+        if installed then IO(assertEquals(assertRight(result).controls, disabled))
+        else
+          for
+            write <- configure(manual, admin)
+            submit <- request(Request(title, "fill", "old", 1, 140000L, false), admin, "a" * 64)
+          yield
+            assertEquals(result.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
+            assertEquals(write.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
+            assertEquals(submit.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
+    yield ()
+
+  test("only administrators change versioned controls and rejected changes leave no audit event"):
+    withLedger {
+      for
+        initial <- overview
+        world <- PostgresSeriesInsightAdminOps.overview(other).transact(transactor).map(assertRight)
+        unsupported <- configure(manual.copy(gameTitleId = other), admin)
+        forbidden <- configure(manual, operator)
+        enabled <- configure(manual.copy(dispatchEnabled = false), admin).map(assertRight)
+        stale <- configure(manual, admin)
+        changed <- configure(
+          manual.copy(expectedVersion = enabled.version, ocrEnabled = true, readingEnabled = true),
+          admin,
+        ).map(assertRight)
+        overwritten <- configure(manual.copy(expectedVersion = enabled.version), admin)
+        current <- overview
+        audit <- sql"""
+          SELECT a.legacy_id, e.code FROM series_insight_events e
+          JOIN momo_login_accounts a ON a.id = e.actor_id
+          ORDER BY e.code
+        """.query[(String, String)].to[List].transact(transactor)
+      yield
+        assert(initial.supported)
+        assertEquals(initial.controls, disabled)
+        assert(!world.supported)
+        assertEquals(unsupported.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
+        assert(enabled.version.nonEmpty)
+        assertEquals(enabled, Controls(enabled.version, false, true, false, false))
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertNotEquals(changed.version, enabled.version)
+        assertEquals(changed, Controls(changed.version, true, true, true, true))
+        assertEquals(overwritten.left.map(_.code), Left("CONFLICT"))
+        assertEquals(current.controls, changed)
+        assertEquals(
+          audit,
+          List(
+            admin.value -> "ocr_off_manual_on_dispatch_off_reading_off",
+            admin.value -> "ocr_on_manual_on_dispatch_on_reading_on",
+          )
+        )
+    }
+
+  test("counts only populated scopes and rejects stale or unconfirmed work without side effects"):
+    withLedger {
+      for
+        _ <- enable
+        empty <- overview
+        noGames <- request(fill(empty), admin, "a" * 64)
+        _ <- seedSeason
+        view <- overview
+        command = fill(view)
+        bad = List(
+          command.copy(mode = "unknown"),
+          command.copy(confirmedTargets = command.confirmedTargets - 1),
+          command.copy(confirmedMaxMicros = command.confirmedMaxMicros - 1L),
+          command.copy(quote = view.rebuild.quote),
+          command.copy(confirmRebuild = true),
+          command.copy(gameTitleId = other),
+          rebuild(view).copy(confirmRebuild = false),
+        )
+        denied <- request(command, user, "b" * 64)
+        rejected <- bad.traverse(cmd => request(cmd, operator, "c" * 64))
+        _ <- configure(
+          manual.copy(expectedVersion = view.controls.version, manualEnabled = false),
+          admin
+        ).map(assertRight)
+        stopped <- request(command, admin, "d" * 64)
+        count <- requestCount
+      yield
+        assertEquals(empty.targets, 0)
+        assert(noGames.isLeft)
+        assertEquals(view.targets, 32)
+        assertEquals(view.reusable, 0)
+        assertEquals(view.fill.targets, 32)
+        assertEquals(view.fill.maxMicros, 4480000L)
+        assertEquals(view.budget.limitMicros, 20000000L)
+        assertEquals(view.budget.availableMicros, 20000000L)
+        assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
+        assert(rejected.forall(_.isLeft))
+        assertEquals(stopped.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(count, 0)
+    }
+
+  test("OCR estimates count a new season and map pair once, without persisting a request"):
+    withLedger {
+      def preview(map: String): IO[ReservationEstimate] =
+        val scope = SeriesAnalysisScope.SeasonMap(
+          SeasonMasterId.unsafeFromString("summer"),
+          MapMasterId.unsafeFromString(map),
+        )
+        PostgresSeriesInsightAdminOps.preview(title, scope).transact(transactor).map(assertRight)
+      for
+        _ <- seedSeason
+        closed <- preview("west")
+        _ <-
+          configure(manual.copy(ocrEnabled = true, manualEnabled = false), admin).map(assertRight)
+        existing <- preview("east")
+        extra <- preview("west")
+        invalid <- preview("unknown")
+        count <- requestCount
+      yield
+        assertEquals(closed, ReservationEstimate(false, 0, 0L))
+        assertEquals(existing, ReservationEstimate(true, 32, 4480000L))
+        assertEquals(extra, ReservationEstimate(true, 36, 5040000L))
+        assertEquals(invalid, ReservationEstimate(false, 0, 0L))
+        assertEquals(count, 0)
+    }
+
+  test("a concurrent retry reuses one operation while independent fills can wait for one batch"):
+    withLedger {
+      for
+        view <- ready
+        command = fill(view)
+        key = "a" * 64
+        results <- commitWhileBlocked(
+          xa => PostgresSeriesInsightAdminOps.request(command, operator, key).transact(xa),
+          request(command, operator, key),
+        )
+        accepted = assertRight(results._1)
+        replay = assertRight(results._2)
+        mismatch <- request(command.copy(confirmedTargets = 1), operator, key)
+        again <- request(command, operator, "b" * 64).map(assertRight)
+        conflict <- request(rebuild(view), admin, "c" * 64)
+        latest <- overview
+        rows <- sql"""
+          SELECT artifact_id, operation, max_targets, max_micros FROM series_insight_requests
+        """.query[(java.util.UUID, String, Int, Long)].to[List].transact(transactor)
+      yield
+        assertEquals(accepted.status, "ready")
+        assertEquals(replay, accepted)
+        assertEquals(mismatch.left.map(_.code), Left("IDEMPOTENCY_PAYLOAD_MISMATCH"))
+        assertNotEquals(again.requestId, accepted.requestId)
+        assert(conflict.isLeft)
+        assertEquals(latest.pendingRequests, 2)
+        assertEquals(latest.budget.reservedMicros, 0L)
+        assertEquals(rows, List.fill(2)((publication, "fill", 32, 4480000L)))
+    }
+
+  test("a matching fill joins queued, leased and sending attempts even with no remaining budget"):
+    withLedger {
+      for
+        _ <- setBudget(4480000L)
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId)
+        busy <- overview
+        stale <- request(fill(initial), operator, "b" * 64)
+        joined <- request(fill(busy), operator, "c" * 64).map(assertRight)
+        limits <- sql"""
+          SELECT max_targets, max_micros FROM series_insight_requests WHERE status = 'ready'
+        """.query[(Int, Long)].unique.transact(transactor)
+        latest <- overview
+        _ <- useConfig("fixture-next")
+        changed <- overview
+        _ <- useConfig(PostgresSeriesInsightOverview.ConfigKey)
+        _ <- republish
+        next <- overview
+      yield
+        assertEquals(busy.inProgress, 32)
+        assertEquals(busy.reusable, 0)
+        assertEquals(busy.fill.targets, 0)
+        assertEquals(busy.fill.maxMicros, 0L)
+        assertEquals(busy.fill.shortfallMicros, 0L)
+        assertEquals(busy.rebuild.targets, 32)
+        assertEquals(busy.budget.availableMicros, 0L)
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertEquals(joined.status, "ready")
+        assertEquals(limits, (0, 0L))
+        assertEquals(latest.budget, busy.budget)
+        assertEquals(changed.inProgress, 0)
+        assertEquals(changed.fill.targets, 32)
+        assertEquals(next.inProgress, 0)
+        assertEquals(next.fill.targets, 32)
+        assertEquals(next.fill.shortfallMicros, 4480000L)
+    }
+
+  test("a stale publication without queued analysis never creates an open-ended reservation"):
+    withLedger {
+      for
+        _ <- ready
+        _ <- sql"""
+          UPDATE series_analysis_title_states SET input_revision = input_revision + 1,
+            pending_work = false WHERE current_artifact_id = $publication
+        """.update.run.transact(transactor)
+        current <- overview
+        rejected <- request(fill(current), operator, "e" * 64)
+        count <- requestCount
+      yield
+        assertEquals(current.analysisStatus, "unavailable")
+        assertEquals(rejected.left.map(_.code), Left("CONFLICT"))
+        assertEquals(count, 0)
+    }
+
+  test("a rebuild waiting for normal analysis never binds to the previous success"):
+    withLedger {
+      for
+        before <- ready
+        _ <- sql"""
+          UPDATE series_analysis_title_states SET pending_work = true WHERE current_artifact_id = $publication
+        """.update.run.transact(transactor)
+        stale <- request(rebuild(before), operator, "a" * 64)
+        waiting <- overview
+        accepted <- request(rebuild(waiting), operator, "b" * 64).map(assertRight)
+        latest <- overview
+        rejected <- request(fill(latest), admin, "c" * 64)
+        target <- sql"""
+          SELECT operation, artifact_id IS NULL FROM series_insight_requests
+        """.query[(String, Boolean)].unique.transact(transactor)
+      yield
+        assertEquals(before.analysisStatus, "current")
+        assert(stale.isLeft)
+        assertEquals(waiting.analysisStatus, "updating")
+        assertEquals(accepted.status, "waiting")
+        assertEquals(target, ("rebuild", true))
+        assert(latest.rebuildPending)
+        assertEquals(latest.latestRequestStatus, Some("waiting"))
+        assert(rejected.isLeft)
+    }
+
+  test(
+    "reserving exactly the remaining amount is allowed while a one-microdollar shortfall stops intake"
+  ):
+    withLedger {
+      for
+        initial <- ready
+        _ <- setBudget(initial.fill.maxMicros - 1L)
+        short <- overview
+        declined <- request(fill(short), operator, "a" * 64)
+        _ <- setBudget(initial.fill.maxMicros)
+        exact <- overview
+        accepted <- request(fill(exact), operator, "b" * 64).map(assertRight)
+        count <- requestCount
+      yield
+        assertEquals(short.fill.shortfallMicros, 1L)
+        assertEquals(declined.left.map(_.code), Left("CONFLICT"))
+        assertEquals(exact.fill.shortfallMicros, 0L)
+        assertEquals(accepted.status, "ready")
+        assertEquals(count, 1)
+    }
+
+  test("an unknown charge stays reserved but only blocks work on the same publication"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- recordAttempt(accepted.requestId, unknown = true)
+        view <- overview
+        replay <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        rejected <-
+          List(fill(view), rebuild(view)).traverse(command => request(command, admin, "b" * 64))
+        count <- requestCount
+        _ <- republish
+        next <- overview
+        renewed <- request(rebuild(next), admin, "c" * 64).map(assertRight)
+      yield
+        assertEquals(view.pendingRequests, 0)
+        assertEquals(view.unknown, 1)
+        assertEquals(view.blockingUnknown, 1)
+        assertEquals(view.latestBatch.map(_.unknown), Some(1))
+        assertEquals(view.budget.reservedMicros, 140000L)
+        assertEquals(view.budget.spentMicros, 0L)
+        assertEquals(view.budget.availableMicros, 19860000L)
+        assertEquals(replay, accepted)
+        assert(rejected.forall(_.isLeft))
+        assertEquals(count, 1)
+        assertEquals(next.unknown, 1)
+        assertEquals(next.blockingUnknown, 0)
+        assertEquals(next.budget, view.budget)
+        assertEquals(renewed.status, "ready")
+    }
+
+  test("a current success reduces fill only and keeps the final charge after a setting change"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- recordAttempt(accepted.requestId, unknown = false)
+        view <- overview
+        stale <- request(fill(initial), admin, "b" * 64)
+        _ <- useConfig("fixture-next")
+        changed <- overview
+      yield
+        assertEquals(view.pendingRequests, 0)
+        assertEquals(view.reusable, 1)
+        assertEquals(view.latestBatch.map(_.succeeded), Some(1))
+        assertEquals(view.fill.targets, 31)
+        assertEquals(view.fill.maxMicros, 4340000L)
+        assertEquals(view.rebuild.targets, 32)
+        assertEquals(view.rebuild.maxMicros, 4480000L)
+        assertEquals(view.budget.spentMicros, 12000L)
+        assertEquals(view.budget.reservedMicros, 0L)
+        assert(stale.isLeft)
+        assertEquals(changed.reusable, 0)
+        assertEquals(changed.fill.targets, 32)
+        assertEquals(changed.budget.spentMicros, 12000L)
+    }

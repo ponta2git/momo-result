@@ -10,6 +10,7 @@ import momo.api.errors.AppError
 import momo.api.repositories.{
   AchievementsRepository,
   SeriesAnalysisRepository,
+  SeriesInsightRepository,
   SeriesPlayerRadarRepository
 }
 
@@ -47,7 +48,24 @@ private[bootstrap] object UnsupportedAnalysisRepositories:
     new IllegalStateException("Analysis persistence requires PostgresHttpAppTestFixtures.")
   )
 
+  def insights[F[_]: Sync]: SeriesInsightRepository[F] = new SeriesInsightRepository[F]:
+    def preview(
+        title: GameTitleId,
+        scope: SeriesAnalysisScope
+    ): F[Either[AppError, SeriesInsight.ReservationEstimate]] = unsupported
+    def overview(title: GameTitleId): F[Either[AppError, SeriesInsight.Overview]] = unsupported
+    def configure(
+        command: SeriesInsight.Configure,
+        actor: AccountId
+    ): F[Either[AppError, SeriesInsight.Controls]] = unsupported
+    def request(
+        command: SeriesInsight.Request,
+        actor: AccountId,
+        keyHash: String
+    ): F[Either[AppError, SeriesInsight.Accepted]] = unsupported
+
   def analysis[F[_]: Sync]: SeriesAnalysisRepository[F] = new SeriesAnalysisRepository[F]:
+    override def insights: SeriesInsightRepository[F] = UnsupportedAnalysisRepositories.insights[F]
     override def options: F[Either[AppError, SeriesAnalysisOptions]] = unsupported
     override def status(id: GameTitleId): F[Either[AppError, SeriesAnalysisStatus]] = unsupported
     override def scopeStatus(request: SeriesAnalysisScopeStatusRequest)

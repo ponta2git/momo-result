@@ -193,6 +193,7 @@ private[bootstrap] object WorkerWakingRepositories:
   ): SeriesAnalysisRepository[F] =
     val wake = WakeAfterCommit(sink, onSinkFailure)
     new SeriesAnalysisRepository[F]:
+      override def insights: SeriesInsightRepository[F] = delegate.insights
       override def options: F[Either[AppError, SeriesAnalysisOptions]] = delegate.options
 
       override def status(

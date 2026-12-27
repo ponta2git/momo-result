@@ -7,9 +7,9 @@ import cats.syntax.all.*
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
 
-import momo.api.domain.SeriesAnalysisScope
 import momo.api.domain.SeriesInsight.*
 import momo.api.domain.ids.{AccountId, MapMasterId, SeasonMasterId}
+import momo.api.domain.{MapMaster, SeriesAnalysisScope}
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.TestTags
@@ -45,6 +45,9 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
     PostgresSeriesInsightAdminOps.request(cmd, actor, key).transact(transactor)
   private def enable: IO[Controls] = configure(manual, admin).map(assertRight)
   private def ready: IO[Overview] = seedSeason *> enable *> overview
+  private def maps = new PostgresMapMastersRepository[IO](transactor, identitySchema)
+  private def west: IO[MapMaster] =
+    maps.find(MapMasterId.unsafeFromString("west")).map(_.getOrElse(fail("missing west map")))
   private def requestCount: IO[Int] =
     sql"SELECT count(*)::int FROM series_insight_requests".query[Int].unique.transact(transactor)
 
@@ -63,7 +66,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
           for
             write <- configure(manual, admin)
             submit <- request(Request(title, "fill", "old", 1, 140000L, false), admin, "a" * 64)
+            _ <- seedSeason
+            map <- west
+            _ <- maps.update(map.copy(name = "東日本編")).map(assertRight)
+            renamed <- west
           yield
+            assertEquals(renamed.name, "東日本編")
             assertEquals(result.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
             assertEquals(write.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
             assertEquals(submit.left.map(_.code), Left("SERVICE_UNAVAILABLE"))
@@ -175,6 +183,45 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(extra, ReservationEstimate(true, 36, 5040000L))
         assertEquals(invalid, ReservationEstimate(false, 0, 0L))
         assertEquals(count, 0)
+    }
+
+  test("a changed region retires only that map's readings including a concurrent publication"):
+    withLedger {
+      def accept =
+        overview.flatMap(view =>
+          request(fill(view), admin, UUID.randomUUID().toString).map(assertRight)
+        )
+      def publish(scope: String) =
+        accept.flatMap(a => recordAttempt(a.requestId, scope, None))
+      for
+        _ <- ready
+        map <- west
+        _ <- publish("season_map:spring:east:west")
+        _ <- republish
+        _ <- publish("overall") *> publish("map:east") *> publish("map:west")
+        _ <- maps.update(map.copy(name = "\u00a0西日本編　")).map(assertRight)
+        alias <- overview
+        inFlight <- accept
+        result <- commitWhileBlocked(
+          xa =>
+            recordAttemptTx(inFlight.requestId, "season_map:spring:east:west", None).transact(xa),
+          maps.update(map.copy(name = "東日本編"))
+        )
+        latest <- overview
+        untouched <- sql"SELECT scope_key FROM series_insight_readings ORDER BY scope_key"
+          .query[String].to[List].transact(transactor)
+        revision <-
+          sql"SELECT input_revision FROM series_analysis_title_states WHERE previous_artifact_id = $publication"
+            .query[Long].unique.transact(transactor)
+      yield
+        assertEquals(alias.reusable, 3)
+        assertEquals(assertRight(result._2), ())
+        assertEquals(untouched, List("map:east", "overall"))
+        assertEquals(latest.reusable, 2)
+        assertEquals(latest.fill.targets, 30)
+        assertEquals(latest.budget.spentMicros, 60000L)
+        assertEquals(revision, 1L)
+        assertEquals(latest.analysisStatus, "current")
     }
 
   test("a concurrent retry reuses one operation while independent fills can wait for one batch"):

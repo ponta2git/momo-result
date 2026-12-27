@@ -183,7 +183,13 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       requestId: String,
       scope: String,
       unknownCause: Option[String],
-  ): IO[Unit] =
+  ): IO[Unit] = recordAttemptTx(requestId, scope, unknownCause).transact(transactor)
+
+  protected def recordAttemptTx(
+      requestId: String,
+      scope: String,
+      unknownCause: Option[String],
+  ): ConnectionIO[Unit] =
     val batch = UUID.randomUUID()
     val outcome = unknownCause match
       case Some(cause) =>
@@ -208,7 +214,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
           sql"""
           UPDATE series_insight_batches SET status = 'succeeded', finished_at = now() WHERE id = $batch
         """.update.run
-    (startBatch(requestId, batch, 1, scope) *> outcome).void.transact(transactor)
+    (startBatch(requestId, batch, 1, scope) *> outcome).void
 
   // With the complete scope list one attempt is sending, one leased and the rest queued.
   protected def startBatch(

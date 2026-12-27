@@ -1,6 +1,7 @@
 package momo.api.adapters.postgres
 
 import java.time.Instant
+import java.util.UUID
 
 import cats.effect.MonadCancelThrow
 import cats.syntax.all.*
@@ -94,12 +95,18 @@ object PostgresMapMasters:
         }
 
       override def update(map: MapMaster): ConnectionIO[Unit] = sql"""
-        UPDATE map_masters
-        SET name = ${map.name}
-        WHERE id = ${ids.lookup(Entity.MapMasters, map.id.value)}
-      """.update.run.flatMap {
-        case 1 => ().pure[ConnectionIO]
-        case _ => notFound("map master", map.id.value)
+        WITH prior AS (
+          SELECT id, name FROM map_masters
+          WHERE id = ${ids.lookup(Entity.MapMasters, map.id.value)} FOR UPDATE
+        )
+        UPDATE map_masters SET name = ${map.name}
+        FROM prior WHERE map_masters.id = prior.id
+        RETURNING prior.name
+      """.query[String].option.flatMap {
+        case Some(old) if ids == PostgresIdentities.Canonical && region(old) != region(map.name) =>
+          invalidateMapReadings(map.id)
+        case Some(_) => ().pure[ConnectionIO]
+        case None => notFound("map master", map.id.value)
       }.exceptSomeSqlState {
         case state if isUniqueViolation(state) =>
           conflict(s"map_master already exists: ${map.id.value} or ${map.name}")
@@ -121,6 +128,36 @@ object PostgresMapMasters:
       yield ()).exceptSomeSqlState {
         case state if isForeignKeyViolation(state) => conflict("map master is still referenced.")
       }
+
+  // The Worker distinguishes the two maps after trimming Unicode whitespace.
+  // A spelling-only change has no effect on either the analysis or its readings.
+  private val mapName = "(?U)\\s*(東日本|西日本)(?:編)?\\s*".r
+  private def region(name: String): Option[String] = name match
+    case mapName(value) => Some(value)
+    case _ => None
+
+  private def invalidateMapReadings(id: MapMasterId)(using
+      ids: PostgresIdentities): ConnectionIO[Unit] =
+    PostgresInsightSchema.available.flatMap {
+      case false => ().pure[ConnectionIO]
+      case true =>
+        // Serialize with the Worker's publication fence. A separate DELETE sees a
+        // reading committed during the lock wait in a fresh READ COMMITTED snapshot.
+        sql"""
+          SELECT s.game_title_id, m.legacy_id
+          FROM series_analysis_title_states s JOIN map_masters m USING (game_title_id)
+          WHERE m.id = ${ids.lookup(Entity.MapMasters, id.value)}
+          FOR UPDATE OF s
+        """.query[(UUID, String)].option.flatMap(_.traverse_ { (title, mapId) =>
+          sql"""
+            DELETE FROM series_insight_readings r
+            USING series_analysis_artifact_identities i, series_analysis_scope_aggregate_artifacts scope
+            WHERE (r.artifact_id,r.game_title_id) = (i.id,i.game_title_id)
+              AND (i.legacy_id,r.scope_key) = (scope.artifact_id,scope.scope_key)
+              AND r.game_title_id = $title AND scope.map_master_id = $mapId
+          """.update.run.void
+        })
+    }
 
   private def refreshAchievements(title: GameTitleId)(using
       ids: PostgresIdentities): ConnectionIO[Unit] =

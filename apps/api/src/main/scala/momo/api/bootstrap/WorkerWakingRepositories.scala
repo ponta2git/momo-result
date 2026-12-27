@@ -184,7 +184,7 @@ private[bootstrap] object WorkerWakingRepositories:
           achievements: List[AddMatchAchievement],
       ): F[Either[AppError, MatchConfirmationResult]] = wake(
         delegate.confirm(record, draft, updatedAt, achievements),
-      )(_.contains(MatchConfirmationResult.Confirmed))
+      )(_.exists(_ != MatchConfirmationResult.DraftSnapshotMismatch))
 
   def seriesAnalysis[F[_]: Async: LoggerFactory](
       delegate: SeriesAnalysisRepository[F],

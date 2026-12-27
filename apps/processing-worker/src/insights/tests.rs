@@ -16,6 +16,7 @@ use super::{
 };
 
 mod recovery;
+mod reservations;
 
 const ONE: i64 = 140_000;
 const BATCH: i64 = 16 * ONE;
@@ -82,6 +83,7 @@ async fn real_postgres_books_and_settles() -> TestResult {
         )
         .await?;
     let result = async {
+        context.verify_coalescing(&mut client).await?;
         context.verify_admission(&mut client).await?;
         context.verify_delivery(&client).await?;
         context.verify_recovery(&mut client).await

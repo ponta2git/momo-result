@@ -17,6 +17,8 @@ pub(in crate::insights) struct Target {
 }
 
 pub(super) async fn candidate(tx: &Transaction<'_>) -> Result<Next> {
+    // A confirmed rebuild covers every target. An OCR request may have joined
+    // the same publication while its administrator was waiting for analysis.
     let row = tx
         .query_opt(
             "SELECT r.id, r.game_title_id, r.artifact_id, r.operation = 'rebuild'
@@ -30,7 +32,7 @@ pub(super) async fn candidate(tx: &Transaction<'_>) -> Result<Next> {
            AND a.login_enabled AND (r.operation='ocr' OR a.role IN ('admin','operator'))
            AND NOT EXISTS (SELECT 1 FROM series_insight_batches b
                            WHERE b.game_title_id=r.game_title_id AND b.status IN ('preparing','running'))
-         ORDER BY r.created_at, r.id LIMIT 1",
+         ORDER BY (r.operation='rebuild') DESC, r.created_at, r.id LIMIT 1",
             &[&CONFIG],
         )
         .await?;
@@ -58,6 +60,8 @@ async fn sponsors(tx: &Transaction<'_>, plan: Publication) -> Result<Vec<Uuid>> 
            AND g.layout_family='momotetsu_2' AND a.login_enabled
            AND (r.operation='ocr' OR a.role IN ('admin','operator'))
            AND (r.operation='rebuild')=$4 AND (NOT $4 OR r.id=$5)
+           AND ($4 OR NOT EXISTS (SELECT 1 FROM series_insight_requests q
+                 WHERE q.game_title_id=$1 AND q.artifact_id=$2 AND q.status='ready' AND q.operation='rebuild'))
            AND NOT EXISTS (SELECT 1 FROM series_insight_batches
                            WHERE game_title_id=$1 AND status IN ('preparing','running'))
            AND NOT EXISTS (SELECT 1 FROM series_insight_attempts WHERE artifact_id=$2 AND status='unknown')

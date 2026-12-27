@@ -9,6 +9,15 @@ WITH invalid AS (
                  WHERE i.artifact_id = r.artifact_id AND
                    (i.status='unknown' OR (i.status='settled' AND i.finished_at >= r.created_at)))
       THEN 'unresolved_charge'
+    -- An OCR confirmation cannot authorize a rebuild, so never attach it as a
+    -- sponsor. Once the explicit operation is admitted, retire the overlapping
+    -- intent even if the batch stopped before this scan. A later request is new.
+    WHEN r.operation='ocr' AND EXISTS (
+        SELECT 1 FROM series_insight_batches b
+        JOIN series_insight_controls c USING (game_title_id,config_key)
+        WHERE b.game_title_id=r.game_title_id AND b.artifact_id=r.artifact_id
+          AND b.mode='rebuild' AND (b.finished_at IS NULL OR b.finished_at >= r.created_at)
+    ) THEN 'covered_by_rebuild'
   END AS reason
   FROM series_insight_requests r
   LEFT JOIN series_analysis_title_states s USING (game_title_id)

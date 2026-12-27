@@ -38,6 +38,10 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
       readSnapshot(PostgresSeriesInsightAdminOps.preview(title, scope))
     def overview(title: GameTitleId) =
       readSnapshot(PostgresSeriesInsightAdminOps.overview(title))
+    def settlements(query: SeriesInsightSettlement.Query, actor: AccountId) =
+      readSnapshot(PostgresSeriesInsightSettlements.read(query, actor))
+    def settle(command: SeriesInsightSettlement.Command, actor: AccountId, keyHash: String) =
+      PostgresSeriesInsightSettlements.decide(command, actor, keyHash).transact(transactor)
     def configure(command: SeriesInsight.Configure, actor: AccountId) =
       PostgresSeriesInsightAdminOps.configure(command, actor).transact(transactor)
     def request(command: SeriesInsight.Request, actor: AccountId, keyHash: String) =

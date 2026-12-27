@@ -43,14 +43,17 @@ private[postgres] object PostgresSeriesInsightAdminOps:
         Title(uuid, OcrLayoutFamily.fromLegacy(layout).contains(OcrLayoutFamily.Momotetsu2))
       }
 
-  private def authorize(actor: AccountId, adminOnly: Boolean)(using
+  def administrator(actor: AccountId, lock: Boolean)(using PostgresIdentities)
+      : EitherT[ConnectionIO, AppError, UUID] =
+    available *> authorize(actor, adminOnly = true, lock = lock)
+
+  private def authorize(actor: AccountId, adminOnly: Boolean, lock: Boolean)(using
       ids: PostgresIdentities): Result[UUID] =
     EitherT.fromOptionF(
-      sql"""
+      (fr"""
       SELECT id FROM momo_login_accounts WHERE id = ${ids.lookup(Entity.Accounts, actor.value)}
         AND login_enabled AND (role = 'admin' OR (role = 'operator' AND NOT $adminOnly))
-      FOR SHARE
-    """.query[UUID].option,
+    """ ++ (if lock then fr"FOR SHARE" else Fragment.empty)).query[UUID].option,
       AppError.Forbidden("Insufficient insight permissions.")
     )
 
@@ -92,8 +95,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   def configure(command: Configure, actor: AccountId)(using PostgresIdentities)
       : ConnectionIO[Either[AppError, Controls]] =
     (for
-      _ <- available
-      account <- authorize(actor, adminOnly = true)
+      account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
       current <- EitherT.liftF(PostgresSeriesInsightOverview.controls(title))
       _ <- EitherT.cond[ConnectionIO](
@@ -138,7 +140,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
     ).map(value => s"${value.length}:$value").mkString)
     (for
       _ <- available
-      account <- authorize(actor, adminOnly = false)
+      account <- authorize(actor, adminOnly = false, lock = true)
       previous <- EitherT.liftF(replay(account, keyHash))
       receipt <- previous match
         case Some((original, accepted)) =>

@@ -10,6 +10,15 @@ trait SeriesInsightRepository[F[_]]:
       scope: SeriesAnalysisScope
   ): F[Either[AppError, SeriesInsight.ReservationEstimate]]
   def overview(title: GameTitleId): F[Either[AppError, SeriesInsight.Overview]]
+  def settlements(
+      query: SeriesInsightSettlement.Query,
+      actor: AccountId,
+  ): F[Either[AppError, SeriesInsightSettlement.Page]]
+  def settle(
+      command: SeriesInsightSettlement.Command,
+      actor: AccountId,
+      keyHash: String,
+  ): F[Either[AppError, SeriesInsightSettlement.Receipt]]
   def configure(
       command: SeriesInsight.Configure,
       actor: AccountId

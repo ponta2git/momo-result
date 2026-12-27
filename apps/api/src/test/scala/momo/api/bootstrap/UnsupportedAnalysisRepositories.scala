@@ -54,6 +54,10 @@ private[bootstrap] object UnsupportedAnalysisRepositories:
         scope: SeriesAnalysisScope
     ): F[Either[AppError, SeriesInsight.ReservationEstimate]] = unsupported
     def overview(title: GameTitleId): F[Either[AppError, SeriesInsight.Overview]] = unsupported
+    def settlements(query: SeriesInsightSettlement.Query, actor: AccountId)
+        : F[Either[AppError, SeriesInsightSettlement.Page]] = unsupported
+    def settle(command: SeriesInsightSettlement.Command, actor: AccountId, keyHash: String)
+        : F[Either[AppError, SeriesInsightSettlement.Receipt]] = unsupported
     def configure(
         command: SeriesInsight.Configure,
         actor: AccountId

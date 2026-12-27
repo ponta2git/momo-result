@@ -18,6 +18,7 @@ use tokio::{
 };
 
 use crate::postgres;
+use material::MaterialError;
 use provider::{Outcome, Provider};
 use store::{Lease, Next, Publication, Receipt, Target};
 
@@ -30,7 +31,7 @@ enum Error {
     #[error("insight transaction interrupted")]
     Database(#[from] tokio_postgres::Error),
     #[error("insight materialization interrupted")]
-    Material(#[from] material::MaterialError),
+    Material(#[from] MaterialError),
     #[error("insight limit exceeded")]
     Bound,
     #[error("waiting for the active analysis release")]
@@ -212,28 +213,25 @@ async fn price(
 ) -> Result<()> {
     // A slow publication must not stay first in the ready queue forever.
     // Only a revalidated sponsor may be failed. Shutdown leaves work intact.
-    let Ok(projected) = time::timeout(
+    let projected = time::timeout(
         Duration::from_secs(90),
         material::prepare(client, plan.artifact, None, |input| {
             Provider::can_price(&input.prepared).then(|| input.prepared.binding().to_owned())
         }),
     )
     .await
-    else {
-        return if stopping(stop) {
-            Ok(())
-        } else {
-            store::reject(client, plan, "estimate_timeout").await
-        };
-    };
-    let rows = match projected {
-        Ok(rows) => rows,
-        Err(error) if error.is_transient() => return Err(error.into()),
-        Err(_invalid) => return store::reject(client, plan, "invalid_publication").await,
-    };
+    .unwrap_or(Err(MaterialError::Deadline));
     if stopping(stop) {
         return Ok(());
     }
+    let rows = match projected {
+        Ok(rows) => rows,
+        Err(MaterialError::Deadline) => {
+            return store::reject(client, plan, "estimate_timeout").await;
+        }
+        Err(error) if error.is_transient() => return Err(error.into()),
+        Err(_invalid) => return store::reject(client, plan, "invalid_publication").await,
+    };
     let mut targets = Vec::with_capacity(rows.len());
     for (scope, member, price) in rows {
         let Some(binding) = price else {
@@ -257,7 +255,7 @@ async fn preflight<'p>(
     lease: &Lease,
     pending: &mut material::Pending,
 ) -> Result<Option<(material::Input, provider::Counted<'p>)>> {
-    let Ok(item) = time::timeout(
+    let item = time::timeout(
         Duration::from_secs(60),
         pending.take(
             &mut client,
@@ -269,17 +267,19 @@ async fn preflight<'p>(
         ),
     )
     .await
-    else {
-        if !stopping(stop) {
-            store::cancel(&mut client, lease, "material_timeout").await?;
-        }
+    .unwrap_or(Err(MaterialError::Deadline));
+    if stopping(stop) {
         return Ok(None);
-    };
+    }
     let input = match item {
         Ok(item)
             if item.prepared.binding() == lease.binding && provider.ceiling() == lease.maximum =>
         {
             item
+        }
+        Err(MaterialError::Deadline) => {
+            store::cancel(&mut client, lease, "material_timeout").await?;
+            return Ok(None);
         }
         Err(error) if error.is_transient() => return Err(error.into()),
         Ok(_) | Err(_) => {
@@ -287,7 +287,7 @@ async fn preflight<'p>(
             return Ok(None);
         }
     };
-    if stopping(stop) || !store::before_count(&mut client, lease, &input.labels).await? {
+    if !store::before_count(&mut client, lease, &input.labels).await? {
         return Ok(None);
     }
     drop(client);

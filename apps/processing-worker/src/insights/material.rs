@@ -27,13 +27,28 @@ mod tests;
 #[derive(Debug, Error)]
 pub(super) enum MaterialError {
     #[error("could not read the insight publication")]
-    Database(#[from] tokio_postgres::Error),
+    Database(#[source] tokio_postgres::Error),
+    #[error("insight materialization timed out")]
+    Deadline,
     #[error("missing, obsolete or inconsistent insight publication")]
     Invalid,
     #[error("invalid insight evidence")]
     Evidence(#[from] PrepareError),
     #[error("insight preparation task interrupted")]
     Task(#[from] tokio::task::JoinError),
+}
+
+// SQL statement deadlines fire before the end-to-end timeout. Unlike
+// connection interruptions (also class 57), retrying a large read on every
+// scan can starve later requests. Lock contention has its own shorter limit.
+impl From<tokio_postgres::Error> for MaterialError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        if error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) {
+            Self::Deadline
+        } else {
+            Self::Database(error)
+        }
+    }
 }
 
 impl MaterialError {
@@ -44,7 +59,7 @@ impl MaterialError {
                     || crate::postgres::is_lock_contention(error)
             }),
             Self::Task(error) => error.is_cancelled(),
-            Self::Invalid | Self::Evidence(_) => false,
+            Self::Deadline | Self::Invalid | Self::Evidence(_) => false,
         }
     }
 }
@@ -169,7 +184,7 @@ pub(super) async fn prepare<T: Send + 'static>(
         .read_only(true)
         .start()
         .await?;
-    tx.batch_execute("SET LOCAL statement_timeout = '5s'")
+    tx.batch_execute("SET LOCAL lock_timeout = '500ms'; SET LOCAL statement_timeout = '5s'")
         .await?;
     // The full roster is priced before booking. Only a delivery lease can
     // request a subset of an already booked batch.

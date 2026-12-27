@@ -26,6 +26,7 @@ async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> 
     let mut client = crate::identity::fixtures::connect(&url).await?;
     let (title, artifact) = fixture::publish(&mut client, &url).await?;
     let estimates = prepare(&mut client, artifact, None, inspect).await?;
+    verify_statement_timeout(&mut client).await?;
     verify_dispatch(&mut client, title, artifact, &estimates).await?;
     verify_additions(&mut client, title, artifact).await?;
     verify_map(&mut client, title, artifact, &estimates).await?;
@@ -57,6 +58,29 @@ async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> 
         "no matches, no inputs"
     );
     fixture::cleanup(&client).await
+}
+
+async fn verify_statement_timeout(client: &mut Client) -> TestResult {
+    let tx = client.transaction().await?;
+    tx.batch_execute("SET LOCAL statement_timeout='50ms'")
+        .await?;
+    let error = tx
+        .query_one("SELECT pg_sleep(1)", &[])
+        .await
+        .err()
+        .ok_or("timeout expected")?;
+    assert_eq!(
+        error.code(),
+        Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+    );
+    let failure = MaterialError::from(error);
+    assert!(matches!(failure, MaterialError::Deadline));
+    assert!(
+        !failure.is_transient(),
+        "do not reprice a slow publication forever"
+    );
+    tx.rollback().await?;
+    Ok(())
 }
 
 async fn verify_dispatch(

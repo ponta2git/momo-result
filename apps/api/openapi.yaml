@@ -4711,6 +4711,354 @@
         }
       }
     },
+    "/api/analytics/series-comparison/v2/insight-reservation" : {
+      "get" : {
+        "tags" : [
+          "analytics"
+        ],
+        "operationId" : "getApiAnalyticsSeries-comparisonV2Insight-reservation",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "gameTitleId",
+            "in" : "query",
+            "required" : true,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "seasonMasterId",
+            "in" : "query",
+            "required" : true,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "mapMasterId",
+            "in" : "query",
+            "required" : true,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightReservationEstimate"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: query parameter gameTitleId, Invalid value for: query parameter seasonMasterId, Invalid value for: query parameter mapMasterId",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/series-analysis/insights" : {
+      "get" : {
+        "tags" : [
+          "admin-analysis"
+        ],
+        "operationId" : "getApiAdminSeries-analysisInsights",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "gameTitleId",
+            "in" : "query",
+            "required" : true,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightOverview"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: query parameter gameTitleId",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/series-analysis/insights/requests" : {
+      "post" : {
+        "tags" : [
+          "admin-analysis"
+        ],
+        "operationId" : "postApiAdminSeries-analysisInsightsRequests",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "X-CSRF-Token",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "Idempotency-Key",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SeriesInsightRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightAccepted"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: body",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/series-analysis/insights/controls" : {
+      "post" : {
+        "tags" : [
+          "admin-analysis"
+        ],
+        "operationId" : "postApiAdminSeries-analysisInsightsControls",
+        "parameters" : [
+          {
+            "name" : "X-Momo-Account-Id",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "X-CSRF-Token",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          },
+          {
+            "name" : "Idempotency-Key",
+            "in" : "header",
+            "required" : false,
+            "schema" : {
+              "type" : "string"
+            }
+          }
+        ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SeriesInsightControlsRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "",
+            "headers" : {
+              "Cache-Control" : {
+                "required" : true,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SeriesInsightControls"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Invalid value for: body",
+            "content" : {
+              "text/plain" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            }
+          },
+          "default" : {
+            "description" : "",
+            "headers" : {
+              "Retry-After" : {
+                "required" : false,
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/series-analysis/overview" : {
       "get" : {
         "tags" : [
@@ -7502,6 +7850,9 @@
             "items" : {
               "$ref" : "#/components/schemas/AddMatchAchievementRequest"
             }
+          },
+          "reserveInsight" : {
+            "type" : "boolean"
           }
         }
       },
@@ -7527,6 +7878,13 @@
           },
           "createdAt" : {
             "type" : "string"
+          },
+          "insightReservation" : {
+            "type" : "string",
+            "enum" : [
+              "reserved",
+              "unavailable"
+            ]
           }
         }
       },
@@ -26514,6 +26872,348 @@
             "items" : {
               "$ref" : "#/components/schemas/SeriesAnalysisSeasonMapPairResponse"
             }
+          }
+        }
+      },
+      "SeriesInsightAccepted" : {
+        "title" : "SeriesInsightAccepted",
+        "type" : "object",
+        "required" : [
+          "requestId",
+          "status"
+        ],
+        "properties" : {
+          "requestId" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [
+              "ready",
+              "waiting"
+            ]
+          }
+        }
+      },
+      "SeriesInsightBatch" : {
+        "title" : "SeriesInsightBatch",
+        "type" : "object",
+        "required" : [
+          "status",
+          "targets",
+          "requiredMicros",
+          "succeeded",
+          "failed",
+          "inProgress",
+          "cancelled",
+          "unknown"
+        ],
+        "properties" : {
+          "status" : {
+            "type" : "string",
+            "enum" : [
+              "preparing",
+              "running",
+              "succeeded",
+              "partial",
+              "failed",
+              "insufficient",
+              "cancelled"
+            ]
+          },
+          "targets" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "requiredMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "availableMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "succeeded" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "failed" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "inProgress" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "cancelled" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "unknown" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "SeriesInsightBudget" : {
+        "title" : "SeriesInsightBudget",
+        "type" : "object",
+        "required" : [
+          "month",
+          "limitMicros",
+          "reservedMicros",
+          "spentMicros",
+          "availableMicros"
+        ],
+        "properties" : {
+          "month" : {
+            "type" : "string"
+          },
+          "limitMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reservedMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "spentMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "availableMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "SeriesInsightControls" : {
+        "title" : "SeriesInsightControls",
+        "type" : "object",
+        "required" : [
+          "ocrEnabled",
+          "manualEnabled",
+          "dispatchEnabled",
+          "readingEnabled"
+        ],
+        "properties" : {
+          "version" : {
+            "type" : "string"
+          },
+          "ocrEnabled" : {
+            "type" : "boolean"
+          },
+          "manualEnabled" : {
+            "type" : "boolean"
+          },
+          "dispatchEnabled" : {
+            "type" : "boolean"
+          },
+          "readingEnabled" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "SeriesInsightControlsRequest" : {
+        "title" : "SeriesInsightControlsRequest",
+        "type" : "object",
+        "required" : [
+          "gameTitleId",
+          "ocrEnabled",
+          "manualEnabled",
+          "dispatchEnabled",
+          "readingEnabled"
+        ],
+        "properties" : {
+          "gameTitleId" : {
+            "type" : "string"
+          },
+          "expectedVersion" : {
+            "type" : "string"
+          },
+          "ocrEnabled" : {
+            "type" : "boolean"
+          },
+          "manualEnabled" : {
+            "type" : "boolean"
+          },
+          "dispatchEnabled" : {
+            "type" : "boolean"
+          },
+          "readingEnabled" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "SeriesInsightEstimate" : {
+        "title" : "SeriesInsightEstimate",
+        "type" : "object",
+        "required" : [
+          "quote",
+          "targets",
+          "maxMicros",
+          "shortfallMicros"
+        ],
+        "properties" : {
+          "quote" : {
+            "type" : "string"
+          },
+          "targets" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "maxMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "shortfallMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "SeriesInsightOverview" : {
+        "title" : "SeriesInsightOverview",
+        "type" : "object",
+        "required" : [
+          "controls",
+          "supported",
+          "targets",
+          "reusable",
+          "inProgress",
+          "fill",
+          "rebuild",
+          "budget",
+          "pendingRequests",
+          "unknown",
+          "blockingUnknown",
+          "analysisStatus",
+          "rebuildPending"
+        ],
+        "properties" : {
+          "controls" : {
+            "$ref" : "#/components/schemas/SeriesInsightControls"
+          },
+          "supported" : {
+            "type" : "boolean"
+          },
+          "targets" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "reusable" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "inProgress" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "fill" : {
+            "$ref" : "#/components/schemas/SeriesInsightEstimate"
+          },
+          "rebuild" : {
+            "$ref" : "#/components/schemas/SeriesInsightEstimate"
+          },
+          "budget" : {
+            "$ref" : "#/components/schemas/SeriesInsightBudget"
+          },
+          "pendingRequests" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "unknown" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "blockingUnknown" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "analysisStatus" : {
+            "type" : "string",
+            "enum" : [
+              "current",
+              "updating",
+              "unavailable"
+            ]
+          },
+          "latestRequestStatus" : {
+            "type" : "string",
+            "enum" : [
+              "waiting",
+              "ready",
+              "attached",
+              "reconfirm",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "latestBatch" : {
+            "$ref" : "#/components/schemas/SeriesInsightBatch"
+          },
+          "rebuildPending" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "SeriesInsightRequest" : {
+        "title" : "SeriesInsightRequest",
+        "type" : "object",
+        "required" : [
+          "gameTitleId",
+          "mode",
+          "quote",
+          "confirmedTargets",
+          "confirmedMaxMicros",
+          "confirmRebuild"
+        ],
+        "properties" : {
+          "gameTitleId" : {
+            "type" : "string"
+          },
+          "mode" : {
+            "type" : "string",
+            "enum" : [
+              "fill",
+              "rebuild"
+            ]
+          },
+          "quote" : {
+            "type" : "string"
+          },
+          "confirmedTargets" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "confirmedMaxMicros" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "confirmRebuild" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "SeriesInsightReservationEstimate" : {
+        "title" : "SeriesInsightReservationEstimate",
+        "type" : "object",
+        "required" : [
+          "available",
+          "targets",
+          "maxMicros"
+        ],
+        "properties" : {
+          "available" : {
+            "type" : "boolean"
+          },
+          "targets" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "maxMicros" : {
+            "type" : "integer",
+            "format" : "int64"
           }
         }
       },

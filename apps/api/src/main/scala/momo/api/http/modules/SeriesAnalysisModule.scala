@@ -17,6 +17,7 @@ import momo.api.usecases.seriesanalysis.*
 
 object SeriesAnalysisModule:
   final case class UseCases[F[_]](
+      insights: SeriesInsightAdministration[F],
       reads: SeriesAnalysisReads[F],
       requestRecalculation: RequestSeriesAnalysisRecalculation[F],
   )
@@ -192,9 +193,9 @@ object SeriesAnalysisModule:
               )
           }
       },
-    )
+    ) ++ SeriesInsightModule.routes(insights, context)
 
-  private def requiredIdempotencyKey[F[_]: Async, A](
+  private[modules] def requiredIdempotencyKey[F[_]: Async, A](
       value: Option[String],
       security: EndpointSecurity[F],
   )(run: String => F[Either[ProblemDetails.ProblemResponse, A]])

@@ -817,6 +817,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/series-comparison/v2/insight-reservation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAnalyticsSeries-comparisonV2Insight-reservation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAdminSeries-analysisInsights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsControls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/series-analysis/overview": {
         parameters: {
             query?: never;
@@ -1281,6 +1345,7 @@ export interface components {
             players?: components["schemas"]["PlayerResultRequest"][];
             noteBody?: string;
             achievements?: components["schemas"]["AddMatchAchievementRequest"][];
+            reserveInsight?: boolean;
         };
         /** ConfirmMatchResponse */
         ConfirmMatchResponse: {
@@ -1289,6 +1354,8 @@ export interface components {
             /** Format: int32 */
             matchNoInEvent: number;
             createdAt: string;
+            /** @enum {string} */
+            insightReservation?: "reserved" | "unavailable";
         };
         /** CorrectAchievementClaimRequest */
         CorrectAchievementClaimRequest: {
@@ -4531,6 +4598,118 @@ export interface components {
             seasons: components["schemas"]["SeriesAnalysisSeasonOptionResponse"][];
             maps: components["schemas"]["SeriesAnalysisMapOptionResponse"][];
             seasonMapPairs: components["schemas"]["SeriesAnalysisSeasonMapPairResponse"][];
+        };
+        /** SeriesInsightAccepted */
+        SeriesInsightAccepted: {
+            requestId: string;
+            /** @enum {string} */
+            status: "ready" | "waiting";
+        };
+        /** SeriesInsightBatch */
+        SeriesInsightBatch: {
+            /** @enum {string} */
+            status: "preparing" | "running" | "succeeded" | "partial" | "failed" | "insufficient" | "cancelled";
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            requiredMicros: number;
+            /** Format: int64 */
+            availableMicros?: number;
+            /** Format: int32 */
+            succeeded: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            inProgress: number;
+            /** Format: int32 */
+            cancelled: number;
+            /** Format: int32 */
+            unknown: number;
+        };
+        /** SeriesInsightBudget */
+        SeriesInsightBudget: {
+            month: string;
+            /** Format: int64 */
+            limitMicros: number;
+            /** Format: int64 */
+            reservedMicros: number;
+            /** Format: int64 */
+            spentMicros: number;
+            /** Format: int64 */
+            availableMicros: number;
+        };
+        /** SeriesInsightControls */
+        SeriesInsightControls: {
+            version?: string;
+            ocrEnabled: boolean;
+            manualEnabled: boolean;
+            dispatchEnabled: boolean;
+            readingEnabled: boolean;
+        };
+        /** SeriesInsightControlsRequest */
+        SeriesInsightControlsRequest: {
+            gameTitleId: string;
+            expectedVersion?: string;
+            ocrEnabled: boolean;
+            manualEnabled: boolean;
+            dispatchEnabled: boolean;
+            readingEnabled: boolean;
+        };
+        /** SeriesInsightEstimate */
+        SeriesInsightEstimate: {
+            quote: string;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            maxMicros: number;
+            /** Format: int64 */
+            shortfallMicros: number;
+        };
+        /** SeriesInsightOverview */
+        SeriesInsightOverview: {
+            controls: components["schemas"]["SeriesInsightControls"];
+            supported: boolean;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int32 */
+            reusable: number;
+            /** Format: int32 */
+            inProgress: number;
+            fill: components["schemas"]["SeriesInsightEstimate"];
+            rebuild: components["schemas"]["SeriesInsightEstimate"];
+            budget: components["schemas"]["SeriesInsightBudget"];
+            /** Format: int32 */
+            pendingRequests: number;
+            /** Format: int32 */
+            unknown: number;
+            /** Format: int32 */
+            blockingUnknown: number;
+            /** @enum {string} */
+            analysisStatus: "current" | "updating" | "unavailable";
+            /** @enum {string} */
+            latestRequestStatus?: "waiting" | "ready" | "attached" | "reconfirm" | "failed" | "cancelled";
+            latestBatch?: components["schemas"]["SeriesInsightBatch"];
+            rebuildPending: boolean;
+        };
+        /** SeriesInsightRequest */
+        SeriesInsightRequest: {
+            gameTitleId: string;
+            /** @enum {string} */
+            mode: "fill" | "rebuild";
+            quote: string;
+            /** Format: int32 */
+            confirmedTargets: number;
+            /** Format: int64 */
+            confirmedMaxMicros: number;
+            confirmRebuild: boolean;
+        };
+        /** SeriesInsightReservationEstimate */
+        SeriesInsightReservationEstimate: {
+            available: boolean;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            maxMicros: number;
         };
         /** SeriesPlayerRadarAchievementCurveRequest */
         SeriesPlayerRadarAchievementCurveRequest: {
@@ -10188,6 +10367,184 @@ export interface operations {
                 };
             };
             /** @description Invalid value for: query parameter gameTitleId, Invalid value for: query parameter artifactId, Invalid value for: query parameter memberId, Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAnalyticsSeries-comparisonV2Insight-reservation": {
+        parameters: {
+            query: {
+                gameTitleId: string;
+                seasonMasterId: string;
+                mapMasterId: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightReservationEstimate"];
+                };
+            };
+            /** @description Invalid value for: query parameter gameTitleId, Invalid value for: query parameter seasonMasterId, Invalid value for: query parameter mapMasterId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAdminSeries-analysisInsights": {
+        parameters: {
+            query: {
+                gameTitleId: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightOverview"];
+                };
+            };
+            /** @description Invalid value for: query parameter gameTitleId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsRequests": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightAccepted"];
+                };
+            };
+            /** @description Invalid value for: body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsControls": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightControlsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightControls"];
+                };
+            };
+            /** @description Invalid value for: body */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -218,6 +218,15 @@ describe("series analysis artifact response decoder", () => {
     },
   );
 
+  it("accepts an empty overall review before the first match", async () => {
+    const response = {
+      ...reviewFixture,
+      scope: { ...reviewFixture.scope, matchCount: 0 },
+      players: [],
+    };
+    await expect(decodeSeriesAnalysisArtifact("reviewV3", response)).resolves.toBe(response);
+  });
+
   it("enforces response hydration and the owner UTF-8 byte bound", async () => {
     const missingDisplayName = artifactResponse(reviewFixture);
     const players = missingDisplayName["players"];

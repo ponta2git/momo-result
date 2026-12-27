@@ -149,40 +149,46 @@ async fn step(
             *pending = material::Pending::default();
             within(120, price(&mut client, plan, provider, stop)).await?;
         }
-        Next::Deliver(lease) => {
-            let Some((input, counted)) = within(
-                120,
-                preflight(database, provider, stop, client, &lease, pending),
-            )
-            .await?
-            else {
-                return Ok(true);
-            };
-            if stopping(stop) {
-                return Ok(true);
-            }
-            let allowed = confirmed_in_time(async {
-                let mut writer = postgres::connect(database).await?;
-                if stopping(stop) {
-                    return Ok(false);
-                }
-                store::begin(&mut writer, &lease, &input.labels).await
-            })
-            .await?;
-            if allowed {
-                // Sending has already been durably recorded. No return path
-                // from here, including an uncertain commit, resends this call.
-                let outcome = provider.send(counted).await;
-                let receipt = validate(&input.prepared, &lease, outcome);
-                within(30, async {
-                    let mut settlement = postgres::connect(database).await?;
-                    store::finish(&mut settlement, &lease, &input.labels, &receipt).await
-                })
-                .await?;
-            }
-        }
+        Next::Deliver(lease) => deliver(database, provider, stop, client, &lease, pending).await?,
     }
     Ok(true)
+}
+
+async fn deliver(
+    database: &str,
+    provider: &Provider,
+    stop: &watch::Receiver<bool>,
+    client: postgres::ConnectedClient,
+    lease: &Lease,
+    pending: &mut material::Pending,
+) -> Result<()> {
+    let Some((input, counted)) = within(
+        120,
+        preflight(database, provider, stop, client, lease, pending),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if stopping(stop) {
+        return Ok(());
+    }
+    let allowed = authorize(database, lease, &input.labels, async {
+        let mut writer = postgres::connect(database).await?;
+        if stopping(stop) {
+            return Ok(false);
+        }
+        store::begin(&mut writer, lease, &input.labels).await
+    })
+    .await?;
+    if !allowed {
+        return Ok(());
+    }
+    // Sending has already been durably recorded. No return path from
+    // here, including an uncertain commit, resends this call.
+    let outcome = provider.send(counted).await;
+    let receipt = validate(&input.prepared, lease, outcome);
+    settle(database, lease, &input.labels, &receipt).await
 }
 
 async fn price(
@@ -268,6 +274,48 @@ async fn preflight<'p>(
     }
 }
 
+/// Only this process owns this pre-send token. If its authorization reply
+/// was lost or late, we know the HTTP call was never made. A fresh transaction
+/// can release an already committed "sending" row for exactly that token.
+/// An expired, reclaimed or uncommitted lease is left to regular recovery.
+async fn authorize(
+    database: &str,
+    lease: &Lease,
+    labels: &material::Labels,
+    start: impl Future<Output = Result<bool>>,
+) -> Result<bool> {
+    let result = confirmed_in_time(start).await;
+    if result.is_err() {
+        let unsent = Receipt::Rejected {
+            charge: 0,
+            code: "send_not_started",
+            field: None,
+        };
+        settle(database, lease, labels, &unsent).await?;
+    }
+    result
+}
+
+async fn settle(
+    database: &str,
+    lease: &Lease,
+    labels: &material::Labels,
+    receipt: &Receipt,
+) -> Result<()> {
+    within(30, async {
+        // A failed connection setup did not start a settlement transaction.
+        // Allow one fresh handshake within the same budget, never a commit replay.
+        let mut client = match postgres::connect(database).await {
+            Err(
+                postgres::PostgresError::ConnectionTimeout | postgres::PostgresError::Postgres(_),
+            ) => postgres::connect(database).await?,
+            other => other?,
+        };
+        store::finish(&mut client, lease, labels, receipt).await
+    })
+    .await
+}
+
 /// Reserve time for the HTTP operation and settlement within the 180s sending lease.
 /// A timeout can poll a newly ready future first. Check the clock on success too.
 async fn confirmed_in_time(ack: impl Future<Output = Result<bool>>) -> Result<bool> {
@@ -275,7 +323,10 @@ async fn confirmed_in_time(ack: impl Future<Output = Result<bool>>) -> Result<bo
     let allowed = time::timeout_at(deadline, ack)
         .await
         .map_err(|_timeout| Error::Deadline)??;
-    Ok(allowed && time::Instant::now() < deadline)
+    if allowed && time::Instant::now() >= deadline {
+        return Err(Error::Deadline);
+    }
+    Ok(allowed)
 }
 
 fn validate(item: &Prepared, lease: &Lease, outcome: Outcome) -> Receipt {

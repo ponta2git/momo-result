@@ -33,7 +33,7 @@ async fn late_commit_cannot_authorize_a_send() {
     })
     .await;
     assert!(
-        matches!(delayed, Ok(false) | Err(Error::Deadline)),
+        matches!(delayed, Err(Error::Deadline)),
         "a delayed acknowledgement must not outlive the sending lease"
     );
 }

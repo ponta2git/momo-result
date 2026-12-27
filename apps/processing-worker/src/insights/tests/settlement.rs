@@ -73,7 +73,56 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
     let Next::Deliver(next) = store::scan(client).await? else {
         return Err("expected the remaining unsent targets".into());
     };
-    store::cancel(client, &next, "count_failed").await?;
+    lost_authorization(context, client, &next, spent + ACTUAL).await?;
+    let Next::Deliver(remaining) = store::scan(client).await? else {
+        return Err("expected the rest after a known non-delivery".into());
+    };
+    let remaining_labels = recovery::labels(client, &remaining).await?;
+    let lost_before_commit = authorize(context.database, &remaining, &remaining_labels, async {
+        Err(Error::Deadline)
+    })
+    .await;
+    assert!(
+        matches!(lost_before_commit, Err(Error::Deadline)),
+        "no authorization committed"
+    );
+    assert_eq!(
+        Context::funds(client).await?,
+        (BATCH - 2 * ONE, spent + ACTUAL)
+    );
+    store::cancel(client, &remaining, "count_failed").await?;
     assert_eq!(Context::funds(client).await?, (0, spent + ACTUAL));
+    Ok(())
+}
+
+async fn lost_authorization(
+    context: &Context<'_>,
+    client: &mut Client,
+    lease: &Lease,
+    spent: i64,
+) -> TestResult {
+    let labels = recovery::labels(client, lease).await?;
+    let lost = async {
+        if !store::begin(client, lease, &labels).await? {
+            return Ok(false);
+        }
+        // The server committed the authorization, but its reply never arrived.
+        Err(Error::Deadline)
+    };
+    let result = authorize(context.database, lease, &labels, lost).await;
+    assert!(
+        matches!(result, Err(Error::Deadline)),
+        "no outbound call after a lost acknowledgement"
+    );
+    assert_eq!(Context::funds(client).await?, (BATCH - 2 * ONE, spent));
+    let status = client
+        .query_one(
+            "SELECT status,charged_micros,failure_code FROM series_insight_attempts WHERE id=$1",
+            &[&lease.attempt],
+        )
+        .await?;
+    assert_eq!(status.try_get::<_, String>(0)?, "failed");
+    assert_eq!(status.try_get::<_, i64>(1)?, 0);
+    assert_eq!(status.try_get::<_, String>(2)?, "send_not_started");
     Ok(())
 }

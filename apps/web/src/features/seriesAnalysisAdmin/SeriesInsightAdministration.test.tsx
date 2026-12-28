@@ -216,6 +216,7 @@ describe("AI insight administration", () => {
     );
     const user = renderAdmin();
     await user.click(await screen.findByRole("button", { name: "受付・送信・表示の設定" }));
+    expect(screen.getByText(/旧版で受け付けた未開始の依頼は取り消されます/u)).toBeVisible();
     expect(screen.getByRole("button", { name: "設定を保存" })).toBeDisabled();
     await user.click(screen.getByRole("checkbox", { name: "管理画面で生成依頼を受け付ける" }));
     await user.click(screen.getByRole("button", { name: "設定を保存" }));
@@ -272,6 +273,7 @@ describe("AI insight administration", () => {
     data.controls.ocrEnabled = false;
     await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     await user.click(await screen.findByRole("button", { name: "受付・送信・表示の設定" }));
+    expect(screen.getByText(/すべてのチェックを外して保存/u)).toBeVisible();
     expect(screen.getByRole("checkbox", { name: /OCR確定時/u })).toBeDisabled();
     const sending = screen.getByRole("checkbox", { name: "OpenAIへの送信を許可する" });
     expect(sending).toBeChecked();

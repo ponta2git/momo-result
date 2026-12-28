@@ -111,17 +111,35 @@ private[postgres] object PostgresSeriesInsightAdminOps:
         (),
         AppError.Conflict("Review the updated insight controls.")
       )
-      // An older API may pause a rollout, but cannot enable work under an unknown configuration.
+      enabling = command.enablesNewFeatures(flags)
       _ <- EitherT.cond[ConnectionIO](
-        key == ConfigKey || !command.enablesNewFeatures(flags),
+        !enabling || PostgresInsightSchema.configurable(key, flags),
         (),
         AppError.Conflict("The active insight configuration is unsupported.")
       )
-      saved <- EitherT.liftF(saveControls(command, title, account))
+      nextKey = if enabling then ConfigKey else key
+      saved <- EitherT.liftF(saveControls(command, title, account, nextKey))
+      _ <- EitherT.liftF(cancelPreviousRequests(title, account).whenA(nextKey != key))
       _ <- EitherT.liftF(
         cancelUnsent(title, account).whenA(flags.dispatchEnabled && !saved.dispatchEnabled)
       )
     yield saved).value
+
+  // Unattached requests have no configuration key. Retire them atomically with the
+  // explicit upgrade so neither an OCR reservation nor an old quote authorizes a new send.
+  private def cancelPreviousRequests(title: UUID, actor: UUID): ConnectionIO[Unit] =
+    sql"""
+      WITH stopped AS (
+        UPDATE series_insight_requests SET status = 'cancelled', reason_code = 'configuration_changed',
+          updated_at = clock_timestamp()
+        WHERE game_title_id = $title AND status IN ('waiting','ready')
+        RETURNING id, reason_code, updated_at
+      )
+      INSERT INTO series_insight_events(id,game_title_id,actor_id,request_id,code,occurred_at)
+      SELECT gen_random_uuid(), $title, $actor, id, reason_code, updated_at FROM stopped
+      -- Mark the generation boundary even when there were no pending requests.
+      UNION ALL SELECT gen_random_uuid(), $title, $actor, NULL::uuid, 'configuration_changed', clock_timestamp()
+    """.update.run.void
 
   // Make the stop durable even if dispatch resumes before the next scan. Leave
   // waiting requests for admission and in-flight calls for the Worker's settlement.
@@ -153,7 +171,12 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       FROM terminal t WHERE b.id = t.id
     """.update.run.void
 
-  private def saveControls(command: Configure, title: UUID, actor: UUID): ConnectionIO[Controls] =
+  private def saveControls(
+      command: Configure,
+      title: UUID,
+      actor: UUID,
+      key: String
+  ): ConnectionIO[Controls] =
     import command.*
     val flags = List(ocrEnabled, manualEnabled, dispatchEnabled, readingEnabled)
       .map(enabled => if enabled then "on" else "off")
@@ -164,8 +187,8 @@ private[postgres] object PostgresSeriesInsightAdminOps:
         sql"""
         INSERT INTO series_insight_controls AS c (
           game_title_id, config_key, ocr_enabled, manual_enabled, enabled, reading_enabled, changed_by
-        ) VALUES ($title, $ConfigKey, $ocrEnabled, $manualEnabled, $dispatchEnabled, $readingEnabled, $actor)
-        ON CONFLICT (game_title_id) DO UPDATE SET ocr_enabled = excluded.ocr_enabled,
+        ) VALUES ($title, $key, $ocrEnabled, $manualEnabled, $dispatchEnabled, $readingEnabled, $actor)
+        ON CONFLICT (game_title_id) DO UPDATE SET config_key = excluded.config_key, ocr_enabled = excluded.ocr_enabled,
           manual_enabled = excluded.manual_enabled, enabled = excluded.enabled,
           reading_enabled = excluded.reading_enabled, changed_by = excluded.changed_by,
           changed_at = greatest(clock_timestamp(), c.changed_at + interval '1 microsecond')
@@ -173,7 +196,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       """.query[Controls].unique
       _ <- sql"""INSERT INTO series_insight_events (id,game_title_id,actor_id,code)
             VALUES (gen_random_uuid(),$title,$actor,$event)""".update.run
-    yield saved
+    yield PostgresInsightSchema.versioned(saved)
 
   def request(command: Request, actor: AccountId, keyHash: String)(using PostgresIdentities)
       : ConnectionIO[Either[AppError, Accepted]] =

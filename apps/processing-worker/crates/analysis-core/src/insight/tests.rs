@@ -148,7 +148,7 @@ fn proposal(p: &Prepared) -> Value {
             "reasoning":"相手が先着すると、今の目的地へ近づいた意味が薄れます。",
             "alternative":"手札に余裕があった可能性もあります。",
             "question":"カードを使えば届きそうですか？","check":"到着回数を確認します。",
-            "limitations":"手札は未記録です。","evidence":["X-D","X-R"],
+            "evidence":["X-D","X-R"],
             "actions":[{"when":"カードで届く","goal":"先着を狙う","choose":"目的地へ進む",
                 "benefit":"援助金を得られます。","concession":"次に使う手を失います。",
                 "watch":"ほかの相手の位置を見ます。","switch":"先着されたら補充を優先します。",
@@ -205,6 +205,12 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
     let reading = prepared.validate(prepared.binding(), &proposal(&prepared));
     assert!(reading.is_ok(), "valid input must project: {reading:?}");
     let reading = json!(reading.ok());
+    assert!(
+        reading
+            .pointer("/answer/limitations")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("手札") && !s.contains("開催"))
+    );
     for (path, direction) in [
         ("/citations/0/comparison", "本人−相手"),
         ("/citations/1/comparison", "相手−本人"),
@@ -213,7 +219,9 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
             reading
                 .pointer(path)
                 .and_then(Value::as_str)
-                .is_some_and(|text| text.contains(direction))
+                .is_some_and(|text| text.contains(direction)
+                    && text.contains("同じ開催内")
+                    && text.contains("開催を一つずつ除いて"))
         );
     }
     assert_eq!(
@@ -252,6 +260,41 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
 }
 
 #[test]
+fn only_local_evidence_can_explain_event_counts_and_limitations() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    let answer = raw.get_mut("answer").ok_or(PrepareError::Evidence)?;
+    answer
+        .as_object_mut()
+        .ok_or(PrepareError::Evidence)?
+        .insert("limitations".into(), json!("両者とも過半数でした。"));
+    let injected = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(injected.err().map(|e| e.code), Some("shape"));
+    *raw.get_mut("answer").ok_or(PrepareError::Evidence)? = json!({
+        "status":"hold","hold":"同じ開催では逆向きでした。","holdRefs":["X-D"],"check":"次に到着回数を確認します。"
+    });
+    let rejected = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(rejected.err().map(|e| e.code), Some("unverified_breakdown"));
+    Ok(())
+}
+
+#[test]
+fn a_cited_move_still_needs_to_explain_a_decision() -> Result<(), PrepareError> {
+    let prepared = trial().prepare()?;
+    let mut raw = proposal(&prepared);
+    *raw.pointer_mut("/answer/actions/0/when")
+        .ok_or(PrepareError::Evidence)? = json!("先着に間に合う手があるとき");
+    let path = "/answer/actions/0/choose";
+    *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? = json!("先着に間に合う経路を選びます。");
+    let rejected = prepared.validate(prepared.binding(), &raw);
+    assert_eq!(rejected.err().map(|e| e.code), Some("circular_action"));
+    *raw.pointer_mut(path).ok_or(PrepareError::Evidence)? =
+        json!("寄り道を見送り、手持ちのカードで直行します。");
+    assert!(prepared.validate(prepared.binding(), &raw).is_ok());
+    Ok(())
+}
+
+#[test]
 fn each_field_requires_its_own_source_and_safe_content() -> Result<(), PrepareError> {
     let prepared = trial().prepare()?;
     let proposal = proposal(&prepared);
@@ -274,6 +317,16 @@ fn each_field_requires_its_own_source_and_safe_content() -> Result<(), PrepareEr
             "duplicate_reference",
         ),
         ("/answer/evidence", json!(["H5"]), "insufficient_evidence"),
+        (
+            "/answer/reasoning",
+            json!("開催を順に除くと差がなくなりました。"),
+            "unverified_breakdown",
+        ),
+        (
+            "/answer/alternative",
+            json!("両者とも半数を超えました。"),
+            "unverified_breakdown",
+        ),
         ("/reviews/0/refs", json!(["X-D"]), "condition_mismatch"),
         (
             "/answer/reasoning",
@@ -977,7 +1030,7 @@ fn player_copy_distinguishes_risk_from_outcome() -> Result<(), PrepareError> {
             "直行なら、相手に先着の機会を渡さずに済むかもしれません。",
         ),
         (
-            "/answer/limitations",
+            "/answer/alternative",
             "このモデルでは選択を推定していません。",
             "processing_comment",
             "手札が分からないので、その場でカードを使えたかは分かりません。",

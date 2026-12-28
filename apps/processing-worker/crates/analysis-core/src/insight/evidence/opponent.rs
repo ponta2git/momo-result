@@ -19,6 +19,48 @@ fn signs(value: &Value) -> Result<[u64; 4]> {
     ])
 }
 
+// Both distributions describe the sign of the difference of the two
+// mean gaps. Only non-missing observations belong in a denominator.
+fn directions([positive, tied, negative, missing]: [u64; 4], reversed: bool) -> Result<String> {
+    let (same, opposite) = if reversed {
+        (negative, positive)
+    } else {
+        (positive, negative)
+    };
+    let compared = same
+        .checked_add(tied)
+        .and_then(|n| n.checked_add(opposite))
+        .ok_or(BAD)?;
+    Ok(if compared == 0 {
+        format!("全{missing}件で比較できませんでした。")
+    } else if same == compared && missing == 0 {
+        format!("全{compared}件で差の向きが全体と同じでした。")
+    } else {
+        let unavailable = if missing == 0 {
+            String::new()
+        } else {
+            format!("ほかに比較できないケースが{missing}件ありました。")
+        };
+        format!(
+            "比較できた{compared}件のうち、全体と同じ向きが{same}件、差なしが{tied}件、逆向きが{opposite}件でした。{unavailable}"
+        )
+    })
+}
+
+fn event_summary(contrast: Option<f64>, within: [u64; 4], omit: [u64; 4]) -> Result<String> {
+    let Some(delta) = contrast else {
+        return Ok("両方の群がそろわず、平均差を比較できません。".into());
+    };
+    if delta == 0.0 {
+        return Ok("両群の平均差は同じでした。".into());
+    }
+    let local = directions(within, delta < 0.0)?;
+    let removed = directions(omit, delta < 0.0)?;
+    Ok(format!(
+        "同じ開催内で比べると、{local}\n開催を一つずつ除いて残りの試合で比べると、{removed}"
+    ))
+}
+
 fn group(row: &Value) -> Result<Value> {
     Ok(json!([
         count(row, "matchCount")?,
@@ -141,8 +183,15 @@ impl Comparison<'_> {
             Metric::Destination | Metric::Shop => "本人−相手",
         };
         let label = format!("{}との{}の差", self.display, metric.label());
-        let comparison =
-            format!("対象の全試合を最終順位の上下で分け、差（{difference}）の平均を比べます。");
+        let events = event_summary(contrast, within, omit)?;
+        let sample = if usage == EvidenceUse::Action && !self.comparable {
+            "少ない側が2戦以下のため、参考値です。"
+        } else {
+            ""
+        };
+        let comparison = format!(
+            "相手より上位の試合と下位の試合で、差（{difference}）の平均を比べます。{sample}\n{events}"
+        );
         let groups=[("相手より上位",ahead),("相手より下位",behind)].map(|(group_label,g)|{
             json!({"label":group_label,"count":g.get("matchCount").and_then(Value::as_u64),"mean":g.get("gapMean").and_then(Value::as_f64)})
         });
@@ -215,6 +264,46 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_counts_keep_each_opponent_and_each_test_separate() {
+        let omit = [9, 0, 0, 0];
+        for (within, expected) in [
+            (
+                [4, 1, 1, 3],
+                "比較できた6件のうち、全体と同じ向きが4件、差なしが1件、逆向きが1件",
+            ),
+            (
+                [3, 2, 2, 2],
+                "比較できた7件のうち、全体と同じ向きが3件、差なしが2件、逆向きが2件",
+            ),
+        ] {
+            assert!(event_summary(Some(0.25), within, omit).is_ok_and(|s| {
+                s.contains(expected) && s.ends_with("全9件で差の向きが全体と同じでした。")
+            }));
+        }
+        assert!(
+            event_summary(Some(-0.25), [1, 0, 2, 1], [0, 0, 4, 0]).is_ok_and(|s| s
+                .contains("全体と同じ向きが2件")
+                && s.contains("逆向きが1件")
+                && s.contains("比較できないケースが1件")
+                && s.contains("全4件で差の向きが全体と同じ"))
+        );
+    }
+
+    #[test]
+    fn missing_groups_and_zero_contrasts_have_no_direction_to_confirm() {
+        let missing = [0, 0, 0, 2];
+        assert!(event_summary(None, missing, missing).is_ok_and(|s| s.contains("比較できません")));
+        assert!(
+            event_summary(Some(0.0), [1, 0, 1, 0], missing)
+                .is_ok_and(|s| s.contains("平均差は同じ") && !s.contains("向き"))
+        );
+        assert!(
+            event_summary(Some(1.0), missing, missing)
+                .is_ok_and(|s| s.contains("全2件で比較できません") && !s.contains("差なし"))
+        );
+    }
 
     #[test]
     fn select_repeated_topics_without_forcing_a_winner_or_a_different_recommendation() {

@@ -127,7 +127,7 @@ pub(super) fn validate(value: &Value, field: &'static str, names: &DisplayNames)
             return Err(invalid(field, "restricted_text"));
         }
         if field != "reviews"
-            && !matches!(key.as_str(), "limitations" | "hold")
+            && key != "hold"
             && contains(
                 &s,
                 &[
@@ -204,6 +204,28 @@ fn recorded(words: &str, field: &'static str) -> Result<()> {
 
 fn public_copy(words: &str, key: &str, field: &'static str, names: &DisplayNames) -> Result<()> {
     let line = words.trim_end_matches(['。', '!', '?']);
+    // Event counts, stability and counterexamples are rendered locally.
+    // Also guard abstentions, which appear in the evidence dialog.
+    if contains(
+        line,
+        &[
+            "反例",
+            "過半数",
+            "半数以上",
+            "半数を",
+            "開催内",
+            "開催ごと",
+            "同じ開催",
+            "各開催",
+            "どの開催",
+            "開催を除",
+            "開催を外",
+            "開催を順",
+            "開催を一つ",
+        ],
+    ) {
+        return Err(invalid(field, "unverified_breakdown"));
+    }
     if key == "question"
         && matches!(
             line,

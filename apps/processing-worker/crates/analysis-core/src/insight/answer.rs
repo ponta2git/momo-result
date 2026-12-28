@@ -11,6 +11,7 @@ use super::{
 };
 
 mod claims;
+mod decision;
 mod prose;
 
 type Result<T> = std::result::Result<T, Rejection>;
@@ -139,7 +140,9 @@ fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> 
             return Err(invalid("actions", "unrelated_reference"));
         }
         claims::check(prepared, &refs, text(action, "basis"), "basis")?;
-        if !distinct.insert(label(action, "choose")) {
+        let choice = label(action, "choose");
+        decision::check(action, &choice)?;
+        if !distinct.insert(choice) {
             return Err(invalid("actions", "duplicate_action"));
         }
     }
@@ -216,6 +219,12 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading> {
                     )
                 });
         }
+        // The same paragraph appears under a single move and under the whole
+        // proposal. Facts specific to one comparison belong to its citation.
+        answer.as_object_mut().ok_or_else(|| invalid("answer", "shape"))?.insert(
+            "limitations".into(),
+            json!("試合終了時の記録だけでは、途中の手札や位置、実際に選んだ手は分かりません。反例が見つからなくても、提案した手の効果は確かめられません。"),
+        );
     }
     Ok(Reading { answer, citations })
 }

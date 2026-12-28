@@ -683,7 +683,8 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
       {
         id: "arrival",
         label: "目的地への到着回数",
-        comparison: "最終順位で分けた試合ごとの平均です。",
+        comparison:
+          "最終順位で分けた試合ごとの平均です。\n同じ開催内で両群の試合を組み合わせました。優勝側が優位な組が多いのは2開催、逆は0開催、同数は1開催でした。\n開催を一つずつ除いても、全試合と比べた成績の差と、両群の指標の平均差は、どちらも向きが変わりませんでした。",
         unit: "回",
         groups: [
           { label: "勝利", count: 3, mean: 7 / 3 },

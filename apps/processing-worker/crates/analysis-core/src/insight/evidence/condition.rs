@@ -32,6 +32,42 @@ fn signs(metric: &Value, key: &str) -> Result<[u64; 3]> {
     ])
 }
 
+fn event_summary(row: &Value, selected: &Value, group: &str) -> Result<String> {
+    // One vote per comparable event, not one vote per pair. A tied vote
+    // need not mean that the averages of the two groups were equal.
+    let [better, tied, worse] = signs(selected, "eventDirections")?;
+    let compared = better
+        .checked_add(tied)
+        .and_then(|n| n.checked_add(worse))
+        .ok_or(BAD)?;
+    let missing = count(row, "eventCount")?.checked_sub(compared).ok_or(BAD)?;
+    let within = if compared == 0 {
+        "同じ開催内に両群がそろわず、比較できませんでした。".to_owned()
+    } else {
+        let unavailable = if missing == 0 {
+            String::new()
+        } else {
+            format!("ほかの{missing}開催は片方の群だけでした。")
+        };
+        format!(
+            "同じ開催内で両群の試合を組み合わせました。{group}側が優位な組が多いのは{better}開催、逆は{worse}開催、同数は{tied}開催でした。{unavailable}"
+        )
+    };
+    // This joint verdict cannot tell us which comparison changed or
+    // whether a change was a tie, a reversal or a missing group.
+    let across = match name(row, "eventSupport")? {
+        "consistent" => {
+            "開催を一つずつ除いても、全試合と比べた成績の差と、両群の指標の平均差は、どちらも向きが変わりませんでした。"
+        }
+        "event_dependent" => {
+            "開催を一つずつ除くと、成績と指標の両方で差の向きが保たれるとは確認できませんでした。"
+        }
+        "small_group" => "少ない側が1戦だけのため、参考値です。",
+        _ => return Err(BAD),
+    };
+    Ok(format!("{within}\n{across}"))
+}
+
 fn measure(row: &Value) -> Result<Value> {
     Ok(json!({
         "metric":Metric::parse(row)?.key(),"decision":name(row,"decision")?,
@@ -93,6 +129,26 @@ fn peer_selections(
         }
     }
     Ok([same, compared])
+}
+
+fn describe(
+    row: &Value,
+    metric: Option<Metric>,
+    selected: Option<&Value>,
+    group: &str,
+    has_groups: bool,
+) -> Result<String> {
+    Ok(if let (Some(m), Some(choice)) = (metric, selected) {
+        let events = event_summary(row, choice, group)?;
+        format!(
+            "この条件に該当する試合で、{}の平均を比べます。\n{events}",
+            m.label()
+        )
+    } else if has_groups {
+        "比べる指標がないため、該当する試合の数だけを表示します。".to_owned()
+    } else {
+        "該当する番手を特定できないため、試合を分けられません。".to_owned()
+    })
 }
 
 fn material(
@@ -172,16 +228,8 @@ fn material(
         "H8" => "銀次の被害またはマイナス駅停車あり",
         _ => label,
     });
-    let comparison = metric.map_or_else(
-        || {
-            if sizes.is_some() {
-                "比べる指標がないため、該当する試合の数だけを表示します。".to_owned()
-            } else {
-                "該当する番手を特定できないため、試合を分けられません。".to_owned()
-            }
-        },
-        |m| format!("この条件に該当する試合で、{}の平均を比べます。", m.label()),
-    );
+    let [group, _] = labels;
+    let comparison = describe(row, metric, selected, group, sizes.is_some())?;
     let unit = metric.map_or("試合", Metric::unit);
     add(
         sources,
@@ -249,7 +297,7 @@ pub(super) fn build(
     }
     Ok((
         json!({
-            "read":"限定条件。winは優勝と非優勝、podiumは入賞と下位の順でnが戦数、meanが指標平均。deltaはよい向きにそろえたCliffのδ。pairsは比較組、withinは同一開催内の組、metrics.eventsは開催の[よい,同じ,逆]の件数。acrossEventsは開催を順に除く検査。選んだ指標はselectedのみ。条件は重複します。選定の補助に限り、vsSelfは本人の全試合に対するこの条件での優勝率差（win）または平均順位の改善幅（podium）、正なら好成績。peersは同条件の他者の[同じ指標の採用人数,何かの指標を採用できた人数]。",
+            "read":"限定条件。winは優勝と非優勝、podiumは入賞と下位の順でnが戦数、meanが指標平均。deltaはよい向きにそろえたCliffのδ。pairsは比較組、withinは同一開催内の組、metrics.eventsは同じ開催内で[よい組が多い,同数,逆の組が多い]開催数。acrossEventsは開催を一つずつ除いたときに成績差と指標の平均差の両方が向きを保つかの総合判定。変化の内訳は不明。選んだ指標はselectedのみ。条件は重複します。選定の補助に限り、vsSelfは本人の全試合に対するこの条件での優勝率差（win）または平均順位の改善幅（podium）、正なら好成績。peersは同条件の他者の[同じ指標の採用人数,何かの指標を採用できた人数]。",
             "primary":primary,"cards":cards,"common":topics,"conditions":conditions
         }),
         primary,
@@ -259,6 +307,39 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_event_votes_do_not_describe_the_result_of_omitting_events() {
+        let metric = json!({"eventDirections":{"favorable":2,"tied":1,"unfavorable":0}});
+        let summary = |n, support| {
+            event_summary(
+                &json!({"eventCount":n,"eventSupport":support}),
+                &metric,
+                "入賞",
+            )
+        };
+        assert!(summary(5, "consistent").is_ok_and(|s| {
+            s.contains("入賞側が優位な組が多いのは2開催、逆は0開催、同数は1開催")
+                && s.contains("ほかの2開催は片方の群だけ")
+                && s.contains("開催を一つずつ除いても")
+                && s.contains("どちらも向きが変わりません")
+        }));
+        assert!(summary(3, "event_dependent").is_ok_and(|s| {
+            s.contains("確認できませんでした") && !s.contains("差がなくな") && !s.contains("ほかの")
+        }));
+        assert_eq!(summary(2, "consistent"), Err(BAD));
+    }
+
+    #[test]
+    fn no_shared_event_or_small_group_is_not_a_tie() {
+        let metric = json!({"eventDirections":{"favorable":0,"tied":0,"unfavorable":0}});
+        let row = json!({"eventCount":2,"eventSupport":"small_group"});
+        assert!(
+            event_summary(&row, &metric, "優勝").is_ok_and(|s| s.contains("比較できません")
+                && s.contains("1戦だけ")
+                && !s.contains("同数"))
+        );
+    }
 
     #[test]
     fn peer_context_matches_the_condition_and_keeps_missing_selections_out() {

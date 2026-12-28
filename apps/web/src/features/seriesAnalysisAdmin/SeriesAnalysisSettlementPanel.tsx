@@ -31,12 +31,12 @@ type SettlementProps = {
 const states = [
   { value: "unknown", label: "未精算" },
   { value: "estimated", label: "推定額で精算済み" },
-  { value: "resolved", label: "確定履歴" },
+  { value: "resolved", label: "確定済み" },
 ] as const;
 const help = {
   unknown: "送信日時を利用明細や請求記録と照合し、確保中の費用を精算してください。",
-  estimated: "上限額で精算した分です。実費が判明した場合に一度だけ元の計上月の金額を訂正できます。",
-  resolved: "実費や未着で確定した分です。訂正があれば、元の精算も表示します。",
+  estimated: "上限額で精算した分です。実費が判明した場合、元の計上月の金額を1回だけ訂正できます。",
+  resolved: "実費または未着で確定した分です。訂正があれば、訂正前の精算も表示します。",
 };
 
 export function SeriesAnalysisSettlementPanel({
@@ -58,7 +58,7 @@ export function SeriesAnalysisSettlementPanel({
           variant="quiet"
           onClick={() => setExpanded(!expanded)}
         >
-          結果不明の精算と履歴
+          送信結果不明の精算と履歴
         </Button>
       </h3>
       <div hidden={!expanded} id={id}>
@@ -163,11 +163,13 @@ function SettlementList({
           {chargeLabel(receipt.charge)}の{formatInsightMonth(receipt.result.month)}分を
           {formatUsdMicros(receipt.result.amountMicros)}
           {receipt.result.action === "correct" ? "に訂正" : "で精算"}しました。
-          考察は再送されません。再生成が必要な場合は、元の処理の終了を確認してから改めて依頼してください。
+          AI考察は再送されません。再生成が必要な場合は、元の処理の終了を確認してから改めて依頼してください。
         </Notice>
       ) : null}
       {settlement.failed ? (
-        <Notice tone="danger">精算明細を確認できません。明細を更新してください。</Notice>
+        <Notice tone="danger">
+          精算明細を確認できません。「明細を更新」で再度お試しください。
+        </Notice>
       ) : null}
       {refreshing ? (
         <div role="status" aria-label="精算明細を読み込み中">
@@ -220,7 +222,7 @@ function SettlementList({
                       setEditing({ charge, sentLabel });
                     }}
                   >
-                    {charge.original ? "実費に訂正" : "精算する"}
+                    {charge.original ? "実費に訂正する" : "精算する"}
                   </Button>
                 )}
               </li>

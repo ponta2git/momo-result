@@ -59,7 +59,7 @@ function renderPanel() {
     router,
     onSettled,
     open: async () =>
-      user.click(await screen.findByRole("button", { name: "結果不明の精算と履歴" })),
+      user.click(await screen.findByRole("button", { name: "送信結果不明の精算と履歴" })),
     edit: async (name = "精算する") => {
       await user.click(await screen.findByRole("button", { name }));
       return within(await screen.findByRole("alertdialog"));
@@ -85,7 +85,7 @@ describe("SeriesAnalysisSettlementPanel", () => {
       }),
     );
     const { user, open, edit, onSettled } = renderPanel();
-    await screen.findByRole("heading", { name: "結果不明の精算と履歴" });
+    await screen.findByRole("heading", { name: "送信結果不明の精算と履歴" });
     expect(queries).toHaveLength(0);
     await open();
     const dialog = await edit();
@@ -185,7 +185,7 @@ describe("SeriesAnalysisSettlementPanel", () => {
     });
     expect(Boolean(keys[0]) && keys[0] === keys[1]).toBe(true);
     await user.click(screen.getByRole("radio", { name: "推定額で精算済み" }));
-    const correction = await edit("実費に訂正");
+    const correction = await edit("実費に訂正する");
     expect(correction.getAllByRole("radio")).toHaveLength(2);
     await user.click(correction.getByRole("radio", { name: "請求記録で実費を確認" }));
     await user.type(correction.getByRole("textbox"), "0.000001");
@@ -200,7 +200,7 @@ describe("SeriesAnalysisSettlementPanel", () => {
       reasonCode: "billing_record",
     });
     expect(Boolean(keys[2]) && keys[2] !== keys[0]).toBe(true);
-    await user.click(screen.getByRole("radio", { name: "確定履歴" }));
+    await user.click(screen.getByRole("radio", { name: "確定済み" }));
     const record = within(await screen.findByRole("listitem"));
     expect(record.getByText(/訂正前/u)).toHaveTextContent(
       "推定額（確保した上限額） 0.045601米ドル",
@@ -327,6 +327,8 @@ describe("SeriesAnalysisSettlementPanel", () => {
     await act(() => getAuthorization(client, testDevUserAccountId).recheck());
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(screen.queryByText(/桃鉄2・青/u)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "結果不明の精算と履歴" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "送信結果不明の精算と履歴" }),
+    ).not.toBeInTheDocument();
   });
 });

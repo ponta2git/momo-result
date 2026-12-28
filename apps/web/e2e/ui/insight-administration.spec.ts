@@ -35,15 +35,15 @@ test("checks the shared budget and explicitly confirms a rebuild on a narrow scr
   const region = page.getByRole("region", { name: `${gameTitleName}のAI考察` });
   const remaining = region.getByRole("meter");
   await expect(remaining).toHaveAttribute("aria-valuenow", "7");
-  await expect(region.getByRole("radio", { name: "不足分だけ生成" })).toBeChecked();
-  await expect(region.getByText(/確保後の残り\s*6\.72米ドル/u)).toBeVisible();
+  await expect(region.getByRole("radio", { name: "不足分だけ生成する" })).toBeChecked();
+  await expect(region.getByText(/確保後の残り予算\s*6\.72米ドル/u)).toBeVisible();
   await region.getByText("全件を作り直す", { exact: true }).click();
-  await expect(region.getByText(/確保後の残り\s*3\.64米ドル/u)).toBeVisible();
+  await expect(region.getByText(/確保後の残り予算\s*3\.64米ドル/u)).toBeVisible();
   await expect(remaining).toHaveAttribute("aria-valuenow", "7");
   const review = region.getByRole("button", { name: "24件の依頼内容を確認" });
   await review.click();
   const dialog = page.getByRole("alertdialog", {
-    name: `${gameTitleName}のAI考察を依頼しますか？`,
+    name: `${gameTitleName}のAI考察の生成を依頼しますか？`,
   });
   await expect(dialog).toContainText("3.36米ドル");
   await dialog.getByRole("button", { name: "キャンセル" }).click();
@@ -120,7 +120,7 @@ test("resolving an uncertain charge refreshes the shared balance without retryin
   const region = page.getByRole("region", { name: `${gameTitleName}のAI考察` });
   const generate = region.getByRole("button", { name: "2件の依頼内容を確認" });
   await expect(generate).toBeDisabled();
-  await region.getByRole("button", { name: "結果不明の精算と履歴" }).click();
+  await region.getByRole("button", { name: "送信結果不明の精算と履歴" }).click();
   await region.getByRole("button", { name: "精算する" }).click();
   const dialog = page.getByRole("alertdialog");
   await dialog.getByText("利用明細で実費を確認", { exact: true }).click();

@@ -48,7 +48,7 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
   const command = useMutation({
     mutationFn: async (submission: Submission) => {
       if (!authorization.canCommit(submission.lease)) {
-        throw new DOMException("権限を確認できません", "AbortError");
+        throw new DOMException("権限を確認できません。", "AbortError");
       }
       const { body } = submission;
       if (submission.kind === "request") {
@@ -86,7 +86,7 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
   async function submit(operation: Command) {
     const lease = authorization.begin(operation.kind === "configure" ? "admin" : "operations");
     if (!lease || !ready || operation.body.gameTitleId !== gameTitleId) {
-      throw new DOMException("この操作はできません", "AbortError");
+      throw new DOMException("この操作はできません。", "AbortError");
     }
     await command.mutateAsync({ ...operation, lease });
   }

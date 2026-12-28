@@ -145,7 +145,7 @@ test("settles an interrupted upload and lets a failed reread be completed by han
   );
   await reopened
     .getByRole("dialog", { name: "この内容で確定しますか？" })
-    .getByRole("button", { name: "確定する" })
+    .getByRole("button", { name: "試合を確定", exact: true })
     .click();
   const response = await confirmation;
   await expectOk(response, "confirm manually recovered OCR draft");

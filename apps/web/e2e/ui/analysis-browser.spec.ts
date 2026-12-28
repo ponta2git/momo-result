@@ -122,7 +122,7 @@ test("distinguishes priorities from board conditions and restores the exact acti
       url.searchParams.get("focusMatchId") === analysis.matchId,
   );
   const reviewUrl = page.url();
-  const branches = review.getByRole("region", { name: "状況で選ぶ手" });
+  const branches = review.getByRole("region", { name: "状況で使い分ける手" });
   const question = "カードを使うと、相手の手番より先に目的地へ届きそうですか？";
   await expect(branches.getByRole("heading", { name: question })).toBeVisible();
   await expect(review.getByText(question)).toHaveCount(1);
@@ -161,7 +161,7 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await page.getByRole("tab", { name: "次戦に備える" }).click();
   const people = page.getByRole("group", { name: "対象プレーヤー" });
   await people.getByText("おーたか", { exact: true }).click();
-  const past = page.getByRole("button", { name: "前回の考察を見る" });
+  const past = page.getByRole("button", { name: "前回分のAI考察を見る" });
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await past.click();

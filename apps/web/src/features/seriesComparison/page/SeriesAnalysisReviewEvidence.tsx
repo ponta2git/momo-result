@@ -52,7 +52,9 @@ function GroupMeans({ groups, unit }: Pick<ReviewCitation, "groups" | "unit">) {
           </div>
         ))}
       </dl>
-      {indistinct ? <p className={contentText.supporting}>丸めると同じ値になります。</p> : null}
+      {indistinct ? (
+        <p className={contentText.supporting}>表示上の桁数では同じ値になります。</p>
+      ) : null}
     </>
   );
 }

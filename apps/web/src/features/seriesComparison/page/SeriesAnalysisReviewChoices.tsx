@@ -9,7 +9,7 @@ import { FactList } from "@/shared/ui/data/FactList";
 import { contentText } from "@/shared/ui/typography";
 
 const headings = {
-  branch: "状況で選ぶ手",
+  branch: "状況で使い分ける手",
   tradeoff: "目的ごとの得失を比べる",
   single: "試してみる手",
   list: "選べる手",
@@ -143,7 +143,7 @@ export function ReviewChoices({
                     ...(compare
                       ? []
                       : [{ id: "risk", label: "引き受けるリスク", value: action.concession }]),
-                    { id: "watch", label: "手番の直後", value: action.watch },
+                    { id: "watch", label: "手番直後の判断", value: action.watch },
                   ]}
                 />
                 <ReviewEvidence

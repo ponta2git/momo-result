@@ -81,19 +81,19 @@ function InsightReservation({
     <section aria-label="AI考察の予約" className="grid min-w-0 gap-2 border-t border-border pt-4">
       {generating ? (
         <Notice presentation="bare" tone="warning">
-          前回の考察を生成中です。次の分析が公開されると未送信分は中止し、送信済みの費用は残ります。
+          前回分のAI考察を生成中です。次の通常分析が公開されると未送信分は中止され、送信済み分の費用は残ります。
           {pendingReservation ? null : "今回の試合を含めるには新しい予約が必要です。"}
         </Notice>
       ) : null}
       {pendingReservation ? (
-        <Notice presentation="bare" title="この作品は予約済みです">
-          分析の公開前に確定すれば、今回の試合もまとめて1回だけ生成します。追加の予約は不要です。
+        <Notice presentation="bare" title="この作品のAI考察は予約済みです">
+          通常分析の公開前に確定すれば、今回の試合も含めてまとめて1回だけ生成します。追加の予約は不要です。
         </Notice>
       ) : (
         <CheckboxField
           aria-describedby={estimateId}
-          label="次の分析公開時にAI考察を作る（任意）"
-          description="選ばなくても、試合の確定と通常の分析は進みます。"
+          label="次の通常分析の公開に向けてAI考察を予約する（任意）"
+          description="選ばなくても、試合の確定と通常分析は進みます。"
           checked={checked}
           disabled={pending}
           onChange={(event) => onChange(event.currentTarget.checked)}
@@ -105,11 +105,11 @@ function InsightReservation({
           {formatUsdMicros(maxMicros)}
         </p>
         <p className={cn(contentText.supporting, "text-pretty")}>
-          {pendingReservation ? null : "公開前に追加した試合もまとめて1回だけ生成します。"}
-          公開までに条件が増えると見積額も増えます。その次の更新には新たな予約が必要です。
+          {pendingReservation ? null : "公開前に追加した試合も含めて、まとめて1回だけ生成します。"}
+          公開までに条件が増えると見積額も増えます。さらに次の通常分析の公開には新たな予約が必要です。
         </p>
         <p className={cn(contentText.supporting, "text-pretty")}>
-          予約時に費用はかかりません。生成時に表示名と確定済みの戦績などをOpenAIに送ります。月の共通予算が足りない場合は送信しません。
+          予約時に費用はかかりません。生成時にプレーヤーの表示名と確定済みの戦績などをOpenAIに送信します。月間の共通予算が足りない場合は送信しません。
         </p>
       </div>
     </section>
@@ -120,7 +120,7 @@ function confirmationAction(
   estimate: ReservationEstimate | undefined,
   checked: boolean,
 ): { choice: InsightChoice; label: string } {
-  if (!estimate) return { choice: undefined, label: "確定する" };
+  if (!estimate) return { choice: undefined, label: "試合を確定" };
   if (estimate.pendingReservation) return { choice: "skip", label: "試合を確定（予約済み）" };
   return checked
     ? { choice: "reserve", label: "試合を確定して予約" }

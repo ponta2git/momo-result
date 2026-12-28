@@ -27,7 +27,7 @@ const estimate: ReservationEstimate = {
   targets: 24,
   maxMicros: 3_360_000,
 };
-const choice = { name: "次の分析公開時にAI考察を作る（任意）" };
+const choice = { name: "次の通常分析の公開に向けてAI考察を予約する（任意）" };
 
 async function start(receipt?: ConfirmMatchResponse["insightReservation"], loseFirst = false) {
   setDevUser();
@@ -136,7 +136,7 @@ describe("OCR insight reservations", () => {
         http.get(path, () => HttpResponse.json({ ...estimate, pendingReservation: true })),
       );
       const { dialog, user, submissions } = await start(receipt);
-      expect(await dialog.findByText("この作品は予約済みです")).toBeVisible();
+      expect(await dialog.findByText("この作品のAI考察は予約済みです")).toBeVisible();
       expect(dialog.queryByRole("checkbox", choice)).not.toBeInTheDocument();
       await user.click(dialog.getByRole("button", { name: "試合を確定（予約済み）" }));
       expect(await screen.findByText(message)).toBeVisible();
@@ -166,7 +166,7 @@ describe("OCR insight reservations", () => {
     const retry = await open();
     expect(await retry.findByText(/見積もりを取得できませんでした/u)).toBeVisible();
     expect(retry.queryByRole("checkbox", choice)).not.toBeInTheDocument();
-    await user.click(retry.getByRole("button", { name: "確定する" }));
+    await user.click(retry.getByRole("button", { name: "試合を確定" }));
     expect(await screen.findByRole("link", { name: "次の試合を記録" })).toBeVisible();
     expect(reads).toBe(2);
     expect(submissions[0]).not.toHaveProperty("reserveInsight");
@@ -183,7 +183,7 @@ describe("OCR insight reservations", () => {
     const { dialog, user, submissions } = await start();
     try {
       expect(await dialog.findByText(/見積もりを取得しています/u)).toBeVisible();
-      await user.click(dialog.getByRole("button", { name: "確定する" }));
+      await user.click(dialog.getByRole("button", { name: "試合を確定" }));
       expect(await screen.findByRole("link", { name: "次の試合を記録" })).toBeVisible();
       expect(submissions[0]).not.toHaveProperty("reserveInsight");
     } finally {
@@ -203,7 +203,7 @@ describe("OCR insight reservations", () => {
       }),
     );
     const { dialog, user, submissions } = await start();
-    await user.click(dialog.getByRole("button", { name: "確定する" }));
+    await user.click(dialog.getByRole("button", { name: "試合を確定" }));
     expect(await screen.findByRole("link", { name: "次の試合を記録" })).toBeVisible();
     expect(reads).toBe(0);
     expect(submissions[0]).not.toHaveProperty("reserveInsight");

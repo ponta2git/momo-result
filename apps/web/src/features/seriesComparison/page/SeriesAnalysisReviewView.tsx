@@ -27,14 +27,14 @@ import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
 const messages = {
-  not_generated: "この人と条件の組み合わせでは、まだ考察を作成していません。",
-  unsupported: "この作品では、まだAIによる考察を利用できません。",
-  reserved: "次の分析をもとに考察を作る予約があります。今は分析の公開を待っています。",
+  not_generated: "このプレーヤーと条件の組み合わせでは、まだAI考察を生成していません。",
+  unsupported: "この作品では、まだAI考察を利用できません。",
+  reserved: "次の通常分析をもとにAI考察を生成する予約があり、公開を待っています。",
   generating:
-    "考察の作成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」から確認できます。",
-  failed: "今回の考察を作れませんでした。運用担当が再度依頼できます。",
+    "AI考察の生成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」で確認できます。",
+  failed: "今回のAI考察を生成できませんでした。運用担当が再度依頼できます。",
   budget_shortfall:
-    "予算が足りず、考察の作成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
+    "予算が足りず、AI考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
 } satisfies Record<Exclude<ReviewPlayer["status"], "ready">, string>;
 
 export function ReviewView({
@@ -66,8 +66,8 @@ export function ReviewView({
       role="tabpanel"
     >
       {loading ? (
-        <div aria-label="次戦の準備を読み込み中" role="status">
-          <span className="sr-only">次戦の準備を読み込み中</span>
+        <div aria-label="「次戦に備える」を読み込み中" role="status">
+          <span className="sr-only">「次戦に備える」を読み込み中</span>
           <ReviewSkeleton />
         </div>
       ) : selected && response ? (
@@ -96,7 +96,7 @@ export function ReviewView({
               <MemberSequenceLabel memberId={selected.memberId}>
                 {selected.displayName}
               </MemberSequenceLabel>
-              の次戦に向けたAIの考察
+              の次戦に向けたAI考察
             </h2>
             <PlayerReview
               key={JSON.stringify([
@@ -113,8 +113,8 @@ export function ReviewView({
           </section>
         </>
       ) : (
-        <Notice tone="danger" title="次戦の準備を読み込めません">
-          次戦に向けたデータを取得できませんでした。
+        <Notice tone="danger" title="「次戦に備える」を読み込めません">
+          「次戦に備える」のデータを取得できませんでした。
         </Notice>
       )}
     </section>
@@ -169,7 +169,7 @@ function PlayerReview({
         <Notice
           title={
             previous
-              ? `${past ? "前回の考察を表示中" : "前回の考察があります"}（${scope}・${previousStamp}）`
+              ? `${past ? "前回分のAI考察を表示中" : "前回分のAI考察があります"}（${scope}・${previousStamp}）`
               : undefined
           }
           tone={past ? "warning" : "info"}
@@ -184,7 +184,7 @@ function PlayerReview({
                     setShowPrevious(!showPrevious);
                   }}
                 >
-                  {past ? "最新の状態に戻る" : "前回の考察を見る"}
+                  {past ? "最新の状態に戻る" : "前回分のAI考察を見る"}
                 </Button>
               ) : null}
               <Button variant="quiet" size="sm" onClick={onOverview}>
@@ -221,7 +221,7 @@ function Reading({
   const { answer, citations } = reading;
   const previousMatchNote = citations.some(({ id }) => id === "H6") ? (
     <p className={contentText.supporting} role="note">
-      ここでの前戦は、選んだ条件に合う前の試合です。
+      ここでの「前戦」は、選んだ条件に当てはまる直前の試合です。
     </p>
   ) : null;
   const check = (

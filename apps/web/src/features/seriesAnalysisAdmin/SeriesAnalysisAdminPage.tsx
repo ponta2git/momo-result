@@ -157,7 +157,7 @@ export function SeriesAnalysisAdminPage() {
                     {administration.feedback.acceptance.detail}
                   </Notice>
                 ) : null}
-                <section aria-label="再計算の操作" className="grid min-w-0 gap-2">
+                <section aria-label="通常分析の再計算" className="grid min-w-0 gap-2">
                   <h2 className={cn(contentText.heading, "text-balance")}>通常分析の再計算</h2>
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                     <div className={inlineActionGroupClass}>
@@ -222,7 +222,7 @@ export function SeriesAnalysisAdminPage() {
                     )}
                   </div>
                   <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
-                    再計算だけではAI考察を新たに依頼しません。新しい分析が公開されると、前の分析の未送信分は中止します。
+                    再計算だけではAI考察の新しい依頼は発生しません。新しい通常分析が公開されると、前の通常分析の未送信分は中止されます。
                   </p>
                   {administration.recalculation.titleReserved ? (
                     <p className={cn(contentText.supporting, readableTextWidthClass)}>

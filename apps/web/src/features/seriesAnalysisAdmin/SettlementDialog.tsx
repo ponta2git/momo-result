@@ -18,9 +18,9 @@ import { contentText } from "@/shared/ui/typography";
 
 function settlementError(error: unknown) {
   if (normalizeUnknownApiError(error).status === 409) {
-    return "すでに処理された可能性があります。閉じて最新の履歴を確認してください。";
+    return "すでに処理された可能性があります。閉じて最新の明細を確認してください。";
   }
-  return "精算結果を確認できません。同じ内容でもう一度試すか、閉じて履歴を確認してください。";
+  return "精算結果を確認できません。同じ内容でもう一度試すか、閉じて明細を確認してください。";
 }
 
 export function SettlementDialog({
@@ -102,11 +102,11 @@ export function SettlementDialog({
           ) : null}
           <p>
             {correcting
-              ? "訂正は一度だけです。"
+              ? "訂正できるのは1回だけです。"
               : command?.basis === "maximum"
-                ? "実費が判明した場合に一度だけ訂正できます。"
+                ? "実費が判明した場合、1回だけ訂正できます。"
                 : "実費または未着で確定すると、後から変更できません。"}
-            考察は再送されません。
+            AI考察は再送されません。
           </p>
         </div>
       </div>

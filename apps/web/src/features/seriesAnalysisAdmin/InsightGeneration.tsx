@@ -31,7 +31,7 @@ export function InsightBudget({ budget }: { budget: SeriesInsightOverview["budge
       </p>
       {limitMicros > 0 ? (
         <div
-          aria-label="全作品・全員共通の残り予算"
+          aria-label="全員・全作品共通の残り予算"
           aria-valuemax={limitMicros / 1000000}
           aria-valuemin={0}
           aria-valuenow={availableMicros / 1000000}
@@ -50,7 +50,7 @@ export function InsightBudget({ budget }: { budget: SeriesInsightOverview["budge
         <span>確保中 {formatUsdMicros(reservedMicros)}</span>
       </div>
       <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
-        全員・全作品で共有します。分析の公開待ちの予約分はまだ引いていません。確保した額の余りは精算時に戻ります。
+        全員・全作品で共通の予算です。通常分析の公開を待つ予約分はまだ引いていません。確保額の余りは精算時に戻ります。
       </p>
     </div>
   );
@@ -76,10 +76,10 @@ export function InsightGeneration({
   const block = generationBlock(overview, mode);
   const stale = confirmation && confirmation.quote !== estimate.quote;
   const waiting = overview.analysisStatus === "updating";
-  const label = rebuild ? "全件を作り直す" : "不足分だけ生成";
+  const label = rebuild ? "全件を作り直す" : "不足分だけ生成する";
   const explanation = rebuild
-    ? "成功済みの分にも改めて費用がかかります。新しい回答が検査に通るまで、今の回答を残します。"
-    : "未生成と失敗分を補います。同じ分析と設定で成功した回答は再利用します。";
+    ? "成功済みの分にも改めて費用がかかります。新しいAI考察がチェックに通るまで、現在のAI考察を残します。"
+    : "未生成と失敗分を補います。同じ通常分析と設定で成功済みのAI考察は再利用します。";
   const remaining = overview.budget.availableMicros - estimate.maxMicros;
   return (
     <div className={cn(taskActionPanelClass, "tabular-nums")}>
@@ -89,7 +89,7 @@ export function InsightGeneration({
           label="今回の生成対象"
           disabled={disabled}
           options={[
-            { value: "fill", label: "不足分だけ生成" },
+            { value: "fill", label: "不足分だけ生成する" },
             { value: "rebuild", label: "全件を作り直す" },
           ]}
           value={mode}
@@ -106,7 +106,7 @@ export function InsightGeneration({
         {block ? (
           <p className={cn(contentText.body, "text-pretty")}>{block}</p>
         ) : (
-          <p className={contentText.body}>確保後の残り　{formatUsdMicros(remaining)}</p>
+          <p className={contentText.body}>確保後の残り予算　{formatUsdMicros(remaining)}</p>
         )}
       </div>
       {waiting ? (
@@ -142,10 +142,10 @@ export function InsightGeneration({
           confirmLabel={
             rebuild ? `全${estimate.targets}件を作り直す` : `不足分${estimate.targets}件を生成する`
           }
-          title={`${gameTitleName}のAI考察を依頼しますか？`}
+          title={`${gameTitleName}のAI考察の生成を依頼しますか？`}
           tone="primary"
           description={`${label}（${estimate.targets}件）。${explanation}`}
-          pendingLabel="依頼を送信中"
+          pendingLabel="依頼中"
           formatError={formatInsightCommandError}
           onConfirm={async () => {
             if (!confirmation || disabled || stale || block) return;
@@ -162,18 +162,22 @@ export function InsightGeneration({
             ) : (
               <>
                 <p>今回の確保上限　{formatUsdMicros(estimate.maxMicros)}</p>
-                <p>確保後の残り　{formatUsdMicros(remaining)}</p>
+                <p>確保後の残り予算　{formatUsdMicros(remaining)}</p>
               </>
             )}
-            {waiting ? <p>分析の公開を待ち、確認した件数や上限額を超えたら再確認します。</p> : null}
+            {waiting ? (
+              <p>
+                通常分析の公開を待ってから生成します。確認した件数や上限額を超えた場合は再確認が必要です。
+              </p>
+            ) : null}
             {overview.pendingRequests > 0 && !rebuild ? (
               <p>受付済みの依頼と重複する分はまとめて生成します。</p>
             ) : null}
             {overview.controls.dispatchEnabled ? null : (
-              <p>現在は送信停止中です。送信を再開すると処理が始まります。</p>
+              <p>現在はOpenAIへの送信を停止中です。送信を再開すると生成が始まります。</p>
             )}
             <p>
-              プレーヤーの表示名と確定した戦績などをOpenAIに送信します。生成に失敗しても、送信済みの分には費用がかかることがあります。
+              プレーヤーの表示名と確定済みの戦績などをOpenAIに送信します。生成に失敗しても、送信済みの分には費用がかかることがあります。
             </p>
           </div>
         </AlertDialog>

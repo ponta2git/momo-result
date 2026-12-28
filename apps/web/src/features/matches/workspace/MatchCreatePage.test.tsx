@@ -150,7 +150,7 @@ describe("MatchCreatePage", () => {
       await user.click(screen.getByRole("button", { name: "確定前の確認へ進む" }));
       const confirmation = await screen.findByRole("dialog", { name: "この内容で確定しますか？" });
       expect(within(confirmation).getByRole("cell", { name: "1,234" })).toBeVisible();
-      await user.click(within(confirmation).getByRole("button", { name: "確定する" }));
+      await user.click(within(confirmation).getByRole("button", { name: "試合を確定" }));
 
       await waitFor(() =>
         expect(router.state.location.pathname).toBe("/matches/match-manual-created"),

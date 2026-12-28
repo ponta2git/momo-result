@@ -48,7 +48,7 @@ test("creates a held event, saves a result and finds it by its memo and player r
   );
   await page
     .getByRole("dialog", { name: "この内容で確定しますか？" })
-    .getByRole("button", { name: "確定する" })
+    .getByRole("button", { name: "試合を確定", exact: true })
     .click();
   const confirmation = await confirmed;
   await expectOk(confirmation, "confirm manual match with session and CSRF");

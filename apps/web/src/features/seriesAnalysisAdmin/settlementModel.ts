@@ -16,7 +16,7 @@ export const bases = {
   maximum: "推定額（確保した上限額）",
 } as const;
 export const causes = {
-  timeout: "応答が期限内に届かなかった",
+  timeout: "応答が時間内に届かなかった",
   unconfirmed: "送信結果や利用量を確認できなかった",
   amount_mismatch: "金額が想定範囲外だった",
   other: "送信結果を確定できなかった",
@@ -43,7 +43,7 @@ export function chargeLabel(charge: InsightCharge) {
     season_map: `${season}・${map}`,
     other: "条件不明",
   }[charge.scopeKind];
-  return `${charge.gameTitleName || "作品名不明"}・${charge.memberName || "対象者不明"}・${scope}`;
+  return `${charge.gameTitleName || "作品名不明"}・${charge.memberName || "プレーヤー名不明"}・${scope}`;
 }
 
 // Build the integer from the decimal digits. Multiplication by 1e6 would

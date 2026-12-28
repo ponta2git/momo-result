@@ -241,6 +241,7 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
         "playbookByPlayer",
         "peers",
         "vsSelf",
+        "focus",
     ] {
         assert!(
             !reading.to_string().contains(field),

@@ -145,7 +145,7 @@ impl Candidate<'_> {
         } else {
             None
         };
-        detail.push(decision.reason().into());
+        detail.push(decision.explanation(self.metric).into());
         let statement = decision.statement(self, &peers, comparison);
         Ok(Fact {
             input,

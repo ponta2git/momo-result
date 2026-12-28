@@ -56,28 +56,32 @@ fn follow_up(id: &str, source: &Source) -> String {
     let measure = metric.label();
     let paired = paired(id);
     let review = match source.input.get("reason").and_then(Value::as_str) {
-        Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
-        Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
-        Some("omit") => "一つの開催を外しても同じ向きか確かめます。",
-        Some("action" | "opponent" | "attribution") if paired => {
-            "相手より本人の変化幅が大きいかも確認します。"
+        Some("slice") => "同じ内訳でも比べ、全体と結果が食い違う間は判断を保留します。",
+        Some("within" | "no_event") => "両方の試合がある開催に絞っても、同じ結果が続くかを見ます。",
+        Some("omit") => "開催を一つずつ外しても、同じ結果になるか確かめます。",
+        Some("attribution") if paired => {
+            "同じ内訳でも、本人と相手のどちらの平均が大きく変わるか見ます。"
         }
-        Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
+        Some("opponent") if paired => {
+            "本人の平均の違いが相手と同じか、それより小さい間は判断を保留します。"
+        }
+        Some("action") if paired => "本人の平均のほうが大きく変わるかも確かめます。",
+        Some("small" | "missing") => "まず両方の試合が増えたかを見ます。",
         _ => "",
     };
     let mut check = if paired {
         format!(
-            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。"
+            "次の開催後も、同じ相手より最終順位が上の試合と下の試合に分け、{measure}の平均を本人と相手で別々に比べます。"
         )
     } else {
         format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。")
     };
     check.push_str(review);
-    if metric == Metric::Shop && source.usage == EvidenceUse::Action {
+    if matches!(metric, Metric::Shop | Metric::Minus) && source.usage == EvidenceUse::Action {
         check.push_str(match id {
-            "H2" | "N-S" => "補足として、到着した試合でも同じように停車回数を比べます。",
-            "H7" => "補足として、到着しなかった試合でも同じように停車回数を比べます。",
-            _ => "補足として、到着の有無でさらに分けても、停車回数の差が同じ向きか確かめます。",
+            "H2" | "N-S" => "到着した試合でも同じように停車回数を比べます。",
+            "H7" => "到着しなかった試合でも同じように停車回数を比べます。",
+            _ => "到着の有無でさらに分けても、停車回数が多いのは同じ側か確かめます。",
         });
     }
     check

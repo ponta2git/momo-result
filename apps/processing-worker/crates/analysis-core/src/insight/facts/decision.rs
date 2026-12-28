@@ -1,6 +1,7 @@
 //! Assessment is separate from topic order. Only a positive and reproducible
 //! difference may support a proposal. A negative finding is still a finding.
 use serde_json::{Map, Value, json};
+use std::cmp::Ordering;
 
 use super::{
     Candidate, Comparison, Condition, Delta, EvidenceUse, Metric, Record, Result, Snapshot, Target,
@@ -22,7 +23,7 @@ pub(super) enum Decision {
     Within,
     Omit,
     Slice(Axis),
-    Attribution,
+    Attribution(Axis),
     Action,
 }
 
@@ -40,6 +41,53 @@ fn separated(records: &[Record<'_>], metric: Metric) -> bool {
     match metric {
         Metric::Minus | Metric::Revenue => effect <= -0.30,
         Metric::Destination | Metric::Shop => effect >= 0.30,
+    }
+}
+
+// Translate the already oriented scores back into the recorded units.
+// A favourable change in rank or minus stops has a smaller raw value.
+const fn compared(metric: Metric, direction: Ordering) -> &'static str {
+    match (metric, direction) {
+        (_, Ordering::Equal) => "同じ",
+        (Metric::Revenue, Ordering::Greater) => "上",
+        (Metric::Revenue, Ordering::Less) => "下",
+        (Metric::Minus, Ordering::Greater)
+        | (Metric::Shop | Metric::Destination, Ordering::Less) => "少なめ",
+        (Metric::Minus, Ordering::Less)
+        | (Metric::Shop | Metric::Destination, Ordering::Greater) => "多め",
+    }
+}
+
+// Both people use the same split by the subject's final placement. The
+// subject's own change need not have the sign of the difference of gaps.
+fn pair_change(metric: Metric, delta: Delta) -> String {
+    let [own, other] = delta.directions();
+    if own.is_eq() && other.is_eq() {
+        return "本人も相手も平均は同じでした。".into();
+    }
+    let size = if own.is_eq() || other.is_eq() {
+        ""
+    } else {
+        match delta.magnitude_order() {
+            Ordering::Greater => "より大きく違うのは本人の平均です。",
+            Ordering::Less => "より大きく違うのは相手の平均です。",
+            Ordering::Equal if own == other => "二人の差は変わりませんでした。",
+            Ordering::Equal => "平均が変わった大きさは二人とも同じです。",
+        }
+    };
+    format!(
+        "本人は{}、相手は{}でした。{size}",
+        compared(metric, own),
+        compared(metric, other)
+    )
+}
+
+const fn undecided(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Revenue => "本人が物件の買い方を変えるべきかは分かりません。",
+        Metric::Minus => "本人がマイナス駅を避けて遠回りすべきかは分かりません。",
+        Metric::Destination => "本人が目的地への移動を優先すべきかは分かりません。",
+        Metric::Shop => "本人が売り場に寄るべきかは分かりません。",
     }
 }
 
@@ -84,8 +132,10 @@ impl Decision {
         if let Some(axis) = measured.first_reversal(false) {
             return Self::Slice(axis);
         }
-        if candidate.opponent.is_some() && measured.dominance_lost() {
-            return Self::Attribution;
+        if candidate.opponent.is_some()
+            && let Some(axis) = measured.first_lost_dominance()
+        {
+            return Self::Attribution(axis);
         }
         if !delta.own_material()
             || ((candidate.published.is_none() || candidate.opponent.is_some())
@@ -119,7 +169,7 @@ impl Decision {
             Self::Within => "within",
             Self::Omit => "omit",
             Self::Slice(_) => "slice",
-            Self::Attribution => "attribution",
+            Self::Attribution(_) => "attribution",
             Self::Action => "action",
         }
     }
@@ -138,35 +188,79 @@ impl Decision {
             | Self::Within
             | Self::Omit
             | Self::Slice(_)
-            | Self::Attribution => EvidenceUse::Context,
+            | Self::Attribution(_) => EvidenceUse::Context,
         }
     }
 
-    pub(super) const fn reason(self) -> &'static str {
+    // These are limits of the record, not alternative causes. Include
+    // them once in the evidence, never as advice or an inferred event.
+    pub(super) const fn explanation(self, metric: Option<Metric>) -> &'static str {
+        let order = matches!(self, Self::Slice(Axis::Game(_)));
+        let revenue = matches!(metric, Some(Metric::Revenue)) && !matches!(self, Self::Action);
+        match (revenue, order) {
+            (true, true) => {
+                "カードの売却益や集中力、疲れは記録されていません。物件収益と売却益が最終順位にどれだけ影響したかは分かりません。"
+            }
+            (true, false) => {
+                "カードの売却益は記録されていません。物件収益と売却益が最終順位にどれだけ影響したかは分かりません。"
+            }
+            (false, true) => "試合順による違いはあっても、集中力や疲れは記録から分かりません。",
+            (false, false) => self.reason(),
+        }
+    }
+
+    const fn reason(self) -> &'static str {
         match self {
             Self::Undefined => "平均順位が最も悪い番手を一つに決められません。",
-            Self::Missing => "両方の群がそろわず、差を比べられません。",
-            Self::Tied => "比較した両群で平均に差がありません。",
-            Self::Small => "片方の群の試合が少ないため、参考にとどめます。",
+            Self::Missing => "比較に必要な試合がそろっていません。",
+            Self::Tied => "二つの試合群で比べた値は同じでした。",
+            Self::Small => "片方の試合数が少ないため、参考にとどめます。",
             Self::Excluded => {
                 "標準の選定で、この条件を独立した提案の根拠にできる指標が残りませんでした。"
             }
             Self::Reversed => "成績が良い側で想定と逆の差があり、提案の根拠には使いません。",
             Self::Weak => "差が小さいか値の重なりが大きいため、参考にとどめます。",
-            Self::Opponent => {
-                "本人側の変化幅が相手側を上回らず、本人の行動には結び付けられません。"
+            Self::Opponent => "本人の平均の違いだけをもとに手を勧めるのは見送ります。",
+            Self::NoEvent => "どの開催でも片方の試合がなく、同じ開催内では比較できません。",
+            Self::Within => {
+                "同じ開催内で比べると、全体と同じ結果が逆の結果より多いとは言えません。"
             }
-            Self::NoEvent => "同じ開催内に両方の群がそろった例がなく、差の向きを確かめられません。",
-            Self::Within => "同一開催内で比べると、正の差が出た開催が逆向きの開催を上回りません。",
-            Self::Omit => "開催を一つずつ除くと、比較の成立と差の向きが安定していません。",
-            Self::Slice(_) => {
-                "十分な件数がある内訳で向きが逆転するため、全体の差を提案に使いません。"
-            }
-            Self::Attribution => {
-                "内訳によっては本人側の変化幅が相手以下のため、本人側が一貫して大きいとは言えません。"
+            Self::Omit => "開催を一つずつ除くと、同じ結果を安定して確認できません。",
+            Self::Slice(_) => "全体と逆の結果が出た内訳があるため、一律には勧めません。",
+            Self::Attribution(_) => {
+                "全体では本人の平均の違いが大きくても、そうでない内訳があります。"
             }
             Self::Action => "選択範囲で確認した差を、次戦で試す手掛かりにします。",
         }
+    }
+
+    fn paired_hold(self, label: &str, metric: Metric, mean: &str, measured: &Comparison) -> String {
+        let groups = format!("最終順位が{label}より上位の試合と下位の試合");
+        let Some(delta) = measured.all.delta() else {
+            return format!("{groups}の両方がそろわず、{mean}を比べられません。");
+        };
+        if self == Self::Small {
+            return format!("{groups}で、{mean}を比べました。{}", self.reason());
+        }
+        let split =
+            format!("最終順位が{label}より上位の試合での{mean}を、下位の試合と比べました。");
+        let overall = pair_change(metric, delta);
+        if let Self::Slice(axis) | Self::Attribution(axis) = self
+            && let Some(part) = measured.slices.get(&axis).and_then(|s| s.delta())
+        {
+            return format!(
+                "{split}全体では{overall}{}に限ると、{}{}",
+                axis.label(),
+                pair_change(metric, part),
+                undecided(metric)
+            );
+        }
+        let why = if matches!(self, Self::Tied | Self::Opponent | Self::Reversed) {
+            undecided(metric)
+        } else {
+            self.reason()
+        };
+        format!("{split}{overall}{why}")
     }
 
     fn hold(self, c: &Candidate<'_>, topic: &str, measured: Option<&Comparison>) -> String {
@@ -180,52 +274,23 @@ impl Decision {
             Some(Metric::Shop) => "カード売り場への平均停車回数",
             None => "成績",
         };
-        let groups = if c.id == "H1" {
-            "優勝と非優勝"
-        } else {
-            "入賞と下位"
-        };
-        if let Self::Slice(axis) = self {
-            let comparison = if c.opponent.is_some() {
-                format!(
-                    "{}より上位の試合と下位の試合で、相手との{metric}の差",
-                    c.label
-                )
-            } else {
-                format!("{topic}で、{groups}の{metric}の差")
-            };
-            return format!(
-                "{comparison}を比べると、{}では全体と逆の傾向でした。ひとまとめにして手を決めるのは見送ります。",
-                axis.label()
-            );
+        if c.opponent.is_some()
+            && let (Some(kind), Some(comparison)) = (c.metric, measured)
+        {
+            return self.paired_hold(c.label, kind, metric, comparison);
         }
-        if c.opponent.is_some() {
-            let subject = format!("{}より上位の試合と下位の試合", c.label);
-            if self == Self::Tied {
-                return format!("{subject}で、相手との{metric}の差は同じでした。");
-            }
-            if self == Self::Missing {
-                return format!(
-                    "{subject}の両方がそろわず、本人と相手の{metric}の差を比べられません。"
-                );
-            }
-            if self == Self::Reversed {
-                return format!(
-                    "{subject}を比べると、上位のときのほうが{metric}で相手との差が本人に不利な向きに動きました。この差から手を勧めるのは見送ります。"
-                );
-            }
-            if self == Self::Opponent
-                && measured
-                    .and_then(|m| m.all.delta())
-                    .is_some_and(Delta::unchanged)
-            {
-                return format!(
-                    "{subject}で、本人の{metric}は同じでした。変わったのは相手の平均だけです。"
-                );
-            }
+        let (groups, first) = if c.id == "H1" {
+            ("優勝と非優勝", "優勝")
+        } else {
+            ("入賞と下位", "入賞")
+        };
+        if let (Self::Slice(axis), Some(kind)) = (self, c.metric) {
             return format!(
-                "{subject}に分け、本人と相手の{metric}の差を比べました。{}",
-                self.reason()
+                "{topic}で{groups}の{metric}を比べました。全体では{first}したときのほうが{}でしたが、{}では{}でした。{}",
+                compared(kind, Ordering::Greater),
+                axis.label(),
+                compared(kind, Ordering::Less),
+                undecided(kind)
             );
         }
         if self == Self::Tied {
@@ -271,7 +336,7 @@ impl Decision {
         let caveat = if measured.is_some_and(|m| {
             m.first_reversal(true).is_some() && m.all.delta().is_some_and(Delta::positive)
         }) {
-            "少数ながら逆向きの内訳もあります。"
+            "試合数の少ない内訳には、逆の結果もあります。"
         } else {
             ""
         };
@@ -287,7 +352,7 @@ impl Decision {
         };
         let mut statement = if c.opponent.is_some() {
             format!(
-                "選択範囲全体で{}より上位の試合と下位の試合を比べると、上位のときのほうが本人の{change}。相手との差も、下位の試合に比べて本人に有利な方向へ動きました。",
+                "選択範囲全体で{}より上位の試合と下位の試合を比べると、上位のときのほうが本人の{change}。相手と比べても、下位のときより本人に有利な結果です。",
                 c.label
             )
         } else if c.id == "H1" {
@@ -296,9 +361,9 @@ impl Decision {
             format!("{topic}では、入賞したときのほうが下位のときより{change}。")
         };
         if peers.personal {
-            statement.push_str("この期間、ほかの3人にはこの向きの差が見られませんでした。");
+            statement.push_str("この期間、ほかの3人には同じ傾向が見られませんでした。");
         } else if peers.supported {
-            statement.push_str("同じ向きの差が4人全員にありました。");
+            statement.push_str("4人全員に同じ傾向がありました。");
         }
         statement.push_str(caveat);
         statement
@@ -463,7 +528,10 @@ impl<'a> Peers<'a> {
         let common = self.shared == Shared::All;
         fields.insert("common".into(), json!(common));
         fields.insert("commonSupported".into(), json!(self.supported));
-        detail.push(format!("同じ条件・群順での差は{}です。", text.join("、")));
+        detail.push(format!(
+            "ほかの3人も同じ条件で比べると、{}です。",
+            text.join("、")
+        ));
         if let Some(group) = match self.shared {
             Shared::All => Some("4人全員"),
             Shared::WithSubject => Some("本人と「同方向」と記した2人"),
@@ -471,12 +539,18 @@ impl<'a> Peers<'a> {
             Shared::None => None,
         } {
             detail.push(format!(
-                "{}の向きが共通するのは{group}です。",
-                if self.shared_positive { "正" } else { "負" }
+                "平均の差が{}になったのは{group}です。",
+                if self.shared_positive {
+                    "プラス"
+                } else {
+                    "マイナス"
+                }
             ));
         }
         if common && !self.supported {
-            detail.push("一致しているのは差の向きです。全員への提案の根拠にはしません。".into());
+            detail.push(
+                "差の大きさなどは人によって異なり得るため、全員への提案の根拠にはしません。".into(),
+            );
         }
         if !self.personal && !common {
             detail.push("本人特有の傾向とは判断しません。".into());

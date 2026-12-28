@@ -240,7 +240,8 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     assert_ne!(remaining.get("reasoning"), personal.get("reasoning"));
     assert_eq!(remaining.get("actions"), personal.get("actions"));
     assert!(prose(&paired, "check")?.contains("同じ相手"));
-    assert!(prose(&paired, "check")?.contains("変化幅"));
+    assert!(prose(&paired, "check")?.contains("本人と相手で別々に"));
+    assert!(prose(&paired, "check")?.contains("本人の平均のほうが大きく"));
     assert!(prose(&paired, "check")?.contains("到着の有無"));
     assert!(!prose(&remaining, "check")?.contains("同じ相手"));
     assert_ne!(paired.get("reasoning"), remaining.get("reasoning"));
@@ -249,7 +250,7 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
         source(&stationary, "X-S")?.input.get("parts"),
         Some(&json!([0.0, -delta]))
     );
-    hold(&stationary, "X-S", "変わったのは相手の平均だけ")?;
+    hold(&stationary, "X-S", "本人は同じ、相手は少なめ")?;
     Ok(())
 }
 
@@ -382,6 +383,9 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
             assert!(why.contains("新しい目的地") && why.contains("全員の位置"));
         } else {
             assert!(why.contains("最終手番") && why.contains("追加収益") && why.contains("決算後"));
+            assert!(why.contains("同じ物件") && why.contains("誰かが先着"));
+            assert!(prose(first, "choose")?.contains("移動カードの予算"));
+            assert!(prose(second, "choose")?.contains("購入資金を残し"));
         }
     }
     Ok(())
@@ -409,5 +413,32 @@ fn revenue_without_arriving_cannot_be_explained_by_a_first_arrival_reward() -> T
     for key in ["mechanism", "alternative"] {
         assert!(!prose(&answer, key)?.contains("援助金"), "{key}");
     }
+    Ok(())
+}
+
+#[test]
+fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
+    let mut data = fixture(8, 4);
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            // Keep non-arrivals as a distinct baseline and both finishes among arrivals.
+            row.incidents.destination = i32::from(row.rank < 4);
+            row.incidents.minus_station = i32::from(row.rank > 2);
+        }
+    }
+    let p = player(&data, 0)?;
+    assert_eq!(source(&p, "H7")?.metric, Some(Metric::Minus));
+    let branch = render(&p, "H7", "branch")?.answer;
+    let avoid = branch.pointer("/actions/0").ok_or("avoid")?;
+    let rush = branch.pointer("/actions/1").ok_or("rush")?;
+    assert!(prose(avoid, "when")?.contains("最終手番"));
+    assert!(prose(avoid, "choose")?.contains("近道を見送り"));
+    assert!(prose(avoid, "switch")?.contains("援助金が必要"));
+    let condition = prose(rush, "when")?;
+    assert!(condition.contains("次の手番も残り") && condition.contains("下位を避ける"));
+    assert!(condition.contains("援助金が必要") && condition.contains("移動費"));
+    assert!(prose(rush, "switch")?.contains("援助金が要らなくなったら"));
+    assert!(prose(&branch, "check")?.contains("到着しなかった試合"));
+    assert!(prose(&branch, "reasoning")?.contains("旧目的地は追いません"));
     Ok(())
 }

@@ -457,14 +457,14 @@ fn s5_directed_comparison_is_bound_to_one_verified_decision() -> Result<(), Prep
         Some(&json!("ハルとの目的地到着回数の差"))
     );
     assert_eq!(citation.get("unit"), Some(&json!("差（回）")));
-    assert!(
-        citation
-            .get("comparison")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("本人−相手")
-                && s.contains("同じ開催内")
-                && s.contains("開催を一つずつ除いて"))
-    );
+    let (summary, detail) = citation
+        .get("comparison")
+        .and_then(Value::as_str)
+        .and_then(|text| text.split_once("\n\n"))
+        .ok_or(PrepareError::Evidence)?;
+    assert!(summary.contains("最終順位") && summary.contains("多ければ＋"));
+    assert!(!summary.contains("開催"));
+    assert!(detail.contains("同じ開催内") && detail.contains("開催を一つずつ除いて"));
     assert!(
         reading
             .answer

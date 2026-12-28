@@ -21,6 +21,7 @@ import {
   makeSeriesAnalysisOutlookWindow,
   makeSeriesAnalysisOutlookExamples,
 } from "@/test/msw/seriesAnalysisOutlookFixtures";
+import { makeSeriesInsightAdminOverview } from "@/test/msw/seriesInsightAdminFixtures";
 
 /** The overall proposal has results. Its East Japan scope has no eligible matches. */
 export function readyProposalHandlers(eastPreviewGate?: Promise<void>) {
@@ -169,6 +170,18 @@ export const seriesAnalysisHandlers = [
         : null,
     });
   }),
+  http.get("/api/analytics/series-comparison/v2/insight-reservation", () =>
+    HttpResponse.json({
+      available: false,
+      targets: 0,
+      maxMicros: 0,
+      pendingReservation: false,
+      generating: false,
+    }),
+  ),
+  http.get("/api/admin/series-analysis/insights", () =>
+    HttpResponse.json(makeSeriesInsightAdminOverview()),
+  ),
   http.get("/api/admin/series-analysis/overview", () =>
     HttpResponse.json(makeSeriesAnalysisAdminOverview()),
   ),

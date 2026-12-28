@@ -1,10 +1,7 @@
 import type { components } from "@/shared/api/generated";
 
 export type SeriesComparisonReviewV3 = components["schemas"]["SeriesAnalysisReviewV3Response"];
-
-type Playbook = SeriesComparisonReviewV3["playbookByPlayer"][number];
-
-export type SeriesAnalysisPlaybookCard = NonNullable<Playbook["primaryCard"]>;
-export type SeriesAnalysisPlaybookCategory = SeriesAnalysisPlaybookCard["category"];
-export type SeriesAnalysisPlaybookClassification = SeriesAnalysisPlaybookCard["classification"];
-export type SeriesAnalysisPlaybookEvidenceStrength = SeriesAnalysisPlaybookCard["evidenceStrength"];
+export type ReviewPlayer = SeriesComparisonReviewV3["players"][number];
+export type ReviewReading = NonNullable<ReviewPlayer["current"]>;
+export type ReviewProposal = Extract<ReviewReading["answer"], { status: "proposal" }>;
+export type ReviewCitation = ReviewReading["citations"][number];

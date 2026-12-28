@@ -17,6 +17,9 @@ final class SeriesAnalysisBoundarySpec extends MomoCatsEffectSuite with HttpAppT
     httpApp =>
       val requests = List(
         uri"/api/analytics/series-comparison/v2/options",
+        uri"/api/analytics/series-comparison/v2/insight-reservation?gameTitleId=title&seasonMasterId=s&mapMasterId=m",
+        uri"/api/admin/series-analysis/insights?gameTitleId=title",
+        uri"/api/admin/series-analysis/insights/settlements",
         uri"/api/analytics/series-comparison/v5/aggregate?gameTitleId=title&artifactId=missing",
         uri"/api/analytics/series-comparison/v1/outlook-summary?gameTitleId=title&artifactId=missing",
         uri"/api/analytics/series-comparison/v1/outlook-window?gameTitleId=title&artifactId=missing&memberId=member_ponta&windowSize=50",

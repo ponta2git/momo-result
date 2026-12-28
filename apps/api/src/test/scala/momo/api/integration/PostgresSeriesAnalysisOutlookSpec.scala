@@ -17,7 +17,10 @@ import org.typelevel.doobie.postgres.implicits.*
 import momo.api.adapters.postgres.PostgresMeta.given
 import momo.api.adapters.postgres.{PostgresGameTitlesRepository, PostgresSeriesAnalysisRepositories}
 import momo.api.config.SeriesAnalysisReadConfig
-import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
+import momo.api.contracts.seriesanalysis.{
+  SeriesAnalysisArtifactContract,
+  SeriesAnalysisResponseSchemas
+}
 import momo.api.domain.*
 import momo.api.domain.ids.{GameTitleId, MemberId}
 import momo.api.errors.AppError
@@ -28,22 +31,43 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
   private val member = MemberId.unsafeFromString("member_ponta")
   private val artifactId = "artifact-outlook-read"
 
-  test("a zero-game overall summary remains readable outside the aggregate scope index"):
+  test("zero-game overall resources remain readable outside the aggregate scope index"):
     val summary = withTitle(fixture("outlook-summary-empty-payload-v1.json"))
+    val review = parse("""{
+      "schemaVersion":8,
+      "scope":{"kind":"overall","matchCount":0},
+      "baseline":{"matchCount":0,"playerCount":0,"qualityStatus":"no_target"},
+      "dataQuality":{"items":[],"summary":{"noTargetCount":0,"okCount":0,"referenceCount":0}},
+      "commonPlaybookTopics":[],"opponentComparisons":[],"playbookByPlayer":[]
+    }""").fold(error => fail(error.toString), identity)
     for
-      _ <- seed(Some(summary), None)
+      _ <- seed(Some(summary), None, Some(review))
       repository <-
         PostgresSeriesAnalysisRepositories.create[IO](
           transactor,
           SeriesAnalysisReadConfig.defaults
         ).map(_.analysis)
       result <- repository.chunk(request(SeriesAnalysisChunkKind.OutlookSummary))
+      aggregateResult <- repository.chunk(request(SeriesAnalysisChunkKind.Aggregate))
+      reviewResult <- repository.chunk(request(SeriesAnalysisChunkKind.Review))
     yield
       val response = json(result)
       assertEquals(response.hcursor.get[String]("qualityStatus"), Right("no_target"))
       assertEquals(response.hcursor.downField("scope").get[Int]("matchCount"), Right(0))
       assertEquals(response.hcursor.get[Vector[Json]]("players"), Right(Vector.empty))
       assertEquals(response.hcursor.downField("scope").get[String]("displayName"), Right("総合"))
+      assertEquals(
+        json(aggregateResult).hcursor.downField("scope").get[Int]("matchCount"),
+        Right(0)
+      )
+      val projected = json(reviewResult)
+      assertEquals(projected.hcursor.downField("players").focus, Some(Json.arr()))
+      val resource = SeriesAnalysisResponseSchemas.reviewV3
+      assertInlineJsonSchemaValid(
+        resource.componentName,
+        SeriesAnalysisResponseSchemas.schemaFor(resource).noSpaces,
+        projected.noSpaces,
+      )
 
   test(
     "stored reference reads project bounded windows and examples with pinned identity and current names"
@@ -56,7 +80,7 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
       projection = SeriesAnalysisChunkProjection.OutlookExamples,
     )
     for
-      _ <- seed(None, Some(reference))
+      _ <- seed(None, Some(reference), None)
       repository <-
         PostgresSeriesAnalysisRepositories.create[IO](
           transactor,
@@ -114,7 +138,7 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
       } *> doobie.free.connection.commit
     (memberName <* renameMember("読取時の名前")).transact(transactor).bracket { _ =>
       for
-        _ <- seed(None, Some(reference))
+        _ <- seed(None, Some(reference), None)
         repository <- PostgresSeriesAnalysisRepositories.create[IO](
           Transactor.after.set(transactor, after),
           SeriesAnalysisReadConfig.defaults,
@@ -131,7 +155,11 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
         assertEquals(transactions.get(), 2)
     }(originalName => renameMember(originalName).transact(transactor))
 
-  private def seed(summary: Option[Json], reference: Option[Json]): IO[Unit] =
+  private def seed(
+      summary: Option[Json],
+      reference: Option[Json],
+      review: Option[Json]
+  ): IO[Unit] =
     val version = SeriesAnalysisArtifactContract.ArtifactSchemaVersion
     val contract = SeriesAnalysisArtifactContract.ValidationContractId
     val aggregateCount = 1
@@ -142,26 +170,34 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
       }
     )
     val keys = if reference.isDefined then Array("overall") else Array.empty[String]
-    val allBytes = (summaryPayload :: referencePayloads.map(_._2)).map(bytes(_).length.toLong).sum +
-      aggregateCount * 2
+    val aggregatePayload = withTitle(fixture("aggregate-payload-v8.json"))
+    val allBytes =
+      (List(aggregatePayload, summaryPayload) ++ review.toList ++ referencePayloads.map(_._2))
+        .map(bytes(_).length.toLong).sum
     val header = sql"""
       INSERT INTO series_analysis_artifacts (
         id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
         source_input_checksum, root_checksum, status, aggregate_chunk_count, review_chunk_count,
         drilldown_chunk_count, match_context_chunk_count, outlook_summary_chunk_count,
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
-      ) VALUES ($artifactId, $title, 0, 'series-analysis-v17', $version,
+      ) VALUES ($artifactId, $title, 0, 'series-analysis-v23', $version,
         'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
         'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
-        'staging', $aggregateCount, 0, 0, 0, 1, ${referencePayloads.size}, $allBytes, $allBytes, $keys)
+        'staging', $aggregateCount, ${review.size}, 0, 0, 1, ${referencePayloads.size}, $allBytes, $allBytes, $keys)
     """.update.run.void
     val aggregate =
-      val payload = "{}".getBytes(StandardCharsets.UTF_8)
+      val payload = bytes(aggregatePayload)
       sql"""INSERT INTO series_analysis_scope_aggregate_artifacts (
         artifact_id, scope_key, scope_kind, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum
-      ) VALUES ($artifactId, 'overall', 'overall', $payload, 2, 2, 0, 1, ${checksum(
-          payload
-        )})""".update.run.void
+      ) VALUES ($artifactId, 'overall', 'overall', $payload, ${payload.length}, ${payload.length},
+        0, ${depth(aggregatePayload)}, ${checksum(payload)})""".update.run.void
+    val reviews = review.traverse_ { value =>
+      val payload = bytes(value)
+      sql"""INSERT INTO series_analysis_scope_review_artifacts (
+        artifact_id, scope_key, scope_kind, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum
+      ) VALUES ($artifactId, 'overall', 'overall', $payload, ${payload.length}, ${payload.length},
+        0, ${depth(value)}, ${checksum(payload)})""".update.run.void
+    }
     val summaries = List(summaryPayload).traverse_ { value =>
       val payload = bytes(value)
       val items = value.hcursor.get[Vector[Json]]("players").toOption.get.size
@@ -191,7 +227,7 @@ final class PostgresSeriesAnalysisOutlookSpec extends IntegrationSuite with Json
     new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(
       GameTitle(title, "見通し読取", "momotetsu_2", 1, Instant.parse("2026-01-01T00:00:00Z"))
     ) *>
-      (header *> aggregate *> summaries *> references *> publish).transact(transactor)
+      (header *> aggregate *> reviews *> summaries *> references *> publish).transact(transactor)
 
   private def request(kind: SeriesAnalysisChunkKind): SeriesAnalysisChunkRequest =
     SeriesAnalysisChunkRequest(kind, title, artifactId, SeriesAnalysisScope.Overall)

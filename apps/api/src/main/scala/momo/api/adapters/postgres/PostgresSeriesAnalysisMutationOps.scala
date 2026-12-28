@@ -26,8 +26,14 @@ private[postgres] object PostgresSeriesAnalysisMutationOps:
 
   private final case class ActiveJob(id: String, status: String, workKind: String)
 
+  final case class MatchRequest(gameTitleId: GameTitleId, legacyId: String, inputRevision: Long)
+
   def enqueueMatchMutation(gameTitleIds: List[GameTitleId])(using
-      identities: PostgresIdentities): ConnectionIO[Unit] = enqueue(gameTitleIds, "match_mutation")
+      identities: PostgresIdentities): ConnectionIO[Unit] = enqueueMatchRequests(gameTitleIds).void
+
+  def enqueueMatchRequests(gameTitleIds: List[GameTitleId])(using
+      identities: PostgresIdentities): ConnectionIO[List[MatchRequest]] =
+    enqueue(gameTitleIds, "match_mutation")
 
   def enqueueAchievementMutation(gameTitleIds: List[GameTitleId])(using
       identities: PostgresIdentities): ConnectionIO[Unit] =
@@ -35,14 +41,14 @@ private[postgres] object PostgresSeriesAnalysisMutationOps:
       PostgresSeriesPlayerRadarMutationOps.changed(gameTitleIds, None)
 
   private def enqueue(gameTitleIds: List[GameTitleId], trigger: String)(using
-      identities: PostgresIdentities): ConnectionIO[Unit] = gameTitleIds
+      identities: PostgresIdentities): ConnectionIO[List[MatchRequest]] = gameTitleIds
     .traverse(id =>
       identities.normalize(Entity.GameTitles, id.value).map(GameTitleId.unsafeFromString)
     )
-    .flatMap(_.distinct.sortBy(_.value).traverse_(enqueueTitle(_, trigger)))
+    .flatMap(_.distinct.sortBy(_.value).traverse(enqueueTitle(_, trigger)))
 
   private def enqueueTitle(gameTitleId: GameTitleId, trigger: String)(using
-      identities: PostgresIdentities): ConnectionIO[Unit] =
+      identities: PostgresIdentities): ConnectionIO[MatchRequest] =
     for
       desired <- sql"""
         UPDATE series_analysis_title_states
@@ -159,7 +165,7 @@ private[postgres] object PostgresSeriesAnalysisMutationOps:
         )
         ON CONFLICT (id) DO NOTHING
       """.update.run.void
-    yield ()
+    yield MatchRequest(gameTitleId, requestId, desired.inputRevision)
 
   private def stableId(prefix: String, parts: String*): String =
     val source = parts.mkString("\u001f")

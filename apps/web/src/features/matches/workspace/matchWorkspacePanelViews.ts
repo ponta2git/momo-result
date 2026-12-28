@@ -6,6 +6,10 @@ import type {
 } from "@/features/matches/workspace/matchFormTypes";
 import type { MatchWorkspaceOperationErrorView } from "@/features/matches/workspace/matchWorkspaceOperationError";
 import type { SourceImageItem } from "@/features/matches/workspace/sourceImages/sourceImageTypes";
+import type {
+  InsightChoice,
+  InsightReservationPreview,
+} from "@/features/matches/workspace/useInsightReservation";
 import type { HeldEventResponse } from "@/shared/api/heldEvents";
 import type {
   GameTitleResponse,
@@ -96,9 +100,10 @@ export type MatchWorkspaceSubmitView = {
 export type MatchWorkspaceConfirmationDialogView = {
   actions: {
     onClose: () => void;
-    onConfirm: (formData: FormData) => void | Promise<void>;
+    onConfirm: (choice: InsightChoice) => void | Promise<void>;
   };
   feedback: { validationMessage: string };
+  insight?: InsightReservationPreview;
   pending: boolean;
   review: { unresolvedCount: number };
   summary: {

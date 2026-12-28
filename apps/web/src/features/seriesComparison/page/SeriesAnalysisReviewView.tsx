@@ -1,298 +1,308 @@
-import {
-  classificationLabel,
-  evidenceStrengthLabel,
-  formatDecimal,
-  formatManYen,
-  formatPercent,
-  playbookCategoryLabel,
-  reviewEvidenceLabel,
-} from "@/features/seriesComparison/model/seriesAnalysisPresentation";
+import { useState } from "react";
+import { useLocation } from "react-router";
+
+import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
-import { SeriesAnalysisSectionLink } from "@/features/seriesComparison/navigation/SeriesAnalysisSectionLink";
-import { SeriesAnalysisReviewHelpDialog } from "@/features/seriesComparison/page/SeriesAnalysisReviewHelpDialog";
+import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
+import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
   purposePanelId,
   purposeTabId,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
 import { ReviewSkeleton } from "@/features/seriesComparison/page/SeriesComparisonSkeletons";
-import {
-  lowEvidenceStrengthWarningLabel,
-  SeriesAnalysisEvidenceStrengthWarning,
-  SeriesAnalysisQualityAdvisory,
-} from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
 import type {
-  SeriesAnalysisPlaybookCard,
+  ReviewPlayer,
+  ReviewReading,
   SeriesComparisonReviewV3,
 } from "@/shared/api/seriesAnalysis";
+import { orderFixedMembers } from "@/shared/domain/members";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { Disclosure } from "@/shared/ui/data/Collapsible";
-import { FactList } from "@/shared/ui/data/FactList";
-import { Dialog } from "@/shared/ui/feedback/Dialog";
 import { Notice } from "@/shared/ui/feedback/Notice";
-import { compactBadgeClass, badgeToneClass } from "@/shared/ui/status/badgeRecipes";
+import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
+import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
+const messages = {
+  not_generated: "このプレーヤーと条件の組み合わせでは、まだ考察を生成していません。",
+  unsupported: "この作品では、まだ考察を利用できません。",
+  reserved: "考察の生成は予約済みです。次の通常分析の公開を待っています。",
+  generating:
+    "考察の生成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」で確認できます。",
+  failed: "今回の考察を生成できませんでした。運用担当が再度依頼できます。",
+  budget_shortfall:
+    "予算が足りず、考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
+} satisfies Record<Exclude<ReviewPlayer["status"], "ready">, string>;
+
 export function ReviewView({
+  contentIdentity,
+  defaultMemberId,
   loading,
+  onMemberChange,
   onViewChange,
   response,
-  showError,
 }: {
+  contentIdentity: string;
+  defaultMemberId?: string | null | undefined;
   loading: boolean;
-  onViewChange: (view: SeriesAnalysisViewId, options?: { replace?: boolean }) => void;
+  onMemberChange: ((memberId: string) => void) | undefined;
+  onViewChange: (view: SeriesAnalysisViewId) => void;
   response: SeriesComparisonReviewV3 | undefined;
-  showError: boolean;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
-  if (loading) {
-    return (
-      <div aria-labelledby={purposeTabId("review")} id={purposePanelId("review")} role="tabpanel">
-        <div aria-label="次戦の準備を読み込み中" role="status">
-          <span className="sr-only">次戦の準備を読み込み中</span>
-          <ReviewSkeleton />
-        </div>
-      </div>
-    );
-  }
-  if (showError || !response) {
-    return (
-      <Notice tone="danger" title="次戦の準備を読み込めません">
-        次戦に向けた振り返りデータを取得できませんでした。
-      </Notice>
-    );
-  }
-  const playbookByPlayer = response.playbookByPlayer;
+  const { hash } = useLocation();
+  const players = orderFixedMembers(response?.players ?? []);
+  const selected =
+    players.find(({ memberId }) => hash === `#review-member-${encodeURIComponent(memberId)}`) ??
+    players.find(({ memberId }) => memberId === defaultMemberId) ??
+    players[0];
   return (
     <section
       aria-labelledby={purposeTabId("review")}
-      className="grid gap-6"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4"
       id={purposePanelId("review")}
       role="tabpanel"
     >
-      <section
-        aria-labelledby={
-          response.commonPlaybookTopics.length > 0 ? "common-playbook-heading" : undefined
-        }
-        className="grid gap-2"
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {response.commonPlaybookTopics.length > 0 ? (
-            <h2 className={cn(contentText.heading, "mr-auto")} id="common-playbook-heading">
-              複数人共通の行動仮説
-            </h2>
-          ) : null}
-          <SeriesAnalysisReviewHelpDialog />
+      {loading ? (
+        <div aria-label="「次戦に備える」を読み込み中" role="status">
+          <span className="sr-only">「次戦に備える」を読み込み中</span>
+          <ReviewSkeleton />
         </div>
-        {response.commonPlaybookTopics.length > 0 ? (
-          <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-            {response.commonPlaybookTopics.map((topic) => (
-              <article className="grid content-start gap-1" key={topic.topicId}>
-                <h3 className={contentText.compactPrimary}>{topic.heading}</h3>
-                <span className={contentText.supporting}>{topic.playerIds.length}人</span>
-                <p className={contentText.supporting}>
-                  {playbookByPlayer
-                    .filter((entry) => topic.playerIds.includes(entry.player.memberId))
-                    .map((entry) => entry.player.displayName)
-                    .join("、")}
-                </p>
-              </article>
-            ))}
-          </div>
-        ) : null}
-      </section>
-      {/* Each player spans three shared rows. The primary card row aligns every column's actions,
-          and expanding one player's other hypotheses grows only the last row. */}
-      <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
-        {playbookByPlayer.map((entry) => (
-          <section
-            className="row-span-3 grid min-w-0 grid-rows-subgrid gap-y-2"
-            key={entry.player.memberId}
-            id={`review-member-${entry.player.memberId}`}
+      ) : selected && response ? (
+        <>
+          <TabsRoot
+            value={selected.memberId}
+            onValueChange={(value) => {
+              if (typeof value === "string") onMemberChange?.(value);
+            }}
           >
-            <h2 className={contentText.heading} tabIndex={-1}>
-              <MemberSequenceLabel memberId={entry.player.memberId}>
-                {entry.player.displayName}
-              </MemberSequenceLabel>
-            </h2>
-            {entry.primaryCard ? (
-              <PlaybookCard card={entry.primaryCard} emphasis />
-            ) : (
-              <div className="flex min-w-0 flex-col items-start justify-between gap-2">
-                <p className={contentText.body}>今回は無理に作戦を変えず、現在の差を確認します。</p>
-                <Button size="sm" variant="secondary" onClick={() => onViewChange("overview")}>
-                  今の差を見る
-                </Button>
-              </div>
-            )}
-            {entry.secondaryCards.length > 0 ? (
-              <div className="min-w-0 pt-4">
-                <Disclosure
-                  ariaLabel={`${entry.player.displayName}のほかの仮説`}
-                  defaultOpen={navigation?.isMemberExpanded(entry.player.memberId)}
-                  onOpenChange={(open) => {
-                    navigation?.rememberMemberExpanded(entry.player.memberId, open);
-                  }}
-                  panelPadding="sm"
-                  summary={`ほかの仮説（${entry.secondaryCards.length}件）`}
+            <TabsList activateOnFocus={false} aria-label="対象プレーヤー" variant="underline">
+              {players.map(({ memberId, displayName }) => (
+                <TabsTab
+                  aria-controls={`review-member-${memberId}`}
+                  id={`review-tab-${memberId}`}
+                  key={memberId}
+                  value={memberId}
                 >
-                  <div className="grid gap-6">
-                    {entry.secondaryCards.map((card) => (
-                      <PlaybookCard card={card} key={card.cardId} />
-                    ))}
-                  </div>
-                </Disclosure>
-              </div>
-            ) : null}
+                  {displayName}
+                </TabsTab>
+              ))}
+            </TabsList>
+          </TabsRoot>
+          <section
+            aria-labelledby={`review-tab-${selected.memberId}`}
+            className="grid min-w-0 gap-4"
+            id={`review-member-${selected.memberId}`}
+            role="tabpanel"
+          >
+            <PlayerReview
+              key={JSON.stringify([
+                selected.memberId,
+                selected.current?.readingId,
+                selected.previous?.reading.readingId,
+              ])}
+              contentIdentity={contentIdentity}
+              player={selected}
+              scope={response.scope.displayName}
+              matchCount={response.scope.matchCount}
+              onOverview={() => onViewChange("overview")}
+            />
           </section>
-        ))}
-      </div>
+        </>
+      ) : (
+        <Notice tone="danger" title="「次戦に備える」を読み込めません">
+          「次戦に備える」のデータを取得できませんでした。
+        </Notice>
+      )}
     </section>
   );
 }
 
-function PlaybookCard({
-  card,
-  emphasis = false,
+function PlayerReview({
+  contentIdentity,
+  player,
+  scope,
+  matchCount,
+  onOverview,
 }: {
-  card: SeriesAnalysisPlaybookCard;
-  emphasis?: boolean;
+  contentIdentity: string;
+  player: ReviewPlayer;
+  scope: string;
+  matchCount: number;
+  onOverview: () => void;
 }) {
+  const navigation = useSeriesAnalysisNavigation();
+  const { memberId, displayName, current, status } = player;
+  const previous =
+    !current && (status === "generating" || status === "failed" || status === "budget_shortfall")
+      ? player.previous
+      : null;
+  const previousKey = JSON.stringify([
+    contentIdentity,
+    memberId,
+    previous?.artifact.artifactId,
+    previous?.reading.readingId,
+    "previous",
+  ]);
+  const [showPrevious, setShowPrevious] = useState(
+    () => navigation?.isReviewExpanded(previousKey) ?? false,
+  );
+  const past = previous && showPrevious ? previous : null;
+  const reading = current ?? past?.reading;
+  const previousStamp = previous
+    ? `${formatDateTime(previous.artifact.publishedAt)}公開・${previous.matchCount}戦`
+    : undefined;
+  const stamp = past ? `前回分・${previousStamp}` : `${matchCount}戦`;
+  const identity = JSON.stringify([
+    contentIdentity,
+    memberId,
+    past?.artifact.artifactId,
+    reading?.readingId,
+  ]);
+
   return (
-    <article className={cn("flex min-w-0 flex-col", emphasis ? "gap-6" : "gap-4 py-1")}>
-      <div className="grid gap-2">
-        <h3 className={emphasis ? contentText.compactPrimary : contentText.heading}>
-          {card.actionHypothesis}
-        </h3>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={cn(compactBadgeClass, badgeToneClass.neutral)}>
-            {classificationLabel(card.classification)}
-          </span>
-          <span className={contentText.supporting}>
-            {playbookCategoryLabel(card.category)}・{card.targetCount}戦
-          </span>
-          <SeriesAnalysisEvidenceStrengthWarning strength={card.evidenceStrength} />
-        </div>
-      </div>
-      <FactList
-        ariaLabel="試合中の行動"
-        items={[
-          { id: "trigger", label: "発動条件", value: card.triggerCondition },
-          { id: "action", label: "やること", value: card.recommendedAction },
-        ]}
-        layout="plain"
-      />
-      <div className="mt-auto grid justify-items-start">
-        <Dialog
-          description={[
-            playbookCategoryLabel(card.category),
-            lowEvidenceStrengthWarningLabel(card.evidenceStrength),
-          ]
-            .filter((entry): entry is string => entry !== null)
-            .join("・")}
-          title="根拠・注意・試合後の確認"
-          trigger={
-            <Button size="sm" variant="quiet">
-              根拠・注意・試合後の確認
-            </Button>
+    <>
+      <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className={cn(contentText.heading, "min-w-0 text-balance")} tabIndex={-1}>
+          <MemberSequenceLabel memberId={memberId}>{displayName}の次戦に向けて</MemberSequenceLabel>
+        </h2>
+        {reading ? <span className={contentText.supporting}>戦績をもとにAIが生成</span> : null}
+      </header>
+      {!current && status !== "ready" ? (
+        <Notice
+          title={
+            previous
+              ? `${past ? "前回の考察を表示中" : "前回の考察があります"}（${scope}・${previousStamp}）`
+              : undefined
+          }
+          tone={past ? "warning" : "info"}
+          action={
+            <div className="flex flex-wrap gap-2">
+              {previous ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    navigation?.rememberReviewExpanded(previousKey, !showPrevious);
+                    setShowPrevious(!showPrevious);
+                  }}
+                >
+                  {past ? "最新の状態に戻る" : "前回の考察を見る"}
+                </Button>
+              ) : null}
+              <Button variant="quiet" size="sm" onClick={onOverview}>
+                今の差を見る
+              </Button>
+            </div>
           }
         >
-          <div className={cn(contentText.body, "grid gap-4")}>
-            <FactList
-              ariaLabel="行動の注意と理由"
-              items={[
-                { id: "avoid", label: "避けること", value: card.avoidAction },
-                { id: "reason", label: "データ上の理由", value: card.dataReason },
-              ]}
-              layout="plain"
-            />
-            <div>
-              <h3 className={contentText.supporting}>判断材料</h3>
-              <div className="mt-1 grid gap-2">
-                {card.evidence.map((evidence) => {
-                  const countLabel = evidenceCountLabel(evidence, card.targetCount);
-                  const qualityStatus = evidenceQualityStatus(evidence, card.qualityStatus);
-                  return (
-                    <p
-                      className={cn(contentText.body, "tabular-nums")}
-                      key={`${evidence.metricId}:${evidence.label ?? ""}:${evidence.targetCount}:${evidence.value ?? "null"}`}
-                    >
-                      {evidence.label ?? reviewEvidenceLabel(evidence.metricId)}:{" "}
-                      {formatEvidenceValue(evidence.value, evidence.unit)}
-                      {countLabel ? (
-                        <span className={cn(contentText.supporting, "ml-2")}>{countLabel}</span>
-                      ) : null}
-                      {qualityStatus ? (
-                        <span className="ml-2 empty:hidden">
-                          <SeriesAnalysisQualityAdvisory status={qualityStatus} />
-                        </span>
-                      ) : null}
-                      {"method" in evidence && evidence.method ? (
-                        <span className={cn(contentText.supporting, "mt-1 block")}>
-                          開催単位の再標本化（bootstrap）による95%区間:{" "}
-                          {formatDecimal(evidence.confidenceLow)}〜
-                          {formatDecimal(evidence.confidenceHigh)}。
-                        </span>
-                      ) : null}
-                      {"stability" in evidence && evidence.stability !== null ? (
-                        <span className={cn(contentText.supporting, "mt-1 block")}>
-                          開催を一つずつ除いたときの本人基準との差の安定度（0〜1）:{" "}
-                          {formatDecimal(evidence.stability)}
-                        </span>
-                      ) : null}
-                    </p>
-                  );
-                })}
-              </div>
-            </div>
-            <FactList
-              ariaLabel="試合後の検証"
-              items={[{ id: "check", label: "試合後の検証", value: card.postMatchCheck }]}
-              layout="plain"
-            />
-            <p className={cn(contentText.supporting, "tabular-nums")}>
-              ぶれにくさ: {evidenceStrengthLabel(card.stabilityBand)}
-            </p>
-          </div>
-        </Dialog>
-        <SeriesAnalysisSectionLink card={card} />
-      </div>
-    </article>
+          {messages[status]}
+        </Notice>
+      ) : null}
+      {reading ? (
+        <Reading
+          key={identity}
+          reading={reading}
+          description={`${displayName}・${scope}・${stamp}`}
+          identity={identity}
+        />
+      ) : null}
+    </>
   );
 }
 
-function evidenceCountLabel(
-  evidence: SeriesAnalysisPlaybookCard["evidence"][number],
-  cardTargetCount: number,
-): string | null {
-  if (evidence.targetCount !== undefined && evidence.targetCount !== cardTargetCount) {
-    return `対象${evidence.targetCount}戦`;
+function Reading({
+  reading,
+  description,
+  identity,
+}: {
+  reading: ReviewReading;
+  description: string;
+  identity: string;
+}) {
+  const navigation = useSeriesAnalysisNavigation();
+  const { answer, citations } = reading;
+  const previousMatchNote = citations.some(({ id }) => id === "H6") ? (
+    <p className={contentText.supporting} role="note">
+      ここでの「前戦」は、選んだ条件に当てはまる直前の試合です。
+    </p>
+  ) : null;
+  const check = (
+    <div className="grid gap-1 border-t border-border pt-3">
+      <h4 className={cn(contentText.heading, "text-balance")}>試合後に確かめること</h4>
+      <p>{answer.check}</p>
+    </div>
+  );
+  if (answer.status === "hold") {
+    return (
+      <div
+        className={cn(contentText.body, readableTextWidthClass, "grid min-w-0 gap-3 text-pretty")}
+      >
+        <h3 className={cn(contentText.primary, "text-balance")}>今回は判断を保留</h3>
+        {previousMatchNote}
+        <div>
+          <ReviewEvidence
+            identity={identity}
+            title="保留の根拠"
+            description={description}
+            citations={citations}
+            limitations={answer.hold}
+            refs={answer.holdRefs}
+          />
+        </div>
+        {check}
+      </div>
+    );
   }
-  if (
-    evidence.denominator !== undefined &&
-    evidence.denominator !== null &&
-    evidence.denominator !== cardTargetCount
-  ) {
-    return `本人基準${evidence.denominator}戦`;
-  }
-  return null;
-}
-
-function evidenceQualityStatus(
-  evidence: SeriesAnalysisPlaybookCard["evidence"][number],
-  cardQualityStatus: SeriesAnalysisPlaybookCard["qualityStatus"],
-): SeriesAnalysisPlaybookCard["qualityStatus"] | null {
-  const status =
-    evidence.qualityStatus ??
-    (!("status" in evidence) || evidence.status === "hidden" ? cardQualityStatus : evidence.status);
-  return status === cardQualityStatus ? null : status;
-}
-
-function formatEvidenceValue(value: number | null | string, unit: string | undefined): string {
-  if (typeof value === "string") return value;
-  if (unit === "rate") return formatPercent(value);
-  if (unit === "man_yen") return formatManYen(value);
-  return formatDecimal(value);
+  const alternativeId = `${identity}:alternative`;
+  return (
+    <article
+      className={cn(
+        contentText.body,
+        "grid min-w-0 items-start gap-6 text-pretty lg:grid-cols-2 lg:gap-8",
+      )}
+    >
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+        <h3 className={cn(contentText.primary, "text-balance")}>{answer.headline}</h3>
+        <div className="grid gap-1">
+          <h4 className={contentText.heading}>戦績に見られる傾向</h4>
+          <p>{answer.observation}</p>
+          {previousMatchNote}
+        </div>
+        <div className="grid gap-2">
+          <h4 className={contentText.heading}>考えられる理由</h4>
+          <p>{answer.mechanism}</p>
+          {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
+        </div>
+        <div className="grid justify-items-start gap-1">
+          <ReviewEvidence
+            identity={identity}
+            title="根拠と反例"
+            description={description}
+            citations={citations}
+            limitations={answer.limitations}
+            refs={answer.evidence}
+          />
+          <Disclosure
+            summary="別の見方"
+            defaultOpen={navigation?.isReviewExpanded(alternativeId)}
+            onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
+          >
+            <p>{answer.alternative}</p>
+          </Disclosure>
+        </div>
+      </div>
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+        <ReviewChoices
+          proposal={answer}
+          citations={citations}
+          identity={identity}
+          description={description}
+        />
+        {check}
+      </div>
+    </article>
+  );
 }

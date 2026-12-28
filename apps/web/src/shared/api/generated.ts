@@ -817,6 +817,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/analytics/series-comparison/v2/insight-reservation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAnalyticsSeries-comparisonV2Insight-reservation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAdminSeries-analysisInsights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsControls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/series-analysis/insights/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getApiAdminSeries-analysisInsightsSettlements"];
+        put?: never;
+        post: operations["postApiAdminSeries-analysisInsightsSettlements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/series-analysis/overview": {
         parameters: {
             query?: never;
@@ -1281,6 +1361,7 @@ export interface components {
             players?: components["schemas"]["PlayerResultRequest"][];
             noteBody?: string;
             achievements?: components["schemas"]["AddMatchAchievementRequest"][];
+            reserveInsight?: boolean;
         };
         /** ConfirmMatchResponse */
         ConfirmMatchResponse: {
@@ -1289,6 +1370,8 @@ export interface components {
             /** Format: int32 */
             matchNoInEvent: number;
             createdAt: string;
+            /** @enum {string} */
+            insightReservation?: "reserved" | "included" | "unavailable";
         };
         /** CorrectAchievementClaimRequest */
         CorrectAchievementClaimRequest: {
@@ -2171,7 +2254,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3538,7 +3621,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3635,7 +3718,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3730,7 +3813,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3826,7 +3909,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3932,25 +4015,25 @@ export interface components {
                 matchIndex: number;
                 playedAt: null | string;
                 players: {
+                    memberId: string;
+                    rank: number;
+                    previousRank: null | number;
+                    revenueAssetRate: null | number;
+                    revenueManYen: number;
+                    revenueRank: null | number;
+                    totalAssetsManYen: number;
                     cumulativeAverageAfter: number;
                     cumulativeAverageBefore: null | number;
                     cumulativeAverageDelta: null | number;
                     /** @enum {string} */
                     cumulativeAverageDirection: "first_observation" | "improved" | "declined" | "unchanged";
-                    memberId: string;
-                    previousRank: null | number;
-                    rank: number;
-                    revenueAssetRate: null | number;
-                    revenueManYen: number;
-                    revenueRank: null | number;
-                    totalAssetsManYen: number;
                     displayName: string;
                 }[];
                 ownerMemberId: string;
             };
             matchId: string;
             /** @constant */
-            schemaVersion: 1;
+            schemaVersion: 2;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -3980,7 +4063,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -3997,7 +4080,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4011,7 +4094,7 @@ export interface components {
             match: null;
             matchId: string;
             /** @constant */
-            schemaVersion: 1;
+            schemaVersion: 2;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -4088,7 +4171,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4211,7 +4294,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4254,7 +4337,7 @@ export interface components {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4289,163 +4372,9 @@ export interface components {
         SeriesAnalysisRecalculationRequest: {
             gameTitleId: string;
         };
-        /** Series Analysis Review Resource v4 */
         SeriesAnalysisReviewV3Response: {
-            baseline: {
-                matchCount: number;
-                playerCount: number;
-                /** @enum {string} */
-                qualityStatus: "ok" | "reference" | "no_target";
-            };
-            commonPlaybookTopics: {
-                /** @enum {string} */
-                category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                detail: string;
-                heading: string;
-                playerIds: string[];
-                topicId: string;
-            }[];
-            dataQuality: {
-                items: {
-                    denominator: number;
-                    hasTies: boolean;
-                    memberId: string;
-                    metricId: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    targetCount: number;
-                    displayName: string;
-                }[];
-                summary: {
-                    noTargetCount: number;
-                    okCount: number;
-                    referenceCount: number;
-                };
-            };
-            playbookByPlayer: {
-                player: {
-                    memberId: string;
-                    displayName: string;
-                };
-                primaryCard: null | {
-                    actionAdviceScore: number;
-                    actionHypothesis: string;
-                    avoidAction: string;
-                    cardId: string;
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    /** @enum {string} */
-                    classification: "reproduce" | "revise" | "verify";
-                    dataReason: string;
-                    evidence: [
-                        {
-                            denominator: number;
-                            label: string;
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "rate" | "score";
-                            value: number;
-                        },
-                        {
-                            confidenceHigh: null | number;
-                            confidenceLow: null | number;
-                            denominator: number;
-                            effectEstimate: number;
-                            label: string;
-                            method: null | "event_cluster_bootstrap_v1";
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            stability: null | number;
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            supportCount: number;
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "score" | "count";
-                            value: number;
-                        }
-                    ];
-                    /** @enum {string} */
-                    evidenceStrength: "high" | "medium" | "low";
-                    heading: string;
-                    plainReason: string;
-                    postMatchCheck: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    recommendedAction: string;
-                    /** @enum {string} */
-                    stabilityBand: "high" | "medium" | "low";
-                    supportCount: number;
-                    targetCount: number;
-                    triggerCondition: string;
-                };
-                secondaryCards: {
-                    actionAdviceScore: number;
-                    actionHypothesis: string;
-                    avoidAction: string;
-                    cardId: string;
-                    /** @enum {string} */
-                    category: "revenue" | "destination" | "assets" | "playOrder" | "ginji" | "recovery" | "destinationPositive" | "accident";
-                    /** @enum {string} */
-                    classification: "reproduce" | "revise" | "verify";
-                    dataReason: string;
-                    evidence: [
-                        {
-                            denominator: number;
-                            label: string;
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "rate" | "score";
-                            value: number;
-                        },
-                        {
-                            confidenceHigh: null | number;
-                            confidenceLow: null | number;
-                            denominator: number;
-                            effectEstimate: number;
-                            label: string;
-                            method: null | "event_cluster_bootstrap_v1";
-                            metricId: string;
-                            /** @enum {string} */
-                            qualityStatus: "ok" | "reference" | "no_target";
-                            stability: null | number;
-                            /** @enum {string} */
-                            stabilityBand: "high" | "medium" | "low";
-                            supportCount: number;
-                            targetCount: number;
-                            /** @enum {string} */
-                            unit: "score" | "count";
-                            value: number;
-                        }
-                    ];
-                    /** @enum {string} */
-                    evidenceStrength: "high" | "medium" | "low";
-                    heading: string;
-                    plainReason: string;
-                    postMatchCheck: string;
-                    /** @enum {string} */
-                    qualityStatus: "ok" | "reference" | "no_target";
-                    recommendedAction: string;
-                    /** @enum {string} */
-                    stabilityBand: "high" | "medium" | "low";
-                    supportCount: number;
-                    targetCount: number;
-                    triggerCondition: string;
-                }[];
-            }[];
             /** @constant */
-            schemaVersion: 4;
+            schemaVersion: 8;
             scope: {
                 /** @constant */
                 kind: "overall";
@@ -4471,11 +4400,143 @@ export interface components {
                 seasonMasterId: string;
                 displayName: string;
             };
+            players: {
+                memberId: string;
+                /** @enum {string} */
+                status: "ready" | "not_generated" | "unsupported" | "reserved" | "generating" | "failed" | "budget_shortfall";
+                current: {
+                    readingId: string;
+                    answer: {
+                        headline: string;
+                        observation: string;
+                        mechanism: string;
+                        reasoning: string;
+                        alternative: string;
+                        question: string;
+                        limitations: string;
+                        check: string;
+                        /** @enum {string} */
+                        status: "proposal";
+                        /** @enum {string} */
+                        presentation: "single" | "branch" | "tradeoff" | "list";
+                        actions: {
+                            when: string;
+                            goal: string;
+                            choose: string;
+                            benefit: string;
+                            concession: string;
+                            watch: string;
+                            switch: string;
+                            refs: string[];
+                        }[];
+                        evidence: string[];
+                    } | {
+                        hold: string;
+                        check: string;
+                        /** @enum {string} */
+                        status: "hold";
+                        holdRefs: string[];
+                    };
+                    citations: {
+                        id: string;
+                        label: string;
+                        comparison: string;
+                        unit: string;
+                        groups: {
+                            label: string;
+                            count: number;
+                            mean: number | null;
+                        }[];
+                        examples: {
+                            /** @enum {string} */
+                            kind: "support" | "counter";
+                            matchId: string;
+                            matchIndex: number;
+                            playedAt: string;
+                            rank: number;
+                            value: number;
+                            opponentRank: number | null;
+                            opponentValue: number | null;
+                        }[];
+                    }[];
+                } | null;
+                previous: {
+                    artifact: {
+                        algorithmVersion: string;
+                        artifactId: string;
+                        /** @constant */
+                        artifactSchemaVersion: 16;
+                        gameTitleId: string;
+                        inputRevision: string;
+                        publishedAt: string;
+                        radarBasisCreatedAt: string | null;
+                        radarBasisAppliedAt: string | null;
+                    };
+                    matchCount: number;
+                    reading: {
+                        readingId: string;
+                        answer: {
+                            headline: string;
+                            observation: string;
+                            mechanism: string;
+                            reasoning: string;
+                            alternative: string;
+                            question: string;
+                            limitations: string;
+                            check: string;
+                            /** @enum {string} */
+                            status: "proposal";
+                            /** @enum {string} */
+                            presentation: "single" | "branch" | "tradeoff" | "list";
+                            actions: {
+                                when: string;
+                                goal: string;
+                                choose: string;
+                                benefit: string;
+                                concession: string;
+                                watch: string;
+                                switch: string;
+                                refs: string[];
+                            }[];
+                            evidence: string[];
+                        } | {
+                            hold: string;
+                            check: string;
+                            /** @enum {string} */
+                            status: "hold";
+                            holdRefs: string[];
+                        };
+                        citations: {
+                            id: string;
+                            label: string;
+                            comparison: string;
+                            unit: string;
+                            groups: {
+                                label: string;
+                                count: number;
+                                mean: number | null;
+                            }[];
+                            examples: {
+                                /** @enum {string} */
+                                kind: "support" | "counter";
+                                matchId: string;
+                                matchIndex: number;
+                                playedAt: string;
+                                rank: number;
+                                value: number;
+                                opponentRank: number | null;
+                                opponentValue: number | null;
+                            }[];
+                        }[];
+                    };
+                } | null;
+                displayName: string;
+            }[];
             artifact: {
                 algorithmVersion: string;
                 artifactId: string;
                 /** @constant */
-                artifactSchemaVersion: 12;
+                artifactSchemaVersion: 16;
                 gameTitleId: string;
                 inputRevision: string;
                 publishedAt: string;
@@ -4553,6 +4614,185 @@ export interface components {
             seasons: components["schemas"]["SeriesAnalysisSeasonOptionResponse"][];
             maps: components["schemas"]["SeriesAnalysisMapOptionResponse"][];
             seasonMapPairs: components["schemas"]["SeriesAnalysisSeasonMapPairResponse"][];
+        };
+        /** SeriesInsightAccepted */
+        SeriesInsightAccepted: {
+            requestId: string;
+            /** @enum {string} */
+            status: "ready" | "waiting";
+        };
+        /** SeriesInsightBatch */
+        SeriesInsightBatch: {
+            /** @enum {string} */
+            status: "preparing" | "running" | "succeeded" | "partial" | "failed" | "insufficient" | "cancelled";
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            requiredMicros: number;
+            /** Format: int64 */
+            availableMicros?: number;
+            /** Format: int32 */
+            succeeded: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            inProgress: number;
+            /** Format: int32 */
+            cancelled: number;
+            /** Format: int32 */
+            unknown: number;
+        };
+        /** SeriesInsightBudget */
+        SeriesInsightBudget: {
+            month: string;
+            /** Format: int64 */
+            limitMicros: number;
+            /** Format: int64 */
+            reservedMicros: number;
+            /** Format: int64 */
+            spentMicros: number;
+            /** Format: int64 */
+            availableMicros: number;
+        };
+        /** SeriesInsightCharge */
+        SeriesInsightCharge: {
+            attemptRef: string;
+            gameTitleName?: string;
+            memberName?: string;
+            /** @enum {string} */
+            scopeKind: "overall" | "season" | "map" | "season_map" | "other";
+            seasonName?: string;
+            mapName?: string;
+            /** Format: date-time */
+            sentAt: string;
+            month: string;
+            /** Format: int64 */
+            maxMicros: number;
+            /** @enum {string} */
+            cause: "timeout" | "unconfirmed" | "amount_mismatch" | "other";
+            original?: components["schemas"]["SeriesInsightDecision"];
+            correction?: components["schemas"]["SeriesInsightDecision"];
+        };
+        /** SeriesInsightControls */
+        SeriesInsightControls: {
+            version?: string;
+            ocrEnabled: boolean;
+            manualEnabled: boolean;
+            dispatchEnabled: boolean;
+            readingEnabled: boolean;
+        };
+        /** SeriesInsightControlsRequest */
+        SeriesInsightControlsRequest: {
+            gameTitleId: string;
+            expectedVersion?: string;
+            ocrEnabled: boolean;
+            manualEnabled: boolean;
+            dispatchEnabled: boolean;
+            readingEnabled: boolean;
+        };
+        /** SeriesInsightDecision */
+        SeriesInsightDecision: {
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable" | "other";
+            /** Format: date-time */
+            decidedAt: string;
+            decidedBy?: string;
+        };
+        /** SeriesInsightEstimate */
+        SeriesInsightEstimate: {
+            quote: string;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            maxMicros: number;
+            /** Format: int64 */
+            shortfallMicros: number;
+        };
+        /** SeriesInsightOverview */
+        SeriesInsightOverview: {
+            controls: components["schemas"]["SeriesInsightControls"];
+            supported: boolean;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int32 */
+            reusable: number;
+            /** Format: int32 */
+            inProgress: number;
+            fill: components["schemas"]["SeriesInsightEstimate"];
+            rebuild: components["schemas"]["SeriesInsightEstimate"];
+            budget: components["schemas"]["SeriesInsightBudget"];
+            /** Format: int32 */
+            pendingRequests: number;
+            /** Format: int32 */
+            unknown: number;
+            /** Format: int32 */
+            blockingUnknown: number;
+            /** @enum {string} */
+            analysisStatus: "current" | "updating" | "unavailable";
+            /** @enum {string} */
+            latestRequestStatus?: "waiting" | "ready" | "attached" | "reconfirm" | "failed" | "cancelled";
+            latestBatch?: components["schemas"]["SeriesInsightBatch"];
+            rebuildPending: boolean;
+        };
+        /** SeriesInsightRequest */
+        SeriesInsightRequest: {
+            gameTitleId: string;
+            /** @enum {string} */
+            mode: "fill" | "rebuild";
+            quote: string;
+            /** Format: int32 */
+            confirmedTargets: number;
+            /** Format: int64 */
+            confirmedMaxMicros: number;
+            confirmRebuild: boolean;
+        };
+        /** SeriesInsightReservationEstimate */
+        SeriesInsightReservationEstimate: {
+            available: boolean;
+            /** Format: int32 */
+            targets: number;
+            /** Format: int64 */
+            maxMicros: number;
+            pendingReservation: boolean;
+            generating: boolean;
+        };
+        /** SeriesInsightSettlementPage */
+        SeriesInsightSettlementPage: {
+            /** @enum {string} */
+            state: "unknown" | "estimated" | "resolved";
+            items: components["schemas"]["SeriesInsightCharge"][];
+            next?: string;
+        };
+        /** SeriesInsightSettlementReceipt */
+        SeriesInsightSettlementReceipt: {
+            attemptRef: string;
+            month: string;
+            /** @enum {string} */
+            action: "resolve" | "correct";
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable";
+            /** Format: date-time */
+            decidedAt: string;
+        };
+        /** SeriesInsightSettlementRequest */
+        SeriesInsightSettlementRequest: {
+            attemptRef: string;
+            /** @enum {string} */
+            action: "resolve" | "correct";
+            /** @enum {string} */
+            basis: "no_delivery" | "usage" | "maximum";
+            /** Format: int64 */
+            amountMicros: number;
+            /** @enum {string} */
+            reasonCode: "provider_not_received" | "provider_usage" | "billing_record" | "records_inconclusive" | "records_unavailable";
         };
         /** SeriesPlayerRadarAchievementCurveRequest */
         SeriesPlayerRadarAchievementCurveRequest: {
@@ -10210,6 +10450,274 @@ export interface operations {
                 };
             };
             /** @description Invalid value for: query parameter gameTitleId, Invalid value for: query parameter artifactId, Invalid value for: query parameter memberId, Invalid value */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAnalyticsSeries-comparisonV2Insight-reservation": {
+        parameters: {
+            query: {
+                gameTitleId: string;
+                seasonMasterId: string;
+                mapMasterId: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightReservationEstimate"];
+                };
+            };
+            /** @description Invalid value for: query parameter gameTitleId, Invalid value for: query parameter seasonMasterId, Invalid value for: query parameter mapMasterId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAdminSeries-analysisInsights": {
+        parameters: {
+            query: {
+                gameTitleId: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightOverview"];
+                };
+            };
+            /** @description Invalid value for: query parameter gameTitleId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsRequests": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightAccepted"];
+                };
+            };
+            /** @description Invalid value for: body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsControls": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightControlsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightControls"];
+                };
+            };
+            /** @description Invalid value for: body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "getApiAdminSeries-analysisInsightsSettlements": {
+        parameters: {
+            query?: {
+                gameTitleId?: string;
+                state?: "unknown" | "estimated" | "resolved";
+                after?: string;
+            };
+            header?: {
+                "X-Momo-Account-Id"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightSettlementPage"];
+                };
+            };
+            /** @description Invalid value for: query parameter state */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            default: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    "postApiAdminSeries-analysisInsightsSettlements": {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Momo-Account-Id"?: string;
+                "X-CSRF-Token"?: string;
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesInsightSettlementRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesInsightSettlementReceipt"];
+                };
+            };
+            /** @description Invalid value for: header Idempotency-Key, Invalid value for: body */
             400: {
                 headers: {
                     [name: string]: unknown;

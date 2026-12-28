@@ -10,12 +10,19 @@ pub(super) struct Template {
 
 /// The category supplies the observed situation. Keep all actionable copy with
 /// the driver that actually distinguished the two result groups.
-pub(super) fn template(category: Category, driver: Driver) -> Template {
+pub(super) fn template(category: Category, driver: Driver, play_order: Option<i32>) -> Template {
+    let order_text;
     let situation = match category {
         Category::Revenue => "物件収益で先行したら",
         Category::Destination => "目的地にまだ着けていないときは",
         Category::Assets => "総資産が伸び悩んだら",
-        Category::PlayOrder => "平均順位が低い番手では",
+        Category::PlayOrder => {
+            order_text = play_order.map_or_else(
+                || "平均順位が低い番手では".to_owned(),
+                |order| format!("{order}番手では"),
+            );
+            &order_text
+        }
         Category::Ginji => "銀次の被害に遭ったら",
         Category::Recovery => "前戦が下位なら",
         Category::DestinationPositive => "目的地に着いたら",
@@ -36,12 +43,12 @@ pub(super) fn template(category: Category, driver: Driver) -> Template {
             "到着を狙える場面で、遠回りを重ねること。",
             "目的地到着回数",
         ),
-        Driver::IncidentAvoidance => (
-            "損失を抑える経路を選ぶ",
+        Driver::MinusStationAvoidance => (
+            "マイナス駅を避ける経路を選ぶ",
             "マイナス駅を避ける経路も選べるとき",
             "マイナス駅を避けて手持ちを残す経路を試す。",
             "移動距離だけを優先してマイナス駅に止まること。",
-            "銀次の被害とマイナス駅の合計回数",
+            "マイナス駅に止まった回数",
         ),
         Driver::CardShop => (
             "カード売り場を経由する",
@@ -111,24 +118,27 @@ impl Driver {
         match self {
             Self::RevenueRank => "playbook.driver.revenueRankScore",
             Self::Destination => "playbook.driver.destinationCount",
-            Self::IncidentAvoidance => "playbook.driver.incidentAvoidanceScore",
+            Self::MinusStationAvoidance => "playbook.driver.minusStationAvoidance",
             Self::CardShop => "playbook.driver.cardShopCount",
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(super) const fn label(self, category: Category) -> &'static str {
         match self {
             Self::RevenueRank => "物件収益順位スコア差",
             Self::Destination => "目的地回数差",
-            Self::IncidentAvoidance => "事故回避スコア差",
+            Self::MinusStationAvoidance if matches!(category, Category::Revenue) => {
+                "マイナス駅の平均回数差（非勝利 − 勝利）"
+            }
+            Self::MinusStationAvoidance => "マイナス駅の平均回数差（下位 − 入賞）",
             Self::CardShop => "カード売り場回数差",
         }
     }
 
     pub(super) const fn unit(self) -> &'static str {
         match self {
-            Self::RevenueRank | Self::IncidentAvoidance => "score",
-            Self::Destination | Self::CardShop => "count",
+            Self::RevenueRank => "score",
+            Self::Destination | Self::CardShop | Self::MinusStationAvoidance => "count",
         }
     }
 }

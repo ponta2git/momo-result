@@ -1,88 +1,421 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ReviewView } from "@/features/seriesComparison/page/SeriesAnalysisReviewView";
+import type {
+  ReviewCitation,
+  ReviewPlayer,
+  SeriesComparisonReviewV3,
+} from "@/shared/api/seriesAnalysis";
 import {
   makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisReview,
 } from "@/test/msw/seriesAnalysisFixtures";
 
-function renderReview(response = makeSeriesAnalysisReview()) {
-  render(
+function renderReview(response: SeriesComparisonReviewV3, memberId?: string) {
+  const onViewChange = vi.fn();
+  const view = (review: SeriesComparisonReviewV3) => (
     <ReviewView
       loading={false}
-      response={response}
-      showError={false}
-      onViewChange={() => undefined}
-    />,
-    { wrapper: MemoryRouter },
+      response={review}
+      defaultMemberId={memberId}
+      contentIdentity="sample"
+      onMemberChange={vi.fn()}
+      onViewChange={onViewChange}
+    />
   );
+  const { rerender } = render(view(response), { wrapper: MemoryRouter });
+  return { onViewChange, update: (review: SeriesComparisonReviewV3) => rerender(view(review)) };
+}
+
+function sampleProposal() {
+  const review = makeSeriesAnalysisReview();
+  const reading = review.players[0]?.current;
+  const answer = reading?.answer;
+  if (!reading || answer?.status !== "proposal") throw new Error("Missing proposal");
+  const first = answer.actions[0];
+  const second = answer.actions[1];
+  if (!first || !second) throw new Error("Missing choice");
+  return { review, reading, answer, first, second };
+}
+
+function samplePrevious() {
+  const review = makeFourPlayerSeriesAnalysisReview();
+  const player = review.players.find((item) => item.previous);
+  if (!player?.previous) throw new Error("Missing historical example");
+  return { review, player, previous: player.previous };
 }
 
 describe("ReviewView", () => {
-  it("identifies the players covered by a common hypothesis before the individual hypotheses", () => {
-    const response = makeFourPlayerSeriesAnalysisReview();
-    response.commonPlaybookTopics = [
-      {
-        category: "revenue",
-        detail: "共通の根拠",
-        heading: "収益先行後の詰め方",
-        playerIds: response.playbookByPlayer.slice(0, 3).map((entry) => entry.player.memberId),
-        topicId: "common:revenue",
-      },
-    ];
-    renderReview(response);
-    const common = screen.getByRole("region", { name: "複数人共通の行動仮説" });
-    expect(within(common).getByText("3人")).toBeInTheDocument();
-    expect(within(common).getByText("いーゆー、ぽんた、あかねまみ")).toBeInTheDocument();
-    expect(within(common).queryByText("おーたか")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "いーゆー" })).toBeInTheDocument();
-  });
-
-  it("shows the selected hypothesis evidence with its uncertainty and denominator", async () => {
+  it("keeps the reasoning visible, separates alternative explanations and opens only the chosen action", async () => {
     const user = userEvent.setup();
-    renderReview();
-    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    const detailDialog = await screen.findByRole("dialog", { name: "根拠・注意・試合後の確認" });
-    expect(
-      within(detailDialog).getByText("収益上位5戦のうち2戦は勝ち切れていません。"),
-    ).toBeVisible();
-    expect(within(detailDialog).getByText(/収益上位時の勝率: 60%/u)).toHaveTextContent(
-      "本人基準12戦",
+    const { review, answer, first, second } = sampleProposal();
+    renderReview(review);
+    expect(screen.getByRole("heading", { name: answer.headline })).toBeVisible();
+    const branch = within(screen.getByRole("region", { name: "状況で使い分ける手" }));
+    expect(branch.getByRole("heading", { name: answer.question })).toBeVisible();
+    expect(branch.getByRole("heading", { name: first.when })).toBeVisible();
+    expect(branch.getByRole("heading", { name: second.when })).toBeVisible();
+    expect(branch.getByText(first.switch)).toBeVisible();
+    expect(branch.getByText(second.switch)).toBeVisible();
+    for (const text of [
+      answer.observation,
+      answer.mechanism,
+      answer.reasoning,
+      answer.question,
+      answer.check,
+      first.when,
+      first.choose,
+      second.when,
+      second.choose,
+    ]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    for (const text of [
+      answer.alternative,
+      answer.limitations,
+      first.benefit,
+      second.benefit,
+      "平均 2.33回",
+    ]) {
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+    }
+    await user.click(screen.getByRole("button", { name: "別の見方" }));
+    expect(screen.getByText(answer.alternative)).toBeVisible();
+    await user.click(
+      branch.getByRole("button", { name: `得失と手番直後の判断（${first.choose}）` }),
     );
-    expect(within(detailDialog).getByText("収益だけで安全と見ない。")).toBeInTheDocument();
-    expect(within(detailDialog).getByText("ぶれにくさ: 高め")).toBeInTheDocument();
-    expect(within(detailDialog).getByText(/開催単位の再標本化/u)).toHaveTextContent(
-      "95%区間: 0.31〜0.82。",
+    for (const text of [first.goal, first.benefit, first.concession, first.watch, first.switch]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(screen.queryByText(second.watch)).not.toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "根拠と反例" });
+    await user.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(answer.limitations)).toBeVisible();
+    expect(dialog.getByText("平均 2.33回")).toBeVisible();
+    expect(dialog.getByRole("link", { name: "第10戦の試合結果を開く" })).toHaveAttribute(
+      "href",
+      "/matches/match-10",
     );
-    expect(within(detailDialog).getByText(/本人基準との差の安定度/u)).toHaveTextContent(
-      "安定度（0〜1）: 0.74",
-    );
-    expect(within(detailDialog).queryByText("対象5戦")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.getByText(first.switch)).toBeVisible();
   });
 
-  it("warns only when a playbook or its evidence has low reliability", async () => {
+  it("shows the shared situation once and both risks before expanding tradeoffs", async () => {
     const user = userEvent.setup();
-    const response = makeSeriesAnalysisReview();
-    const card = response.playbookByPlayer[0]?.primaryCard;
-    const evidence = card?.evidence[0];
-    if (!card || !evidence) throw new Error("primary evidence fixture is required");
-    card.evidenceStrength = "low";
-    evidence.qualityStatus = "reference";
-    evidence.targetCount = 4;
-    evidence.value = 0.5;
-
-    renderReview(response);
-
-    expect(screen.getByText("信頼度低め")).toBeInTheDocument();
-    expect(screen.queryByText(/信頼度高め|信頼度中/u)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    const detail = within(await screen.findByRole("dialog"));
-    const winRate = detail.getByText(/収益上位時の勝率: 50%/u);
-    expect(winRate).toHaveTextContent("参考値");
-    expect(winRate).toHaveTextContent("対象4戦");
-    expect(winRate).not.toHaveTextContent("本人基準12戦");
+    renderReview(makeFourPlayerSeriesAnalysisReview(), "member_ponta");
+    const choices = within(screen.getByRole("region", { name: "目的ごとの得失を比べる" }));
+    expect(choices.getByText("赤マスのある近道なら先着を狙える")).toBeVisible();
+    expect(choices.getByText("赤マスに止まると買い物の資金が減ります。")).toBeVisible();
+    expect(choices.getByText("相手に援助金を譲るかもしれません。")).toBeVisible();
+    expect(choices.getAllByText("手を変える目安")).toHaveLength(2);
+    expect(choices.getByText("先着されたら、新しい目的地までの距離を見直します。")).toBeVisible();
+    await user.click(choices.getByRole("button", { name: /利点と手番直後の判断.*優勝/u }));
+    expect(choices.getByText("援助金を自分の物件購入に使えます。")).toBeVisible();
+    expect(choices.queryByText("次の目的地を追う準備ができます。")).not.toBeInTheDocument();
   });
+
+  it("shows each priority and change of plan beside the condition when several may apply", async () => {
+    const user = userEvent.setup();
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "list";
+    answer.question = "相手の先着を防ぐか、次の移動手段を確保するか？";
+    Object.assign(first, {
+      when: "相手が目的地に近い",
+      goal: "先着の機会を残す",
+      choose: "目的地に近づく",
+      switch: "相手の先着が確実なら売り場へ向かう",
+    });
+    Object.assign(second, {
+      when: "移動カードが足りない",
+      goal: "次の移動手段を残す",
+      choose: "途中の売り場に寄る",
+      switch: "直行なら先着できる場合は寄り道をやめる",
+    });
+    renderReview(review);
+    const choices = within(screen.getByRole("region", { name: "選べる手" }));
+    expect(choices.getByText(/複数の条件が同時に当てはまるとき/u)).toBeVisible();
+    for (const action of answer.actions) {
+      const item = choices.getByText(action.when).closest("li");
+      if (!item) throw new Error("Missing choice");
+      for (const text of [action.goal, action.choose, action.switch]) {
+        expect(within(item).getByText(text)).toBeVisible();
+      }
+      await user.click(within(item).getByRole("button"));
+      expect(within(item).getByText(action.watch)).toBeVisible();
+      for (const text of [action.goal, action.switch])
+        expect(screen.getAllByText(text)).toHaveLength(1);
+    }
+  });
+
+  it("states identical cues only once across actions and their details", async () => {
+    const user = userEvent.setup();
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "tradeoff";
+    second.when = `${first.when}場合`;
+    first.when = `${first.when}とき`;
+    second.switch = first.switch;
+    renderReview(review);
+    expect(screen.getByText(first.when)).toBeVisible();
+    expect(screen.queryByText(second.when)).not.toBeInTheDocument();
+    expect(screen.getByText(first.switch)).toBeVisible();
+    expect(screen.getByText(answer.question)).toBeVisible();
+    for (const button of screen.getAllByRole("button", { name: /利点と手番直後の判断/u })) {
+      await user.click(button);
+    }
+    expect(screen.getByText(first.watch)).toBeVisible();
+    expect(screen.getByText(second.watch)).toBeVisible();
+    expect(screen.getAllByText(first.switch)).toHaveLength(1);
+  });
+
+  it("states a shared goal once and distinguishes the conditions for a list", () => {
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "list";
+    second.goal = first.goal;
+    renderReview(review);
+    const choices = within(screen.getByRole("region", { name: "選べる手" }));
+    expect(choices.getAllByText(first.goal)).toHaveLength(1);
+    for (const { when, choose } of answer.actions) {
+      const item = choices.getByRole("heading", { name: when }).closest("li");
+      if (!item) throw new Error("Missing choice");
+      expect(within(item).getByText(choose)).toBeVisible();
+    }
+  });
+
+  it("keeps the decision and action visible when the single condition repeats the headline", () => {
+    const { review, answer, first } = sampleProposal();
+    answer.presentation = "single";
+    answer.actions = [first];
+    answer.headline = answer.question;
+    answer.reasoning = answer.mechanism;
+    first.when = answer.question;
+    renderReview(review);
+    expect(screen.getAllByText(answer.question)).toHaveLength(1);
+    expect(screen.getAllByText(answer.mechanism)).toHaveLength(1);
+    const choice = within(screen.getByRole("region", { name: "試してみる手" }));
+    expect(choice.getByRole("heading", { name: "試してみる手" })).toBeVisible();
+    expect(choice.getByText(first.choose)).toBeVisible();
+    expect(choice.getByText(first.switch)).toBeVisible();
+  });
+
+  it("clarifies the previous match within the selected scope only for a reading citing H6", () => {
+    const { review, reading, answer } = sampleProposal();
+    const citation = reading.citations[0];
+    if (!citation) throw new Error("Missing citation");
+    reading.citations.push({ ...citation, id: "H6" });
+    answer.evidence.push("H6");
+    const { update } = renderReview(review);
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "ここでの「前戦」は、選んだ条件に当てはまる直前の試合です。",
+    );
+    update(makeSeriesAnalysisReview());
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it.each(["single", "list"] as const)(
+    "keeps %s choices independent of other players and layout controls",
+    (presentation) => {
+      const { review, answer, first, second } = sampleProposal();
+      answer.presentation = presentation;
+      if (presentation === "single") answer.actions = [first];
+      renderReview(review);
+      expect(screen.getByText(first.choose)).toBeVisible();
+      expect(screen.getByText(first.switch)).toBeVisible();
+      if (presentation === "single")
+        expect(screen.queryByText(/複数の条件/u)).not.toBeInTheDocument();
+      expect(screen.queryByText(second.choose) !== null).toBe(presentation === "list");
+      expect(screen.queryByRole("region", { name: "状況で使い分ける手" })).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("region", { name: "目的ごとの得失を比べる" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("groups supporting and contrary pairs by citation even when a match belongs to both", async () => {
+    const user = userEvent.setup();
+    const { review, reading, answer } = sampleProposal();
+    const citation = reading.citations[0];
+    const sample = citation?.examples[0];
+    if (!citation || !sample) throw new Error("Missing evidence");
+    const shared = { ...sample, matchId: "match-18", matchIndex: 18, rank: 3, value: 1 };
+    reading.citations.push({
+      ...citation,
+      id: "H2",
+      label: "目的地への到着なし",
+      comparison: "カード売り場回数の平均を比べます。",
+      groups: [
+        { label: "入賞", count: 4, mean: 1.5 },
+        { label: "下位", count: 8, mean: 0.5 },
+      ],
+      examples: [
+        { ...sample, matchId: "match-13", matchIndex: 13, rank: 1, value: 2 },
+        { ...sample, kind: "counter", matchId: "match-10", matchIndex: 10, rank: 2, value: 0 },
+        { ...shared, kind: "support" },
+        { ...shared, kind: "counter" },
+      ],
+    });
+    answer.evidence.push("H2");
+    renderReview(review);
+    await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const other = within(dialog.getByRole("region", { name: citation.label }));
+    for (const name of ["傾向に沿う例", "反例"])
+      expect(other.getByRole("heading", { name })).toBeVisible();
+    const examples = within(dialog.getByRole("region", { name: "目的地への到着なし" }));
+    for (const [name, index] of [
+      ["傾向に沿う組み合わせ", 13],
+      ["逆の結果になった組み合わせ", 10],
+    ] as const) {
+      const pair = within(examples.getByRole("group", { name }));
+      expect(pair.getByRole("heading", { name })).toBeVisible();
+      expect(pair.getAllByRole("link")).toHaveLength(2);
+      expect(pair.getByRole("link", { name: `第${index}戦の試合結果を開く` })).toHaveAttribute(
+        "href",
+        `/matches/match-${index}`,
+      );
+      expect(pair.getByRole("link", { name: "第18戦の試合結果を開く" })).toHaveAttribute(
+        "href",
+        "/matches/match-18",
+      );
+      expect(pair.getByText("入賞")).toBeVisible();
+      expect(pair.getByText("下位")).toBeVisible();
+    }
+  });
+
+  it("uses only the cited evidence, retains half ranks, distinguishes close means and escapes plain text", async () => {
+    const user = userEvent.setup();
+    const { review, answer, first, reading } = sampleProposal();
+    const citation: ReviewCitation = {
+      id: "profit",
+      label: "物件収益の順位",
+      comparison: "相手より先に終えた試合とそれ以外の試合",
+      unit: "差（位）",
+      groups: [
+        { label: "上位", count: 6, mean: 1.001 },
+        { label: "下位", count: 6, mean: 1.002 },
+      ],
+      examples: [
+        {
+          kind: "support",
+          matchId: "match-5",
+          matchIndex: 5,
+          playedAt: "2026-07-05T12:00:00Z",
+          rank: 2,
+          value: 1.5,
+          opponentRank: 3,
+          opponentValue: 1.5,
+        },
+      ],
+    };
+    answer.headline = "<strong>先着を狙う</strong>";
+    reading.citations.push(citation);
+    answer.evidence.push(citation.id);
+    first.refs = [citation.id];
+    renderReview(review);
+    expect(screen.getByText(answer.headline)).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: `得失と手番直後の判断（${first.choose}）` }),
+    );
+    await user.click(screen.getByRole("button", { name: "この手の根拠" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByText("目的地への到着回数")).not.toBeInTheDocument();
+    expect(dialog.getByText("平均差 1.001位")).toBeVisible();
+    expect(dialog.getByText("平均差 1.002位")).toBeVisible();
+    expect(dialog.getByText("本人は1.5位（最終2位）")).toBeVisible();
+    expect(dialog.getByText("相手は1.5位（最終3位）")).toBeVisible();
+    expect(dialog.queryByRole("heading", { name: "反例" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { ahead: 201, behind: 201, gain: 1, expected: ["0.005", "-0.005"] },
+    { ahead: 4, behind: 21_000, gain: 0, expected: ["0", "-0.00005"] },
+  ])(
+    "preserves the sign of small gaps over $behind games",
+    async ({ ahead, behind, gain, expected }) => {
+      const user = userEvent.setup();
+      const { review, reading } = sampleProposal();
+      const citation = reading.citations[0];
+      if (!citation) throw new Error("Missing evidence");
+      review.scope.matchCount = ahead + behind;
+      citation.unit = "差（回）";
+      citation.groups = [
+        { label: "相手より上位", count: ahead, mean: gain / ahead },
+        { label: "相手より下位", count: behind, mean: -1 / behind },
+      ];
+      renderReview(review);
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      for (const value of expected) expect(dialog.getByText(`平均差 ${value}回`)).toBeVisible();
+    },
+  );
+
+  it.each(["generating", "failed", "budget_shortfall"] as const)(
+    "retains the previous generation only by choice during %s and drops it upon current publication",
+    async (status) => {
+      const user = userEvent.setup();
+      const { review, player, previous } = samplePrevious();
+      player.status = status;
+      const { update } = renderReview(review, player.memberId);
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
+      expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      expect(await screen.findByRole("dialog")).toHaveAccessibleDescription(
+        /おーたか.*前回分.*11戦/u,
+      );
+      const next = structuredClone(review);
+      next.players = next.players.map((entry) =>
+        entry.memberId === player.memberId
+          ? {
+              ...entry,
+              status: "ready",
+              previous: null,
+              current: {
+                ...previous.reading,
+                readingId: "current",
+                answer: {
+                  status: "hold",
+                  hold: "勝利時との比較ができません。",
+                  holdRefs: ["arrival"],
+                  check: "次の試合で目的地への到着回数を確認します。",
+                },
+              },
+            }
+          : entry,
+      );
+      update(next);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(screen.queryByText(/前回の考察を表示中/u)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    "not_generated",
+    "unsupported",
+    "reserved",
+    "generating",
+    "failed",
+    "budget_shortfall",
+  ] as const satisfies ReadonlyArray<ReviewPlayer["status"]>)(
+    "continues to the same analysis when %s without an eligible previous reading",
+    async (status) => {
+      const user = userEvent.setup();
+      const { review, player } = samplePrevious();
+      player.status = status;
+      player.previous = null;
+      const { onViewChange } = renderReview(review, player.memberId);
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "今の差を見る" }));
+      expect(onViewChange).toHaveBeenCalledWith("overview");
+    },
+  );
 });

@@ -16,9 +16,11 @@ use crate::{
 
 mod aggregate;
 mod drilldown;
+mod examples;
 mod grouping;
 mod match_context;
 mod metrics;
+pub(crate) mod opponent;
 mod owner;
 mod panels;
 mod presentation;
@@ -33,6 +35,7 @@ use grouping::{MatchGroup, group_player_matches};
 use match_context::{AggregateItemIds, MatchContextIndex, build as build_match_context};
 pub(crate) use metrics::RECENT_RANK_WINDOW;
 use review::build as build_review;
+pub(crate) use review::{review_classification, review_metrics};
 use trends::AssetGapThresholds;
 
 #[cfg(test)]
@@ -198,6 +201,7 @@ pub fn try_for_each_resource<E: From<ComputeError>>(
             &analysis.member_ids,
             &analysis.player_matches_by_member,
             review_data_quality,
+            &analysis.match_groups,
         );
         consume(ComputedResource {
             scope: scope.clone(),
@@ -241,11 +245,10 @@ pub fn try_for_each_resource<E: From<ComputeError>>(
                 },
                 payload: build_match_context(
                     scope,
-                    &group.player_matches,
+                    group,
                     &context_index,
                     &aggregate_item_ids,
                     title_gap_thresholds,
-                    group.match_id,
                     group_offset + 1,
                 ),
                 item_count: group.player_matches.len(),

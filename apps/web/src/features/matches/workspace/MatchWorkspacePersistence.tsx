@@ -16,6 +16,7 @@ import type {
 } from "@/features/matches/workspace/matchWorkspacePanelViews";
 import { buildMatchWorkspaceSubmitView } from "@/features/matches/workspace/matchWorkspaceView";
 import type { buildMatchWorkspaceView } from "@/features/matches/workspace/matchWorkspaceView";
+import { useInsightReservation } from "@/features/matches/workspace/useInsightReservation";
 import { useMatchWorkspaceLifecycleEffects } from "@/features/matches/workspace/useMatchWorkspaceLifecycleEffects";
 import { useMatchWorkspaceMasterNavigation } from "@/features/matches/workspace/useMatchWorkspaceMasterNavigation";
 import { useMatchWorkspacePrimaryAction } from "@/features/matches/workspace/useMatchWorkspacePrimaryAction";
@@ -93,6 +94,9 @@ export function MatchWorkspacePersistence({
   const notify = input.notify;
   const editingSnapshot = useWorkspaceSnapshot(editing.persistence);
   const confirmationSnapshot = useWorkspaceSnapshot(editing.confirmation);
+  const insight = useInsightReservation(
+    confirmOpen && input.accountId ? view.insightScope : undefined,
+  );
   const restore = useCallback(
     (saved: Parameters<typeof editing.restore>[0]) => {
       editing.restore(saved);
@@ -262,6 +266,7 @@ export function MatchWorkspacePersistence({
               onConfirm: submitFlow.confirmation.action,
             },
             feedback: { validationMessage: validationMessage },
+            insight,
             pending: submitFlow.confirmation.pending,
             review: { unresolvedCount: confirmationSnapshot.unresolvedCount },
             summary: {

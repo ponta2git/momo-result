@@ -1,8 +1,35 @@
 use std::collections::BTreeMap;
 
-use crate::{model::PlayerMatchInput, numeric::count_as_f64};
+use crate::model::PlayerMatchInput;
 
-pub(super) type CompetitionRanks<'a> = BTreeMap<(&'a str, &'a str), f64>;
+pub(super) type CompetitionRanks<'a> = BTreeMap<(&'a str, &'a str), Standing>;
+
+/// The mean rank alone loses both the tie and the leader for a three-way tie.
+/// Keep the two counts needed to derive every representation from the same game.
+#[derive(Clone, Copy)]
+pub(super) struct Standing {
+    higher: u32,
+    equal: u32,
+}
+
+impl Standing {
+    pub(super) fn average(self) -> f64 {
+        1.0 + f64::from(self.higher) + (f64::from(self.equal) - 1.0) / 2.0
+    }
+
+    pub(super) const fn is_top(self) -> bool {
+        self.higher == 0
+    }
+
+    pub(super) const fn is_tied(self) -> bool {
+        self.equal > 1
+    }
+
+    /// Only the four-row conversion matrix rounds a half rank to the next row.
+    pub(super) const fn matrix_row(self) -> u32 {
+        1 + self.higher + self.equal / 2
+    }
+}
 
 /// Computes average competition rank for each player within each match.
 ///
@@ -24,30 +51,26 @@ pub(super) fn calculate_by_match<'a>(
     for player_matches_in_match in player_matches_by_match.into_values() {
         for player_match in &player_matches_in_match {
             let target_value = metric_value(player_match);
-            let greater = count_as_f64(
-                player_matches_in_match
-                    .iter()
-                    .filter(|candidate| metric_value(candidate) > target_value)
-                    .count(),
-            );
-            let tied = count_as_f64(
-                player_matches_in_match
-                    .iter()
-                    .filter(|candidate| metric_value(candidate) == target_value)
-                    .count(),
-            );
-            if let Some(rank) = greater
-                .zip(tied)
-                .map(|(greater, tied)| greater + 1.0 + (tied - 1.0) / 2.0)
-            {
-                competition_ranks.insert(
-                    (
-                        player_match.match_id.as_str(),
-                        player_match.member_id.as_str(),
-                    ),
-                    rank,
-                );
+            let mut standing = Standing {
+                higher: 0,
+                equal: 0,
+            };
+            for other in &player_matches_in_match {
+                match metric_value(other).cmp(&target_value) {
+                    std::cmp::Ordering::Greater => standing.higher += 1,
+                    std::cmp::Ordering::Equal => standing.equal += 1,
+                    std::cmp::Ordering::Less => {}
+                }
             }
+            // The input validator bounds the whole title to 100,000 rows,
+            // and an individual game to four.
+            competition_ranks.insert(
+                (
+                    player_match.match_id.as_str(),
+                    player_match.member_id.as_str(),
+                ),
+                standing,
+            );
         }
     }
     competition_ranks
@@ -57,6 +80,13 @@ pub(super) fn rank_for(
     competition_ranks: &CompetitionRanks<'_>,
     player_match: &PlayerMatchInput,
 ) -> Option<f64> {
+    standing_for(competition_ranks, player_match).map(Standing::average)
+}
+
+pub(super) fn standing_for(
+    competition_ranks: &CompetitionRanks<'_>,
+    player_match: &PlayerMatchInput,
+) -> Option<Standing> {
     competition_ranks
         .get(&(
             player_match.match_id.as_str(),

@@ -15,8 +15,7 @@ import momo.api.domain.ids.{GameTitleId, MapMasterId, SeasonMasterId}
 import momo.api.errors.AppError
 
 private[postgres] object PostgresSeriesAnalysisReadOps:
-  // Opaque title and scope identifiers in the analysis artifact contract allow 128 characters.
-  private val OptionIdCodePoints = 128
+  private val OptionIdCodePoints = SeriesAnalysisArtifactContract.OpaqueIdCodePoints
   private val OptionNameCodePoints = PostgresReadBudget.NameCodePoints
 
   private final case class TitleOptionRow(

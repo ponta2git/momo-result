@@ -134,7 +134,7 @@ test("reads an uploaded image with the native Worker, corrects it and saves the 
   );
   await page
     .getByRole("dialog", { name: "この内容で確定しますか？" })
-    .getByRole("button", { name: "確定する" })
+    .getByRole("button", { name: "試合を確定", exact: true })
     .click();
   const confirmed = await confirmation;
   await expectOk(confirmed, "confirm native OCR result");

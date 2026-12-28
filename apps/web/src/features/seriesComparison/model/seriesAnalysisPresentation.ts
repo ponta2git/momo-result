@@ -1,9 +1,6 @@
 import type {
   ChangeDirection,
   SeriesAnalysisPlayer,
-  SeriesAnalysisPlaybookCategory,
-  SeriesAnalysisPlaybookClassification,
-  SeriesAnalysisPlaybookEvidenceStrength,
   SeriesComparisonAggregate,
 } from "@/shared/api/seriesAnalysis";
 import { formatDateTimeLong } from "@/shared/lib/dateTime";
@@ -98,49 +95,6 @@ export function headToHeadSignalLabel(signal: string | undefined): string {
   return headToHeadSignalLabels.get(signal ?? "") ?? "—";
 }
 
-export function playbookCategoryLabel(category: SeriesAnalysisPlaybookCategory): string {
-  switch (category) {
-    case "revenue":
-      return "物件収益";
-    case "destination":
-      return "目的地";
-    case "destinationPositive":
-      return "目的地到着後";
-    case "assets":
-      return "低資産";
-    case "playOrder":
-      return "番手";
-    case "ginji":
-      return "スリの銀次";
-    case "recovery":
-      return "下位後の戻し方";
-    case "accident":
-      return "事故後";
-  }
-}
-
-export function classificationLabel(value: SeriesAnalysisPlaybookClassification): string {
-  switch (value) {
-    case "reproduce":
-      return "再現する";
-    case "revise":
-      return "見直す";
-    case "verify":
-      return "検証する";
-  }
-}
-
-const evidenceStrengthLabels = new Map([
-  ["high", "高め"],
-  ["medium", "中"],
-]);
-
-export function evidenceStrengthLabel(
-  value: SeriesAnalysisPlaybookEvidenceStrength | undefined,
-): string {
-  return evidenceStrengthLabels.get(value ?? "") ?? "控えめ";
-}
-
 const timelineFlagLabels = new Map([
   ["revenue_top_no_win", "収益首位でも未勝利"],
   ["ginji_storm", "銀次が複数回"],
@@ -201,14 +155,6 @@ export function highlightMetricLabel(metricId: string): string {
   return highlightMetricLabels.get(metricId) ?? "比較上位";
 }
 
-const reviewEvidenceLabels = new Map([
-  ["revenue.topWinRate", "収益上位時の勝率"],
-  ["playbook.driver.destinationCount", "目的地到着数との関係"],
-  ["playbook.driver.revenueRank", "物件収益順位との関係"],
-  ["playbook.driver.incidentAvoidance", "事故回避との関係"],
-  ["playbook.driver.cardShop", "カード売り場との関係"],
-]);
-
 export function formatHighlightValue(metricId: string, value: number): string {
   if (metricId === "assets.average" || metricId === "revenue.average") {
     return formatManYen(value);
@@ -216,10 +162,6 @@ export function formatHighlightValue(metricId: string, value: number): string {
   if (metricId === "podium.rate") return formatPercent(value);
   if (metricId === "rank.average") return `${formatDecimal(value)}位`;
   return formatDecimal(value);
-}
-
-export function reviewEvidenceLabel(metricId: string): string {
-  return reviewEvidenceLabels.get(metricId) ?? "判断材料";
 }
 
 export function playerName(players: SeriesAnalysisPlayer[], memberId: string): string {

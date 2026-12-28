@@ -18,6 +18,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       request: SeriesAnalysisChunkRequest,
       material: ChunkMaterial,
       displayMetadata: Option[DisplayMetadata] = None,
+      reviewSupported: Boolean = false,
+      readings: Option[PostgresSeriesInsightReadings.Snapshot] = None,
   )
 
   enum ChunkMaterial:
@@ -50,9 +52,9 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
   private final case class MemberDisplayNameRow(id: String, displayName: String)
 
   /**
-   * Each resource uses one SELECT for its identity, readable pointers and bounded payload. The
-   * statement snapshot protects that classification against publication and cleanup without a
-   * longer repeatable-read transaction or separate existence probes.
+   * Ordinary resources classify the pointer and bounded payload in one statement. The review
+   * also needs the independently published readings, so the repository pins a short snapshot
+   * across those reads. Neither path holds a connection during decoding.
    */
   def load(
       request: SeriesAnalysisChunkRequest,
@@ -62,6 +64,30 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       normalizeRequest(request).flatMap(normalized =>
         normalized.kind match
           case SeriesAnalysisChunkKind.MatchContext => matchContextCio(normalized, config)
+          case SeriesAnalysisChunkKind.Review =>
+            regularChunkCio(normalized, config).flatMap(_.traverse { loaded =>
+              loaded.material match
+                case ChunkMaterial.Stored(row, _)
+                    if loaded.reviewSupported && row.itemCount.exists(_ > 0) =>
+                  PostgresSeriesInsightReadings.load(row, normalized.scope, config)
+                    .flatMap {
+                      case None => loaded.pure[ConnectionIO]
+                      case Some(snapshot) =>
+                        // A rename can withdraw a reading without changing the artifact ID.
+                        // Fetch these labels in the very same snapshot as the answer.
+                        displayMetadata(
+                          row.artifact,
+                          normalized.scope,
+                          snapshot.memberIds,
+                          config,
+                          Nil
+                        )
+                          .map(labels =>
+                            loaded.copy(readings = Some(snapshot), displayMetadata = Some(labels))
+                          )
+                    }
+                case _ => loaded.pure[ConnectionIO]
+            })
           case _ => regularChunkCio(normalized, config)
       )
 
@@ -146,27 +172,38 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
     val memberJoin = if preloadDisplayMetadata then
       fr"LEFT JOIN members snapshot_member ON snapshot_member.id = ${identities.lookup(Entity.Members, request.memberId.map(_.value))}"
     else Fragment.empty
-    // An empty title has no aggregate scope index, but its no-target outlook summary is mandatory.
+    // Rust omits zero-game scopes from the index but still stores the overall resources.
     val overallOutlook =
       (request.kind == SeriesAnalysisChunkKind.OutlookSummary ||
         request.kind == SeriesAnalysisChunkKind.Achievements) &&
         request.scope == SeriesAnalysisScope.Overall
+    def emptyOverall(row: SeriesAnalysisStoredChunk): Boolean =
+      request.scope == SeriesAnalysisScope.Overall && row.itemCount.contains(0) &&
+        (request.kind == SeriesAnalysisChunkKind.Aggregate ||
+          request.kind == SeriesAnalysisChunkKind.Review)
+    val reviewLayout = if request.kind == SeriesAnalysisChunkKind.Review then
+      fr"""(SELECT layout_family FROM game_titles WHERE id = ${identities.lookup(
+          Entity.GameTitles,
+          request.gameTitleId.value
+        )} AND char_length(layout_family) <= ${PostgresReadBudget.KeyCodePoints})"""
+    else fr"NULL::text"
     val query = fr"SELECT" ++ exists ++ fr"," ++ memberExists ++
       fr", ${request.scope.key} = ANY(a.scope_keys)," ++
-      storedColumns(config) ++ fr"," ++ memberColumns ++
+      storedColumns(config) ++ fr"," ++ memberColumns ++ fr"," ++ reviewLayout ++
       readableArtifact(request) ++ chunkJoin(request) ++ memberJoin
     query.query[(
         Boolean,
         Boolean,
         Option[Boolean],
         Option[SeriesAnalysisStoredChunk],
-        Option[MemberDisplayNameRow]
+        Option[MemberDisplayNameRow],
+        Option[String]
     )].unique.map {
-      case (false, _, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
-      case (_, false, _, _, _) =>
+      case (false, _, _, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
+      case (_, false, _, _, _, _) =>
         AppError.NotFound("member", request.memberId.fold("")(_.value)).asLeft
-      case (_, _, _, None, _) => AppError.AnalysisArtifactExpired().asLeft
-      case (_, _, indexed, Some(row), _)
+      case (_, _, _, None, _, _) => AppError.AnalysisArtifactExpired().asLeft
+      case (_, _, indexed, Some(row), _, _)
           if row.scopeKind.isEmpty &&
             (overallOutlook ||
               (indexed.contains(true) &&
@@ -176,15 +213,18 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
                   request.kind == SeriesAnalysisChunkKind.Achievements ||
                   request.kind == SeriesAnalysisChunkKind.OutlookReference))) =>
         AppError.Internal("A published analysis scope resource is missing.").asLeft
-      case (_, _, Some(false), Some(row), _) if row.scopeKind.nonEmpty && !overallOutlook =>
+      case (_, _, Some(false), Some(row), _, _)
+          if row.scopeKind.nonEmpty && !overallOutlook && !emptyOverall(row) =>
         AppError.Internal("The published analysis scope index is inconsistent.").asLeft
-      case (_, _, _, Some(row), member) =>
+      case (_, _, _, Some(row), member, layout) =>
         val metadata = Option.when(preloadDisplayMetadata)(DisplayMetadata(
           member.toList.map(value => value.id -> value.displayName).toMap,
           Some("総合"),
           Map.empty,
         ))
-        LoadedChunk(request, ChunkMaterial.Stored(row, None), metadata).asRight
+        val supported =
+          layout.flatMap(OcrLayoutFamily.fromLegacy).contains(OcrLayoutFamily.Momotetsu2)
+        LoadedChunk(request, ChunkMaterial.Stored(row, None), metadata, supported).asRight
     }
 
   /**
@@ -206,6 +246,13 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
 
   private def readableArtifact(request: SeriesAnalysisChunkRequest)(using
       identities: PostgresIdentities): Fragment =
+    val current = identities.wireReference(Entity.AnalysisArtifacts, fr"s.current_artifact_id")
+    val pointer = if request.kind == SeriesAnalysisChunkKind.Review then fr"AND a.id =" ++ current
+    else
+      fr"AND a.id IN (" ++ current ++ fr"," ++ identities.wireReference(
+        Entity.AnalysisArtifacts,
+        fr"s.previous_artifact_id"
+      ) ++ fr")"
     fr"""
     FROM (VALUES (${identities.lookup(
         Entity.GameTitles,
@@ -217,12 +264,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
      AND a.id = ${request.artifactId}
      AND a.status = 'published'
      AND
-  """ ++ readableContract ++
+  """ ++ readableContract ++ pointer ++
       fr"""
-     AND a.id IN (${identities.wireReference(
-          Entity.AnalysisArtifacts,
-          fr"s.current_artifact_id"
-        )}, ${identities.wireReference(Entity.AnalysisArtifacts, fr"s.previous_artifact_id")})
      LEFT JOIN series_radar_bases rb ON rb.id = a.radar_basis_id AND rb.game_title_id = a.game_title_id
   """
 

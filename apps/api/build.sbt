@@ -186,12 +186,12 @@ lazy val root = (project in file("."))
           "series-player-radar-monitoring-v1.schema.json",
           "series-player-radar-achievements-v1.schema.json",
           "series-analysis-drilldown-v4.schema.json",
-          "series-analysis-match-context-v1.schema.json",
+          "series-analysis-match-context-v2.schema.json",
           "series-analysis-outlook-summary-v1.schema.json",
           "series-analysis-outlook-reference-v1.schema.json",
           "series-analysis-achievements-v2.schema.json",
           "series-analysis-publication-contract-v2.json",
-          "series-analysis-review-v4.schema.json",
+          "series-analysis-review-v8.schema.json",
         )
         val sourceDirectory = baseDirectory.value / ".." / ".." / "docs" / "schemas"
         val outputDirectory = (Compile / resourceManaged).value / "momo" / "api" /

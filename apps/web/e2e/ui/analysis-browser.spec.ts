@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 
+import { createDeferred } from "../../src/test/deferred";
 import { installAnalysisResponses } from "./fixtures/analysis";
 import { confirmedContext } from "./fixtures/records";
 import { expect, installUiAuth, test as base } from "./support";
@@ -94,50 +95,142 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
 });
 
-test("restores review disclosure and keyboard focus after returning from evidence", async ({
+test("distinguishes priorities from board conditions and restores the exact action after a match", async ({
   analysis,
   page,
 }) => {
-  const { expandedReviewHypothesis } = analysis;
   await openAnalysis(page, analysis);
-  const selectedMatch = page.getByRole("region", { name: "選択中の試合" });
-  const purposeTabs = page.getByRole("tablist", { name: "戦績比較の目的" });
-  const reviewPurposeTab = purposeTabs.getByRole("tab", { name: "次戦に備える" });
-  await reviewPurposeTab.click();
-  await expect(reviewPurposeTab).toHaveAttribute("aria-selected", "true");
-  const nextMatchReview = page.getByRole("tabpanel", { name: "次戦に備える" });
-  await expect(nextMatchReview).toBeVisible();
-  await expect(reviewPurposeTab).toBeFocused();
-  await expect(selectedMatch).toBeVisible();
-
-  await page.setViewportSize({ height: 844, width: 390 });
-  const firstDisclosure = nextMatchReview.getByRole("button", { name: "いーゆーのほかの仮説" });
-  await firstDisclosure.click();
-  await expect(firstDisclosure).toHaveAttribute("aria-expanded", "true");
-  const hypothesis = page.getByRole("heading", {
-    exact: true,
-    name: expandedReviewHypothesis.actionHypothesis,
-  });
-  const article = nextMatchReview.getByRole("article").filter({ has: hypothesis });
+  const tab = page.getByRole("tab", { name: "次戦に備える" });
+  await tab.click();
+  await expect(tab).toBeFocused();
+  await expect(page.getByRole("region", { name: "選択中の試合" })).toBeVisible();
+  const review = page.getByRole("tabpanel", { name: "次戦に備える" });
+  const people = review.getByRole("tablist", { name: "対象プレーヤー" });
+  const current = people.getByRole("tab", { name: "ぽんた" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(review.getByRole("tabpanel", { name: "ぽんた" })).toBeVisible();
+  const tradeoff = review.getByRole("region", { name: "目的ごとの得失を比べる" });
   await expect(
-    article.getByRole("heading", { name: expandedReviewHypothesis.actionHypothesis }),
+    tradeoff.getByRole("heading", { name: /移動カードを買える余裕がありますか/u }),
   ).toBeVisible();
-  const evidenceLink = article.getByRole("link", { exact: true, name: "目的地の根拠を見る" });
-  await expect(evidenceLink).toHaveAttribute(
-    "href",
-    /[?&]view=drivers(?:&[^#]*)?#metric-destination-outcome$/u,
+  await expect(tradeoff.getByRole("heading", { name: "優勝を狙う" })).toBeVisible();
+  await expect(tradeoff.getByRole("heading", { name: "下位を避ける" })).toBeVisible();
+  await expect(tradeoff.getByText("引き受けるリスク")).toHaveCount(2);
+  await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
+  await expect(tradeoff.getByText("手を変える目安")).toHaveCount(2);
+  await page.setViewportSize({ height: 844, width: 390 });
+  const next = people.getByRole("tab", { name: "いーゆー" });
+  await current.press("ArrowLeft");
+  await expect(next).toBeFocused();
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(tradeoff).toBeVisible();
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(review.getByRole("tabpanel", { name: "いーゆー" })).toBeVisible();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.hash === "#review-member-member_eu" &&
+      url.searchParams.get("focusMatchId") === analysis.matchId,
   );
-  await evidenceLink.scrollIntoViewIfNeeded();
   const reviewUrl = page.url();
-  await evidenceLink.click();
-  const evidenceHeading = page.getByRole("heading", { name: "目的地到着と順位", exact: true });
-  await expect(evidenceHeading).toBeFocused();
-  await expect(evidenceHeading).toBeInViewport();
+  const branches = review.getByRole("region", { name: "状況で使い分ける手" });
+  const question = "カードを使うと、相手の手番より先に目的地へ届きそうですか？";
+  await expect(branches.getByRole("heading", { name: question })).toBeVisible();
+  await expect(review.getByText(question)).toHaveCount(1);
+  await expect(branches.getByText("手を変える目安")).toHaveCount(2);
+  const second = branches.getByRole("listitem").filter({ hasText: "使っても先着は難しい" });
+  await expect(second.getByText("相手が遠回りしたら、先着できるか考え直します。")).toBeVisible();
+  const hand = second.getByRole("button", { name: /カードを残して赤マスを避ける/u });
+  await hand.press("Enter");
+  await expect(hand).toHaveAttribute("aria-expanded", "true");
+  await expect(second.getByText("手を変える目安")).toHaveCount(1);
+  const trigger = branches.getByRole("button", { name: "この手の根拠" });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "この手の根拠" });
+  const counter = dialog.getByRole("group", { name: "逆の結果になった組み合わせ" });
+  await expect(counter.getByRole("link")).toHaveCount(2);
+  await expect(dialog.getByRole("link", { name: "第1戦の試合結果を開く" })).toHaveCount(2);
+  const link = counter.getByRole("link", { name: "第1戦の試合結果を開く" });
+  await link.click();
+  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(reviewUrl);
-  await expect(firstDisclosure).toHaveAttribute("aria-expanded", "true");
-  await expect(evidenceLink).toBeFocused();
-  await expect(evidenceLink).toBeInViewport();
+  await expect(link).toBeFocused();
+  await expect(link).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(hand).toHaveAttribute("aria-expanded", "true");
+  await expect(next).toHaveAttribute("aria-selected", "true");
+});
+
+test("keeps previous evidence explicit on mobile and leaves it when returning to the latest status", async ({
+  analysis,
+  page,
+}) => {
+  await page.setViewportSize({ height: 812, width: 375 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  const people = page.getByRole("tablist", { name: "対象プレーヤー" });
+  await people.getByText("おーたか", { exact: true }).click();
+  const past = page.getByRole("button", { name: "前回の考察を見る" });
+  await expect(past).toBeVisible();
+  await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
+  await past.click();
+  await page.getByRole("button", { name: "根拠と反例" }).click();
+  const dialog = page.getByRole("dialog", { name: "根拠と反例" });
+  await expect(dialog).toHaveAccessibleDescription(/おーたか.*前回分.*11戦/u);
+  const link = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
+  await link.click();
+  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  // The article is mutable even while the pinned calculation stays the same.
+  // Do not restore the dialog until the API confirms that its previous reading still exists.
+  const recheck = createDeferred();
+  await page.route(/\/v3\/review(?:\?.*)?$/u, async (route) => {
+    await recheck.promise;
+    await route.fallback();
+  });
+  try {
+    const reading = page.waitForRequest((request) =>
+      new URL(request.url()).pathname.endsWith("/v3/review"),
+    );
+    await page.goBack();
+    await reading;
+    await expect(page.getByRole("tab", { name: "次戦に備える" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "最新の状態に戻る" })).toHaveCount(0);
+  } finally {
+    recheck.resolve();
+  }
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "最新の状態に戻る" }).click();
+  await expect(past).toBeVisible();
+  await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
+  await expect(people.getByRole("tab", { name: "おーたか" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+test("keeps a hold and its sources distinct from selectable actions", async ({
+  analysis,
+  page,
+}) => {
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  await page
+    .getByRole("tablist", { name: "対象プレーヤー" })
+    .getByText("あかねまみ", { exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
+  await page.getByRole("button", { name: "保留の根拠を見る" }).click();
+  const dialog = page.getByRole("dialog", { name: "保留の根拠" });
+  await expect(dialog).toContainText("勝利（0戦）");
+  await expect(dialog).toContainText("比較できません");
+  await expect(dialog.getByRole("link")).toHaveCount(0);
 });
 
 test("keeps the gap subject and focused match when opening evidence and returning", async ({

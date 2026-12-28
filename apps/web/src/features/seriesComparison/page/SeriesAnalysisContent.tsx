@@ -109,6 +109,8 @@ export function preloadSeriesAnalysisView(view: SeriesAnalysisViewId): void {
 }
 
 type SeriesAnalysisContentProps = {
+  reviewDefaultMemberId?: string | null | undefined;
+  onReviewMemberChange?: (memberId: string) => void;
   expectedRankGapMemberId?: string | undefined;
   onExpectedRankGapMemberChange?: ((memberId: string | undefined) => void) | undefined;
   showPurposeTabs?: boolean;
@@ -155,6 +157,8 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
   outlookSelection = emptyOutlookSelection,
   onOutlookMemberChange,
   onOutlookPairChange,
+  onReviewMemberChange,
+  reviewDefaultMemberId,
 }: SeriesAnalysisContentProps) {
   const resource = seriesAnalysisBundleResource(bundle);
   const { matchContext } = bundle;
@@ -213,9 +217,11 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
         >
           <ReviewView
             key={contentIdentity}
+            contentIdentity={contentIdentity}
+            defaultMemberId={reviewDefaultMemberId}
+            onMemberChange={onReviewMemberChange}
             loading={bundle.kind !== "review"}
             response={bundle.kind === "review" ? bundle.review : undefined}
-            showError={false}
             onViewChange={onViewChange}
           />
           <SeriesAnalysisArrival ready={navigationReady && bundle.kind === "review"} root={root} />

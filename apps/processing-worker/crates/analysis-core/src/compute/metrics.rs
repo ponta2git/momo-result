@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::{
-    competition_rank::{CompetitionRanks, rank_for as competition_rank_for},
+    competition_rank::{
+        CompetitionRanks, Standing, rank_for as competition_rank_for, standing_for,
+    },
     model::PlayerMatchInput,
     stats::{MINIMUM_OK_SAMPLE_SIZE, average, median_i32, population_stddev, quality_status, rate},
 };
@@ -14,20 +16,6 @@ use super::{
 };
 
 pub(crate) const RECENT_RANK_WINDOW: usize = 20;
-
-fn maxima_by_match<'a>(
-    rows: &[&'a PlayerMatchInput],
-    value: impl Fn(&PlayerMatchInput) -> i32,
-) -> BTreeMap<&'a str, i32> {
-    let mut result = BTreeMap::<&str, i32>::new();
-    for row in rows {
-        result
-            .entry(row.match_id.as_str())
-            .and_modify(|maximum| *maximum = (*maximum).max(value(row)))
-            .or_insert_with(|| value(row));
-    }
-    result
-}
 
 pub(super) fn rank_distribution_cells(rows: &[&PlayerMatchInput]) -> Vec<Value> {
     (1..=4)
@@ -100,8 +88,6 @@ pub(super) fn player_metrics(
     revenue_ranks: &CompetitionRanks<'_>,
     destination_ranks: &CompetitionRanks<'_>,
 ) -> Vec<Value> {
-    let revenue_max_by_match = maxima_by_match(all_rows, |row| row.revenue_man_yen);
-    let destination_max_by_match = maxima_by_match(all_rows, |row| row.incidents.destination);
     players
         .iter()
         .map(|member_id| {
@@ -115,8 +101,6 @@ pub(super) fn player_metrics(
                 rows,
                 revenue_ranks,
                 destination_ranks,
-                &revenue_max_by_match,
-                &destination_max_by_match,
             );
             let average_rank = average(&ranks);
             let revenue_rank_average = average(&subsets.revenue_rank_values);
@@ -169,7 +153,7 @@ pub(super) fn player_metrics(
                 "revenueOutcome": {
                     "top": conditional_outcome(&subsets.top_revenue),
                     "lowRevenue": conditional_outcome(&subsets.low_revenue),
-                    "nonTopWinCount": rows.iter().filter(|row| row.rank == 1 && revenue_max_by_match.get(row.match_id.as_str()) != Some(&row.revenue_man_yen)).count(),
+                    "nonTopWinCount": rows.iter().filter(|row| row.rank == 1 && !standing_for(revenue_ranks, row).is_some_and(Standing::is_top)).count(),
                 },
                 "destinationOutcome": {
                     "top": conditional_outcome(&subsets.top_destination),
@@ -196,8 +180,6 @@ fn player_metric_subsets<'a>(
     rows: &[&'a PlayerMatchInput],
     revenue_ranks: &CompetitionRanks<'_>,
     destination_ranks: &CompetitionRanks<'_>,
-    revenue_max_by_match: &BTreeMap<&str, i32>,
-    destination_max_by_match: &BTreeMap<&str, i32>,
 ) -> PlayerMetricSubsets<'a> {
     let mut subsets = PlayerMetricSubsets {
         ginji: Vec::new(),
@@ -213,25 +195,24 @@ fn player_metric_subsets<'a>(
         if row.incidents.suri_no_ginji > 0 {
             subsets.ginji.push(row);
         }
-        if revenue_max_by_match.get(row.match_id.as_str()) == Some(&row.revenue_man_yen) {
-            subsets.top_revenue.push(row);
-        }
         if row.incidents.destination == 0 {
             subsets.zero_destination.push(row);
         }
-        if destination_max_by_match
-            .get(row.match_id.as_str())
-            .is_some_and(|maximum| *maximum > 0 && *maximum == row.incidents.destination)
-        {
-            subsets.top_destination.push(row);
-        }
-        if let Some(rank) = competition_rank_for(revenue_ranks, row) {
+        if let Some(standing) = standing_for(revenue_ranks, row) {
+            if standing.is_top() {
+                subsets.top_revenue.push(row);
+            }
+            let rank = standing.average();
             subsets.revenue_rank_values.push(rank);
             if rank > 2.5 {
                 subsets.low_revenue.push(row);
             }
         }
-        if let Some(rank) = competition_rank_for(destination_ranks, row) {
+        if let Some(standing) = standing_for(destination_ranks, row) {
+            if row.incidents.destination > 0 && standing.is_top() {
+                subsets.top_destination.push(row);
+            }
+            let rank = standing.average();
             subsets.destination_rank_values.push(rank);
             if rank > 2.5 {
                 subsets.low_destination.push(row);
@@ -459,44 +440,41 @@ pub(super) fn revenue_rank_conversion(
     players
         .iter()
         .map(|member_id| {
-            let rows = player_matches_by_member.get(member_id).map_or(&[][..], Vec::as_slice);
-            let cells = (1..=4)
-                .flat_map(|revenue_rank| {
-                    (1..=4).map(move |final_rank| {
-                        let target_count = rows
-                            .iter()
-                            .filter(|candidate_row| {
-                                competition_rank_for(revenue_ranks, candidate_row).is_some_and(|value| {
-                                    rounded_rank_is(value, revenue_rank)
-                                        && candidate_row.rank == final_rank
-                                })
-                            })
-                            .count();
-                        let denominator = rows
-                            .iter()
-                            .filter(|candidate_row| {
-                                competition_rank_for(revenue_ranks, candidate_row)
-                                    .is_some_and(|value| rounded_rank_is(value, revenue_rank))
-                            })
-                            .count();
-                        let cell_rate = rate(target_count, denominator);
-                        json!({
-                            "itemId": format!("revenue-rank:{member_id}:{revenue_rank}:{final_rank}"),
-                            "revenueRank": revenue_rank,
-                            "finalRank": final_rank,
-                            "count": target_count,
-                            "rate": cell_rate,
-                            "hasRevenueTie": rows.iter().any(|candidate_row| competition_rank_for(revenue_ranks, candidate_row).is_some_and(|value| value.fract() != 0.0)),
-                            "relativeIntensity": relative_intensity(cell_rate),
-                        })
-                    })
-                })
-                .collect::<Vec<_>>();
+            let rows = player_matches_by_member
+                .get(member_id)
+                .map_or(&[][..], Vec::as_slice);
+            let mut counts = BTreeMap::<(u32, i32), (usize, bool)>::new();
+            let mut totals = BTreeMap::<u32, usize>::new();
+            for row in rows {
+                if let Some(standing) = standing_for(revenue_ranks, row) {
+                    let bucket = standing.matrix_row();
+                    let (n, tied) = counts.entry((bucket, row.rank)).or_default();
+                    *n += 1;
+                    *tied |= standing.is_tied();
+                    *totals.entry(bucket).or_default() += 1;
+                }
+            }
+            let mut cells = Vec::with_capacity(16);
+            for revenue_rank in 1..=4 {
+                let denominator = totals.get(&revenue_rank).copied().unwrap_or_default();
+                for final_rank in 1..=4 {
+                    let (target_count, tied) = counts
+                        .get(&(revenue_rank, final_rank))
+                        .copied()
+                        .unwrap_or_default();
+                    let cell_rate = rate(target_count, denominator);
+                    cells.push(json!({
+                        "itemId": format!("revenue-rank:{member_id}:{revenue_rank}:{final_rank}"),
+                        "revenueRank": revenue_rank,
+                        "finalRank": final_rank,
+                        "count": target_count,
+                        "rate": cell_rate,
+                        "hasRevenueTie": tied,
+                        "relativeIntensity": relative_intensity(cell_rate),
+                    }));
+                }
+            }
             json!({ "memberId": member_id, "cells": cells })
         })
         .collect()
-}
-
-fn rounded_rank_is(value: f64, expected: i32) -> bool {
-    value.round().total_cmp(&f64::from(expected)) == std::cmp::Ordering::Equal
 }

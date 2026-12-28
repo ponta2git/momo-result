@@ -9,9 +9,11 @@ use crate::{
 };
 
 mod expected_rank_gap;
+mod opponent;
 mod outlook;
 mod owner;
 mod radar;
+mod review;
 mod schema;
 
 pub use radar::{
@@ -49,11 +51,12 @@ pub struct PayloadSetValidator {
 struct ScopeResources {
     aggregate: AggregateReferences,
     review_seen: bool,
+    opponents: opponent::Reconciliation,
     drilldowns: BTreeSet<(String, String)>,
     context_match_ids: BTreeSet<String>,
     context_item_count: u64,
     context_periods: BTreeMap<String, (u64, String)>,
-    gap_evidence: Vec<expected_rank_gap::EvidenceReference>,
+    pending_evidence: Vec<EvidenceReference>,
 }
 
 struct AggregateReferences {
@@ -66,10 +69,39 @@ struct AggregateReferences {
 }
 
 struct ContextReferences<'a> {
-    member_ids: BTreeSet<&'a str>,
+    game: crate::compute::opponent::Game,
+    member_ranks: BTreeMap<&'a str, (u64, Option<f64>)>,
     focused_item_ids: BTreeSet<&'a str>,
     sequence: u64,
     played_at: &'a str,
+}
+
+/// Only bounded drilldown rows and review examples survive until their match context arrives.
+struct EvidenceReference {
+    match_id: String,
+    sequence: u64,
+    played_at: String,
+    member_id: String,
+    rank: u64,
+    revenue_rank: Option<f64>,
+}
+
+impl EvidenceReference {
+    fn from_row(
+        row: &Value,
+        member_id: &str,
+        rank: u64,
+        revenue_rank: Option<f64>,
+    ) -> Result<Self, PayloadError> {
+        Ok(Self {
+            match_id: required_string(row.get("matchId"))?.into(),
+            sequence: required_u64(row.get("matchIndex"))?,
+            played_at: required_string(row.get("playedAt"))?.into(),
+            member_id: member_id.into(),
+            rank,
+            revenue_rank,
+        })
+    }
 }
 
 enum ResourceReferences<'a> {
@@ -77,7 +109,12 @@ enum ResourceReferences<'a> {
     OutlookSummary(Box<crate::outlook::Summary>),
     OutlookReference(Box<crate::outlook::Reference>),
     Aggregate(AggregateReferences),
-    Review(BTreeSet<String>),
+    Review {
+        member_ids: BTreeSet<String>,
+        match_count: u64,
+        evidence: Vec<EvidenceReference>,
+        comparisons: &'a Value,
+    },
     Drilldown {
         member_id: String,
         metric_id: String,
@@ -94,21 +131,29 @@ impl ScopeResources {
         &mut self,
         is_overall: bool,
         match_id: String,
-        context: &ContextReferences<'_>,
+        context: ContextReferences<'_>,
     ) -> Result<bool, PayloadError> {
         for evidence in self
-            .gap_evidence
+            .pending_evidence
             .iter()
             .filter(|row| row.match_id == match_id)
         {
-            if evidence.sequence != context.sequence || evidence.played_at != context.played_at {
+            let &(rank, revenue_rank) = context
+                .member_ranks
+                .get(evidence.member_id.as_str())
+                .ok_or(PayloadError::ReferenceMismatch)?;
+            if evidence.sequence != context.sequence
+                || evidence.played_at != context.played_at
+                || evidence.rank != rank
+                || (evidence.revenue_rank.is_some() && evidence.revenue_rank != revenue_rank)
+            {
                 return Err(PayloadError::ReferenceMismatch);
             }
         }
-        self.gap_evidence.retain(|row| row.match_id != match_id);
+        self.pending_evidence.retain(|row| row.match_id != match_id);
         if context
-            .member_ids
-            .iter()
+            .member_ranks
+            .keys()
             .any(|member_id| !self.aggregate.member_ids.contains(*member_id))
             || context
                 .focused_item_ids
@@ -117,14 +162,20 @@ impl ScopeResources {
         {
             return Err(PayloadError::ReferenceMismatch);
         }
-        if self.context_match_ids.contains(&match_id) {
+        if context.sequence > self.aggregate.match_count
+            || self.context_match_ids.contains(&match_id)
+        {
             return Err(PayloadError::ResourceSetMismatch);
         }
         self.context_item_count = self
             .context_item_count
-            .checked_add(u64::try_from(context.member_ids.len())?)
+            .checked_add(u64::try_from(context.member_ranks.len())?)
             .filter(|count| *count <= self.aggregate.item_count)
             .ok_or(PayloadError::ResourceSetMismatch)?;
+        self.opponents.record(context.sequence, context.game)?;
+        if u64::try_from(self.context_match_ids.len())? + 1 == self.aggregate.match_count {
+            self.opponents.verify(&self.aggregate.member_ids)?;
+        }
         if is_overall {
             self.context_periods.insert(
                 match_id.clone(),
@@ -213,7 +264,7 @@ impl PayloadSetValidator {
             if resources.drilldowns != expected_drilldowns
                 || u64::try_from(resources.context_match_ids.len())? != aggregate.match_count
                 || resources.context_item_count != aggregate.item_count
-                || !resources.gap_evidence.is_empty()
+                || !resources.pending_evidence.is_empty()
             {
                 return Err(PayloadError::ResourceSetMismatch);
             }
@@ -263,7 +314,7 @@ impl PayloadSetValidator {
                 return self.outlook.add_reference(*reference);
             }
             ResourceReferences::Aggregate(_)
-            | ResourceReferences::Review(_)
+            | ResourceReferences::Review { .. }
             | ResourceReferences::Drilldown { .. }
             | ResourceReferences::MatchContext { .. } => {}
         }
@@ -281,11 +332,12 @@ impl PayloadSetValidator {
                     entry.insert(ScopeResources {
                         aggregate,
                         review_seen: false,
+                        opponents: opponent::Reconciliation::default(),
                         drilldowns: BTreeSet::new(),
                         context_match_ids: BTreeSet::new(),
                         context_item_count: 0,
                         context_periods: BTreeMap::new(),
-                        gap_evidence: Vec::new(),
+                        pending_evidence: Vec::new(),
                     });
                     Ok(())
                 }
@@ -306,10 +358,22 @@ impl PayloadSetValidator {
             | ResourceReferences::OutlookReference(_) => {
                 return Err(PayloadError::ResourceSetMismatch);
             }
-            ResourceReferences::Review(member_ids) => {
-                if member_ids != scope.aggregate.member_ids {
+            ResourceReferences::Review {
+                member_ids,
+                match_count,
+                evidence,
+                comparisons,
+            } => {
+                if member_ids != scope.aggregate.member_ids
+                    || match_count != scope.aggregate.match_count
+                {
                     return Err(PayloadError::ReferenceMismatch);
                 }
+                scope.opponents.claim(comparisons);
+                if match_count == 0 {
+                    scope.opponents.verify(&scope.aggregate.member_ids)?;
+                }
+                scope.pending_evidence.extend(evidence);
                 !std::mem::replace(&mut scope.review_seen, true)
             }
             ResourceReferences::Drilldown {
@@ -326,12 +390,12 @@ impl PayloadSetValidator {
                     {
                         return Err(PayloadError::ReferenceMismatch);
                     }
-                    scope.gap_evidence.extend(evidence.rows);
+                    scope.pending_evidence.extend(evidence.rows);
                 }
                 scope.drilldowns.insert((member_id, metric_id))
             }
             ResourceReferences::MatchContext { match_id, context } => {
-                scope.record_context(is_overall, match_id, &context)?
+                scope.record_context(is_overall, match_id, context)?
             }
         };
         inserted
@@ -564,59 +628,36 @@ fn validate_review<'a>(
     if u64::try_from(playbooks.len())? != item_count {
         return Err(PayloadError::ItemCountMismatch);
     }
+    let match_count = required_u64(payload.pointer("/scope/matchCount"))?;
     let mut members = BTreeSet::new();
+    let mut evidence = Vec::new();
     for playbook in playbooks {
-        let playbook = playbook.as_object().ok_or(PayloadError::InvalidSchema)?;
-        let player = playbook
-            .get("player")
-            .and_then(Value::as_object)
-            .ok_or(PayloadError::InvalidSchema)?;
-        let member_id = required_string(player.get("memberId"))?;
+        let member_id = required_string(playbook.pointer("/player/memberId"))?;
         if !members.insert(member_id) {
             return Err(PayloadError::InvalidSchema);
         }
-        let secondary = array(playbook.get("secondaryCards"))?;
-        let mut categories = BTreeSet::new();
-        match playbook.get("primaryCard") {
-            Some(Value::Null) if secondary.is_empty() => {}
-            Some(Value::Null) | None => return Err(PayloadError::InvalidSchema),
-            Some(primary) => validate_card(primary, &mut categories)?,
-        }
-        for card in secondary {
-            validate_card(card, &mut categories)?;
-        }
+        review::validate_playbook(playbook, member_id, match_count, topics, &mut evidence)?;
     }
-    let baseline = object
-        .get("baseline")
-        .and_then(Value::as_object)
-        .ok_or(PayloadError::InvalidSchema)?;
-    let scope_match_count = object
-        .get("scope")
-        .and_then(Value::as_object)
-        .and_then(|scope_value| scope_value.get("matchCount"));
-    if required_u64(baseline.get("playerCount"))? != item_count
-        || baseline.get("matchCount") != scope_match_count
+    if required_u64(payload.pointer("/baseline/playerCount"))? != item_count
+        || required_u64(payload.pointer("/baseline/matchCount"))? != match_count
     {
         return Err(PayloadError::ItemCountMismatch);
     }
     validate_member_references(payload, &members)?;
     collect_unique_ids(topics, "topicId")?;
     collect_unique_item_ids(payload)?;
-    Ok(ResourceReferences::Review(
-        members.into_iter().map(String::from).collect(),
-    ))
-}
-
-fn validate_card<'a>(
-    card: &'a Value,
-    categories: &mut BTreeSet<&'a str>,
-) -> Result<(), PayloadError> {
-    let card = card.as_object().ok_or(PayloadError::InvalidSchema)?;
-    let category = required_string(card.get("category"))?;
-    if !categories.insert(category) || required_u64(card.get("targetCount"))? < 3 {
-        return Err(PayloadError::InvalidSchema);
+    let comparisons = payload
+        .get("opponentComparisons")
+        .ok_or(PayloadError::InvalidSchema)?;
+    if array(Some(comparisons))?.len() != members.len() * members.len().saturating_sub(1) {
+        return Err(PayloadError::ItemCountMismatch);
     }
-    Ok(())
+    Ok(ResourceReferences::Review {
+        comparisons,
+        member_ids: members.into_iter().map(String::from).collect(),
+        match_count,
+        evidence,
+    })
 }
 
 fn validate_drilldown<'a>(
@@ -665,7 +706,7 @@ fn validate_drilldown<'a>(
         member_id: String::from(member_id),
         metric_id: String::from(metric_id),
         gap_evidence: if metric == DrilldownMetric::ExpectedRankGapEvidence {
-            Some(expected_rank_gap::evidence_references(detail)?)
+            Some(expected_rank_gap::evidence_references(detail, member_id)?)
         } else {
             None
         },
@@ -692,16 +733,19 @@ fn validate_match_context<'a>(
         .as_object()
         .ok_or(PayloadError::InvalidSchema)?;
     let players = array(match_value.get("players"))?;
-    let player_ids = players
+    let member_ranks = players
         .iter()
         .map(|player| {
-            player
-                .as_object()
-                .and_then(|player| player.get("memberId"))
-                .and_then(Value::as_str)
-                .ok_or(PayloadError::InvalidSchema)
+            Ok((
+                required_string(player.get("memberId"))?,
+                (
+                    required_u64(player.get("rank"))?,
+                    player.get("revenueRank").and_then(Value::as_f64),
+                ),
+            ))
         })
-        .collect::<Result<BTreeSet<_>, _>>()?;
+        .collect::<Result<BTreeMap<_, _>, PayloadError>>()?;
+    let player_ids = member_ranks.keys().copied().collect::<BTreeSet<_>>();
     let focused = array(match_value.get("focusedItemIds"))?;
     let focused_ids = focused
         .iter()
@@ -712,6 +756,13 @@ fn validate_match_context<'a>(
                 .ok_or(PayloadError::InvalidSchema)
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
+    for player in players {
+        let id = required_string(player.get("memberId"))?;
+        let order = required_u64(player.get("playOrder"))?;
+        if !focused_ids.contains(format!("play-order:{id}:{order}").as_str()) {
+            return Err(PayloadError::ReferenceMismatch);
+        }
+    }
     let minimum_focused_count = players.len().saturating_mul(2);
     let maximum_focused_count = players.len().saturating_mul(12).saturating_add(1);
     if players.len() > 4
@@ -724,9 +775,9 @@ fn validate_match_context<'a>(
     {
         return Err(PayloadError::ItemCountMismatch);
     }
-    let ranks = players
-        .iter()
-        .filter_map(|player| player.get("rank").and_then(Value::as_u64))
+    let ranks = member_ranks
+        .values()
+        .map(|(rank, _)| rank)
         .collect::<BTreeSet<_>>();
     if ranks.len() != players.len() || required_u64(match_value.get("matchIndex"))? == 0 {
         return Err(PayloadError::InvalidSchema);
@@ -736,7 +787,11 @@ fn validate_match_context<'a>(
     Ok(ResourceReferences::MatchContext {
         match_id: String::from(match_id),
         context: ContextReferences {
-            member_ids: player_ids,
+            game: opponent::game(
+                players,
+                usize::try_from(required_u64(match_value.get("eventIndex"))?)?,
+            )?,
+            member_ranks,
             focused_item_ids: focused_ids,
             sequence: required_u64(match_value.get("matchIndex"))?,
             played_at: required_string(match_value.get("playedAt"))?,
@@ -1435,7 +1490,7 @@ mod tests {
         )));
         let review = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v4.json"
+            "review-payload-v8.json"
         )));
         let drilldown = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
@@ -1476,25 +1531,331 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rust_owner_rejects_semantic_card_count_accepted_by_the_portable_shape() {
-        let mut review: Value = serde_json::from_str(include_str!(concat!(
+    fn assert_invalid_review_fields(replacements: impl IntoIterator<Item = (&'static str, Value)>) {
+        let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v4.json"
+            "review-payload-v8.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
-        *review
-            .pointer_mut("/playbookByPlayer/0/primaryCard/targetCount")
-            .unwrap_or_else(|| panic!("review primary card targetCount")) = Value::from(2);
+        for (path, replacement) in replacements {
+            let mut changed = review.clone();
+            *changed
+                .pointer_mut(&format!("/playbookByPlayer/0{path}"))
+                .unwrap_or_else(|| panic!("missing review field {path}")) = replacement;
+            assert!(
+                schema::validate_review(&changed).is_ok(),
+                "portable shape: {path}"
+            );
+            assert!(
+                matches!(
+                    validate_review(&changed, &ScopeRef::Overall, 1),
+                    Err(PayloadError::InvalidSchema)
+                ),
+                "review contradiction: {path}"
+            );
+        }
+    }
 
-        assert!(
-            schema::validate_review(&review).is_ok(),
-            "the generated reader shape deliberately does not own this semantic minimum"
+    #[test]
+    fn review_conditions_must_agree_on_the_players_finish_groups() {
+        // The two destination categories imply seven podium finishes and five lower finishes.
+        assert_invalid_review_fields([
+            (
+                "/uncompared/0",
+                serde_json::json!({
+                    "category":"revenue", "split":"win", "playOrder":null,
+                    "positiveCount":8, "negativeCount":0, "reason":"one_sided"
+                }),
+            ),
+            ("/uncompared/2/negativeCount", Value::from(6)),
+            ("/uncompared/5/positiveCount", Value::from(3)),
+            ("/uncompared/5/positiveCount", Value::from(6)),
+            // The accident group still totals three but only two now involve Ginji.
+            (
+                "/comparisons/0/positive",
+                serde_json::json!({"count":3,"ginjiOnly":2,"minusOnly":1,"both":0}),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn rust_owner_rejects_review_contradictions_accepted_by_the_portable_shape() {
+        assert_invalid_review_fields([
+            ("/uncompared", serde_json::json!([])),
+            ("/uncompared/0/split", Value::from("podium")),
+            ("/uncompared/0/reason", Value::from("one_sided")),
+            ("/uncompared/0/negativeCount", Value::from(0)),
+            // The two destination categories must cover all 12 matches.
+            ("/uncompared/1/positiveCount", Value::from(6)),
+            ("/uncompared/2/positiveCount", Value::from(1)),
+            ("/uncompared/2/negativeCount", Value::from(13)),
+            ("/uncompared/2/negativeCount", Value::Null),
+            ("/uncompared/2/category", Value::from("accident")),
+            ("/uncompared/2/category", Value::from("ginji")),
+            ("/uncompared/3/playOrder", Value::from(1)),
+            ("/uncompared/3/positiveCount", Value::from(0)),
+            ("/uncompared/3/reason", Value::from("no_matches")),
+            ("/uncompared/5/positiveCount", Value::from(12)),
+            ("/primaryCard/targetCount", Value::from(2)),
+            (
+                "/primaryCard/conditionCoverage/distinctMatchCount",
+                Value::from(9),
+            ),
+            (
+                "/primaryCard/conditionCoverage/overlappingMatchCount",
+                Value::from(1),
+            ),
+            (
+                "/primaryCard/relatedCategories",
+                serde_json::json!(["accident"]),
+            ),
+            (
+                "/primaryCard/evidence/1/metricId",
+                Value::from("playbook.driver.cardShopCount"),
+            ),
+            ("/comparisons/0/positive/both", Value::from(12)),
+            ("/comparisons/0/split", Value::from("win")),
+            ("/comparisons/0/status", Value::from("no_driver")),
+            ("/comparisons/0/sharedWithRepresentative", Value::from(0)),
+            ("/comparisons/0/playOrder", Value::from(2)),
+            ("/comparisons/0/symptomDifference", Value::from(-0.5)),
+            ("/comparisons/0/eventSupport", Value::from("small_group")),
+            // One mixed pair plus a single one-sided event cannot cover both groups of 3 and 5.
+            ("/comparisons/0/eventCount", Value::from(2)),
+            (
+                "/comparisons/0/eventSupport",
+                Value::from("event_dependent"),
+            ),
+            ("/comparisons/0/metrics/0/minimumEffect", Value::from(0.5)),
+            ("/comparisons/0/metrics/0/pairs/tied", Value::from(0)),
+            ("/comparisons/0/metrics/0/withinEventEffect", Value::Null),
+            (
+                "/comparisons/0/metrics/0/eventDirections",
+                serde_json::json!({"total": 1, "favorable": 0, "tied": 1, "unfavorable": 0}),
+            ),
+            // Both changes preserve delta = -1, but these counts must agree across metrics.
+            (
+                "/comparisons/0/metrics/1/pairs",
+                serde_json::json!({"total": 14, "favorable": 0, "tied": 0, "unfavorable": 14}),
+            ),
+            (
+                "/comparisons/0/metrics/1/withinEventPairs",
+                serde_json::json!({"total": 2, "favorable": 0, "tied": 0, "unfavorable": 2}),
+            ),
+            ("/comparisons/0/metrics/1/effectEstimate", Value::from(-0.5)),
+            ("/comparisons/0/examples/counter", Value::Null),
+            (
+                "/comparisons/0/examples/supporting/positive/rank",
+                Value::from(4),
+            ),
+            (
+                "/comparisons/0/examples/supporting/negative/value",
+                Value::from(1),
+            ),
+            // The same match appears in both pairs. This keeps the reversal but changes its value.
+            (
+                "/comparisons/0/examples/counter/positive/value",
+                Value::from(2.5),
+            ),
+        ]);
+    }
+
+    fn validate_with_replacement(
+        resources: &[ComputedResource],
+        changed: &ComputedResource,
+    ) -> Result<(), PayloadError> {
+        let mut validator = PayloadSetValidator::new();
+        for resource in resources {
+            validator.add_computed(
+                if resource.scope == changed.scope && resource.kind == changed.kind {
+                    changed
+                } else {
+                    resource
+                },
+            )?;
+        }
+        validator.finish()
+    }
+
+    #[test]
+    fn swapped_turns_do_not_match_the_focused_items() {
+        let resources = compute_all(&input(8));
+        let mut changed = overall_resource(
+            &resources,
+            &ComputedResourceKind::MatchContext {
+                match_id: "match-1".into(),
+            },
         );
+        for (path, order) in [
+            ("/match/players/0/playOrder", 2),
+            ("/match/players/1/playOrder", 1),
+        ] {
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = Value::from(order);
+        }
         assert!(matches!(
-            validate_review(&review, &ScopeRef::Overall, 1),
+            validate_with_replacement(&resources, &changed),
+            Err(PayloadError::ReferenceMismatch)
+        ));
+    }
+
+    #[test]
+    fn opponent_comparisons_are_reconciled_with_saved_games() {
+        let resources = compute_all(&input(8));
+        let review = overall_resource(&resources, &ComputedResourceKind::Review);
+        assert_eq!(
+            review
+                .payload
+                .get("opponentComparisons")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(12)
+        );
+        for (path, value) in [
+            (
+                "/opponentComparisons/0/opponentMemberId",
+                Value::from("member-3"),
+            ),
+            (
+                "/opponentComparisons/0/metrics/0/ahead/matchCount",
+                Value::from(7),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/metricId",
+                Value::from("cardShop"),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/contrast",
+                Value::from(13.0),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/support/behind/matchIndex",
+                Value::from(1),
+            ),
+        ] {
+            let mut changed = review.clone();
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = value;
+            assert!(
+                matches!(
+                    validate_with_replacement(&resources, &changed),
+                    Err(PayloadError::ReferenceMismatch)
+                ),
+                "{path}"
+            );
+        }
+        for (path, value) in [
+            ("/match/players/0/destinationCount", Value::from(99)),
+            ("/match/players/0/revenueRank", Value::from(1.5)),
+            ("/match/eventIndex", Value::from(3)),
+        ] {
+            let mut changed = overall_resource(
+                &resources,
+                &ComputedResourceKind::MatchContext {
+                    match_id: "match-1".into(),
+                },
+            );
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = value;
+            assert!(
+                matches!(
+                    validate_with_replacement(&resources, &changed),
+                    Err(PayloadError::ReferenceMismatch)
+                ),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_examples_must_match_the_players_scoped_result() {
+        let mut source = input(8);
+        for row in source
+            .player_matches
+            .iter_mut()
+            .filter(|row| row.member_id == "member-1")
+        {
+            // Three Ginji matches (ranks 1, 2 and 3), with top revenue only on the podium.
+            row.incidents.suri_no_ginji =
+                i32::from(row.held_event_id == "event-1" && row.rank <= 3);
+            row.incidents.destination = 0;
+            if row.rank > 2 {
+                row.revenue_man_yen = 0;
+            }
+        }
+        let resources = compute_all(&source);
+        let review = overall_resource(&resources, &ComputedResourceKind::Review);
+        assert!(validate_with_replacement(&resources, &review).is_ok());
+        // Ginji and accident overlap and share the revenue driver.
+        let mut no_overlap = review.clone();
+        *no_overlap
+            .payload
+            .pointer_mut("/playbookByPlayer/0/primaryCard/conditionCoverage/overlappingMatchCount")
+            .unwrap_or_else(|| panic!("missing coverage")) = Value::from(0);
+        assert!(matches!(
+            validate_computed(&no_overlap),
             Err(PayloadError::InvalidSchema)
         ));
+        // The same group sizes and set intersections remain possible in general, but
+        // the Ginji count in the accident group must equal the shared match count.
+        let mut partial = review.clone();
+        let group = partial
+            .payload
+            .pointer_mut("/playbookByPlayer/0/comparisons")
+            .and_then(Value::as_array_mut)
+            .and_then(|items| {
+                items
+                    .iter_mut()
+                    .find(|item| item.get("category").and_then(Value::as_str) == Some("accident"))
+            })
+            .and_then(|comparison| comparison.get_mut("positive"))
+            .unwrap_or_else(|| panic!("missing accident comparison"));
+        assert_eq!(
+            group,
+            &serde_json::json!({"count":3,"ginjiOnly":1,"minusOnly":1,"both":1})
+        );
+        *group = serde_json::json!({"count":3,"ginjiOnly":0,"minusOnly":2,"both":1});
+        assert!(matches!(
+            validate_computed(&partial),
+            Err(PayloadError::InvalidSchema)
+        ));
+        for field in ["rank", "value"] {
+            let mut changed = review.clone();
+            let current = changed
+                .payload
+                .pointer_mut("/playbookByPlayer/0/comparisons")
+                .and_then(Value::as_array_mut)
+                .and_then(|items| {
+                    items
+                        .iter_mut()
+                        .find(|item| item.get("category").and_then(Value::as_str) == Some("ginji"))
+                })
+                .and_then(|item| item.pointer_mut("/examples/supporting/positive"))
+                .and_then(|example| example.get_mut(field))
+                .unwrap_or_else(|| panic!("missing Ginji example {field}"));
+            *current = match field {
+                "rank" if current.as_u64() == Some(1) => Value::from(2),
+                "rank" => Value::from(1),
+                _ => Value::from(1.5),
+            };
+            assert!(
+                validate_computed(&changed).is_ok(),
+                "still a supporting pair: {field}"
+            );
+            assert!(
+                matches!(
+                    validate_with_replacement(&resources, &changed),
+                    Err(PayloadError::ReferenceMismatch)
+                ),
+                "match context: {field}"
+            );
+        }
     }
 
     #[test]
@@ -1615,19 +1976,7 @@ mod tests {
                 validate_computed(&changed).is_ok(),
                 "reference checks belong to the artifact set"
             );
-            let mut validator = PayloadSetValidator::new();
-            let result = resources
-                .iter()
-                .try_for_each(|resource| {
-                    validator.add_computed(
-                        if resource.scope == ScopeRef::Overall && resource.kind == kind {
-                            &changed
-                        } else {
-                            resource
-                        },
-                    )
-                })
-                .and_then(|()| validator.finish());
+            let result = validate_with_replacement(&resources, &changed);
             assert!(
                 result.is_err(),
                 "evidence points to another match: {pointer}"

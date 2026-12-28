@@ -13,6 +13,7 @@ mod competition_rank;
 pub mod compute;
 pub mod contract;
 mod expected_rank_gap;
+pub mod insight;
 pub mod model;
 mod numeric;
 mod outcome_model;

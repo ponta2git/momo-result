@@ -9,6 +9,7 @@ import {
   RecentJobs,
   SelectedTitleStatus,
 } from "@/features/seriesAnalysisAdmin/SeriesAnalysisAdminStatus";
+import { SeriesInsightAdministration } from "@/features/seriesAnalysisAdmin/SeriesInsightAdministration";
 import { useSeriesAnalysisAdmin } from "@/features/seriesAnalysisAdmin/useSeriesAnalysisAdmin";
 import { formatApiError } from "@/shared/api/problemDetails";
 import { reloadCurrentPage } from "@/shared/lib/moduleLoadError";
@@ -156,7 +157,8 @@ export function SeriesAnalysisAdminPage() {
                     {administration.feedback.acceptance.detail}
                   </Notice>
                 ) : null}
-                <section aria-label="再計算の操作" className="grid min-w-0 gap-1">
+                <section aria-label="通常分析の再計算" className="grid min-w-0 gap-2">
+                  <h2 className={cn(contentText.heading, "text-balance")}>通常分析の再計算</h2>
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                     <div className={inlineActionGroupClass}>
                       <Button
@@ -219,6 +221,9 @@ export function SeriesAnalysisAdminPage() {
                       </Button>
                     )}
                   </div>
+                  <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
+                    再計算だけでは次戦の考察を新たに生成しません。新しい通常分析が公開されると、前の分析でまだ送信していない分は中止されます。
+                  </p>
                   {administration.recalculation.titleReserved ? (
                     <p className={cn(contentText.supporting, readableTextWidthClass)}>
                       この作品には処理待ちの手動再計算予約があります。完了後にもう一度予約できます。
@@ -227,6 +232,14 @@ export function SeriesAnalysisAdminPage() {
                 </section>
                 <ExecutionStatus data={data} />
                 <SelectedTitleStatus selected={selectedTitle} />
+                {selectedTitle && administration.authorization.retainOperations ? (
+                  <SeriesInsightAdministration
+                    key={selectedTitle.gameTitleId}
+                    gameTitleId={selectedTitle.gameTitleId}
+                    gameTitleName={selectedTitle.gameTitleName}
+                    active={activeTab === "recalculation"}
+                  />
+                ) : null}
                 <RecentJobs jobs={data.recentJobs} />
               </div>
             ) : null}

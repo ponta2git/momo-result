@@ -16,13 +16,14 @@ import {
 import aggregateFixture from "../../../../../docs/schemas/fixtures/series-analysis/aggregate-payload-v8.json";
 import drilldownFixture from "../../../../../docs/schemas/fixtures/series-analysis/drilldown-payload-v4.json";
 import evidenceDrilldownFixture from "../../../../../docs/schemas/fixtures/series-analysis/expected-rank-gap-evidence-drilldown-payload-v4.json";
-import matchContextFixture from "../../../../../docs/schemas/fixtures/series-analysis/match-context-payload-v1.json";
-import reviewFixture from "../../../../../docs/schemas/fixtures/series-analysis/review-payload-v4.json";
+import matchContextFixture from "../../../../../docs/schemas/fixtures/series-analysis/match-context-payload-v2.json";
+
+const reviewFixture = makeFourPlayerSeriesAnalysisReview();
 
 const artifact = {
-  algorithmVersion: "series-analysis-v17",
+  algorithmVersion: "series-analysis-v23",
   artifactId: "artifact-1",
-  artifactSchemaVersion: 12,
+  artifactSchemaVersion: 16,
   gameTitleId: "title-1",
   inputRevision: "1",
   publishedAt: "2026-08-29T00:00:00Z",
@@ -65,7 +66,18 @@ function includedMatchContextResponse(): Record<string, unknown> {
   if (!isObject(match) || !Array.isArray(match["players"]) || !isObject(match["players"][0])) {
     throw new Error("Missing match context players.");
   }
+  delete match["eventIndex"];
   match["ownerMemberId"] = match["players"][0]["memberId"];
+  for (const player of match["players"]) {
+    if (!isObject(player)) throw new Error("Invalid match player.");
+    for (const privateKey of [
+      "playOrder",
+      "destinationCount",
+      "minusStationCount",
+      "cardShopCount",
+    ])
+      delete player[privateKey];
+  }
   return response;
 }
 
@@ -86,7 +98,7 @@ describe("series analysis artifact response decoder", () => {
   ] as const)("%s accepts only the current artifact generation", async (kind, fixture) => {
     const response = artifactResponse(fixture);
     await expect(decodeSeriesAnalysisArtifact(kind, response)).resolves.toBe(response);
-    for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99]) {
+    for (const artifactSchemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99]) {
       await expect(
         decodeSeriesAnalysisArtifact(kind, {
           ...response,
@@ -106,7 +118,8 @@ describe("series analysis artifact response decoder", () => {
 
   it.each([
     ["aggregateV5", aggregateFixture, [3, 4, 5, 6, 7]],
-    ["reviewV3", reviewFixture, [3]],
+    ["reviewV3", reviewFixture, [3, 4, 5, 6, 7]],
+    ["matchContext", includedMatchContextResponse(), [1]],
   ] as const)("%s rejects obsolete payload generations", async (kind, fixture, versions) => {
     const response = artifactResponse(fixture);
     for (const schemaVersion of versions) {
@@ -196,15 +209,29 @@ describe("series analysis artifact response decoder", () => {
     );
   });
 
+  it.each(["playbookByPlayer", "opponentComparisons", "commonPlaybookTopics"])(
+    "rejects internal review data in %s",
+    async (field) => {
+      await expect(
+        decodeSeriesAnalysisArtifact("reviewV3", { ...reviewFixture, [field]: [] }),
+      ).rejects.toThrow("Invalid series analysis reviewV3 response.");
+    },
+  );
+
+  it("accepts an empty overall review before the first match", async () => {
+    const response = {
+      ...reviewFixture,
+      scope: { ...reviewFixture.scope, matchCount: 0 },
+      players: [],
+    };
+    await expect(decodeSeriesAnalysisArtifact("reviewV3", response)).resolves.toBe(response);
+  });
+
   it("enforces response hydration and the owner UTF-8 byte bound", async () => {
     const missingDisplayName = artifactResponse(reviewFixture);
-    const playbooks = missingDisplayName["playbookByPlayer"];
-    if (!Array.isArray(playbooks) || !isObject(playbooks[0])) {
-      throw new Error("Missing playbook fixture.");
-    }
-    const player = playbooks[0]["player"];
-    if (!isObject(player)) throw new Error("Missing playbook player fixture.");
-    delete player["displayName"];
+    const players = missingDisplayName["players"];
+    if (!Array.isArray(players) || !isObject(players[0])) throw new Error("Missing player.");
+    delete players[0]["displayName"];
 
     const oversizedUtf8 = artifactResponse(aggregateFixture);
     oversizedUtf8["artifact"] = { ...artifact, artifactId: "あ".repeat(1_400) };
@@ -219,11 +246,9 @@ describe("series analysis artifact response decoder", () => {
 
   it("does not apply the owner payload byte bound to API-hydrated display names", async () => {
     const response = artifactResponse(reviewFixture);
-    const playbooks = response["playbookByPlayer"];
-    if (!Array.isArray(playbooks) || !isObject(playbooks[0])) {
-      throw new Error("Missing playbook fixture.");
-    }
-    const player = playbooks[0]["player"];
+    const players = response["players"];
+    if (!Array.isArray(players) || !isObject(players[0])) throw new Error("Missing player.");
+    const player = players[0];
     const scope = response["scope"];
     if (!isObject(player) || !isObject(scope)) throw new Error("Missing hydrated fixture.");
     const longDisplayName = "あ".repeat(1_400);

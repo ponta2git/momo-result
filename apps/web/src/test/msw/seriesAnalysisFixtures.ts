@@ -3,6 +3,8 @@ import type {
   SeriesAnalysisDrilldownV3,
   SeriesAnalysisMatchContextV3,
   SeriesAnalysisOptionsResponse,
+  ReviewPlayer,
+  ReviewReading,
   SeriesAnalysisStatusResponse,
   SeriesComparisonAggregate,
   SeriesComparisonReviewV3,
@@ -12,9 +14,9 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v17",
+  algorithmVersion: "series-analysis-v23",
   artifactId: "artifact-current",
-  artifactSchemaVersion: 12,
+  artifactSchemaVersion: 16,
   gameTitleId: "gt_momotetsu_2",
   inputRevision: "12",
   publishedAt: "2026-08-09T01:02:03.000Z",
@@ -68,7 +70,7 @@ export function makeSeriesAnalysisStatus(
     currentArtifact: analysisArtifact,
     desired: {
       algorithmVersion: analysisArtifact.algorithmVersion,
-      artifactSchemaVersion: 12,
+      artifactSchemaVersion: analysisArtifact.artifactSchemaVersion,
       inputRevision: analysisArtifact.inputRevision,
     },
     gameTitleId: analysisArtifact.gameTitleId,
@@ -621,116 +623,160 @@ export function makeSeriesAnalysisAggregate(
   });
 }
 
-export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
-  return {
-    artifact: analysisArtifact,
-    baseline: { matchCount: 12, playerCount: 1, qualityStatus: "ok" },
-    commonPlaybookTopics: [],
-    dataQuality: { items: [], summary: quality },
-    playbookByPlayer: [
-      {
-        player,
-        primaryCard: {
-          actionAdviceScore: 0.64,
-          actionHypothesis: "収益先行時は目的地0回で終えない。",
-          avoidAction: "収益だけで安全と見ない。",
-          cardId: "playbook:member_ponta:revenue",
-          category: "revenue",
-          classification: "revise",
-          dataReason: "収益上位5戦のうち2戦は勝ち切れていません。",
-          evidence: [
-            {
-              denominator: 12,
-              label: "収益上位時の勝率",
-              metricId: "revenue.topWinRate",
-              qualityStatus: "ok",
-              stabilityBand: "high",
-              targetCount: 5,
-              unit: "rate",
-              value: 0.6,
-            },
-            {
-              confidenceHigh: 0.82,
-              confidenceLow: 0.31,
-              denominator: 5,
-              effectEstimate: 0.56,
-              label: "目的地到着と順位",
-              method: "event_cluster_bootstrap_v1",
-              metricId: "destination.rankEffect",
-              qualityStatus: "ok",
-              stabilityBand: "high",
-              targetCount: 5,
-              stability: 0.74,
-              supportCount: 5,
-              unit: "score",
-              value: 0.6,
-            },
-          ],
-          evidenceStrength: "low",
-          heading: "収益先行時の目的地",
-          plainReason: "収益だけでは順位を取り切れない試合があります。",
-          postMatchCheck: "収益上位時に目的地到着と入賞を確認する。",
-          qualityStatus: "ok",
-          recommendedAction: "目的地到着と下位回避を優先する。",
-          stabilityBand: "high",
-          supportCount: 5,
-          targetCount: 5,
-          triggerCondition: "収益で上位だが目的地到着がないとき。",
-        },
-        secondaryCards: [],
-      },
-    ],
-    schemaVersion: 4,
-    scope,
-  };
-}
-
 const fourPlayerReviewPlayers = [
   { displayName: "いーゆー", memberId: "member_eu" },
   { displayName: "ぽんた", memberId: "member_ponta" },
   { displayName: "あかねまみ", memberId: "member_akane_mami" },
   { displayName: "おーたか", memberId: "member_otaka" },
 ] as const;
-const secondaryReviewCategories = ["destination", "recovery"] as const;
+
+function makeReading(readingId: string, tradeoff = false): ReviewReading {
+  const refs = ["arrival"];
+  return {
+    readingId,
+    answer: {
+      status: "proposal",
+      presentation: tradeoff ? "tradeoff" : "branch",
+      headline: tradeoff
+        ? "近道に入る前に、赤マスの後に残る資金を考える"
+        : "先着の見込みが変わるときにカードを切る",
+      observation: "勝った試合では、ほかの試合より目的地への到着が多い傾向があります。",
+      mechanism:
+        "相手より先に到着できれば、自分が援助金を得るうえに、相手がその資金を使って物件を買う機会も減らせます。",
+      reasoning: tradeoff
+        ? "赤マスで資金を失うと、次の目的地を追うカードまで買えなくなるかもしれません。近道を急ぐ価値は、損をした後に何を買えるかで変わります。"
+        : "相手に先着されれば目的地は変わります。距離を詰めても先着できないなら、次の目的地を追うためにカードを残す価値があります。",
+      alternative:
+        "移動手段に余裕があったからこそ、到着を重ねられたとも考えられます。代わりのカードが残るなら、今回の先着を優先しやすくなります。",
+      question: tradeoff
+        ? "相手が迫っています。赤マスに止まっても移動カードを買える余裕がありますか？"
+        : "カードを使うと、相手の手番より先に目的地へ届きそうですか？",
+      check: "到着回数と最終順位の関係を振り返ってみましょう。",
+      limitations: "手札や経路は記録していないため、どの移動手段が有利だったかは分かりません。",
+      evidence: refs,
+      actions: [
+        {
+          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "カードを使えば先着を狙える",
+          goal: "優勝を狙う",
+          choose: tradeoff ? "近道で目的地を狙う" : "移動カードで目的地へ向かう",
+          benefit: "援助金を自分の物件購入に使えます。",
+          concession: tradeoff
+            ? "赤マスに止まると買い物の資金が減ります。"
+            : "外すと次の移動手段が減ります。",
+          watch: "相手の次の手番で先着されそうかを見ます。",
+          switch: "先着されたら、新しい目的地までの距離を見直します。",
+          refs,
+        },
+        {
+          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "使っても先着は難しい",
+          goal: "下位を避ける",
+          choose: tradeoff ? "青マスに止まれる道を選ぶ" : "カードを残して赤マスを避ける",
+          benefit: "次の目的地を追う準備ができます。",
+          concession: "相手に援助金を譲るかもしれません。",
+          watch: "目的地に近い人と自分の位置を比べます。",
+          switch: "相手が遠回りしたら、先着できるか考え直します。",
+          refs,
+        },
+      ],
+    },
+    citations: [
+      {
+        id: "arrival",
+        label: "目的地への到着回数",
+        comparison: "最終順位で分けた試合ごとの平均です。",
+        unit: "回",
+        groups: [
+          { label: "勝利", count: 3, mean: 7 / 3 },
+          { label: "非勝利", count: 9, mean: 1 },
+        ],
+        examples: [
+          {
+            kind: "support",
+            matchId: "match-7",
+            matchIndex: 7,
+            playedAt: "2026-07-07T12:00:00.000Z",
+            rank: 1,
+            value: 3,
+            opponentRank: null,
+            opponentValue: null,
+          },
+          {
+            kind: "counter",
+            matchId: "match-10",
+            matchIndex: 10,
+            playedAt: "2026-07-10T12:00:00.000Z",
+            rank: 4,
+            value: 3,
+            opponentRank: null,
+            opponentValue: null,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function makeSeriesAnalysisReview(): SeriesComparisonReviewV3 {
+  return {
+    artifact: { ...analysisArtifact },
+    scope: { ...scope },
+    schemaVersion: 8,
+    players: [{ ...player, status: "ready", current: makeReading("sample"), previous: null }],
+  };
+}
 
 export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
   const response = makeSeriesAnalysisReview();
-  const sourceEntry = response.playbookByPlayer[0];
-  const sourceCard = sourceEntry?.primaryCard;
-  if (!sourceEntry || !sourceCard) throw new Error("review fixture requires a primary card");
-
-  response.baseline.playerCount = fourPlayerReviewPlayers.length;
-  response.playbookByPlayer = fourPlayerReviewPlayers.map((fixturePlayer) => {
-    const cloneCard = (
-      cardId: string,
-      actionHypothesis: string,
-      category: (typeof secondaryReviewCategories)[number] | "revenue",
-    ) => ({
-      ...structuredClone(sourceCard),
-      actionHypothesis,
-      cardId,
-      category,
-      heading: actionHypothesis,
-    });
-
-    return {
-      player: {
-        displayName: fixturePlayer.displayName,
-        memberId: fixturePlayer.memberId,
-      },
-      primaryCard: cloneCard(
-        `playbook:${fixturePlayer.memberId}:primary`,
-        sourceCard.actionHypothesis,
-        "revenue",
-      ),
-      secondaryCards: secondaryReviewCategories.map((category, index) =>
-        cloneCard(
-          `playbook:${fixturePlayer.memberId}:secondary:${index + 1}`,
-          `${fixturePlayer.displayName}の補助仮説${index + 1}。`,
-          category,
-        ),
-      ),
-    };
+  response.players = fourPlayerReviewPlayers.map((person, index): ReviewPlayer => {
+    const reading = makeReading(`sample-${person.memberId}`, index === 1);
+    if (index === 2) {
+      reading.answer = {
+        status: "hold",
+        hold: "この条件では勝利した試合がなく、勝利時との比較ができません。",
+        holdRefs: ["arrival"],
+        check: "次に目的地へ到着した試合の順位を確認しましょう。",
+      };
+      reading.citations = [
+        {
+          id: "arrival",
+          label: "目的地への到着回数",
+          comparison: "勝利した試合とそれ以外の試合",
+          unit: "回",
+          groups: [
+            { label: "勝利", count: 0, mean: null },
+            { label: "非勝利", count: 12, mean: 1 },
+          ],
+          examples: [],
+        },
+      ];
+    }
+    if (index === 3) {
+      return {
+        ...person,
+        status: "generating",
+        current: null,
+        previous: {
+          artifact: {
+            ...analysisArtifact,
+            artifactId: "previous",
+            inputRevision: "11",
+            publishedAt: "2026-08-01T12:00:00.000Z",
+          },
+          matchCount: 11,
+          reading: {
+            ...reading,
+            citations: reading.citations.map((c) => ({
+              ...c,
+              groups: [
+                { label: "勝利", count: 3, mean: 7 / 3 },
+                { label: "非勝利", count: 8, mean: 1 },
+              ],
+            })),
+          },
+        },
+      };
+    }
+    return { ...person, status: "ready", current: reading, previous: null };
   });
   return response;
 }
@@ -908,7 +954,7 @@ export function makeSeriesAnalysisMatchContext(): SeriesAnalysisMatchContextV3 {
       ],
     },
     matchId: "match-12",
-    schemaVersion: 1,
+    schemaVersion: 2,
     scope,
   };
 }
@@ -949,7 +995,7 @@ export function makeSeriesAnalysisExcludedMatchContext(
     inclusion: { status },
     match: null,
     matchId,
-    schemaVersion: 1,
+    schemaVersion: 2,
     scope: { displayName: scope.displayName, kind: scope.kind },
   };
 }
@@ -965,7 +1011,7 @@ export function makeSeriesAnalysisAdminOverview(): SeriesAnalysisAdminOverview {
     },
     recentJobs: [
       {
-        algorithmVersion: "series-analysis-v17",
+        algorithmVersion: analysisArtifact.algorithmVersion,
         attemptCount: 1,
         coalescedTriggers: [],
         elapsedMilliseconds: 1234,

@@ -39,7 +39,13 @@ const review = makeFourPlayerSeriesAnalysisReview();
 const aggregate = makeOwnerComparisonAggregate();
 const initialUrl = "/analytics/series?gameTitleId=gt_momotetsu_2&focusMatchId=match-12";
 
-function Harness({ gate }: { gate?: Promise<void> | undefined }) {
+function Harness({
+  gate,
+  response,
+}: {
+  gate?: Promise<void> | undefined;
+  response: typeof review;
+}) {
   const request = useSeriesAnalysisLocationRequest();
   const location = useSeriesAnalysisLocationState({
     request,
@@ -67,9 +73,10 @@ function Harness({ gate }: { gate?: Promise<void> | undefined }) {
         onOwnerMetricChange={location.actions.updateOwnerMetric}
         expectedRankGapMemberId={location.selection.expectedRankGapMemberId}
         onExpectedRankGapMemberChange={location.actions.updateExpectedRankGapMember}
+        onReviewMemberChange={location.actions.updateReviewMember}
         bundle={
           location.activeView === "review"
-            ? { kind: "review", view: "review", review, matchContext: undefined }
+            ? { kind: "review", view: "review", review: response, matchContext: undefined }
             : {
                 kind: "analysis",
                 view: location.activeView === "outlook" ? "overview" : location.activeView,
@@ -77,7 +84,7 @@ function Harness({ gate }: { gate?: Promise<void> | undefined }) {
                 matchContext: undefined,
               }
         }
-        navigationReady={location.activeView === "review" || ready}
+        navigationReady={ready}
         onArtifactExpired={() => undefined}
         onClearFocusedMatch={location.actions.clearFocusedMatch}
         onFocusMatch={location.actions.focusMatch}
@@ -87,11 +94,16 @@ function Harness({ gate }: { gate?: Promise<void> | undefined }) {
   );
 }
 
-async function setup({ gate, url = initialUrl }: { gate?: Promise<void>; url?: string } = {}) {
+async function setup({
+  gate,
+  url = initialUrl,
+  response = review,
+}: { gate?: Promise<void>; url?: string; response?: typeof review } = {}) {
   const router = createMemoryRouter(
     [
       { path: "/matches", element: <p>試合一覧</p> },
-      { path: "/analytics/series", element: <Harness gate={gate} /> },
+      { path: "/matches/:matchId", element: <p>試合の結果</p> },
+      { path: "/analytics/series", element: <Harness gate={gate} response={response} /> },
     ],
     { initialEntries: ["/matches", url], initialIndex: 1 },
   );
@@ -107,13 +119,86 @@ async function setup({ gate, url = initialUrl }: { gate?: Promise<void>; url?: s
   return router;
 }
 
-function primaryEvidenceLink() {
-  const player = screen.getByRole("heading", { level: 2, name: "ぽんた" }).closest("section");
-  if (!player) throw new Error("Ponta's playbook section is required");
-  return within(player).getByRole("link", { name: "物件収益の根拠を見る" });
-}
-
 describe("series analysis section navigation", () => {
+  it.each(["before", "after"])(
+    "does not reopen a cancelled match when leaving %s arrival",
+    async (when) => {
+      const user = userEvent.setup();
+      const gate = createDeferred<void>();
+      const router = await setup({ url: `${initialUrl}&view=review`, gate: gate.promise });
+      const trigger = screen.getAllByRole("button", { name: "根拠と反例" }).at(0);
+      if (!trigger) throw new Error("missing review trigger");
+      await user.click(trigger);
+      const dialog = within(await screen.findByRole("dialog"));
+      await user.click(dialog.getByRole("link", { name: "第7戦の試合結果を開く" }));
+      expect(await screen.findByText("試合の結果")).toBeVisible();
+      await act(async () => router.navigate(-1));
+      await user.click(screen.getByRole("button", { name: "別の操作" }));
+      if (when === "after") await act(async () => gate.resolve());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      await act(async () => router.navigate("/matches"));
+      if (when === "before") await act(async () => gate.resolve());
+      await act(async () => router.navigate(-1));
+      expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["different scope", "new publication", "new reading", "new visit"])(
+    "restores the counterexample but discards the dialog for a %s",
+    async (change) => {
+      const user = userEvent.setup();
+      const response = structuredClone(review);
+      const router = await setup({ url: initialUrl, response });
+      await user.click(screen.getByRole("tab", { name: "ぽんた" }));
+      expect(router.state.location.hash).toBe("#review-member-member_ponta");
+      // The router can publish its hash before React replaces the previous player's buttons.
+      expect(await screen.findByRole("heading", { name: /ぽんたの次戦に向けて/u })).toBeVisible();
+      const alternative = screen.getByRole("button", { name: "別の見方" });
+      await user.click(alternative);
+      expect(alternative).toHaveAttribute("aria-expanded", "true");
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      const link = { name: "第10戦の試合結果を開く" };
+      await user.click(within(await screen.findByRole("dialog")).getByRole("link", link));
+      expect(await screen.findByText("試合の結果")).toBeInTheDocument();
+      await act(async () => router.navigate(-1));
+      const restored = within(await screen.findByRole("dialog"));
+      await waitFor(() => expect(restored.getByRole("link", link)).toHaveFocus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.getByRole("button", { name: "根拠と反例" })).toHaveFocus());
+      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByRole("tab", { name: "ぽんた" })).toHaveAttribute("aria-selected", "true");
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("link", link));
+      expect(await screen.findByText("試合の結果")).toBeInTheDocument();
+
+      if (change === "different scope") {
+        response.scope = { ...response.scope, kind: "season", seasonMasterId: "other-season" };
+      } else if (change === "new publication") {
+        response.artifact.artifactId = "new-publication";
+      } else if (change === "new reading") {
+        const reading = response.players.find((item) => item.memberId === "member_ponta")?.current;
+        if (!reading) throw new Error("Missing published reading");
+        reading.readingId = "new-reading";
+      }
+      if (change === "new visit") {
+        await act(async () => router.navigate(`${initialUrl}#review-member-member_ponta`));
+      } else {
+        await act(async () => router.navigate(-1));
+      }
+      expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    },
+  );
+
   it("restores the gap subject through URL navigation and switches it without losing focus", async () => {
     const user = userEvent.setup();
     const router = await setup({
@@ -167,7 +252,7 @@ describe("series analysis section navigation", () => {
     expect(screen.getByText("試合一覧")).toBeInTheDocument();
   });
 
-  it("reaches evidence and returns to the expanded hypothesis with exactly one history entry", async () => {
+  it("changes the reviewed player without inserting a second history entry", async () => {
     const user = userEvent.setup();
     const restoration = window.history.scrollRestoration;
     const router = await setup();
@@ -176,26 +261,10 @@ describe("series analysis section navigation", () => {
     expect(window.history.scrollRestoration).toBe(restoration);
     window.dispatchEvent(new Event("pageshow"));
     expect(window.history.scrollRestoration).toBe("manual");
-    await user.click(screen.getByRole("button", { name: "ぽんたのほかの仮説" }));
-    const card = screen.getByRole("heading", { name: "ぽんたの補助仮説1。" }).closest("article");
-    if (!card) throw new Error("secondary hypothesis fixture is required");
-    const link = within(card).getByRole("link", { name: "目的地の根拠を見る" });
-    const linkId = link.id;
-    expect(link).toHaveAttribute(
-      "href",
-      "/analytics/series?gameTitleId=gt_momotetsu_2&focusMatchId=match-12&view=drivers#metric-destination-outcome",
-    );
-    await user.click(link);
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "目的地到着と順位" })).toHaveFocus(),
-    );
-    expect(router.state.location.hash).toBe("#metric-destination-outcome");
-    await act(async () => router.navigate(-1));
-    expect(screen.getByRole("button", { name: "ぽんたのほかの仮説" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
-    expect(document.getElementById(linkId)).toHaveFocus();
+    const choice = screen.getByRole("tab", { name: "ぽんた" });
+    await user.click(choice);
+    await waitFor(() => expect(choice).toHaveAttribute("aria-selected", "true"));
+    expect(choice).toHaveFocus();
     expect(router.state.location.search).toBe(initialUrl.slice(initialUrl.indexOf("?")));
     await act(async () => router.navigate(-1));
     expect(screen.getByText("試合一覧")).toBeInTheDocument();
@@ -203,10 +272,8 @@ describe("series analysis section navigation", () => {
   });
 
   it("finishes arrival when the current body becomes ready", async () => {
-    const user = userEvent.setup();
     const gate = createDeferred<void>();
-    await setup({ gate: gate.promise });
-    await user.click(primaryEvidenceLink());
+    await setup({ gate: gate.promise, url: `${initialUrl}&view=drivers#metric-revenue-outcome` });
     const heading = await screen.findByRole("heading", { name: "物件収益と最終順位" });
     expect(heading).not.toHaveFocus();
     await act(async () => gate.resolve());
@@ -216,8 +283,7 @@ describe("series analysis section navigation", () => {
   it("waits for the current body and cancels arrival when the user moves to another control", async () => {
     const user = userEvent.setup();
     const gate = createDeferred<void>();
-    await setup({ gate: gate.promise });
-    await user.click(primaryEvidenceLink());
+    await setup({ gate: gate.promise, url: `${initialUrl}&view=drivers#metric-revenue-outcome` });
     const heading = await screen.findByRole("heading", { name: "物件収益と最終順位" });
     expect(heading).not.toHaveFocus();
     await user.click(screen.getByRole("button", { name: "別の操作" }));

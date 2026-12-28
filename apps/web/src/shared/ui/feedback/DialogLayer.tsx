@@ -37,6 +37,8 @@ export type DialogLayerProps = SharedLayerProps & {
   dismissible: boolean;
   headerStatus?: ReactNode | undefined;
   footer?: ReactNode | undefined;
+  finalFocus?: ComponentProps<typeof BaseDialog.Popup>["finalFocus"];
+  initialFocus?: ComponentProps<typeof BaseDialog.Popup>["initialFocus"];
 };
 
 /**
@@ -114,6 +116,8 @@ export function DialogLayer({
   dismissible,
   footer,
   headerStatus,
+  finalFocus,
+  initialFocus = true,
   popupClassName,
   surfaceClassName,
   title,
@@ -150,7 +154,8 @@ export function DialogLayer({
           {...exitSnapshotProps}
           className={cn(dialogPopupClassName, !isPresent && "pointer-events-none", popupClassName)}
           data-exit-snapshot={isPresent ? undefined : ""}
-          initialFocus={true}
+          finalFocus={finalFocus}
+          initialFocus={initialFocus}
           render={
             <m.div
               animate={dialogVisible}

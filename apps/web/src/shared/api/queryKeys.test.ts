@@ -84,13 +84,19 @@ describe("shared query keys", () => {
     { change: "update", invalidate: invalidateAfterMatchUpdated },
     { change: "delete", invalidate: invalidateAfterMatchDeleted },
   ])(
-    "invalidates changed results and resets only the affected live contexts on $change",
+    "resets all reviews and only the affected match contexts on $change",
     async ({ change, invalidate }) => {
       const client = createTestQueryClient();
       const params = { artifactId: "artifact-1", gameTitleId: "gt-1", matchId: "match-1" };
       const affected = [
         seriesAnalysisKeys.matchContext(params),
         seriesAnalysisKeys.matchContext({ ...params, seasonMasterId: "season-1" }),
+        seriesAnalysisKeys.review({ gameTitleId: "gt-1", artifactId: "artifact-1" }),
+        seriesAnalysisKeys.review({
+          gameTitleId: "gt-1",
+          artifactId: "artifact-2",
+          seasonMasterId: "season-1",
+        }),
       ];
       const unaffected = seriesAnalysisKeys.matchContext({ ...params, matchId: "match-2" });
       const detail = matchKeys.detail("match-1");

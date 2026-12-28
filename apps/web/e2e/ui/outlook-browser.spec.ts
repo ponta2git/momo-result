@@ -42,7 +42,7 @@ test("retains an edited outlook within comparison and resets it after match-list
   await goal.press("Enter");
 
   const outlookUrl = page.url();
-  await page.getByRole("link", { name: "ぽんたの行動仮説を見る" }).click();
+  await page.getByRole("link", { name: "ぽんたの次戦に向けた考察を見る" }).click();
   await expect(page).toHaveURL(
     (url) =>
       url.pathname === "/analytics/series" &&
@@ -53,7 +53,7 @@ test("retains an edited outlook within comparison and resets it after match-list
   );
   const personalHeading = page
     .locator("#review-member-member_ponta")
-    .getByRole("heading", { name: "ぽんた", exact: true });
+    .getByRole("heading", { name: /ぽんたの次戦に向けて/u });
   await expect(personalHeading).toBeFocused();
   await expect(personalHeading).toBeInViewport();
   await page.goBack();

@@ -195,6 +195,14 @@ export function useSeriesAnalysisLocationState({
       commitSelectionChange({ kind: "view", view }, updateOptions),
     [commitSelectionChange],
   );
+  const updateReviewMember = useCallback(
+    (memberId: string) =>
+      commitSelectionChange(
+        { kind: "view", view: "review" },
+        { displayHash: `#review-member-${encodeURIComponent(memberId)}` },
+      ),
+    [commitSelectionChange],
+  );
   const updateOwnerMetric = useCallback(
     (ownerMetric: OwnerMetricId) =>
       commitSelectionChange({ kind: "ownerMetric", ownerMetric }, { displayHash: "#metric-owner" }),
@@ -244,6 +252,7 @@ export function useSeriesAnalysisLocationState({
       updateSeasonMasterId,
       updateView,
       updateOwnerMetric,
+      updateReviewMember,
       updateExpectedRankGapMember,
       updateOutlookMember,
       updateOutlookPair,

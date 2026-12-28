@@ -1,14 +1,18 @@
 import { useLocation, useNavigationType } from "react-router";
 
+import type { ConfirmMatchResponse } from "@/shared/api/matches";
 import type { MatchRecordMethod } from "@/shared/navigation/matchLinks";
 
-/**
- * The confirm flow hands the detail page one fact: this visit is the moment the match was
- * confirmed, recorded with the given method. Router state carries it on the pushed history entry.
- */
+export type InsightReceipt =
+  | NonNullable<ConfirmMatchResponse["insightReservation"]>
+  | "not_reserved"
+  | "unknown";
+
+/** A receipt describes the committed operation, never a request to run on arrival. */
 export type ConfirmedArrival = {
   readonly matchId: string;
   readonly recordedWith: MatchRecordMethod;
+  readonly insightReservation?: InsightReceipt | undefined;
 };
 
 export function confirmedArrivalState(arrival: ConfirmedArrival) {
@@ -30,6 +34,18 @@ export function readConfirmedArrival(
     "recordedWith" in arrival &&
     (arrival.recordedWith === "ocr" || arrival.recordedWith === "manual")
   ) {
+    if (arrival.recordedWith === "ocr" && "insightReservation" in arrival) {
+      const receipt = arrival.insightReservation;
+      if (
+        receipt === "reserved" ||
+        receipt === "included" ||
+        receipt === "unavailable" ||
+        receipt === "not_reserved" ||
+        receipt === "unknown"
+      ) {
+        return { matchId, recordedWith: "ocr", insightReservation: receipt };
+      }
+    }
     return { matchId, recordedWith: arrival.recordedWith };
   }
   return undefined;

@@ -9,6 +9,7 @@ import { getAuthMe } from "@/shared/api/auth";
 import type { AuthMeResponse } from "@/shared/api/auth";
 import { getCsrfToken, setCsrfToken } from "@/shared/api/csrfTokenStore";
 import type { NotificationSettings } from "@/shared/api/notificationSettings";
+import { seriesAnalysisKeys } from "@/shared/api/queryKeys";
 import {
   adminLoginAccountsQueryOptions,
   gameTitlesQueryOptions,
@@ -157,13 +158,19 @@ describe("authorization", () => {
       client.fetchQuery(scope),
     ]);
 
+    const insights = seriesAnalysisKeys.insightOverview(analysisArtifact.gameTitleId);
+    const settlements = seriesAnalysisKeys.settlements({ state: "unknown" });
+    client.setQueryData(insights, { targets: 16 });
+    client.setQueryData(settlements, { items: [] });
     role = "operator";
     await authorization.recheck();
     await waitFor(() => {
+      expect(client.getQueryData(settlements)).toBeUndefined();
       expect(client.getQueryData(accounts.queryKey)).toBeUndefined();
       expect(client.getQueryData(notifications.queryKey)).toBeUndefined();
     });
     expect(client.getQueryData(overview.queryKey)).toBe(overviewData);
+    expect(client.getQueryData(insights)).toEqual({ targets: 16 });
     expect(client.getQueryData(radar.queryKey)).toBe(radarData);
     expect(authorization.can("admin")).toBe(false);
     expect(authorization.can("operations")).toBe(true);
@@ -172,6 +179,7 @@ describe("authorization", () => {
     await authorization.recheck();
     await waitFor(() => {
       expect(client.getQueryData(overview.queryKey)).toBeUndefined();
+      expect(client.getQueryData(insights)).toBeUndefined();
       expect(client.getQueryData(radar.queryKey)).toBeUndefined();
     });
     expect(client.getQueryData(masters.queryKey)).toBe(masterData);

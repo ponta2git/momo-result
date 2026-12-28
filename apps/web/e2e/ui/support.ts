@@ -17,6 +17,7 @@ import {
 } from "../../src/test/msw/achievementFixtures";
 import { incidentMastersSeed, mswState } from "../../src/test/msw/fixtures";
 import { makeSeriesAnalysisStatus } from "../../src/test/msw/seriesAnalysisFixtures";
+import { makeSeriesInsightAdminOverview } from "../../src/test/msw/seriesInsightAdminFixtures";
 import { confirmedContext, confirmedMatchIds } from "./fixtures/records";
 
 export { expect };
@@ -66,6 +67,14 @@ export const test = base.extend<{ mockedApi: void }>({
         }),
       );
       const readResponses: Record<string, unknown> = {
+        "/api/admin/series-analysis/insights": makeSeriesInsightAdminOverview(),
+        "/api/analytics/series-comparison/v2/insight-reservation": {
+          available: false,
+          targets: 0,
+          maxMicros: 0,
+          pendingReservation: false,
+          generating: false,
+        },
         "/api/auth/me": {
           accountId: "account_ponta",
           csrfToken: "dev",

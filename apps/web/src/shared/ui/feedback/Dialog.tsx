@@ -5,7 +5,7 @@ import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { AlertDialogLayer, DialogLayer } from "@/shared/ui/feedback/DialogLayer";
-import type { AlertDialogLayerProps } from "@/shared/ui/feedback/DialogLayer";
+import type { AlertDialogLayerProps, DialogLayerProps } from "@/shared/ui/feedback/DialogLayer";
 
 type DialogBaseProps = {
   backdropClassName?: string | undefined;
@@ -20,6 +20,8 @@ type DialogBaseProps = {
 };
 
 type DialogProps = DialogBaseProps & {
+  finalFocus?: DialogLayerProps["finalFocus"];
+  initialFocus?: DialogLayerProps["initialFocus"];
   footer?: ReactNode | undefined;
   headerStatus?: ReactNode | undefined;
   busy?: boolean | undefined;
@@ -81,8 +83,10 @@ export function Dialog({
   contentClassName,
   description,
   dismissible = true,
+  finalFocus,
   footer,
   headerStatus,
+  initialFocus,
   onOpenChange,
   open,
   popupClassName,
@@ -113,8 +117,10 @@ export function Dialog({
             contentClassName={contentClassName}
             description={description}
             dismissible={canDismiss}
+            finalFocus={finalFocus}
             footer={footer}
             headerStatus={headerStatus}
+            initialFocus={initialFocus}
             key="dialog-layer"
             popupClassName={popupClassName}
             surfaceClassName={surfaceClassName}

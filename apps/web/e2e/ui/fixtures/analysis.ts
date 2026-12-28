@@ -21,18 +21,19 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     gameTitleId,
     inputRevision: "1",
   };
+  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
     mapMasterId,
-    matchCount: 1,
+    matchCount: reviewFixture.scope.matchCount,
     seasonMasterId,
   };
   const optionsFixture = makeSeriesAnalysisOptions();
   optionsFixture.defaultGameTitleId = gameTitleId;
   optionsFixture.titles = [
     {
-      confirmedMatchCount: 1,
+      confirmedMatchCount: analysisScope.matchCount,
       displayName: gameTitleName,
       gameTitleId,
       maps: [{ displayName: "E2Eマップ", mapMasterId }],
@@ -64,12 +65,25 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     });
     recentRankEntry.targetCount = 20;
   }
-  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
-  const expandedReviewHypothesis = reviewFixture.playbookByPlayer[0]?.secondaryCards[0];
-  if (!expandedReviewHypothesis)
-    throw new Error("review navigation fixture requires a secondary card");
+  for (const player of reviewFixture.players) {
+    const citation = (player.current ?? player.previous?.reading)?.citations[0];
+    const example = citation?.examples[0];
+    if (example) Object.assign(example, { matchId, matchIndex: 1 });
+    if (player.memberId === "member_eu" && citation && example) {
+      // The same victory is compared against two different losses.
+      const loss = citation.examples[1];
+      if (!loss) throw new Error("missing comparison game");
+      citation.examples = [
+        example,
+        { ...loss, kind: "support", matchId: "match-5", matchIndex: 5, value: 1 },
+        { ...example, kind: "counter" },
+        { ...loss, value: 4 },
+      ];
+    }
+    if (player.previous) player.previous.artifact.gameTitleId = gameTitleId;
+  }
   const matchContextFixture = makeSeriesAnalysisMatchContext();
   matchContextFixture.artifact = artifact;
   matchContextFixture.matchId = matchId;
@@ -181,7 +195,6 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
 
   return {
     analysisScope,
-    expandedReviewHypothesis,
     failCalculation: () => {
       statusPhase = "failed";
     },

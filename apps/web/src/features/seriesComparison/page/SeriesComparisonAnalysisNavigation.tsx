@@ -18,8 +18,9 @@ type AnalysisViewDefinition = {
 
 type PurposeId = "analysis" | "review" | "outlook";
 
+const revenueOutcomeId = "metric-revenue-outcome";
 const destinationOutcome = { id: "metric-destination-outcome", label: "目的地と順位" };
-const strategyScatter = { id: "metric-strategy-scatter", label: "試合ごとの資産と収益" };
+const holdSections = [{ id: revenueOutcomeId, label: "物件収益と最終順位" }, destinationOutcome];
 
 const analysisViews = [
   {
@@ -38,9 +39,9 @@ const analysisViews = [
     label: "勝因候補",
     sections: [
       { id: "metric-money", label: "資産の残し方" },
-      { id: "metric-revenue-outcome", label: "物件収益と勝ち" },
+      { id: revenueOutcomeId, label: "物件収益と勝ち" },
       destinationOutcome,
-      strategyScatter,
+      { id: "metric-strategy-scatter", label: "試合ごとの資産と収益" },
       { id: "metric-expected-rank-gap", label: "見込みとの差" },
     ],
   },
@@ -195,7 +196,7 @@ export function HoldAnalysisLinks() {
     <nav aria-label={label}>
       <h4 className={contentText.heading}>{label}</h4>
       <ul className="flex flex-wrap gap-x-4">
-        <SectionLinks sections={[strategyScatter, destinationOutcome]} search={`?${search}`} />
+        <SectionLinks sections={holdSections} search={`?${search}`} />
       </ul>
     </nav>
   );

@@ -628,6 +628,14 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
         assert_eq!(result.answer.get("status"), Some(&json!("hold")));
         assert_eq!(result.answer.get("holdRefs"), Some(&json!([id])));
         assert!(result.answer.get("actions").is_none());
+        if id == "H5" {
+            let check = result
+                .answer
+                .get("check")
+                .and_then(Value::as_str)
+                .ok_or(PrepareError::Evidence)?;
+            assert!(check.contains("銀次") && check.contains("入賞") && check.contains("下位"));
+        }
     }
     assert!(
         held.validate(held.binding(), &json!({"ref":"fake"}))

@@ -23,25 +23,6 @@ const fn invalid(field: &'static str, code: &'static str) -> Rejection {
 // Keep the follow-up test on the exact same population and split. In
 // particular, finishing ahead of one opponent is not the podium split.
 fn follow_up(id: &str, source: &Source) -> String {
-    let Some(metric) = source.metric else {
-        return "次の開催後に、この条件に当てはまる試合の順位の内訳をもう一度確かめます。".into();
-    };
-    let measure = metric.label();
-    let review = match source.input.get("reason").and_then(Value::as_str) {
-        Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
-        Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
-        Some("omit") => "一つの開催を外しても同じ向きか確かめます。",
-        Some("action" | "opponent" | "attribution") if id.starts_with(['X', 'Y', 'Z']) => {
-            "相手より本人の変化幅が大きいかも確認します。"
-        }
-        Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
-        _ => "",
-    };
-    if id.starts_with(['X', 'Y', 'Z']) {
-        return format!(
-            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。{review}"
-        );
-    }
     let games = match id {
         "H1" => "物件収益が上位だった試合",
         "H2" | "N-S" => "目的地に着かなかった試合",
@@ -58,6 +39,33 @@ fn follow_up(id: &str, source: &Source) -> String {
     } else {
         "入賞したときと下位のとき"
     };
+    let Some(metric) = source.metric else {
+        if source
+            .input
+            .get("reason")
+            .is_some_and(|reason| reason == "undefined")
+        {
+            return "次の開催後は、番手別の平均順位から、最も苦戦した番手を一つに絞れるか確かめます。".into();
+        }
+        return format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。");
+    };
+    let measure = metric.label();
+    let paired = id.starts_with(['X', 'Y', 'Z']);
+    let review = match source.input.get("reason").and_then(Value::as_str) {
+        Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
+        Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
+        Some("omit") => "一つの開催を外しても同じ向きか確かめます。",
+        Some("action" | "opponent" | "attribution") if paired => {
+            "相手より本人の変化幅が大きいかも確認します。"
+        }
+        Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
+        _ => "",
+    };
+    if paired {
+        return format!(
+            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。{review}"
+        );
+    }
     let mut check = format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。");
     check.push_str(review);
     if matches!(id, "P-S" | "N-S") && source.usage == EvidenceUse::Action {

@@ -96,6 +96,12 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   def configure(command: Configure, actor: AccountId)(using PostgresIdentities)
       : ConnectionIO[Either[AppError, Controls]] =
     (for
+      // Match the Worker writer gate before locking the title. A running batch
+      // may still be committing when the administrator asks us to stop it.
+      _ <- EitherT.liftF(
+        sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
+          .whenA(!command.dispatchEnabled)
+      )
       account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
       current <- EitherT.liftF(PostgresSeriesInsightOverview.controls(title))
@@ -112,7 +118,40 @@ private[postgres] object PostgresSeriesInsightAdminOps:
         AppError.Conflict("The active insight configuration is unsupported.")
       )
       saved <- EitherT.liftF(saveControls(command, title, account))
+      _ <- EitherT.liftF(
+        cancelUnsent(title, account).whenA(flags.dispatchEnabled && !saved.dispatchEnabled)
+      )
     yield saved).value
+
+  // Make the stop durable even if dispatch resumes before the next scan. Leave
+  // waiting requests for admission and in-flight calls for the Worker's settlement.
+  // Each cancelled attempt releases its own reservation through the ledger trigger.
+  private def cancelUnsent(title: UUID, actor: UUID): ConnectionIO[Unit] =
+    sql"""
+      WITH stopped AS (
+        UPDATE series_insight_attempts a SET status = 'cancelled', charged_micros = 0,
+          lease_id = NULL, lease_until = NULL, finished_at = clock_timestamp()
+        FROM series_insight_batches b
+        WHERE b.game_title_id = $title AND b.status = 'running' AND a.batch_id = b.id
+          AND a.status IN ('queued','leased')
+        RETURNING a.id
+      )
+      INSERT INTO series_insight_events(id,game_title_id,actor_id,attempt_id,code)
+      SELECT gen_random_uuid(), $title, $actor, id, 'dispatch_revoked' FROM stopped
+    """.update.run *> sql"""
+      WITH terminal AS (
+        SELECT b.id, CASE
+          WHEN bool_and(a.status = 'succeeded') THEN 'succeeded'
+          WHEN bool_or(a.status = 'succeeded') THEN 'partial'
+          WHEN bool_and(a.status = 'cancelled') THEN 'cancelled'
+          ELSE 'failed' END AS outcome
+        FROM series_insight_batches b JOIN series_insight_attempts a ON a.batch_id = b.id
+        WHERE b.game_title_id = $title AND b.status = 'running'
+        GROUP BY b.id HAVING NOT bool_or(a.status IN ('queued','leased','sending'))
+      )
+      UPDATE series_insight_batches b SET status = t.outcome, finished_at = clock_timestamp()
+      FROM terminal t WHERE b.id = t.id
+    """.update.run.void
 
   private def saveControls(command: Configure, title: UUID, actor: UUID): ConnectionIO[Controls] =
     import command.*

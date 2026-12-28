@@ -125,6 +125,81 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         )
     }
 
+  test("stopping dispatch fences a concurrent batch even when immediately re-enabled"):
+    withLedger {
+      val batch = UUID.randomUUID()
+      for
+        initial <- ready
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        pending <- request(fill(initial), admin, "b" * 64).map(assertRight)
+        stop = manual.copy(expectedVersion = initial.controls.version, dispatchEnabled = false)
+        // The Worker has taken its writer lock but has not yet reserved any money.
+        result <- commitWhileBlocked(
+          xa => sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique.transact(xa),
+          configure(stop, admin),
+          xa => xa.rawTrans.apply(startBatch(accepted.requestId, batch, 3, "overall")),
+        )
+        stopped = assertRight(result._2)
+        _ <- configure(manual.copy(expectedVersion = stopped.version), admin).map(assertRight)
+        resumed <- overview
+        waiting <-
+          sql"SELECT status FROM series_insight_requests WHERE id = ${pending.requestId}::uuid"
+            .query[String].unique.transact(transactor)
+        events <- sql"""
+          SELECT count(DISTINCT a.id) FROM series_insight_attempts a
+          JOIN series_insight_events e ON e.attempt_id = a.id
+          WHERE a.batch_id = $batch AND a.status = 'cancelled' AND e.code = 'dispatch_revoked'
+        """.query[Long].unique.transact(transactor)
+        // Only the provider call already in flight can post a charge.
+        _ <-
+        (sql"""
+          UPDATE series_insight_attempts SET status = 'failed', charged_micros = 12000,
+            failure_code = 'dispatch_revoked', lease_id = NULL, lease_until = NULL, finished_at = now()
+          WHERE batch_id = $batch AND status = 'sending'
+        """.update.run *> sql"""
+          UPDATE series_insight_batches SET status = 'failed', finished_at = now() WHERE id = $batch
+        """.update.run).transact(transactor)
+        settled <- overview
+      yield
+        assertEquals(waiting, "ready")
+        assertEquals(events, 2L)
+        assertEquals(resumed.latestBatch.map(_.status), Some("running"))
+        assertEquals(resumed.inProgress, 1)
+        assertEquals(resumed.budget.reservedMicros, 140000L)
+        assertEquals(settled.latestBatch.map(_.cancelled), Some(2))
+        assertEquals(settled.budget.reservedMicros, 0L)
+        assertEquals(settled.budget.spentMicros, 12000L)
+    }
+
+  test("a stopped batch without a call in flight closes and releases its budget immediately"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId)
+        _ <- sql"""
+          UPDATE series_insight_attempts SET status = 'succeeded', charged_micros = 12000,
+            lease_id = NULL, lease_until = NULL, finished_at = now() WHERE status = 'sending'
+        """.update.run.transact(transactor)
+        // Pausing intake alone must leave the accepted work intact.
+        paused <- configure(
+          manual.copy(expectedVersion = initial.controls.version, manualEnabled = false),
+          admin
+        ).map(assertRight)
+        busy <- overview
+        _ <- configure(
+          manual.copy(expectedVersion = paused.version, dispatchEnabled = false),
+          admin
+        ).map(assertRight)
+        stopped <- overview
+      yield
+        assertEquals(busy.inProgress, 31)
+        assertEquals(stopped.latestBatch.map(_.status), Some("partial"))
+        assertEquals(stopped.latestBatch.map(_.cancelled), Some(31))
+        assertEquals(stopped.budget.reservedMicros, 0L)
+        assertEquals(stopped.budget.spentMicros, 12000L)
+    }
+
   test("an unsupported configuration still allows shutdown but never accepts or enables work"):
     withLedger {
       for

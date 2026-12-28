@@ -17,53 +17,18 @@ pub(super) fn fold(value: &str) -> String {
         .collect()
 }
 
-pub(super) struct DisplayNames {
-    subject: String,
-    opponents: BTreeSet<String>,
-}
-
-impl DisplayNames {
-    pub(super) fn new(target: &Target) -> Result<Self, PrepareError> {
-        if target.names.len() != 4 {
-            return Err(PrepareError::Scope);
-        }
-        let mut opponents = target
-            .names
-            .values()
-            .map(|s| fold(s))
-            .collect::<BTreeSet<_>>();
-        if opponents.len() != 4 || opponents.contains("") {
-            return Err(PrepareError::Scope);
-        }
-        let display = target
-            .names
-            .get(&target.subject)
-            .ok_or(PrepareError::Scope)?;
-        let subject = fold(display);
-        opponents.remove(&subject);
-        Ok(Self { subject, opponents })
+pub(super) fn check(target: &Target) -> Result<(), PrepareError> {
+    let labels = target
+        .names
+        .values()
+        .map(|s| fold(s))
+        .collect::<BTreeSet<_>>();
+    if target.names.len() != 4
+        || !target.names.contains_key(&target.subject)
+        || labels.len() != 4
+        || labels.contains("")
+    {
+        return Err(PrepareError::Scope);
     }
-
-    // Consume the longest matching name, including the subject, so a shorter
-    // opponent name cannot be cited for part of another player's name.
-    pub(super) fn opponents_in<'a>(
-        &'a self,
-        words: &'a str,
-    ) -> impl Iterator<Item = (usize, &'a str)> {
-        let mut end = 0;
-        words.char_indices().filter_map(move |(start, _)| {
-            if start < end {
-                return None;
-            }
-            let tail = words.get(start..)?;
-            let name = self
-                .opponents
-                .iter()
-                .chain([&self.subject])
-                .filter(|name| tail.starts_with(name.as_str()))
-                .max_by_key(|name| name.len())?;
-            end = start + name.len();
-            (name != &self.subject).then_some((start, name.as_str()))
-        })
-    }
+    Ok(())
 }

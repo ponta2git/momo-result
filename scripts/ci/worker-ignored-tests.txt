@@ -43,3 +43,5 @@ ocr ocr::control::integration_tests::real_postgres_preserves_ocr_fencing_and_bou
 e2e ocr::e2e_runtime::controlled_worker_process
 measurement series_analysis::artifact::tests::measures_full_batch_with_outlook
 measurement outlook::tests::maximum_input_title_facts_are_bounded
+measurement insight::audit::tests::replay_local
+measurement insight::facts::tests::randomized_schedule

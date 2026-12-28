@@ -1,0 +1,258 @@
+//! The scope of a claim is fixed by its reference. Each allowed reference
+//! owns one proposition, a reader-facing explanation and a bounded projection
+//! of the same measurements. No threshold depends on a player's display name.
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use super::{
+    EvidenceUse, Map, MatchContext, Metric, PrepareError, Snapshot, Target,
+    context::Player,
+    evidence::{condition::condition, rows},
+};
+
+mod comparison;
+mod condition;
+mod decision;
+mod outcomes;
+mod shop;
+#[cfg(test)]
+mod tests;
+
+use comparison::{Comparison, Delta};
+pub(super) use condition::Condition;
+use condition::Record;
+use decision::{Decision, Peers};
+use outcomes::Baseline;
+#[cfg(test)]
+pub(super) use shop::expected_gap;
+#[cfg(test)]
+pub(super) use tests::fixture;
+
+type Result<T> = std::result::Result<T, PrepareError>;
+const BAD: PrepareError = PrepareError::Evidence;
+
+pub(super) struct Fact {
+    pub(super) input: Value,
+    pub(super) statement: String,
+    pub(super) detail: String,
+    pub(super) usage: EvidenceUse,
+    pub(super) metric: Option<Metric>,
+    pub(super) citation: Option<Value>,
+}
+
+fn opponents(target: &Target) -> impl Iterator<Item = (&'static str, &str, &str)> {
+    target
+        .names
+        .iter()
+        .filter(|(id, _)| **id != target.subject)
+        .zip(["X", "Y", "Z"])
+        .map(|((id, display), alias)| (alias, id.as_str(), display.as_str()))
+}
+
+// A candidate is either a previously ranked standard condition, one of the
+// published head-to-head metrics, or a fixed (never searched) shop contrast.
+struct Candidate<'a> {
+    id: &'a str,
+    label: &'a str,
+    metric: Option<Metric>,
+    opponent: Option<&'a str>,
+    order: Option<u8>,
+    published: Option<&'a Value>,
+}
+
+impl Candidate<'_> {
+    fn eligible(&self) -> bool {
+        self.opponent.is_some()
+            || self.published.is_none_or(|row| {
+                matches!(
+                    row.get("status").and_then(Value::as_str),
+                    Some("primary" | "secondary" | "common")
+                )
+            })
+    }
+
+    // A publication is validated before preparation. Also reconcile the new
+    // supplement against the published groups before joining their citations.
+    fn reconcile(&self, counts: Option<[u32; 2]>, measured: Option<&Comparison>) -> Result<()> {
+        let Some(row) = self.published else {
+            return Ok(());
+        };
+        if measured.is_some_and(|comparison| !comparison.agrees_with(row, self.opponent.is_some()))
+        {
+            return Err(BAD);
+        }
+        let number = |path| row.pointer(path).and_then(Value::as_u64);
+        let groups = if self.opponent.is_some() {
+            [number("/ahead/matchCount"), number("/behind/matchCount")]
+        } else if row.get("reason").is_some() {
+            [number("/positiveCount"), number("/negativeCount")]
+        } else {
+            [number("/positive/count"), number("/negative/count")]
+        };
+        if groups != counts.map_or([None, None], |pair| pair.map(|n| Some(u64::from(n)))) {
+            return Err(BAD);
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        target: &Target,
+        snapshot: Snapshot<'_>,
+        baseline: &Baseline<'_>,
+    ) -> Result<Fact> {
+        let condition = Condition::freeze(self.id, snapshot.contexts, &target.subject, self.order)?;
+        let records = condition.records(snapshot.contexts, &target.subject, self.opponent, None)?;
+        let defined = !matches!(condition, Condition::Order(None));
+        let counts = if defined {
+            let n = records.iter().filter(|r| r.positive).count();
+            Some([
+                u32::try_from(n).map_err(|_err| BAD)?,
+                u32::try_from(records.len() - n).map_err(|_err| BAD)?,
+            ])
+        } else {
+            None
+        };
+        let measured = self
+            .metric
+            .map(|m| Comparison::measure(snapshot.contexts, &target.subject, &records, m))
+            .transpose()?;
+        let comparison = measured.as_ref();
+        let delta = comparison.and_then(|c| c.all.delta());
+        self.reconcile(counts, comparison)?;
+        let decision = Decision::decide(self, comparison, &records, counts);
+        let peers = Peers::assess(self, target, snapshot, comparison, decision)?;
+        let mut input = json!({
+            "metric":self.metric.map(Metric::key),"counts":counts,
+            "contrast":delta.map(Delta::value),"reason":decision.code(),
+            "use":decision.usage()==EvidenceUse::Action,"personal":peers.personal,
+        });
+        let fields = input.as_object_mut().ok_or(BAD)?;
+        let mut detail = baseline.describe(condition, &records, fields);
+        if let (Some(c), Some(metric)) = (comparison, self.metric) {
+            c.explain(fields, &mut detail, metric, self.opponent.is_some());
+            peers.explain(fields, &mut detail, metric);
+        }
+        baseline.append(self.id, target, &records, fields, &mut detail)?;
+        let citation = if self.published.is_none() {
+            Some(shop::citation(
+                target,
+                snapshot.contexts,
+                self.id,
+                self.label,
+                &records,
+                delta.map(Delta::value),
+            )?)
+        } else {
+            None
+        };
+        detail.push(decision.reason().into());
+        let statement = decision.statement(self, &peers, comparison);
+        Ok(Fact {
+            input,
+            statement,
+            detail: detail.join("\n"),
+            usage: decision.usage(),
+            metric: self.metric,
+            citation,
+        })
+    }
+}
+
+pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<BTreeMap<String, Fact>> {
+    let baseline = Baseline::new(target, snapshot)?;
+    let mut facts = BTreeMap::new();
+    let mut add = |candidate: Candidate<'_>| -> Result<()> {
+        let fact = candidate.evaluate(target, snapshot, &baseline)?;
+        if facts.insert(candidate.id.to_owned(), fact).is_some() {
+            return Err(BAD);
+        }
+        Ok(())
+    };
+    let player = rows(snapshot.review, "playbookByPlayer")?
+        .iter()
+        .find(|row| {
+            row.pointer("/player/memberId").and_then(Value::as_str) == Some(&target.subject)
+        })
+        .ok_or(BAD)?;
+    for item in rows(player, "comparisons")?
+        .iter()
+        .chain(rows(player, "uncompared")?)
+    {
+        let (id, label) = condition(item)?;
+        let order = item
+            .get("playOrder")
+            .and_then(Value::as_u64)
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_err| BAD)?;
+        let chosen = item
+            .get("metrics")
+            .and_then(Value::as_array)
+            .and_then(|metrics| {
+                metrics
+                    .iter()
+                    .find(|row| row.get("decision").is_some_and(|d| d == "selected"))
+            });
+        add(Candidate {
+            id,
+            label,
+            metric: chosen.map(Metric::parse).transpose()?,
+            opponent: None,
+            order,
+            published: Some(item),
+        })?;
+    }
+    for (alias, other, display) in opponents(target) {
+        let pair = rows(snapshot.review, "opponentComparisons")?
+            .iter()
+            .find(|row| {
+                row.get("subjectMemberId").and_then(Value::as_str) == Some(&target.subject)
+                    && row.get("opponentMemberId").and_then(Value::as_str) == Some(other)
+            })
+            .ok_or(BAD)?;
+        for row in rows(pair, "metrics")? {
+            let metric = Metric::parse(row)?;
+            add(Candidate {
+                id: &format!("{alias}-{}", metric.key()),
+                label: display,
+                metric: Some(metric),
+                opponent: Some(other),
+                order: None,
+                published: Some(row),
+            })?;
+        }
+    }
+    for (id, label) in [
+        ("P-S", "全試合でのカード売り場停車回数"),
+        ("N-S", "目的地に着かなかった試合でのカード売り場停車回数"),
+    ] {
+        add(Candidate {
+            id,
+            label,
+            metric: Some(Metric::Shop),
+            opponent: None,
+            order: None,
+            published: None,
+        })?;
+    }
+    Ok(facts)
+}
+
+/// Re-evaluate only the previously chosen comparison on the following event.
+#[cfg(test)]
+pub(super) fn contrast(
+    contexts: &[MatchContext],
+    subject: &str,
+    opponent: Option<&str>,
+    condition: Condition,
+    metric: Metric,
+    previous_rank: Option<u8>,
+) -> Result<Option<f64>> {
+    let records = condition.records(contexts, subject, opponent, previous_rank)?;
+    Ok(Comparison::measure(contexts, subject, &records, metric)?
+        .all
+        .delta()
+        .map(Delta::value))
+}

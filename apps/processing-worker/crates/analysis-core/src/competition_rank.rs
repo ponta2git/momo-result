@@ -13,6 +13,21 @@ pub(super) struct Standing {
 }
 
 impl Standing {
+    pub(super) fn of(target: i32, values: impl Iterator<Item = i32>) -> Self {
+        let mut standing = Self {
+            higher: 0,
+            equal: 0,
+        };
+        for value in values {
+            match value.cmp(&target) {
+                std::cmp::Ordering::Greater => standing.higher += 1,
+                std::cmp::Ordering::Equal => standing.equal += 1,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        standing
+    }
+
     pub(super) fn average(self) -> f64 {
         1.0 + f64::from(self.higher) + (f64::from(self.equal) - 1.0) / 2.0
     }
@@ -50,18 +65,10 @@ pub(super) fn calculate_by_match<'a>(
     let mut competition_ranks = BTreeMap::new();
     for player_matches_in_match in player_matches_by_match.into_values() {
         for player_match in &player_matches_in_match {
-            let target_value = metric_value(player_match);
-            let mut standing = Standing {
-                higher: 0,
-                equal: 0,
-            };
-            for other in &player_matches_in_match {
-                match metric_value(other).cmp(&target_value) {
-                    std::cmp::Ordering::Greater => standing.higher += 1,
-                    std::cmp::Ordering::Equal => standing.equal += 1,
-                    std::cmp::Ordering::Less => {}
-                }
-            }
+            let standing = Standing::of(
+                metric_value(player_match),
+                player_matches_in_match.iter().map(|row| metric_value(row)),
+            );
             // The input validator bounds the whole title to 100,000 rows,
             // and an individual game to four.
             competition_ranks.insert(

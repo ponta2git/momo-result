@@ -27,6 +27,21 @@ async fn real_postgres_rebuilds_the_same_insight_for_each_published_target() -> 
     let (title, artifact) = fixture::publish(&mut client, &url).await?;
     let estimates = prepare(&mut client, artifact, None, inspect).await?;
     verify_statement_timeout(&mut client).await?;
+    // A matching title revision alone must never authorize a join to
+    // another version of an individual match.
+    let changed = client.transaction().await?;
+    changed
+        .execute(
+            "UPDATE matches SET analysis_revision=analysis_revision+1 WHERE game_title_id=$1",
+            &[&title],
+        )
+        .await?;
+    let (published, _) = publication(&changed, artifact, Phase::Admission).await?;
+    assert!(matches!(
+        scope::prepare(&changed, published, "overall", None, inspect).await,
+        Err(MaterialError::Invalid)
+    ));
+    changed.rollback().await?;
     verify_dispatch(&mut client, title, artifact, &estimates).await?;
     verify_additions(&mut client, title, artifact).await?;
     verify_map(&mut client, title, artifact, &estimates).await?;
@@ -114,11 +129,13 @@ async fn verify_dispatch(
         } else {
             "東西合計"
         };
-        let others = estimates
+        let mut others = estimates
             .iter()
             .filter(|(k, id, _)| k == &scope && *id != member)
             .map(|(_, id, _)| *id)
             .collect::<Vec<_>>();
+        // Repeated members in a batched dispatch still get exactly one input.
+        others.push(member);
         let item = pending
             .take(client, title, artifact, &scope, member, &others)
             .await?;
@@ -240,6 +257,9 @@ async fn verify_map(
         .await?;
     assert_eq!(binding, cold.prepared.binding());
     let other = *others.first().ok_or("second map player")?;
+    let combined = Pending::default()
+        .take(client, title, artifact, "overall", *member, &[])
+        .await?;
     client
         .execute(
             "UPDATE map_masters SET name = '西日本編' WHERE game_title_id = $1",
@@ -254,6 +274,10 @@ async fn verify_map(
     assert!(
         !sibling.labels.matches(&tx, key).await?,
         "do not send cached labels after a rename"
+    );
+    assert!(
+        !combined.labels.matches(&tx, "overall").await?,
+        "combined scope still uses the map axes"
     );
     tx.commit().await?;
     // A different batch must build fresh inputs even with the same artifact and scope.

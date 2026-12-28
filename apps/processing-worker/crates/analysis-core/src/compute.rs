@@ -16,7 +16,7 @@ use crate::{
 
 mod aggregate;
 mod drilldown;
-mod examples;
+pub(crate) mod examples;
 mod grouping;
 mod match_context;
 mod metrics;

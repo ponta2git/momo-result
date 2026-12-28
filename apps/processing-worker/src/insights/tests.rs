@@ -295,10 +295,7 @@ impl Context<'_> {
     }
 
     async fn verify_delivery(&self, client: &mut Client) -> TestResult {
-        let valid = json!({
-            "reviews":[{"condition":"H5","refs":["H5"],"verdict":"保留","judgment":"まだ慎重に試す段階です。","caveat":"条件の偏りがあります。"}],
-            "answer":{"status":"hold","hold":"この条件での比較材料が足りません。","holdRefs":["H5"],"check":"次に被害の有無を確認します。"}
-        });
+        let valid = json!({"ref":"H5","presentation":"single"});
         let mut pending = material::Pending::default();
         for _ in 0..16 {
             self.generate(&valid, &mut pending).await?;

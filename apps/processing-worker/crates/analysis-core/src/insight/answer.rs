@@ -43,19 +43,29 @@ fn follow_up(id: &str, source: &Source) -> String {
     } else {
         "入賞したときと下位のとき"
     };
+    let reason = source.input.get("reason").and_then(Value::as_str);
     let Some(metric) = source.metric else {
-        if source
-            .input
-            .get("reason")
-            .is_some_and(|reason| reason == "undefined")
-        {
-            return "次の開催後は、番手別の平均順位から、最も苦戦した番手を一つに絞れるか確かめます。".into();
-        }
-        return format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。");
+        return match reason {
+            Some("undefined") => {
+                "次の開催後は、番手別の平均順位から、最も苦戦した番手を一つに絞れるか確かめます。"
+                    .into()
+            }
+            Some("excluded") => {
+                let outcome = if id == "H1" {
+                    "優勝率"
+                } else {
+                    "平均順位"
+                };
+                format!(
+                    "次の開催後は、{games}と選択範囲全体で本人の{outcome}を比べます。{groups}で違いの出る指標があるかも見直します。"
+                )
+            }
+            _ => format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。"),
+        };
     };
     let measure = metric.label();
     let paired = paired(id);
-    let review = match source.input.get("reason").and_then(Value::as_str) {
+    let review = match reason {
         Some("slice") => "同じ内訳でも比べ、全体と結果が食い違う間は判断を保留します。",
         Some("within" | "no_event") => "両方の試合がある開催に絞っても、同じ結果が続くかを見ます。",
         Some("omit") => "開催を一つずつ外しても、同じ結果になるか確かめます。",
@@ -81,7 +91,9 @@ fn follow_up(id: &str, source: &Source) -> String {
         check.push_str(match id {
             "H2" | "N-S" => "到着した試合でも同じように停車回数を比べます。",
             "H7" => "到着しなかった試合でも同じように停車回数を比べます。",
-            _ => "到着の有無でさらに分けても、停車回数が多いのは同じ側か確かめます。",
+            _ if paired && metric == Metric::Minus => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が少ないかを見ます。",
+            _ if paired => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が多いかを見ます。",
+            _ => "到着の有無でさらに分け、それぞれで同じように停車回数を比べます。",
         });
     }
     check

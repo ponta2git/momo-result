@@ -381,11 +381,20 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
         if shop {
             assert!(why.contains("直行") && why.contains("最後の手番"));
             assert!(why.contains("新しい目的地") && why.contains("全員の位置"));
+            assert!(prose(&single, "headline")?.contains("売り場に寄る前"));
+            assert!(prose(first, "when")?.contains("直行でも間に合わず"));
+            assert!(prose(first, "switch")?.contains("直行"));
+            assert!(prose(second, "switch")?.contains("3人とも離れ"));
+            assert_ne!(first.get("switch"), second.get("switch"));
+            assert!(!prose(second, "concession")?.contains("最後のカード"));
         } else {
             assert!(why.contains("最終手番") && why.contains("追加収益") && why.contains("決算後"));
             assert!(why.contains("同じ物件") && why.contains("誰かが先着"));
             assert!(prose(first, "choose")?.contains("移動カードの予算"));
             assert!(prose(second, "choose")?.contains("購入資金を残し"));
+            assert!(prose(first, "when")?.contains("独占を待つ利点がない"));
+            assert!(prose(first, "switch")?.contains("独占"));
+            assert!(prose(&single, "alternative")?.contains("手持ちだけで届く"));
         }
     }
     Ok(())
@@ -435,10 +444,56 @@ fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
     assert!(prose(avoid, "choose")?.contains("近道を見送り"));
     assert!(prose(avoid, "switch")?.contains("援助金が必要"));
     let condition = prose(rush, "when")?;
-    assert!(condition.contains("次の手番も残り") && condition.contains("下位を避ける"));
+    assert!(
+        condition.contains("次の手番も残り")
+            && condition.contains("下位回避")
+            && condition.contains("逆転優勝")
+    );
     assert!(condition.contains("援助金が必要") && condition.contains("移動費"));
-    assert!(prose(rush, "switch")?.contains("援助金が要らなくなったら"));
+    let stop = prose(rush, "switch")?;
+    for change in [
+        "援助金が要らなくなったら",
+        "遠回りで間に合う",
+        "近道でも先着できそうにない",
+        "移動費や次の手番",
+    ] {
+        assert!(stop.contains(change), "missing stop condition: {change}");
+    }
+    let trade = render(&p, "H7", "tradeoff")?.answer;
+    let shared = trade
+        .pointer("/actions/0/when")
+        .and_then(Value::as_str)
+        .ok_or("situation")?;
+    assert_eq!(trade.pointer("/actions/1/when"), Some(&json!(shared)));
+    assert!(shared.contains("物件") && shared.contains("移動費"));
+    assert!(!shared.contains("援助金が必要"));
+    assert!(prose(avoid, "switch")?.contains("見込んだ収益が減って"));
     assert!(prose(&branch, "check")?.contains("到着しなかった試合"));
     assert!(prose(&branch, "reasoning")?.contains("旧目的地は追いません"));
+    Ok(())
+}
+
+#[test]
+fn post_match_checks_keep_the_original_split_and_metric() -> Test {
+    let mut data = fixture(8, 4);
+    let no_metric = player(&data, 0)?;
+    let both = source(&no_metric, "H2")?;
+    assert_eq!(both.metric, None);
+    assert_eq!(both.input.get("reason"), Some(&json!("excluded")));
+    assert_eq!(both.input.get("counts"), Some(&json!([16, 16])));
+    let hold = render(&no_metric, "H2", "single")?.answer;
+    let check = prose(&hold, "check")?;
+    assert!(check.contains("目的地に着かなかった試合") && check.contains("平均順位"));
+    assert!(!check.contains("何戦あるか"));
+
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            row.incidents.minus_station = 2 * i32::from(row.rank > 2);
+        }
+    }
+    let p = player(&data, 0)?;
+    let minus = render(&p, "X-M", "branch")?.answer;
+    let check = prose(&minus, "check")?;
+    assert!(check.contains("同じ相手より上位") && check.contains("停車回数が少ない"));
     Ok(())
 }

@@ -240,6 +240,7 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     assert_ne!(remaining.get("reasoning"), personal.get("reasoning"));
     assert_eq!(remaining.get("actions"), personal.get("actions"));
     assert!(prose(&paired, "check")?.contains("同じ相手"));
+    assert!(prose(&paired, "check")?.contains("変化幅"));
     assert!(!prose(&remaining, "check")?.contains("同じ相手"));
     assert_ne!(paired.get("reasoning"), remaining.get("reasoning"));
     let stationary = player(&original, 1)?;
@@ -266,8 +267,17 @@ fn personal_evidence_transfers_with_records_and_shared_evidence_stays_shared() -
     for row in &mut common.player_matches {
         row.incidents.card_shop = i32::from(row.rank <= 2);
     }
-    let shared = proposal(&player(&common, 0)?, "P-S")?;
+    let everyone = player(&common, 0)?;
+    assert_eq!(
+        everyone
+            .request()
+            .input
+            .pointer("/evidence/P-S/facts/commonSupported"),
+        Some(&json!(true))
+    );
+    let shared = proposal(&everyone, "P-S")?;
     assert!(prose(&shared, "observation")?.contains("4人全員"));
+    assert!(prose(&shared, "reasoning")?.contains("共通"));
     assert!(!prose(&shared, "observation")?.contains("ほかの3人"));
     assert_ne!(shared.get("reasoning"), initial.get("reasoning"));
     assert_eq!(shared.get("actions"), initial.get("actions"));
@@ -313,6 +323,65 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
                 .validate(after.binding(), &response)
                 .is_err_and(|r| r.code == "insufficient_evidence")
         );
+    }
+    Ok(())
+}
+
+// Changing only the form must not lose the reasons, the way to tell them
+// apart, the fallback, the post-match comparison or the end of the game.
+// This checks what reaches the reader, not a second tactical simulator.
+#[test]
+fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Test {
+    for (shop, id) in [(true, "N-S"), (false, "X-R")] {
+        let p = player(&topical(shop), 0)?;
+        let branch = render(&p, id, "branch")?.answer;
+        let moves = branch
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or("moves")?;
+        let [first, second] = moves.as_slice() else {
+            return Err("expected two alternatives".into());
+        };
+        let topic = source(&p, id)?.metric.ok_or("metric")?.key();
+        let common = p
+            .request()
+            .input
+            .pointer(&format!("/knowledge/topics/{topic}/tradeoff"))
+            .ok_or("common")?;
+        assert_ne!(first.get("goal"), second.get("goal"));
+        let mut expected = moves.clone();
+        for item in &mut expected {
+            *item.get_mut("when").ok_or("condition")? = common.clone();
+        }
+        let tradeoff = render(&p, id, "tradeoff")?.answer;
+        assert_eq!(tradeoff.get("actions"), Some(&json!(expected)));
+        let list = render(&p, id, "list")?.answer;
+        assert_eq!(list.get("actions"), branch.get("actions"));
+        assert_eq!(render(&p, id, "unexpected-layout")?.answer, list);
+        let single = render(&p, id, "single")?.answer;
+        assert_eq!(single.pointer("/actions/0"), Some(first));
+        assert!(single.pointer("/actions/1").is_none());
+        for key in [
+            "observation",
+            "question",
+            "mechanism",
+            "reasoning",
+            "alternative",
+            "check",
+            "limitations",
+        ] {
+            let body = prose(&branch, key)?;
+            for variant in [&single, &tradeoff, &list] {
+                assert_eq!(prose(variant, key)?, body);
+            }
+        }
+        let why = prose(&single, "reasoning")?;
+        if shop {
+            assert!(why.contains("直行") && why.contains("最後の手番"));
+            assert!(why.contains("新しい目的地") && why.contains("全員の位置"));
+        } else {
+            assert!(why.contains("最終手番") && why.contains("追加収益") && why.contains("決算後"));
+        }
     }
     Ok(())
 }

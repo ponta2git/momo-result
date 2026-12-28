@@ -31,7 +31,9 @@ fn follow_up(id: &str, source: &Source) -> String {
         Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
         Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
         Some("omit") => "一つの開催を外しても同じ向きか確かめます。",
-        Some("opponent" | "attribution") => "どちらの変化幅が大きいかに注目します。",
+        Some("action" | "opponent" | "attribution") if id.starts_with(['X', 'Y', 'Z']) => {
+            "相手より本人の変化幅が大きいかも確認します。"
+        }
         Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
         _ => "",
     };
@@ -58,9 +60,9 @@ fn follow_up(id: &str, source: &Source) -> String {
     };
     let mut check = format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。");
     check.push_str(review);
-    if metric == Metric::Shop && source.usage == EvidenceUse::Action {
+    if matches!(id, "P-S" | "N-S") && source.usage == EvidenceUse::Action {
         check.push_str(
-            "全試合を到着の有無で分け、売り場への停車の有無別に優勝・下位の割合も確認します。",
+            "補足として、到着の有無で分けた両方の群で、売り場への停車別に入賞と下位の割合も確認します。",
         );
     }
     check

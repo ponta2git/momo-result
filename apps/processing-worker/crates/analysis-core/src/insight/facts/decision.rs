@@ -234,9 +234,14 @@ impl Decision {
         if self == Self::Missing {
             return format!("{topic}では{groups}の両方がそろわず、{metric}を比べられません。");
         }
-        if self == Self::Reversed && c.metric == Some(Metric::Shop) && c.id != "H1" {
+        if self == Self::Reversed && c.metric == Some(Metric::Shop) {
+            let comparison = if c.id == "H1" {
+                "優勝したときのほうがそれ以外のときより"
+            } else {
+                "入賞したときのほうが下位のときより"
+            };
             return format!(
-                "{topic}では、入賞したときのほうが下位のときより{metric}が少なめでした。売り場への立ち寄りを増やす提案は見送ります。"
+                "{topic}では、{comparison}{metric}が少なめでした。売り場への立ち寄りを増やす提案は見送ります。"
             );
         }
         format!(

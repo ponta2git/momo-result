@@ -867,3 +867,25 @@ fn signed_labels_preserve_direction_and_the_practical_threshold() {
         assert_eq!(signed(value), text);
     }
 }
+
+#[test]
+fn a_reversed_shop_contrast_keeps_the_actual_win_or_podium_split() {
+    use super::{Candidate, Decision, Metric, Peers};
+
+    // A player with 0, 4, 0 stops when first, second and third has a
+    // negative win contrast but a positive podium contrast. Check the
+    // wording even if standard selection would exclude that driver first.
+    for (id, positive, wrong) in [("H1", "優勝", "入賞"), ("N-S", "入賞", "優勝")] {
+        let candidate = Candidate {
+            id,
+            label: "売り場",
+            metric: Some(Metric::Shop),
+            opponent: None,
+            order: None,
+            published: None,
+        };
+        let statement = Decision::Reversed.statement(&candidate, &Peers::default(), None);
+        assert!(statement.contains(positive) && statement.contains("少なめ"));
+        assert!(!statement.contains(wrong));
+    }
+}

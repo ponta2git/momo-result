@@ -131,7 +131,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
     seedSeason *> configure *>
       request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
 
-  List("review-insight-v2", "review-insight-v4").foreach { previous =>
+  List("review-insight-v2", "review-insight-v4", "review-insight-v5").foreach { previous =>
     test(s"$previous successes keep their charge but cannot be reused or shown after upgrade"):
       previousReadings(previous)
   }

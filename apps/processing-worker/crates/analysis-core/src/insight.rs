@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Shared version of the generation material and the validated reading.
-pub const VERSION: &str = "review-insight-v5";
+pub const VERSION: &str = "review-insight-v6";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

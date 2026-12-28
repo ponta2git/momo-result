@@ -243,7 +243,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
-  List("review-insight-v2", "review-insight-v3", "review-insight-v4").foreach { previous =>
+  List(
+    "review-insight-v2",
+    "review-insight-v3",
+    "review-insight-v4",
+    "review-insight-v5"
+  ).foreach { previous =>
     test(s"$previous retires waiting OCR and manual requests only on restart after full shutdown"):
       restartAfterShutdown(previous)
   }
@@ -276,9 +281,10 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         paused <- overview
         stamp <- sql"SELECT extract(epoch FROM changed_at)::text FROM series_insight_controls"
           .query[String].unique.transact(transactor)
-        // The v4 form already had a release-bound version. Keep the same timestamp.
+        // Since v4 the form version includes the release. Keep the timestamp unchanged.
         legacyVersion =
-          if previous == "review-insight-v4" then Sha256.hexUtf8(s"$previous|$stamp")
+          if previous == "review-insight-v4" || previous == "review-insight-v5" then
+            Sha256.hexUtf8(s"$previous|$stamp")
           else stamp
         stale <- configure(manual.copy(expectedVersion = Some(legacyVersion)), admin)
         resume = manual.copy(expectedVersion = paused.controls.version, ocrEnabled = true)
@@ -306,7 +312,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(paused.pendingRequests, 2)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
-        assertEquals(after, "review-insight-v5")
+        assertEquals(after, "review-insight-v6")
         assertEquals(current.controls, enabled)
         assertEquals(current.pendingRequests, 0)
         assertEquals(current.latestRequestStatus, Some("cancelled"))

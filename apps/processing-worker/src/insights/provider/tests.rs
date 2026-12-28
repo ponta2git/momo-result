@@ -144,7 +144,7 @@ fn only_explicit_known_rates_and_isolated_test_endpoints_are_accepted() -> Resul
 #[test]
 fn does_not_count_or_price_unknown_or_oversized_inputs() {
     let mut request = material();
-    for version in ["review-insight-v4", "unrecognized"] {
+    for version in ["review-insight-v4", "review-insight-v5", "unrecognized"] {
         request.version = version;
         assert!(
             super::bodies(&request).is_none(),

@@ -1,0 +1,181 @@
+import { RefreshCw } from "lucide-react";
+
+import {
+  batchSummary,
+  insufficientBatch,
+  requestStatus,
+} from "@/features/seriesAnalysisAdmin/insightAdminPresentation";
+import { useInsightAdministration } from "@/features/seriesAnalysisAdmin/insightAdminQueryAdapter";
+import { InsightControlsDialog } from "@/features/seriesAnalysisAdmin/InsightControlsDialog";
+import { InsightBudget, InsightGeneration } from "@/features/seriesAnalysisAdmin/InsightGeneration";
+import { SeriesAnalysisSettlementPanel } from "@/features/seriesAnalysisAdmin/SeriesAnalysisSettlementPanel";
+import type { SeriesInsightOverview } from "@/shared/api/seriesInsightAdmin";
+import { inlineActionGroupClass } from "@/shared/ui/actions/actionGroup";
+import { Button } from "@/shared/ui/actions/Button";
+import { cn } from "@/shared/ui/cn";
+import { Notice } from "@/shared/ui/feedback/Notice";
+import { Skeleton } from "@/shared/ui/feedback/Skeleton";
+import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
+import { contentText } from "@/shared/ui/typography";
+
+function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: boolean }) {
+  const { latestBatch, analysisStatus, controls } = data;
+  const status = requestStatus(data);
+  const insufficient = latestBatch && insufficientBatch(latestBatch);
+  return (
+    <div className="grid min-w-0 gap-2 text-pretty tabular-nums">
+      {analysisStatus === "unavailable" ? (
+        <p className={contentText.body}>
+          生成に使える分析がありません。通常分析の公開状況と対象マップを確認してください。
+        </p>
+      ) : data.targets === 0 ? (
+        <p className={contentText.body}>対象の試合がありません。試合を確定すると生成できます。</p>
+      ) : (
+        <div className={cn(contentText.body, "flex flex-wrap gap-x-4 gap-y-1")}>
+          <span>
+            {analysisStatus === "updating" ? "更新後の見込み" : "生成対象"}　{data.targets / 4}条件
+            × 4人（全{data.targets}件）
+          </span>
+          {analysisStatus === "current" && (
+            <>
+              <span>成功済み {data.reusable}件</span>
+              {data.inProgress > 0 ? <span>補充中 {data.inProgress}件</span> : null}
+              {data.blockingUnknown === 0 && !data.rebuildPending ? (
+                <span>未生成・失敗 {data.fill.targets}件</span>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+      {latestBatch ? (
+        <p className={contentText.supporting}>直近の一括処理　{batchSummary(latestBatch)}</p>
+      ) : null}
+      {insufficient ? (
+        <Notice tone="warning" title="直近の処理は予算不足で停止しました">
+          {insufficient}
+        </Notice>
+      ) : null}
+      {data.unknown > 0 ? (
+        <Notice tone="warning" title={`この作品で送信結果が不明な考察が${data.unknown}件あります`}>
+          {admin
+            ? "「結果不明の精算と履歴」で費用を確認してください。"
+            : "管理者に費用の確認を依頼してください。"}
+        </Notice>
+      ) : null}
+      {status ? (
+        <p className={cn(contentText.body, readableTextWidthClass)} role="status">
+          {data.pendingRequests > 0 ? `受付済み${data.pendingRequests}件。 ` : ""}
+          {status}
+        </p>
+      ) : null}
+      {!controls.ocrEnabled ||
+      !controls.manualEnabled ||
+      !controls.dispatchEnabled ||
+      !controls.readingEnabled ? (
+        <p className={cn(contentText.body, readableTextWidthClass)}>
+          {!controls.ocrEnabled && "OCR確定時の予約は停止中です。"}
+          {!controls.manualEnabled && "管理画面での受付は停止中です。"}
+          {!controls.dispatchEnabled && "送信は停止中です。受付済みの依頼は送信の再開を待ちます。"}
+          {!controls.readingEnabled && "戦績比較では考察を非表示にしています。"}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const receipts = {
+  configured: "AI考察の設定を保存しました。",
+  ready: "AI考察の生成を受け付けました。「考察の状態を更新」で進み具合を確認できます。",
+  waiting: "AI考察の生成を受け付けました。通常分析の公開後に生成対象を確定します。",
+};
+
+export function SeriesInsightAdministration({
+  gameTitleId,
+  gameTitleName,
+  active,
+}: {
+  gameTitleId: string;
+  gameTitleName: string;
+  active: boolean;
+}) {
+  const state = useInsightAdministration(gameTitleId, active);
+  const { data, admin } = state;
+  // A newer configuration can still be switched off by an administrator.
+  const canManage = data && (data.supported || data.controls.version !== undefined);
+  return (
+    <section
+      aria-label={`${gameTitleName}のAI考察`}
+      className="grid min-w-0 gap-4 border-y border-border py-6"
+    >
+      <header className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <h2 className={cn(contentText.heading, "min-w-0 text-balance break-words")}>
+          {gameTitleName}のAI考察
+        </h2>
+        <div className={inlineActionGroupClass}>
+          {data && canManage && admin ? (
+            <InsightControlsDialog
+              controls={data.controls}
+              disabled={!state.canConfigure}
+              gameTitleId={gameTitleId}
+              gameTitleName={gameTitleName}
+              supported={data.supported}
+              onSave={(body) => state.submit({ kind: "configure", body })}
+            />
+          ) : null}
+          {canManage || state.error || state.refreshing ? (
+            <Button
+              icon={<RefreshCw />}
+              disabled={state.refreshDisabled}
+              pending={state.refreshing}
+              pendingLabel="考察の状態を更新中"
+              size="sm"
+              variant="secondary"
+              onClick={state.refresh}
+            >
+              考察の状態を更新
+            </Button>
+          ) : null}
+        </div>
+      </header>
+      {state.receipt ? <Notice tone="success">{receipts[state.receipt]}</Notice> : null}
+      {state.error ? (
+        <Notice title="AI考察の状態を確認できません" tone="warning">
+          {data ? "前回取得した内容を表示しています。" : null}
+          「考察の状態を更新」で再度お試しください。通常分析は引き続き操作できます。
+        </Notice>
+      ) : null}
+      {!data && state.refreshing ? <Skeleton className="min-h-32" /> : null}
+      {data?.supported ? (
+        <>
+          <InsightStatus data={data} admin={admin} />
+          <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2 lg:gap-6">
+            <InsightBudget budget={data.budget} />
+            {data.controls.manualEnabled &&
+            data.analysisStatus !== "unavailable" &&
+            data.targets > 0 ? (
+              <InsightGeneration
+                disabled={!state.canRequest}
+                gameTitleId={gameTitleId}
+                gameTitleName={gameTitleName}
+                overview={data}
+                onRequest={(body) => state.submit({ kind: "request", body })}
+              />
+            ) : null}
+          </div>
+        </>
+      ) : data ? (
+        <p className={cn(contentText.body, "text-pretty")}>
+          この作品では現在、AI考察を利用できません。
+        </p>
+      ) : null}
+      {admin && canManage ? (
+        <SeriesAnalysisSettlementPanel
+          active={active}
+          gameTitleId={gameTitleId}
+          gameTitleName={gameTitleName}
+          onSettled={state.refreshBudget}
+        />
+      ) : null}
+    </section>
+  );
+}

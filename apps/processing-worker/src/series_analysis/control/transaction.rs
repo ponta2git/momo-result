@@ -2,7 +2,7 @@ use std::{mem::size_of, time::Duration};
 
 use momo_analysis_core::{canonical, contract::ScopeRef};
 use sha2::{Digest, Sha256};
-use tokio_postgres::{Client, Transaction};
+use tokio_postgres::{Client, Transaction, types::Type};
 
 use super::{
     AttemptMetrics, AttemptOutcome, ClaimedJob, ControlError, RequestOutcome, TransactionEffects,
@@ -122,6 +122,11 @@ pub(super) async fn fulfill_requests(
     claim: &ClaimedJob,
     outcome: RequestOutcome,
 ) -> Result<(), ControlError> {
+    // Only a terminal analysis consumes reservations. A retry or supersession releases the
+    // original request for reassignment, so the reservation can stay attached to its ID.
+    if claim.work_kind == "analysis" {
+        resolve_insight_requests(transaction, claim, outcome).await?;
+    }
     let outcome = outcome.wire();
     transaction
         .execute(
@@ -139,6 +144,39 @@ pub(super) async fn fulfill_requests(
             &[&outcome, &claim.attempt_id],
         )
         .await?;
+    Ok(())
+}
+
+async fn resolve_insight_requests(
+    transaction: &Transaction<'_>,
+    claim: &ClaimedJob,
+    outcome: RequestOutcome,
+) -> Result<(), ControlError> {
+    // An older database has no intake. Only parse the optional SQL once the reservation
+    // lifecycle and intake guards are installed. Do not cache this across a rollout.
+    let available = transaction
+        .query_typed_one(
+            "SELECT count(*) = 2 FROM pg_trigger
+             WHERE tgrelid = to_regclass('public.series_insight_requests')
+               AND tgname IN ('insight_request_guard', 'insight_intake_guard')
+               AND tgenabled IN ('O', 'A')",
+            &[],
+        )
+        .await?
+        .try_get::<_, bool>(0)?;
+    if available {
+        transaction
+            .execute_typed(
+                include_str!("resolve_insight_requests.sql"),
+                &[
+                    (&claim.game_title_id, Type::TEXT),
+                    (&claim.input_revision, Type::INT8),
+                    (&claim.attempt_id, Type::TEXT),
+                    (&(outcome == RequestOutcome::Succeeded), Type::BOOL),
+                ],
+            )
+            .await?;
+    }
     Ok(())
 }
 
@@ -249,7 +287,7 @@ pub(super) async fn bounded_transaction(
         .query_typed_one(
             "SELECT set_config('statement_timeout', $1, true),\
                     set_config('lock_timeout', $1, true)",
-            &[(&timeout, tokio_postgres::types::Type::TEXT)],
+            &[(&timeout, Type::TEXT)],
         )
         .await?;
     Ok(transaction)

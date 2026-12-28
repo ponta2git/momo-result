@@ -8,6 +8,7 @@ private[bootstrap] object AnalysisUseCaseWiring:
   def analysis[F[_]](
       repository: SeriesAnalysisRepository[F]
   ): SeriesAnalysisModule.UseCases[F] = SeriesAnalysisModule.UseCases(
+    insights = SeriesInsightAdministration[F](repository.insights),
     reads = SeriesAnalysisReads[F](repository),
     requestRecalculation = RequestSeriesAnalysisRecalculation[F](repository),
   )

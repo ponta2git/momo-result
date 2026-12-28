@@ -15,7 +15,8 @@ import { contentText, fieldText } from "@/shared/ui/typography";
 
 type SelectOption = { disabled?: boolean | undefined; label: string; value: string };
 type SeriesAnalysisResourceSummary =
-  | Pick<SeriesComparisonAggregate | SeriesComparisonReviewV3, "artifact" | "dataQuality" | "scope">
+  | Pick<SeriesComparisonAggregate, "artifact" | "dataQuality" | "scope">
+  | Pick<SeriesComparisonReviewV3, "artifact" | "scope">
   | SeriesAnalysisOutlookSummary;
 
 export function SeriesAnalysisScopeBar({

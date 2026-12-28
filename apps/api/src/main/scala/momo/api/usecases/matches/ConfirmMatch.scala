@@ -15,6 +15,7 @@ import momo.api.domain.{
   MatchNoteVersion,
   MatchPolicy,
   MatchRecord,
+  OcrLayoutFamily,
   PlayerResult
 }
 import momo.api.errors.AppError
@@ -22,12 +23,14 @@ import momo.api.repositories.{
   EntityReferenceResolver,
   GameTitlesRepository,
   HeldEventsRepository,
+  InsightReservationStatus,
   MapMastersRepository,
   MatchConfirmationRepository,
   MatchConfirmationResult,
   MatchDraftConfirmation,
   MatchDraftsRepository,
   MatchesRepository,
+  OcrInsightReservation,
   SeasonMastersRepository
 }
 import momo.api.usecases.common.{MatchReferenceValidation, ReferenceNormalization}
@@ -52,7 +55,10 @@ final case class ConfirmMatchCommand(
     players: List[PlayerResult.Input],
     noteBody: Option[MatchNoteBody] = None,
     achievements: List[AddMatchAchievement] = Nil,
+    reservation: Option[OcrInsightReservation] = None,
 )
+
+final case class ConfirmedMatch(record: MatchRecord, reservation: Option[InsightReservationStatus])
 
 final class ConfirmMatch[F[_]: Monad](
     heldEvents: HeldEventsRepository[F],
@@ -77,7 +83,7 @@ final class ConfirmMatch[F[_]: Monad](
       command: ConfirmMatchCommand,
       createdBy: AccountId,
       playerMemberId: Option[MemberId],
-  ): F[Either[AppError, MatchRecord]] = ReferenceNormalization.confirm(
+  ): F[Either[AppError, ConfirmedMatch]] = ReferenceNormalization.confirm(
     command,
     references.getOrElse(EntityReferenceResolver.preserve[F])
   )
@@ -87,7 +93,7 @@ final class ConfirmMatch[F[_]: Monad](
       command: ConfirmMatchCommand,
       createdBy: AccountId,
       playerMemberId: Option[MemberId]
-  ): F[Either[AppError, MatchRecord]] = (for
+  ): F[Either[AppError, ConfirmedMatch]] = (for
     allowed <- EitherT.liftF(allowedMemberIds)
     validation <- inputValidation.validate(
       MatchPolicy.Input(
@@ -128,21 +134,38 @@ final class ConfirmMatch[F[_]: Monad](
             EitherT.fromEither[F](validateDraftForConfirm(draft, command.draftRefs))
               .map(_ => Some(draft))
           }
+    _ <- EitherT.fromEither[F](Either.cond(
+      command.reservation.isEmpty || (
+        title.layoutFamily == OcrLayoutFamily.Momotetsu2.wire &&
+          maybeDraft.exists(draft =>
+            draft.gameTitleId.contains(record.gameTitleId) &&
+              draft.ocrDraftIds.nonEmpty &&
+              draft.layoutFamily.forall(value =>
+                OcrLayoutFamily.fromLegacy(value).contains(OcrLayoutFamily.Momotetsu2)
+              )
+          )
+      ),
+      (),
+      AppError.ValidationFailed("reserveInsight requires a matching Momotetsu 2 OCR draft."),
+    ))
     confirmation <- EitherT(
       confirmations.confirm(
         record,
-        maybeDraft.map(MatchDraftConfirmation.from),
+        maybeDraft.map(draft =>
+          MatchDraftConfirmation.from(draft).copy(reservation = command.reservation)
+        ),
         createdAt,
         command.achievements
       )
     )
-    _ <- EitherT.fromEither[F](
+    receipt <- EitherT.fromEither[F](
       confirmation match
-        case MatchConfirmationResult.Confirmed => Right(())
+        case MatchConfirmationResult.Confirmed => Right(None)
+        case MatchConfirmationResult.ConfirmedWithReservation(result) => Right(Some(result))
         case MatchConfirmationResult.DraftSnapshotMismatch =>
           Left(AppError.Conflict("Failed to confirm match from the draft."))
     )
-  yield record).value
+  yield ConfirmedMatch(record, receipt)).value
 
 object ConfirmMatch:
   private def toMatchRecord(

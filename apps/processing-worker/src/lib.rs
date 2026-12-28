@@ -14,6 +14,7 @@ mod cgroup;
 mod cli;
 mod execution;
 mod identity;
+mod insights;
 mod job_lease;
 mod notifications;
 mod ocr;

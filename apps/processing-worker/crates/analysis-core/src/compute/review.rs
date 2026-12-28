@@ -183,6 +183,7 @@ pub(super) fn build(
     players: &[String],
     player_matches_by_member: &PlayerMatchesByMember<'_>,
     data_quality: Option<Value>,
+    groups: &[super::MatchGroup<'_>],
 ) -> Value {
     let revenue_ranks = competition_ranks_by_match(rows, |row| row.revenue_man_yen);
     let mut assessments = players
@@ -229,6 +230,7 @@ pub(super) fn build(
         },
         "commonPlaybookTopics": common_topics.iter().map(common_topic_json).collect::<Vec<_>>(),
         "playbookByPlayer": playbook,
+        "opponentComparisons": super::opponent::build(players, groups, &revenue_ranks),
         "dataQuality": data_quality.unwrap_or_else(|| json!({
             "items": [],
             "summary": { "okCount": 0, "referenceCount": 0, "noTargetCount": 0 },
@@ -834,6 +836,7 @@ mod tests {
             &players,
             &player_matches_by_member,
             data_quality,
+            &crate::compute::group_player_matches(rows),
         )
     }
 

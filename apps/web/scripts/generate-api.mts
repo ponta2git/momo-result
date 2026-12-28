@@ -34,6 +34,14 @@ const envelopeRoots = [
   "SeriesAnalysisStatusResponse",
   "SeriesAnalysisScopeStatusResponse",
 ];
+const insightRoots = [
+  "SeriesInsightReservationEstimate",
+  "SeriesInsightOverview",
+  "SeriesInsightControls",
+  "SeriesInsightAccepted",
+  "SeriesInsightSettlementPage",
+  "SeriesInsightSettlementReceipt",
+];
 const radarRoots = [
   "SeriesPlayerRadarRevisionResponse",
   "SeriesPlayerRadarRevisionListResponse",
@@ -270,6 +278,7 @@ async function generate() {
   const artifacts = artifactContracts(schema);
   const envelopeOutputs = [
     { moduleName: "envelope", roots: envelopeRoots },
+    { moduleName: "insight", roots: insightRoots },
     { moduleName: "radar", roots: radarRoots },
   ].flatMap(({ moduleName, roots }) => {
     const document = envelopeSchemaDocument(schema, roots);

@@ -99,6 +99,12 @@ export function useAnalysisAdminOverviewRead(
         requestedOverviewQuery.refetch(),
         selectedTitleId
           ? queryClient.invalidateQueries({
+              queryKey: seriesAnalysisKeys.insightOverview(selectedTitleId),
+              exact: true,
+            })
+          : undefined,
+        selectedTitleId
+          ? queryClient.invalidateQueries({
               queryKey: seriesPlayerRadarKeys.state(selectedTitleId),
               exact: true,
             })

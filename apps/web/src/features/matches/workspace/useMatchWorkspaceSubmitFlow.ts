@@ -12,6 +12,7 @@ import type { MatchFormValues } from "@/features/matches/workspace/matchFormType
 import type { MatchWorkspaceOperationError } from "@/features/matches/workspace/matchWorkspaceOperationError";
 import type { WorkspaceNoticeTone } from "@/features/matches/workspace/matchWorkspacePanelViews";
 import { useConfirmedDraftRedirect } from "@/features/matches/workspace/useConfirmedDraftRedirect";
+import type { InsightChoice } from "@/features/matches/workspace/useInsightReservation";
 import { useMatchWorkspaceWrites } from "@/features/matches/workspace/useMatchWorkspaceWrites";
 import { formatApiError, normalizeUnknownApiError } from "@/shared/api/problemDetails";
 import type { MatchRecordMethod } from "@/shared/navigation/matchLinks";
@@ -83,23 +84,25 @@ export function useMatchWorkspaceSubmitFlow({
         );
         return;
       }
-      showToast({
-        title:
-          result.kind === "confirm"
-            ? "試合を確定しました"
-            : result.achievementOnly
-              ? "実績の記録を保存しました"
-              : "試合を保存しました",
-        tone: "success",
-      });
       onPersistedSuccess();
       if (result.kind === "confirm") {
+        // A reservation receipt on the detail page already announces the saved match.
+        const insightReservation = recordedWith === "ocr" ? result.insightReservation : undefined;
+        if (!insightReservation) showToast({ title: "試合を確定しました", tone: "success" });
         setConfirmOpen(false);
         navigateAfterSuccess(matchDetailHref(result.matchId), {
-          state: confirmedArrivalState({ matchId: result.matchId, recordedWith }),
+          state: confirmedArrivalState({
+            matchId: result.matchId,
+            recordedWith,
+            insightReservation,
+          }),
         });
         return;
       }
+      showToast({
+        title: result.achievementOnly ? "実績の記録を保存しました" : "試合を保存しました",
+        tone: "success",
+      });
       navigateAfterSuccess(matchDetailHref(result.matchId, matchPublicId), {
         state: { updatedMatchId: result.matchId },
       });
@@ -120,11 +123,17 @@ export function useMatchWorkspaceSubmitFlow({
     },
   });
   const { confirm, cancelDraft, update: updateMatch } = writes;
-  const [, confirmAction, confirmationPending] = useActionState<null, FormData>(async () => {
-    const request = toConfirmMatchRequest(readLatestValues());
-    await confirm(request).catch(() => undefined);
-    return null;
-  }, null);
+  const [, confirmAction, confirmationPending] = useActionState<null, InsightChoice>(
+    async (_, choice) => {
+      const request = toConfirmMatchRequest(readLatestValues());
+      if (recordedWith === "ocr" && request.matchDraftId && choice === "reserve") {
+        request.reserveInsight = true;
+      }
+      await confirm(request, choice !== undefined).catch(() => undefined);
+      return null;
+    },
+    null,
+  );
   const saveChanges = useCallback(
     (latestValues: MatchFormValues) =>
       updateMatch(

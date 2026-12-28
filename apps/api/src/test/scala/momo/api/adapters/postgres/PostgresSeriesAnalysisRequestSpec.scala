@@ -23,8 +23,8 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
   private def seedTitle(id: GameTitleId): IO[Unit] =
     sql"""
       UPDATE series_analysis_release_state
-      SET algorithm_version = 'series-analysis-v21', artifact_schema_version = 15,
-          validation_contract_id = 'series-analysis-artifact-v15-full-validation-v1'
+      SET algorithm_version = 'series-analysis-v23', artifact_schema_version = 16,
+          validation_contract_id = 'series-analysis-artifact-v16-full-validation-v1'
       WHERE singleton_key = 'current'
     """.update.run.transact(transactor) *>
       new PostgresGameTitlesRepository[IO](transactor)
@@ -134,9 +134,9 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
         initial,
         (
           0L,
-          "series-analysis-v21",
-          15,
-          Some("series-analysis-artifact-v15-full-validation-v1"),
+          "series-analysis-v23",
+          16,
+          Some("series-analysis-artifact-v16-full-validation-v1"),
           "initial"
         )
       )
@@ -153,8 +153,8 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
       results <- commitWhileBlocked(
         xa => sql"""
           UPDATE series_analysis_release_state SET algorithm_version = 'promoted-analysis',
-            artifact_schema_version = 15,
-            validation_contract_id = 'series-analysis-artifact-v15-full-validation-v1'
+            artifact_schema_version = 16,
+            validation_contract_id = 'series-analysis-artifact-v16-full-validation-v1'
           WHERE singleton_key = 'current'
         """.update.run.transact(xa),
         new PostgresGameTitlesRepository[IO](transactor).createWithNextDisplayOrder(createdTitle),
@@ -169,8 +169,8 @@ final class PostgresSeriesAnalysisRequestSpec extends IntegrationSuite:
         state,
         (
           "promoted-analysis",
-          15,
-          Some("series-analysis-artifact-v15-full-validation-v1")
+          16,
+          Some("series-analysis-artifact-v16-full-validation-v1")
         )
       )
 

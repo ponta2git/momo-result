@@ -55,7 +55,7 @@ export async function invalidateAfterMatchDeleted(
   await Promise.all([
     invalidateMatchCollections(queryClient),
     invalidateAnalysisState(queryClient),
-    resetMatchContexts(queryClient, matchId),
+    resetRevisionDependentAnalysis(queryClient, matchId),
     queryClient.invalidateQueries({
       queryKey: matchKeys.detailRoot(),
       predicate: (query) =>
@@ -101,7 +101,7 @@ export async function invalidateAfterMatchUpdated(
     queryClient.invalidateQueries({ queryKey: matchKeys.collections() }),
     queryClient.invalidateQueries({ queryKey: heldEventKeys.all() }),
     invalidateAnalysisState(queryClient),
-    resetMatchContexts(queryClient, matchId),
+    resetRevisionDependentAnalysis(queryClient, matchId),
   ]);
 }
 
@@ -124,9 +124,12 @@ export async function invalidateAfterMatchNoteReplaced(
   ]);
 }
 
-/** Live match inclusion must be revalidated after a revision change, including cached exclusions. */
-function resetMatchContexts(queryClient: QueryClient, matchId: string | undefined): Promise<void> {
-  return queryClient.resetQueries({
+async function resetRevisionDependentAnalysis(
+  queryClient: QueryClient,
+  matchId: string | undefined,
+): Promise<void> {
+  // Live inclusion and exclusion depend on the individual match.
+  const context = queryClient.resetQueries({
     queryKey: seriesAnalysisKeys.matchContextRoot(),
     predicate: ({ queryKey }) => {
       const params = queryKey.at(-1);
@@ -139,4 +142,9 @@ function resetMatchContexts(queryClient: QueryClient, matchId: string | undefine
       );
     },
   });
+  // A previous reading depends on every match, including uncited ones.
+  await Promise.all([
+    context,
+    queryClient.resetQueries({ queryKey: seriesAnalysisKeys.reviewRoot() }),
+  ]);
 }

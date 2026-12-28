@@ -42,7 +42,7 @@ describe("MatchConfirmDialog", () => {
         .slice(1)
         .map((row) => within(row).getByRole("rowheader").textContent),
     ).toEqual(["いーゆー", "ぽんた", "あかねまみ", "おーたか"]);
-    expect(within(dialog).getByRole("button", { name: "確定する" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "試合を確定" })).toBeEnabled();
     expect(within(dialog).getByText("終盤のカード交換が決め手")).toBeInTheDocument();
   });
 });

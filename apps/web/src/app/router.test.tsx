@@ -133,7 +133,7 @@ describe("app routing", () => {
     const { router } = renderApp("/matches");
     expect(await screen.findByRole("region", { name: "試合一覧" })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "戦績比較" }));
-    expect(await screen.findByText("収益先行時は目的地0回で終えない。")).toBeVisible();
+    expect(await screen.findByText("先着の見込みが変わるときにカードを切る")).toBeVisible();
     expect(router.state.location.pathname).toBe("/analytics/series");
   });
 

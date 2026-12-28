@@ -17,7 +17,7 @@ import momo.api.config.SeriesAnalysisReadConfig
 import momo.api.domain.*
 import momo.api.domain.ids.{AccountId, GameTitleId}
 import momo.api.errors.AppError
-import momo.api.repositories.SeriesAnalysisRepository
+import momo.api.repositories.{SeriesAnalysisRepository, SeriesInsightRepository}
 
 final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
     transactor: Transactor[F],
@@ -27,6 +27,25 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
 ) extends SeriesAnalysisRepository[F]:
 
   private given PostgresIdentities = identities
+
+  override val insights: SeriesInsightRepository[F] = new SeriesInsightRepository[F]:
+    private def readSnapshot[A](read: ConnectionIO[A]): F[A] =
+      (sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".update.run *> read).transact(
+        transactor
+      )
+
+    def preview(title: GameTitleId, scope: SeriesAnalysisScope) =
+      readSnapshot(PostgresSeriesInsightAdminOps.preview(title, scope))
+    def overview(title: GameTitleId) =
+      readSnapshot(PostgresSeriesInsightAdminOps.overview(title))
+    def settlements(query: SeriesInsightSettlement.Query, actor: AccountId) =
+      readSnapshot(PostgresSeriesInsightSettlements.read(query, actor))
+    def settle(command: SeriesInsightSettlement.Command, actor: AccountId, keyHash: String) =
+      PostgresSeriesInsightSettlements.decide(command, actor, keyHash).transact(transactor)
+    def configure(command: SeriesInsight.Configure, actor: AccountId) =
+      PostgresSeriesInsightAdminOps.configure(command, actor).transact(transactor)
+    def request(command: SeriesInsight.Request, actor: AccountId, keyHash: String) =
+      PostgresSeriesInsightAdminOps.request(command, actor, keyHash).transact(transactor)
 
   override def options: F[Either[AppError, SeriesAnalysisOptions]] =
     PostgresSeriesAnalysisReadOps.options.transact(transactor)
@@ -125,7 +144,9 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
   private def decodeChunk(
       request: SeriesAnalysisChunkRequest
   ): F[Either[AppError, (DecodedSeriesAnalysisChunk, Option[DisplayMetadata])]] = transactChunk(
-    PostgresSeriesAnalysisChunkOps.load(request, readConfig)
+    (if request.kind == SeriesAnalysisChunkKind.Review then
+       sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".update.run.void
+     else ().pure[ConnectionIO]) *> PostgresSeriesAnalysisChunkOps.load(request, readConfig)
   ).flatMap {
     case Left(error) => error.asLeft[(DecodedSeriesAnalysisChunk, Option[DisplayMetadata])].pure[F]
     case Right(loaded) => Async[F].blocking(
@@ -148,7 +169,14 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
         .excludedContext(artifact, loaded.request.scope, matchId, reason).asRight
     case PostgresSeriesAnalysisChunkOps.ChunkMaterial.Stored(row, matchSnapshot) =>
       PostgresSeriesAnalysisChunkCodec
-        .decode(row, loaded.request, readConfig, matchSnapshot.map(_.sourceMatchRevision))
+        .decode(
+          row,
+          loaded.request,
+          readConfig,
+          matchSnapshot.map(_.sourceMatchRevision),
+          loaded.reviewSupported,
+          loaded.readings,
+        )
         .flatMap(PostgresSeriesAnalysisOutlookProjection(_, loaded.request.projection))
         .flatMap(chunk =>
           matchSnapshot.fold(chunk.asRight[AppError])(snapshot =>

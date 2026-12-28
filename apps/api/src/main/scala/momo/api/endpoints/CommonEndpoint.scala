@@ -46,6 +46,10 @@ object CommonEndpoint:
    * Per-request `Idempotency-Key` header used by mutation endpoints to deduplicate retries.
    * Absent value means "pass through, don't dedupe"; non-empty means "store/replay".
    */
-  val idempotencyKeyHeader: EndpointInput[Option[String]] =
-    header[Option[String]](AuthHeaderNames.IdempotencyKey)
+  private val operationKey = header[Option[String]](AuthHeaderNames.IdempotencyKey)
+  val idempotencyKeyHeader: EndpointInput[Option[String]] = operationKey
+
+  /** Keep the missing-key validation inside authenticated logic while documenting a required key. */
+  val requiredIdempotencyKeyHeader: EndpointInput[Option[String]] =
+    operationKey.schema(_.copy(isOptional = false))
 end CommonEndpoint

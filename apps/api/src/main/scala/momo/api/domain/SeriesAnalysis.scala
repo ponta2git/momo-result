@@ -66,7 +66,7 @@ final case class SeriesAnalysisArtifactRef(
     publishedAt: Instant,
     radarBasisCreatedAt: Option[Instant] = None,
     radarBasisAppliedAt: Option[Instant] = None,
-)
+) derives CanEqual
 
 final case class SeriesAnalysisCalculation(
     status: String,

@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod expected_rank_gap;
+mod opponent;
 mod outlook;
 mod owner;
 mod radar;
@@ -50,6 +51,7 @@ pub struct PayloadSetValidator {
 struct ScopeResources {
     aggregate: AggregateReferences,
     review_seen: bool,
+    opponents: opponent::Reconciliation,
     drilldowns: BTreeSet<(String, String)>,
     context_match_ids: BTreeSet<String>,
     context_item_count: u64,
@@ -67,6 +69,7 @@ struct AggregateReferences {
 }
 
 struct ContextReferences<'a> {
+    game: crate::compute::opponent::Game,
     member_ranks: BTreeMap<&'a str, (u64, Option<f64>)>,
     focused_item_ids: BTreeSet<&'a str>,
     sequence: u64,
@@ -110,6 +113,7 @@ enum ResourceReferences<'a> {
         member_ids: BTreeSet<String>,
         match_count: u64,
         evidence: Vec<EvidenceReference>,
+        comparisons: &'a Value,
     },
     Drilldown {
         member_id: String,
@@ -127,7 +131,7 @@ impl ScopeResources {
         &mut self,
         is_overall: bool,
         match_id: String,
-        context: &ContextReferences<'_>,
+        context: ContextReferences<'_>,
     ) -> Result<bool, PayloadError> {
         for evidence in self
             .pending_evidence
@@ -168,6 +172,10 @@ impl ScopeResources {
             .checked_add(u64::try_from(context.member_ranks.len())?)
             .filter(|count| *count <= self.aggregate.item_count)
             .ok_or(PayloadError::ResourceSetMismatch)?;
+        self.opponents.record(context.sequence, context.game)?;
+        if u64::try_from(self.context_match_ids.len())? + 1 == self.aggregate.match_count {
+            self.opponents.verify(&self.aggregate.member_ids)?;
+        }
         if is_overall {
             self.context_periods.insert(
                 match_id.clone(),
@@ -324,6 +332,7 @@ impl PayloadSetValidator {
                     entry.insert(ScopeResources {
                         aggregate,
                         review_seen: false,
+                        opponents: opponent::Reconciliation::default(),
                         drilldowns: BTreeSet::new(),
                         context_match_ids: BTreeSet::new(),
                         context_item_count: 0,
@@ -353,11 +362,16 @@ impl PayloadSetValidator {
                 member_ids,
                 match_count,
                 evidence,
+                comparisons,
             } => {
                 if member_ids != scope.aggregate.member_ids
                     || match_count != scope.aggregate.match_count
                 {
                     return Err(PayloadError::ReferenceMismatch);
+                }
+                scope.opponents.claim(comparisons);
+                if match_count == 0 {
+                    scope.opponents.verify(&scope.aggregate.member_ids)?;
                 }
                 scope.pending_evidence.extend(evidence);
                 !std::mem::replace(&mut scope.review_seen, true)
@@ -381,7 +395,7 @@ impl PayloadSetValidator {
                 scope.drilldowns.insert((member_id, metric_id))
             }
             ResourceReferences::MatchContext { match_id, context } => {
-                scope.record_context(is_overall, match_id, &context)?
+                scope.record_context(is_overall, match_id, context)?
             }
         };
         inserted
@@ -632,7 +646,14 @@ fn validate_review<'a>(
     validate_member_references(payload, &members)?;
     collect_unique_ids(topics, "topicId")?;
     collect_unique_item_ids(payload)?;
+    let comparisons = payload
+        .get("opponentComparisons")
+        .ok_or(PayloadError::InvalidSchema)?;
+    if array(Some(comparisons))?.len() != members.len() * members.len().saturating_sub(1) {
+        return Err(PayloadError::ItemCountMismatch);
+    }
     Ok(ResourceReferences::Review {
+        comparisons,
         member_ids: members.into_iter().map(String::from).collect(),
         match_count,
         evidence,
@@ -735,6 +756,13 @@ fn validate_match_context<'a>(
                 .ok_or(PayloadError::InvalidSchema)
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
+    for player in players {
+        let id = required_string(player.get("memberId"))?;
+        let order = required_u64(player.get("playOrder"))?;
+        if !focused_ids.contains(format!("play-order:{id}:{order}").as_str()) {
+            return Err(PayloadError::ReferenceMismatch);
+        }
+    }
     let minimum_focused_count = players.len().saturating_mul(2);
     let maximum_focused_count = players.len().saturating_mul(12).saturating_add(1);
     if players.len() > 4
@@ -759,6 +787,10 @@ fn validate_match_context<'a>(
     Ok(ResourceReferences::MatchContext {
         match_id: String::from(match_id),
         context: ContextReferences {
+            game: opponent::game(
+                players,
+                usize::try_from(required_u64(match_value.get("eventIndex"))?)?,
+            )?,
             member_ranks,
             focused_item_ids: focused_ids,
             sequence: required_u64(match_value.get("matchIndex"))?,
@@ -1458,7 +1490,7 @@ mod tests {
         )));
         let review = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v7.json"
+            "review-payload-v8.json"
         )));
         let drilldown = fixture(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
@@ -1502,7 +1534,7 @@ mod tests {
     fn assert_invalid_review_fields(replacements: impl IntoIterator<Item = (&'static str, Value)>) {
         let review: Value = serde_json::from_str(include_str!(concat!(
             "../../../../../docs/schemas/fixtures/series-analysis/",
-            "review-payload-v7.json"
+            "review-payload-v8.json"
         )))
         .unwrap_or_else(|error| panic!("review fixture is not JSON: {error}"));
         for (path, replacement) in replacements {
@@ -1643,6 +1675,102 @@ mod tests {
             )?;
         }
         validator.finish()
+    }
+
+    #[test]
+    fn swapped_turns_do_not_match_the_focused_items() {
+        let resources = compute_all(&input(8));
+        let mut changed = overall_resource(
+            &resources,
+            &ComputedResourceKind::MatchContext {
+                match_id: "match-1".into(),
+            },
+        );
+        for (path, order) in [
+            ("/match/players/0/playOrder", 2),
+            ("/match/players/1/playOrder", 1),
+        ] {
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = Value::from(order);
+        }
+        assert!(matches!(
+            validate_with_replacement(&resources, &changed),
+            Err(PayloadError::ReferenceMismatch)
+        ));
+    }
+
+    #[test]
+    fn opponent_comparisons_are_reconciled_with_saved_games() {
+        let resources = compute_all(&input(8));
+        let review = overall_resource(&resources, &ComputedResourceKind::Review);
+        assert_eq!(
+            review
+                .payload
+                .get("opponentComparisons")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(12)
+        );
+        for (path, value) in [
+            (
+                "/opponentComparisons/0/opponentMemberId",
+                Value::from("member-3"),
+            ),
+            (
+                "/opponentComparisons/0/metrics/0/ahead/matchCount",
+                Value::from(7),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/metricId",
+                Value::from("cardShop"),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/contrast",
+                Value::from(13.0),
+            ),
+            (
+                "/opponentComparisons/0/metrics/1/support/behind/matchIndex",
+                Value::from(1),
+            ),
+        ] {
+            let mut changed = review.clone();
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = value;
+            assert!(
+                matches!(
+                    validate_with_replacement(&resources, &changed),
+                    Err(PayloadError::ReferenceMismatch)
+                ),
+                "{path}"
+            );
+        }
+        for (path, value) in [
+            ("/match/players/0/destinationCount", Value::from(99)),
+            ("/match/players/0/revenueRank", Value::from(1.5)),
+            ("/match/eventIndex", Value::from(3)),
+        ] {
+            let mut changed = overall_resource(
+                &resources,
+                &ComputedResourceKind::MatchContext {
+                    match_id: "match-1".into(),
+                },
+            );
+            *changed
+                .payload
+                .pointer_mut(path)
+                .unwrap_or_else(|| panic!("missing {path}")) = value;
+            assert!(
+                matches!(
+                    validate_with_replacement(&resources, &changed),
+                    Err(PayloadError::ReferenceMismatch)
+                ),
+                "{path}"
+            );
+        }
     }
 
     #[test]

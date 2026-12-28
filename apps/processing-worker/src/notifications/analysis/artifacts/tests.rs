@@ -78,7 +78,7 @@ fn notification_reader_requires_the_current_attested_format() {
         validation_contract_id: Some(ARTIFACT_VALIDATION_CONTRACT_ID.to_owned()),
     };
     assert!(current_publication(&identity));
-    for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16] {
+    for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17] {
         identity.artifact_schema_version = version;
         assert!(!current_publication(&identity));
     }
@@ -94,6 +94,7 @@ fn notification_reader_requires_the_current_attested_format() {
         Some("series-analysis-artifact-v12-full-validation-v1"),
         Some("series-analysis-artifact-v13-full-validation-v1"),
         Some("series-analysis-artifact-v14-full-validation-v1"),
+        Some("series-analysis-artifact-v15-full-validation-v1"),
         Some("unknown"),
     ] {
         identity.validation_contract_id = contract.map(str::to_owned);

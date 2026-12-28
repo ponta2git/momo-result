@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api/matchDrafts";
 import type { MatchDetailResponse } from "@/shared/api/matches";
 import { isCancelableDraftStatus } from "@/shared/domain/draftStatus";
+import { parseLayoutFamily } from "@/shared/domain/ocr";
 import { recordExitHref } from "@/shared/navigation/matchLinks";
 import { matchDetailHref } from "@/shared/navigation/publicIdentifiers";
 
@@ -62,6 +63,28 @@ export function buildMatchWorkspaceView({
   const confirmedDraftLoaded =
     mode !== "edit" && !useSampleDrafts && Boolean(confirmedDraftDestination(draftDetail));
   const selectedHeldEvent = heldEvents.find((event) => event.id === values.heldEventId);
+  const selectedGameTitle = gameTitles.find((item) => item.id === values.gameTitleId);
+  const { gameTitleId, mapMasterId, seasonMasterId } = values;
+  // Any player who can confirm the matching OCR draft can reserve. Manual entry,
+  // samples, and a changed title must never offer the paid operation.
+  const insightScope =
+    mode === "review" &&
+    !useSampleDrafts &&
+    !confirmedDraftLoaded &&
+    draftDetail &&
+    draftDetail.matchDraftId === values.matchDraftId &&
+    draftDetail.gameTitleId === gameTitleId &&
+    parseLayoutFamily(selectedGameTitle?.layoutFamily) === "momotetsu_2" &&
+    (draftDetail.layoutFamily === undefined ||
+      parseLayoutFamily(draftDetail.layoutFamily) === "momotetsu_2") &&
+    (draftDetail.totalAssetsDraftId ||
+      draftDetail.revenueDraftId ||
+      draftDetail.incidentLogDraftId) &&
+    gameTitleId &&
+    mapMasterId &&
+    seasonMasterId
+      ? { gameTitleId, mapMasterId, seasonMasterId }
+      : undefined;
 
   return {
     exitHref:
@@ -88,7 +111,8 @@ export function buildMatchWorkspaceView({
           return descriptor ? [descriptor] : [];
         })
       : [],
-    selectedGameTitle: gameTitles.find((item) => item.id === values.gameTitleId),
+    insightScope,
+    selectedGameTitle,
     selectedHeldEvent,
     selectedMap: maps.find((item) => item.id === values.mapMasterId),
     selectedSeason: seasons.find((item) => item.id === values.seasonMasterId),

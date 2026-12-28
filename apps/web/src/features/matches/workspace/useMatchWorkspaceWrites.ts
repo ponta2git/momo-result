@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
+import type { InsightReceipt } from "@/features/matches/confirmedArrival";
 import { invalidateAchievementReads } from "@/shared/api/achievementQueryOptions";
 import { addMatchAchievements } from "@/shared/api/achievements";
 import {
@@ -20,7 +21,8 @@ import { assertDefined } from "@/shared/lib/invariant";
 
 type WriteKind = "confirm" | "update" | "cancelDraft";
 type SavedWrite =
-  | { kind: "confirm" | "update"; matchId: string; achievementOnly?: boolean }
+  | { kind: "confirm"; matchId: string; insightReservation: InsightReceipt | undefined }
+  | { kind: "update"; matchId: string; achievementOnly?: boolean }
   | { kind: "cancelDraft" };
 type FailedWrite =
   | { kind: "confirm"; error: unknown; draftId: string | undefined }
@@ -36,7 +38,7 @@ type WriteEvents = {
 export function useMatchWorkspaceWrites(events: WriteEvents): {
   cancelDraft: (draftId: string) => Promise<void>;
   cancelDraftPending: boolean;
-  confirm: (request: ConfirmMatchRequest) => Promise<void>;
+  confirm: (request: ConfirmMatchRequest, reservationShown: boolean) => Promise<void>;
   pending: boolean;
   update: (
     matchId: string | undefined,
@@ -62,17 +64,24 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
     queryClient.removeQueries({ queryKey: matchKeys.draft.detail(draftId) });
   };
   const confirm = useMutation({
+    retry: false,
     onMutate: () => events.started("confirm"),
-    mutationFn: (request: ConfirmMatchRequest) =>
+    mutationFn: ({ request }: { request: ConfirmMatchRequest; reservationShown: boolean }) =>
       runIdempotentMutation(idempotencyKeys, "matchWorkspace.confirmMatch", request, (options) =>
         confirmMatch(request, options),
       ),
-    onSuccess: (response, request) => {
+    onSuccess: (response, { request, reservationShown }) => {
       if (request.matchDraftId) retireDraft(request.matchDraftId);
       void invalidateAfterMatchConfirmed(queryClient, "none");
-      events.saved({ kind: "confirm", matchId: response.matchId });
+      events.saved({
+        kind: "confirm",
+        matchId: response.matchId,
+        insightReservation:
+          response.insightReservation ??
+          (request.reserveInsight ? "unknown" : reservationShown ? "not_reserved" : undefined),
+      });
     },
-    onError: (error, request) =>
+    onError: (error, { request }) =>
       events.failed({ kind: "confirm", error, draftId: request.matchDraftId }),
   });
   const update = useMutation({
@@ -141,8 +150,8 @@ export function useMatchWorkspaceWrites(events: WriteEvents): {
   const { mutateAsync: cancelRequest } = cancel;
   const { mutate: updateRequest } = update;
   const confirmMatchRequest = useCallback(
-    async (request: ConfirmMatchRequest) => {
-      await confirmRequest(request);
+    async (request: ConfirmMatchRequest, reservationShown: boolean) => {
+      await confirmRequest({ request, reservationShown });
     },
     [confirmRequest],
   );

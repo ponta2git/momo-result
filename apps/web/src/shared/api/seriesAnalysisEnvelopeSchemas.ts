@@ -4,6 +4,8 @@ import type { ContractValidator } from "@/shared/api/seriesAnalysisContractDecod
 
 const loadEnvelope = () =>
   import("@/shared/api/generatedContracts/series-analysis-envelope-validators.generated");
+const loadInsight = () =>
+  import("@/shared/api/generatedContracts/series-analysis-insight-validators.generated");
 const loadRadar = () =>
   import("@/shared/api/generatedContracts/series-analysis-radar-validators.generated");
 
@@ -59,4 +61,20 @@ export const decodePlayerRadarRevisionList = envelopeDecoder(
 export const decodePlayerRadarRevisionDetail = envelopeDecoder(
   "SeriesPlayerRadarRevisionDetailResponse",
   loadRadar,
+);
+
+export const decodeSeriesInsightReservationEstimate = envelopeDecoder(
+  "SeriesInsightReservationEstimate",
+  loadInsight,
+);
+export const decodeSeriesInsightOverview = envelopeDecoder("SeriesInsightOverview", loadInsight);
+export const decodeSeriesInsightControls = envelopeDecoder("SeriesInsightControls", loadInsight);
+export const decodeSeriesInsightAccepted = envelopeDecoder("SeriesInsightAccepted", loadInsight);
+export const decodeSeriesInsightSettlementPage = envelopeDecoder(
+  "SeriesInsightSettlementPage",
+  loadInsight,
+);
+export const decodeSeriesInsightSettlementReceipt = envelopeDecoder(
+  "SeriesInsightSettlementReceipt",
+  loadInsight,
 );

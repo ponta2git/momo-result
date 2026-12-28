@@ -53,7 +53,7 @@ pub(super) fn aggregate(
     let rank_distribution = rank_distribution(players, player_matches_by_member);
     let recent_ranks = recent_ranks(players, player_matches_by_member);
     let trends = trends(players, player_matches_by_member);
-    let head_to_head = head_to_head(players, rows);
+    let head_to_head = head_to_head(players, groups);
     let momentum = momentum_switch(players, player_matches_by_member);
     let performance = performance_profiles(players, player_matches_by_member);
     let asset_styles = asset_style_profiles(players, player_matches_by_member, rows);

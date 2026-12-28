@@ -22,7 +22,11 @@ function startsWith(key: QueryKey, prefix: QueryKey) {
 }
 
 function queryPermission(key: QueryKey): ManagementPermission | undefined {
-  if (startsWith(key, adminAccountKeys.all()) || startsWith(key, notificationSettingsKeys.all()))
+  if (
+    startsWith(key, adminAccountKeys.all()) ||
+    startsWith(key, notificationSettingsKeys.all()) ||
+    startsWith(key, seriesAnalysisKeys.settlementsRoot())
+  )
     return "admin";
   if (
     startsWith(key, seriesAnalysisKeys.adminRoot()) ||

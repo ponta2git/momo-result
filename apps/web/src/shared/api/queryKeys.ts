@@ -123,15 +123,21 @@ export const seriesAnalysisKeys = {
     ["series-analysis", "artifact", "v3", "outlook-examples", "http-v1", params] as const,
   aggregate: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "aggregate", "http-v5", params] as const,
-  review: (params: unknown) => ["series-analysis", "artifact", "v3", "review", params] as const,
+  reviewRoot: () => ["series-analysis", "artifact", "v3", "review"] as const,
+  review: (params: unknown) => [...seriesAnalysisKeys.reviewRoot(), "read-result", params] as const,
   drilldown: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "drilldown", params] as const,
   matchContextRoot: () => ["series-analysis", "artifact", "v3", "match-context"] as const,
   matchContext: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "match-context", "http-v3", params] as const,
-  adminRoot: () => ["series-analysis", "admin", "overview"] as const,
+  adminRoot: () => ["series-analysis", "admin"] as const,
   adminOverview: (gameTitleId: string | undefined) =>
-    ["series-analysis", "admin", "overview", gameTitleId ?? "default"] as const,
+    [...seriesAnalysisKeys.adminRoot(), "overview", gameTitleId ?? "default"] as const,
+  insightRoot: () => [...seriesAnalysisKeys.adminRoot(), "insights"] as const,
+  insightOverview: (gameTitleId: string) =>
+    [...seriesAnalysisKeys.insightRoot(), gameTitleId] as const,
+  settlementsRoot: () => [...seriesAnalysisKeys.adminRoot(), "settlements"] as const,
+  settlements: (params: unknown) => [...seriesAnalysisKeys.settlementsRoot(), params] as const,
 };
 
 export const seriesPlayerRadarKeys = {

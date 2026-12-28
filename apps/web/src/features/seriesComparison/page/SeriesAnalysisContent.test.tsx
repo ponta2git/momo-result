@@ -85,8 +85,8 @@ describe("SeriesAnalysisContent", () => {
     const review = makeSeriesAnalysisReview();
     const { rerender } = renderContent(reviewBundle(review));
     const purpose = screen.getByRole("tab", { name: "次戦に備える" });
-    await user.click(screen.getByRole("button", { name: "根拠・注意・試合後の確認" }));
-    expect(screen.getByRole("dialog", { name: "根拠・注意・試合後の確認" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+    expect(screen.getByRole("dialog", { name: "根拠と反例" })).toBeInTheDocument();
     rerender(
       reviewBundle({
         ...review,
@@ -140,16 +140,17 @@ describe("SeriesAnalysisContent", () => {
     expect(screen.getByRole("link", { name: "第13戦の試合結果を見る" })).toBeInTheDocument();
   });
 
-  it("links review artifacts without presentation metadata to local evidence sections", () => {
-    renderContent(reviewBundle(makeFourPlayerSeriesAnalysisReview()));
-    const links = screen.getAllByRole("link", { name: "物件収益の根拠を見る" });
-    expect(links).toHaveLength(4);
-    for (const link of links) {
-      expect(link).toHaveAttribute(
-        "href",
-        "/analytics/series?gameTitleId=gt_momotetsu_2&view=drivers#metric-revenue-outcome",
-      );
-    }
+  it("selects the player from the outlook link even when a reading is not available", () => {
+    const review = makeFourPlayerSeriesAnalysisReview();
+    review.players = review.players.map((player) =>
+      player.memberId === "member_ponta"
+        ? { ...player, status: "not_generated", current: null }
+        : player,
+    );
+    renderContent(reviewBundle(review), "/analytics/series#review-member-member_ponta");
+    expect(screen.getByRole("tab", { name: "ぽんた" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
   });
 
   it("keeps analysis and its controls usable with a malformed section fragment", async () => {

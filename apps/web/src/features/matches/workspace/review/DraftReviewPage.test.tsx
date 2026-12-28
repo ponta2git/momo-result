@@ -56,7 +56,7 @@ describe("DraftReviewPage", () => {
 
   async function confirmReview() {
     await user.click(await findEnabledButton("確定前の確認へ進む"));
-    await user.click(await findEnabledButton("確定する"));
+    await user.click(await findEnabledButton("試合を確定"));
   }
 
   const reviewRoute = { path: "/review/:matchSessionId", element: <DraftReviewPage /> };
@@ -171,7 +171,7 @@ describe("DraftReviewPage", () => {
 
     expect(requests).toHaveLength(0);
     expect(reads).toEqual(["/api/match-drafts/draft-reviewed/review"]);
-    await user.click(within(dialog).getByRole("button", { name: "確定する" }));
+    await user.click(within(dialog).getByRole("button", { name: "試合を確定" }));
     expect(await screen.findByText("試合詳細")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/matches/match-reviewed");
     // Confirmation invalidates the snapshot. No separate detail, OCR or image-list read is needed.
@@ -250,7 +250,7 @@ describe("DraftReviewPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "この内容で確定しますか？" });
     expect(within(dialog).queryByText(/未確認の読み取り/u)).not.toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole("button", { name: "確定する" }));
+    await user.click(within(dialog).getByRole("button", { name: "試合を確定" }));
     expect(await screen.findByText("試合詳細")).toBeInTheDocument();
     expect(submitted?.players).toContainEqual(
       expect.objectContaining({ memberId: "member_akane_mami", revenueManYen: 55 }),

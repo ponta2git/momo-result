@@ -1,5 +1,6 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
+import { normalizeUnknownApiError } from "@/shared/api/problemDetails";
 import { seriesAnalysisKeys } from "@/shared/api/queryKeys";
 import {
   getSeriesAnalysisAdminOverview,
@@ -107,20 +108,38 @@ export function seriesAnalysisAggregateQueryOptions(query: SeriesAnalysisQuery |
   });
 }
 
+/** Any prerequisite can withdraw access before the review itself is fetched. */
+export function reviewWithdrawal(error: unknown) {
+  if (!error) return undefined;
+  const problem = normalizeUnknownApiError(error);
+  return problem.status === 401 || problem.status === 403 || problem.status === 410
+    ? problem
+    : undefined;
+}
+
 export function seriesAnalysisReviewQueryOptions(
   query: SeriesAnalysisReviewQuery | undefined,
   enabled = true,
 ) {
   return queryOptions({
     queryKey: seriesAnalysisKeys.review(query),
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       if (!query) throw new Error("series analysis review query is not ready");
-      return getSeriesAnalysisReview(query, { signal });
+      try {
+        return await getSeriesAnalysisReview(query, { signal });
+      } catch (error) {
+        // A later transport failure must not restore withdrawn match examples.
+        const problem = reviewWithdrawal(error);
+        if (problem) return { unavailable: problem };
+        throw error;
+      }
     },
     enabled: enabled && query !== undefined,
-    placeholderData: keepPreviousData,
     retry: false,
-    staleTime: immutableArtifactStaleTime,
+    // A return from a match must verify the reading again before restoring its open dialog.
+    // Only the active view owns the mutable publication. Its calculation stays cached.
+    gcTime: 0,
+    staleTime: 0,
   });
 }
 

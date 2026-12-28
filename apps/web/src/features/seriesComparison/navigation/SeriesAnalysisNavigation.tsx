@@ -25,8 +25,8 @@ type Navigation = {
   rememberReviewMatch: (origin: ReviewMatchOrigin) => void;
   returnedMatch: ReviewMatchOrigin | undefined;
   dismissReturnedMatch: () => void;
-  isMemberExpanded: (memberId: string) => boolean;
-  rememberMemberExpanded: (memberId: string, expanded: boolean) => void;
+  isReviewExpanded: (detailId: string) => boolean;
+  rememberReviewExpanded: (detailId: string, expanded: boolean) => void;
 };
 
 const NavigationContext = createContext<Navigation | null>(null);
@@ -204,10 +204,10 @@ export function SeriesAnalysisNavigation({
         visit.clearOrigin();
         setReturned(undefined);
       },
-      isMemberExpanded: (memberId: string) => visit.expandedMembers.has(memberId),
-      rememberMemberExpanded: (memberId: string, expanded: boolean) => {
-        if (expanded) visit.expandedMembers.add(memberId);
-        else visit.expandedMembers.delete(memberId);
+      isReviewExpanded: (detailId: string) => visit.expandedReviewDetails.has(detailId),
+      rememberReviewExpanded: (detailId: string, expanded: boolean) => {
+        if (expanded) visit.expandedReviewDetails.add(detailId);
+        else visit.expandedReviewDetails.delete(detailId);
       },
     }),
     [arrive, rememberOrigin, returned, visit],

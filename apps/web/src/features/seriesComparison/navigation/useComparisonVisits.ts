@@ -2,22 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo } from "react";
 
 import { principalRequestSignal } from "@/shared/api/principalRequestScope";
-import type { SeriesAnalysisPlaybookCategory } from "@/shared/api/seriesAnalysis";
-
-// One card can span several conditions. A common topic compares several players in one condition.
-export type ReviewSection = SeriesAnalysisPlaybookCategory | `member:${string}`;
-export type ReviewPanel = "related" | `${"matches" | "metrics"}:${ReviewSection}`;
 
 export type ReviewMatchOrigin = {
   dialog: string;
-  section: ReviewSection;
-  expanded: ReadonlySet<ReviewPanel>;
-  pair: "supporting" | "counter";
-  side: "positive" | "negative";
+  citationId: string;
+  matchId: string;
+  kind: "support" | "counter";
 };
 
 export class Visit {
-  readonly expandedMembers = new Set<string>();
+  readonly expandedReviewDetails = new Set<string>();
   position?: { x: number; y: number };
   origin: string | ReviewMatchOrigin | undefined;
   cancelled = false;

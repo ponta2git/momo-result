@@ -27,7 +27,7 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
       None,
     ))
     assert(validate(
-      sharedFixture("review-payload-v7.json"),
+      sharedFixture("review-payload-v8.json"),
       simpleRequest(SeriesAnalysisChunkKind.Review),
       None,
     ))
@@ -52,7 +52,7 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
       None,
     ))
     assert(validate(
-      sharedFixture("match-context-payload-v1.json"),
+      sharedFixture("match-context-payload-v2.json"),
       request(SeriesAnalysisChunkKind.MatchContext, None, None, Some("match-1")),
       Some(1),
     ))
@@ -60,12 +60,12 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
   test("accepts only the current artifact and payload generations"):
     List(
       (SeriesAnalysisChunkKind.Aggregate, "aggregate-payload-v8.json", List(2, 3, 4, 5, 6, 7)),
-      (SeriesAnalysisChunkKind.Review, "review-payload-v7.json", List(2, 3, 4, 5, 6)),
+      (SeriesAnalysisChunkKind.Review, "review-payload-v8.json", List(2, 3, 4, 5, 6, 7)),
     ).foreach { case (kind, file, obsoletePayloadVersions) =>
       val current = sharedFixture(file)
       val request = simpleRequest(kind)
-      assert(validate(current, request, None, 15))
-      List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99).foreach(version =>
+      assert(validate(current, request, None, 16))
+      List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99).foreach(version =>
         assert(!validate(current, request, None, version))
       )
       obsoletePayloadVersions.foreach(version =>
@@ -73,13 +73,13 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
           current.mapObject(_.add("schemaVersion", Json.fromInt(version))),
           request,
           None,
-          15
+          16
         ))
       )
     }
     val currentId = SeriesAnalysisArtifactContract.ValidationContractId
-    assert(SeriesAnalysisArtifactContract.supports(15, Some(currentId)))
-    List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 99).foreach(version =>
+    assert(SeriesAnalysisArtifactContract.supports(16, Some(currentId)))
+    List(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99).foreach(version =>
       assert(!SeriesAnalysisArtifactContract.supports(version, Some(currentId)))
     )
     List(
@@ -91,9 +91,10 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
       Some("series-analysis-artifact-v12-full-validation-v1"),
       Some("series-analysis-artifact-v13-full-validation-v1"),
       Some("series-analysis-artifact-v14-full-validation-v1"),
+      Some("series-analysis-artifact-v15-full-validation-v1"),
       Some("unknown")
     ).foreach(id =>
-      assert(!SeriesAnalysisArtifactContract.supports(15, id))
+      assert(!SeriesAnalysisArtifactContract.supports(16, id))
     )
 
   test("keeps the API drilldown vocabulary aligned with the owner schema"):
@@ -144,12 +145,12 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
       None,
     ))
     assert(!validate(
-      sharedFixture("match-context-payload-v1.json"),
+      sharedFixture("match-context-payload-v2.json"),
       request(SeriesAnalysisChunkKind.MatchContext, None, None, Some("match-other")),
       Some(1),
     ))
     assert(!validate(
-      sharedFixture("match-context-payload-v1.json"),
+      sharedFixture("match-context-payload-v2.json"),
       request(SeriesAnalysisChunkKind.MatchContext, None, None, Some("match-1")),
       Some(2),
     ))
@@ -167,7 +168,7 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
     )
 
   test("requires compared and uncompared conditions, metric pairs and related categories"):
-    val player = sharedFixture("review-payload-v7.json").hcursor
+    val player = sharedFixture("review-payload-v8.json").hcursor
       .downField("playbookByPlayer").downArray
     val missingConditions = List("comparisons", "uncompared").map(field =>
       player.withFocus(_.mapObject(_.remove(field))).top
@@ -193,7 +194,7 @@ final class SeriesAnalysisPayloadValidatorSpec extends FunSuite with JsonSchemaA
     assert(!validate(oversized, simpleRequest(SeriesAnalysisChunkKind.Aggregate), None))
 
   test("does not recalculate producer semantics after exact publication attestation"):
-    val semanticallyInvalid = sharedFixture("review-payload-v7.json").hcursor
+    val semanticallyInvalid = sharedFixture("review-payload-v8.json").hcursor
       .downField("playbookByPlayer").downArray.downField("primaryCard").downField("targetCount")
       .withFocus(_ => Json.fromInt(2)).top
       .getOrElse(fail("failed to replace review targetCount"))

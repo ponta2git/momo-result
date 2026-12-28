@@ -2,6 +2,7 @@ package momo.api.http.modules
 
 import java.time.format.DateTimeFormatter
 
+import io.circe.syntax.*
 import sttp.tapir.server.ServerEndpoint
 
 import momo.api.domain.PublicId
@@ -53,21 +54,28 @@ object MatchModule:
       SecuredEndpoint.mutationLogic(security, MatchesEndpoints.confirm) { member =>
         {
           case (idemKey, request) =>
+            // Keep the pre-reservation fingerprint for older clients and explicit opt-outs.
+            val fingerprint = request.asJson.mapObject(fields =>
+              if request.reserveInsight.contains(true) then fields
+              else fields.remove("reserveInsight")
+            )
             execution.mutation(
               HttpOperation.ConfirmMatch,
               idemKey,
               member,
-              request,
+              fingerprint,
             )(
-              MatchCodec.toConfirmCommand(request)
+              MatchCodec.toConfirmCommand(request, idemKey)
             )(command =>
               confirmMatch.run(command, member.accountId, member.playerMemberId)
-            )(record =>
+            )(confirmed =>
+              val record = confirmed.record
               ConfirmMatchResponse(
                 matchId = record.id.value,
                 heldEventId = record.heldEventId.value,
                 matchNoInEvent = record.matchNoInEvent.value,
                 createdAt = DateTimeFormatter.ISO_INSTANT.format(record.createdAt),
+                insightReservation = confirmed.reservation.map(_.wire),
               )
             )
         }

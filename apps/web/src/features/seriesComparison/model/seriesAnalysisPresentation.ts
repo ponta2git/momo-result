@@ -1,10 +1,6 @@
 import type {
   ChangeDirection,
   SeriesAnalysisPlayer,
-  SeriesAnalysisPlaybookCategory,
-  SeriesAnalysisPlaybookClassification,
-  SeriesAnalysisPlaybookComparison,
-  SeriesAnalysisPlaybookEvidenceStrength,
   SeriesComparisonAggregate,
 } from "@/shared/api/seriesAnalysis";
 import { formatDateTimeLong } from "@/shared/lib/dateTime";
@@ -97,82 +93,6 @@ const headToHeadSignalLabels = new Map([
 
 export function headToHeadSignalLabel(signal: string | undefined): string {
   return headToHeadSignalLabels.get(signal ?? "") ?? "—";
-}
-
-export const playbookConditions = {
-  revenue: "物件収益順位が1.5位以内",
-  destination: "目的地への到着が0回",
-  assets: "総資産が本人の下位25%相当",
-  playOrder: "3戦以上の番手のうち、本人の平均順位が最も悪い番手",
-  ginji: "銀次の被害あり",
-  recovery: "前戦が3・4位",
-  destinationPositive: "目的地に1回以上到着",
-  accident: "銀次の被害またはマイナス駅あり",
-} satisfies Record<SeriesAnalysisPlaybookCategory, string>;
-
-export const playbookMetrics = {
-  "playbook.driver.revenueRankScore": { label: "物件収益順位", direction: "が良い", unit: "位" },
-  "playbook.driver.destinationCount": { label: "目的地への到着", direction: "が多い", unit: "回" },
-  "playbook.driver.minusStationAvoidance": {
-    label: "マイナス駅への停車",
-    direction: "が少ない",
-    unit: "回",
-  },
-  "playbook.driver.cardShopCount": { label: "カード売り場の利用", direction: "が多い", unit: "回" },
-} satisfies Record<
-  SeriesAnalysisPlaybookComparison["metrics"][number]["metricId"],
-  { label: string; direction: string; unit: string }
->;
-
-export const playbookOutcomes = {
-  win: { positive: "勝利", negative: "非勝利" },
-  podium: { positive: "入賞", negative: "下位" },
-} satisfies Record<
-  SeriesAnalysisPlaybookComparison["split"],
-  { positive: string; negative: string }
->;
-
-export function playbookCategoryLabel(category: SeriesAnalysisPlaybookCategory): string {
-  switch (category) {
-    case "revenue":
-      return "物件収益";
-    case "destination":
-      return "目的地";
-    case "destinationPositive":
-      return "目的地到着後";
-    case "assets":
-      return "低資産";
-    case "playOrder":
-      return "番手";
-    case "ginji":
-      return "スリの銀次";
-    case "recovery":
-      return "下位後の戻し方";
-    case "accident":
-      return "事故後";
-  }
-}
-
-export function classificationLabel(value: SeriesAnalysisPlaybookClassification): string {
-  switch (value) {
-    case "reproduce":
-      return "再現する";
-    case "revise":
-      return "見直す";
-    case "verify":
-      return "検証する";
-  }
-}
-
-const evidenceStrengthLabels = new Map([
-  ["high", "高め"],
-  ["medium", "中"],
-]);
-
-export function evidenceStrengthLabel(
-  value: SeriesAnalysisPlaybookEvidenceStrength | undefined,
-): string {
-  return evidenceStrengthLabels.get(value ?? "") ?? "控えめ";
 }
 
 const timelineFlagLabels = new Map([

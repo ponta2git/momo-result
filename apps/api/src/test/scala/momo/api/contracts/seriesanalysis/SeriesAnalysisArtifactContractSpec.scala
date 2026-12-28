@@ -10,10 +10,10 @@ final class SeriesAnalysisArtifactContractSpec extends FunSuite with JsonSchemaA
   private val fixtureRoot = "docs/schemas/fixtures/series-analysis"
 
   test("artifact fixtures satisfy the shared JSON Schemas"):
-    val currentSchema = repositoryFile("docs/schemas/series-analysis-artifact-v15.schema.json")
-    assertJsonSchemaValid(currentSchema, fixture("valid-artifact-v15.json"))
-    assertJsonSchemaInvalid(currentSchema, fixture("valid-artifact-v14.json"))
-    assertJsonSchemaInvalid(currentSchema, fixture("invalid-artifact-v15.json"))
+    val currentSchema = repositoryFile("docs/schemas/series-analysis-artifact-v16.schema.json")
+    assertJsonSchemaValid(currentSchema, fixture("valid-artifact-v16.json"))
+    assertJsonSchemaInvalid(currentSchema, fixture("valid-artifact-v15.json"))
+    assertJsonSchemaInvalid(currentSchema, fixture("invalid-artifact-v16.json"))
 
   private def fixture(name: String): String =
     Files.readString(repositoryFile(s"$fixtureRoot/$name"))

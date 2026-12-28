@@ -105,6 +105,8 @@ export function useSeriesComparisonSelection() {
       updateSeasonMasterId: selectionLocation.actions.updateSeasonMasterId,
       updateView: selectionLocation.actions.updateView,
       updateOwnerMetric: selectionLocation.actions.updateOwnerMetric,
+      reviewDefaultMemberId: viewerMemberId,
+      updateReviewMember: selectionLocation.actions.updateReviewMember,
       updateExpectedRankGapMember: selectionLocation.actions.updateExpectedRankGapMember,
       updateOutlookMember: selectionLocation.actions.updateOutlookMember,
       updateOutlookPair: selectionLocation.actions.updateOutlookPair,

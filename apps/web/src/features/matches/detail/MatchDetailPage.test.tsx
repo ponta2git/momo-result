@@ -379,16 +379,22 @@ describe("MatchDetailPage", () => {
       { path: "/matches/:matchId", element: <MatchDetailPage /> },
       { path: "/other", element: <p>other-page</p> },
     ]);
-    const state = confirmedArrivalState({ matchId: "match-1", recordedWith: "ocr" });
+    const state = confirmedArrivalState({
+      matchId: "match-1",
+      recordedWith: "ocr",
+      insightReservation: "reserved",
+    });
+    const receipt = /次戦の考察を予約しました/u;
 
     // A state meant for another match is not this match's moment.
     await act(() =>
       router.navigate("/matches/match-1", {
-        state: confirmedArrivalState({ matchId: "match-2", recordedWith: "ocr" }),
+        state: confirmedArrivalState({ ...state.confirmedArrival, matchId: "match-2" }),
       }),
     );
     expect(await screen.findByRole("heading", { name: /の結果$/u })).toBeVisible();
     expect(screen.queryByRole("link", { name: "次の試合を記録" })).not.toBeInTheDocument();
+    expect(screen.queryByText(receipt)).not.toBeInTheDocument();
 
     await act(() => router.navigate("/other"));
     await act(() => router.navigate("/matches/match-1", { state }));
@@ -396,6 +402,7 @@ describe("MatchDetailPage", () => {
       "href",
       "/ocr/new?heldEventId=held-1",
     );
+    expect(screen.getByText(receipt)).toBeVisible();
 
     // Back and forward restore the same entry as a revisit.
     await act(() => router.navigate(-1));
@@ -403,6 +410,7 @@ describe("MatchDetailPage", () => {
     await act(() => router.navigate(1));
     expect(await screen.findByRole("heading", { name: /の結果$/u })).toBeVisible();
     expect(router.state.location.state).toEqual(state);
+    expect(screen.queryByText(receipt)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "次の試合を記録" })).not.toBeInTheDocument();
   });
 

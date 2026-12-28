@@ -10,6 +10,7 @@ import cats.syntax.functor.*
 import momo.api.domain.{AddMatchAchievement, MatchDraftConfirmability, MatchRecord}
 import momo.api.errors.AppError
 import momo.api.repositories.{
+  InsightReservationStatus,
   MatchConfirmationRepository,
   MatchConfirmationResult,
   MatchDraftConfirmation,
@@ -40,17 +41,20 @@ final class InMemoryMatchConfirmationRepository[F[_]: MonadCancelThrow](
   ): F[MatchConfirmationResult] = draft match
     case None => createMatch(record).as(MatchConfirmationResult.Confirmed)
     case Some(expected) =>
+      val snapshot = expected.copy(reservation = None)
       for
         current <- matchDrafts.find(expected.draftId)
         updated <-
           if current.exists(draft =>
               MatchDraftConfirmability.allows(draft.status) &&
-                MatchDraftConfirmation.from(draft) == expected
+                MatchDraftConfirmation.from(draft) == snapshot
             )
           then
-            createAndConfirm(record, expected, updatedAt)
+            createAndConfirm(record, snapshot, updatedAt)
           else false.pure[F]
       yield updated match
+        case true if expected.reservation.isDefined =>
+          MatchConfirmationResult.ConfirmedWithReservation(InsightReservationStatus.Unavailable)
         case true => MatchConfirmationResult.Confirmed
         case false => MatchConfirmationResult.DraftSnapshotMismatch
 

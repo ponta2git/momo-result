@@ -106,15 +106,10 @@ mod card_shop;
 
 pub(super) use card_shop::card_shop_destination;
 
-pub(super) fn head_to_head(players: &[String], rows: &[&PlayerMatchInput]) -> Value {
-    let lookup = rows
-        .iter()
-        .map(|row| ((row.match_id.as_str(), row.member_id.as_str()), *row))
-        .collect::<BTreeMap<_, _>>();
+pub(super) fn head_to_head(players: &[String], groups: &[super::MatchGroup<'_>]) -> Value {
     let entries = players
         .iter()
         .flat_map(|subject| {
-            let lookup = &lookup;
             players.iter().map(move |opponent| {
                 if subject == opponent {
                     return json!({
@@ -131,11 +126,8 @@ pub(super) fn head_to_head(players: &[String], rows: &[&PlayerMatchInput]) -> Va
                         "relativeIntensity": "none",
                     });
                 }
-                let pairs = rows
-                    .iter()
-                    .copied()
-                    .filter(|row| row.member_id == *subject)
-                    .filter_map(|row| lookup.get(&(row.match_id.as_str(), opponent.as_str())).map(|opponent_row| (row, *opponent_row)))
+                let pairs = groups.iter()
+                    .filter_map(|group| Some((group.player(subject)?, group.player(opponent)?)))
                     .collect::<Vec<_>>();
                 let better = pairs.iter().filter(|(left, right)| left.rank < right.rank).count();
                 let better_rate = rate(better, pairs.len());

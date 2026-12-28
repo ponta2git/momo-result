@@ -329,6 +329,120 @@ fn match_context_focus_is_complete_unique_and_within_the_aggregate() {
     assert!(focused_ids.contains("match:match-2"));
 }
 
+fn tied_rows(tied: i32) -> Vec<ComputedResource> {
+    compute_all(&AnalysisInput {
+        game_title_id: String::from("title-1"),
+        input_revision: 1,
+        player_matches: (1..=4)
+            .map(|player| {
+                let mut p = row(1, player);
+                if player <= tied {
+                    p.revenue_man_yen = 100;
+                    p.incidents.destination = 2;
+                }
+                p
+            })
+            .collect(),
+    })
+}
+
+#[test]
+fn digest_counts_each_game_with_a_non_winning_revenue_leader_once() {
+    const FLAG: &str = "revenue_top_no_win";
+    // Without overrides, the fourth-place player alone has the highest revenue.
+    for (tied, expected) in [
+        (0, vec!["member-4"]),
+        (1, vec![]),
+        (2, vec!["member-2"]),
+        (4, vec!["member-2", "member-3", "member-4"]),
+    ] {
+        let resources = tied_rows(tied);
+        let context = &match_context(&resources, &ScopeRef::Overall, "match-1").payload;
+        let players = array(context, "/match/features")
+            .iter()
+            .find(|feature| field(feature, "/featureCode") == FLAG)
+            .map(|feature| field(feature, "/memberIds"));
+        let flagged = !expected.is_empty();
+        assert_eq!(players.cloned(), flagged.then(|| json!(expected)));
+        let digest = field(&overall_aggregate(&resources).payload, "/matchDigest");
+        assert_eq!(
+            array(digest, "/recent/0/flags").contains(&json!(FLAG)),
+            flagged,
+            "tied={tied}"
+        );
+        assert_eq!(
+            field(digest, "/flagCounts").get(FLAG).cloned(),
+            flagged.then(|| json!(1))
+        );
+    }
+}
+
+#[test]
+fn top_counts_include_all_equal_maxima_even_when_the_average_rank_is_an_integer() {
+    for tied in [3, 4] {
+        let resources = tied_rows(tied);
+        let payload = &overall_aggregate(&resources).payload;
+        for player in 1..=4 {
+            let id = format!("member-{player}");
+            let top = player <= tied;
+            let metric = array(payload, "/metricsByPlayer")
+                .iter()
+                .find(|m| field(m, "/memberId") == &id)
+                .expect("metric");
+            let quality = |name: &str| {
+                array(payload, "/dataQuality/items")
+                    .iter()
+                    .find(|q| field(q, "/memberId") == &id && field(q, "/metricId") == name)
+                    .expect("quality")
+            };
+            let revenue = quality("revenueOutcome.topWinRate");
+            let count = field(metric, "/nonRevenue/highRevenueTopCount");
+            assert_eq!(count, &json!(u8::from(top)));
+            assert_eq!(field(revenue, "/targetCount"), count);
+            assert_eq!(field(revenue, "/hasTies"), &json!(top));
+            assert_eq!(
+                field(quality("destination.conversionDelta"), "/hasTies"),
+                &json!(top)
+            );
+        }
+    }
+}
+
+#[test]
+fn revenue_matrix_focus_uses_the_same_bucket_without_rounding_the_evidence() {
+    for (tied, average, bucket) in [(2, 1.5, 2), (3, 2.0, 2), (4, 2.5, 3)] {
+        let resources = tied_rows(tied);
+        let context = &match_context(&resources, &ScopeRef::Overall, "match-1").payload;
+        assert_eq!(
+            field(context, "/match/players/0/revenueRank").as_f64(),
+            Some(average)
+        );
+        let id = format!("revenue-rank:member-1:{bucket}:1");
+        let cells = array(
+            &overall_aggregate(&resources).payload,
+            "/revenueRankConversion/0/cells",
+        );
+        let cell = cells
+            .iter()
+            .find(|v| field(v, "/itemId") == &id)
+            .expect("bucket");
+        assert_eq!(field(cell, "/count"), 1);
+        assert_eq!(field(cell, "/rate").as_f64(), Some(1.0));
+        assert_eq!(field(cell, "/hasRevenueTie"), true);
+        assert!(
+            array(context, "/match/focusedItemIds").contains(&json!(id)),
+            "the selected game must highlight its own cell"
+        );
+        assert_eq!(
+            cells
+                .iter()
+                .filter(|v| field(v, "/hasRevenueTie") == true)
+                .count(),
+            1
+        );
+    }
+}
+
 fn gap_feature_input(winner_gaps: &[i32]) -> AnalysisInput {
     let player_matches = (1_i32..)
         .zip(winner_gaps)

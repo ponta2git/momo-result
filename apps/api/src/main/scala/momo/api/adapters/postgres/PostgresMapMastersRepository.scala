@@ -94,12 +94,19 @@ object PostgresMapMasters:
         }
 
       override def update(map: MapMaster): ConnectionIO[Unit] = sql"""
-        UPDATE map_masters
-        SET name = ${map.name}
-        WHERE id = ${ids.lookup(Entity.MapMasters, map.id.value)}
-      """.update.run.flatMap {
-        case 1 => ().pure[ConnectionIO]
-        case _ => notFound("map master", map.id.value)
+        WITH prior AS (
+          SELECT id, name FROM map_masters
+          WHERE id = ${ids.lookup(Entity.MapMasters, map.id.value)} FOR UPDATE
+        )
+        UPDATE map_masters SET name = ${map.name}
+        FROM prior WHERE map_masters.id = prior.id
+        RETURNING ${PostgresInsightMaps.region(fr"prior.name")} IS DISTINCT FROM
+                  ${PostgresInsightMaps.region(fr"map_masters.name")}
+      """.query[Boolean].option.flatMap {
+        case Some(true) if ids == PostgresIdentities.Canonical =>
+          PostgresInsightMaps.invalidateReadings(map.id)
+        case Some(_) => ().pure[ConnectionIO]
+        case None => notFound("map master", map.id.value)
       }.exceptSomeSqlState {
         case state if isUniqueViolation(state) =>
           conflict(s"map_master already exists: ${map.id.value} or ${map.name}")

@@ -2,8 +2,8 @@ package momo.api.endpoints
 
 import java.time.format.DateTimeFormatter
 
-import io.circe.Codec
-import sttp.tapir.Schema
+import io.circe.{Codec, Encoder}
+import sttp.tapir.{Schema, Validator}
 
 import momo.api.domain.{
   HeldEvent,
@@ -208,6 +208,7 @@ final case class ConfirmMatchRequest(
     players: List[PlayerResultRequest],
     noteBody: Option[String] = None,
     achievements: Option[List[AddMatchAchievementRequest]] = None,
+    reserveInsight: Option[Boolean] = None,
 ) derives Codec.AsObject
 
 final case class ConfirmMatchResponse(
@@ -215,7 +216,22 @@ final case class ConfirmMatchResponse(
     heldEventId: String,
     matchNoInEvent: Int,
     createdAt: String,
-) derives Codec.AsObject
+    insightReservation: Option[String] = None,
+)
+
+object ConfirmMatchResponse:
+  private val derived = Codec.AsObject.derived[ConfirmMatchResponse]
+  given Codec.AsObject[ConfirmMatchResponse] = Codec.AsObject.from(
+    derived,
+    Encoder.AsObject.instance { response =>
+      val fields = derived.encodeObject(response)
+      if response.insightReservation.isEmpty then fields.remove("insightReservation") else fields
+    },
+  )
+  given Schema[ConfirmMatchResponse] = Schema.derived[ConfirmMatchResponse]
+    .modifyUnsafe[String]("insightReservation", Schema.ModifyCollectionElements)(
+      _.validate(Validator.enumeration(List("reserved", "included", "unavailable")))
+    )
 
 final case class UpdateMatchRequest(
     heldEventId: String,

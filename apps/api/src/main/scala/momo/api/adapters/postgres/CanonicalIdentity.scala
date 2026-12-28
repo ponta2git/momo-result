@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
 
+import momo.api.util.UuidSpelling
+
 /** Frozen storage allocation. Existing references must be looked up, never inferred from a hash. */
 private[postgres] object CanonicalIdentity:
   enum Entity(val table: String, val identityTable: String) derives CanEqual:
@@ -38,17 +40,8 @@ private[postgres] object CanonicalIdentity:
     case RadarPreviews extends Entity("series_radar_previews", "series_radar_previews")
 
   val Namespace: UUID = UUID.fromString("deabc659-a5ca-4dc0-9711-eae0614fa478")
-  private val HexGroups = "[0-9a-fA-F]{4}(?:-?[0-9a-fA-F]{4}){7}"
-  val UuidPattern: String = s"^(?:$HexGroups|\\{$HexGroups\\})$$"
-  private val AcceptedUuid = UuidPattern.r
-
-  /** PostgreSQL's accepted spellings, without Java UUID.fromString's short-group extension. */
-  def uuid(value: String): Option[UUID] = Option.when(AcceptedUuid.matches(value)) {
-    val hex = value.replace("{", "").replace("}", "").replace("-", "")
-    UUID.fromString(
-      s"${hex.take(8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.drop(20)}"
-    )
-  }
+  val UuidPattern: String = UuidSpelling.UuidPattern
+  def uuid(value: String): Option[UUID] = UuidSpelling.uuid(value)
 
   def structured(entity: Entity, legacy: String): Either[String, UUID] =
     if legacy.indexOf('\u0000') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(legacy) then

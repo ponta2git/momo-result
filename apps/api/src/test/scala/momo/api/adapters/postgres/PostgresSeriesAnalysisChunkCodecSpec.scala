@@ -373,7 +373,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     sourceMatchRevision = None,
   )
   checkResponseSchema(
-    "review-payload-v7.json",
+    "review-payload-v8.json",
     SeriesAnalysisResponseSchemas.reviewV3,
     request.copy(kind = SeriesAnalysisChunkKind.Review),
     itemCount = 1,
@@ -403,7 +403,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
   )
 
   checkResponseSchema(
-    "match-context-payload-v1.json",
+    "match-context-payload-v2.json",
     SeriesAnalysisResponseSchemas.matchContext,
     request.copy(
       kind = SeriesAnalysisChunkKind.MatchContext,
@@ -501,8 +501,8 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
     request.artifactId,
     gameTitleId,
     0,
-    "series-analysis-v21",
-    15,
+    "series-analysis-v23",
+    16,
     Instant.parse("2026-08-09T00:00:00Z"),
   )
 
@@ -510,7 +510,7 @@ final class PostgresSeriesAnalysisChunkCodecSpec extends FunSuite with SeriesAna
 
   private def decodedMatchContext(): DecodedSeriesAnalysisChunk =
     val text = Files.readString(repositoryFile(
-      "docs/schemas/fixtures/series-analysis/match-context-payload-v1.json"
+      "docs/schemas/fixtures/series-analysis/match-context-payload-v2.json"
     ))
     PostgresSeriesAnalysisChunkCodec.decode(
       stored(text.getBytes(StandardCharsets.UTF_8), nestingDepth(text)).copy(itemCount = Some(4)),

@@ -14,22 +14,31 @@ pub(crate) async fn admit_capability(
 ) -> Result<bool, ControlError> {
     let tx = client.transaction().await?;
     register_capability(&tx, worker_id).await?;
-    let schema = i32::try_from(ARTIFACT_SCHEMA_VERSION)?;
-    let admitted = tx
-        .query_one(
-            "SELECT algorithm_version = $1 AND artifact_schema_version = $2 \
-        AND validation_contract_id IS NOT DISTINCT FROM $3 FROM series_analysis_release_state \
-        WHERE singleton_key='current' FOR SHARE",
-            &[
-                &ALGORITHM_VERSION,
-                &schema,
-                &ARTIFACT_VALIDATION_CONTRACT_ID,
-            ],
-        )
-        .await?
-        .try_get(0)?;
+    let admitted = release_allows_admission(&tx).await?;
     tx.commit().await?;
     Ok(admitted)
+}
+
+/// Share the release lock through the decision. A candidate can coexist with the
+/// current worker, but only the promoted generation may mutate queued work.
+pub(crate) async fn release_allows_admission(
+    tx: &tokio_postgres::Transaction<'_>,
+) -> Result<bool, tokio_postgres::Error> {
+    let Ok(schema) = i32::try_from(ARTIFACT_SCHEMA_VERSION) else {
+        return Ok(false);
+    };
+    tx.query_one(
+        "SELECT algorithm_version = $1 AND artifact_schema_version = $2 \
+        AND validation_contract_id IS NOT DISTINCT FROM $3 FROM series_analysis_release_state \
+        WHERE singleton_key='current' FOR SHARE",
+        &[
+            &ALGORITHM_VERSION,
+            &schema,
+            &ARTIFACT_VALIDATION_CONTRACT_ID,
+        ],
+    )
+    .await?
+    .try_get(0)
 }
 
 /// Registers this worker generation's exact algorithm/schema/validation capability set.

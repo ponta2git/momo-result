@@ -39,6 +39,7 @@ final class ConfirmMatchSpec extends MomoCatsEffectSuite:
       drafts: InMemoryMatchDraftsRepository[IO],
   ):
     def confirm(input: ConfirmMatchCommand) = service.run(input, account, Some(member))
+      .map(_.map(_.record))
 
   private def fixture: IO[Fixture] = fixture(None)
 

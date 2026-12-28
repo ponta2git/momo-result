@@ -10,7 +10,10 @@ import io.circe.jawn.JawnParser
 import io.circe.{Json, JsonObject, Printer}
 
 import momo.api.config.SeriesAnalysisReadConfig
-import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
+import momo.api.contracts.seriesanalysis.{
+  SeriesAnalysisArtifactContract,
+  SeriesAnalysisResponseSchemas
+}
 import momo.api.domain.*
 import momo.api.domain.ids.{GameTitleId, MatchId, MemberId}
 import momo.api.errors.AppError
@@ -83,6 +86,16 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       config: SeriesAnalysisReadConfig,
       sourceMatchRevision: Option[Long],
   ): Either[AppError, DecodedSeriesAnalysisChunk] =
+    decode(row, request, config, sourceMatchRevision, reviewSupported = false, readings = None)
+
+  def decode(
+      row: SeriesAnalysisStoredChunk,
+      request: SeriesAnalysisChunkRequest,
+      config: SeriesAnalysisReadConfig,
+      sourceMatchRevision: Option[Long],
+      reviewSupported: Boolean,
+      readings: Option[PostgresSeriesInsightReadings.Snapshot],
+  ): Either[AppError, DecodedSeriesAnalysisChunk] =
     val metadata = (
       row.scopeKind,
       row.payload,
@@ -140,14 +153,49 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
           depth,
           inspection.depth,
         )
-      yield DecodedSeriesAnalysisChunk(
-        row.artifact,
-        request.scope,
-        json,
-        inspection.memberIds,
-        inspection.nodeCount,
-      )
+        chunk = DecodedSeriesAnalysisChunk(
+          row.artifact,
+          request.scope,
+          json,
+          inspection.memberIds,
+          inspection.nodeCount,
+        )
+        projected <- request.kind match
+          case SeriesAnalysisChunkKind.Review =>
+            val publications =
+              readings.fold(Map.empty[String, PostgresSeriesAnalysisReviewProjection.Publication])(
+                _.publications(
+                  chunk,
+                  raw => decodeReading(raw, config, encoded, inspection.nodeCount)
+                )
+              )
+            PostgresSeriesAnalysisReviewProjection(chunk, reviewSupported, publications)
+          case SeriesAnalysisChunkKind.MatchContext =>
+            val matched = json.hcursor.downField("match").withFocus(publicMatch).top
+            matched.toRight(AppError.Internal("Missing match context.")).map(value =>
+              chunk.copy(payload = value, nodeCount = jsonNodeCount(value))
+            )
+          case _ => chunk.asRight[AppError]
+      yield projected
     }
+
+  // The current and previous readings are mutually exclusive for a player. Charge all four
+  // against the same materialization permit as the private review. A corrupt reading should
+  // suppress that player’s answer without blocking the remaining players.
+  private def decodeReading(
+      raw: Array[Byte],
+      config: SeriesAnalysisReadConfig,
+      storedBytes: Int,
+      storedNodes: Int
+  ): Option[Json] =
+    val bytes = storedBytes.toLong + MaximumMemberCount.toLong * raw.length
+    val nodes = (config.admittedJsonNodeLimit(bytes) - storedNodes) / MaximumMemberCount
+    for
+      _ <- Option.when(bytes <= config.maxEncodedBytes && bytes <= config.maxDecodedBytes &&
+        nodes > 0)(())
+      _ <- validateJsonTextBounds(raw, config.maxNestingDepth, nodes).toOption
+      json <- JawnParser(raw.length, allowDuplicateKeys = false).parseByteArray(raw).toOption
+    yield json
 
   def hydrateAndRender(
       chunk: DecodedSeriesAnalysisChunk,
@@ -193,6 +241,21 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
     .flatMap(renderJson(_, config.maxResponseBytes))
     .map(bytes => SeriesAnalysisChunk(chunk.artifact, chunk.scope, bytes))
 
+  private def publicMatch(value: Json): Json =
+    val retained = value.mapObject(_.filterKeys(SeriesAnalysisResponseSchemas.matchFields.contains))
+    retained.mapObject(fields =>
+      fields("players").fold(fields)(players =>
+        fields.add(
+          "players",
+          players.mapArray(
+            _.map(
+              _.mapObject(_.filterKeys(SeriesAnalysisResponseSchemas.matchPlayerFields.contains))
+            )
+          )
+        )
+      )
+    )
+
   def includedContext(
       chunk: DecodedSeriesAnalysisChunk,
       snapshot: SeriesAnalysisMatchSnapshot,
@@ -235,7 +298,7 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       reason: SeriesAnalysisMatchContextExclusion,
   ): DecodedSeriesAnalysisChunk =
     val payload = Json.obj(
-      "schemaVersion" -> Json.fromInt(1),
+      "schemaVersion" -> Json.fromInt(2),
       "artifact" -> artifactJson(artifact),
       "scope" -> scopeJson(scope),
       "matchId" -> Json.fromString(matchId.value),
@@ -541,7 +604,7 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
   private def sha256(bytes: Array[Byte]): String =
     s"sha256:${Sha256.hex(bytes)}"
 
-  private def artifactJson(value: SeriesAnalysisArtifactRef): Json = Json.obj(
+  private[postgres] def artifactJson(value: SeriesAnalysisArtifactRef): Json = Json.obj(
     "artifactId" -> Json.fromString(value.artifactId),
     "gameTitleId" -> Json.fromString(value.gameTitleId.value),
     "inputRevision" -> Json.fromString(value.inputRevision.toString),

@@ -401,7 +401,7 @@ impl Comparison {
                 let check = |label, signs: Signs| {
                     let [positive, tied, negative, missing] = signs.counts();
                     format!(
-                        "{label}は正{positive}・差なし{tied}・逆{negative}・比較不能{missing}開催"
+                        "{label}は正{positive}・差なし{tied}・負{negative}・比較不能{missing}開催"
                     )
                 };
                 detail.push(format!(
@@ -464,26 +464,19 @@ impl Comparison {
                 labels.push(pair);
             }
         }
-        let checks = [maps, seasons, turns, games].map(|a| a.counts());
-        let exceptions = ["東西", "シーズン", "番手", "開催順"]
+        let audits = [maps, seasons, turns, games];
+        let issues = ["東西", "シーズン", "番手", "開催内の試合順"]
             .into_iter()
-            .zip(checks)
-            .filter_map(
-                |(name, [_, _, reversed, _, _, opponent])| match (reversed, opponent) {
-                    (0, 0) => None,
-                    (n, 0) => Some(format!("{name}の逆転{n}区分")),
-                    (0, n) => Some(format!("{name}の本人側が相手以下{n}区分")),
-                    (n, m) => Some(format!("{name}の逆転{n}区分、本人側が相手以下{m}区分")),
-                },
-            )
+            .zip(&audits)
+            .filter_map(|(axis, audit)| audit.exception(axis, self.all.delta()))
             .collect::<Vec<_>>();
-        if !exceptions.is_empty() {
+        if !issues.is_empty() {
             detail.push(format!(
-                "両群各3戦以上の内訳で、{}がありました。",
-                exceptions.join("、")
+                "両群各3戦以上の内訳では、{}ありました。",
+                issues.join("、")
             ));
         }
-        fields.insert("axes".into(), json!(checks));
+        fields.insert("axes".into(), json!(audits.each_ref().map(Audit::counts)));
         let mut breakdown = Vec::new();
         let mut examples = Vec::new();
         for (axis, split) in labels {
@@ -558,7 +551,7 @@ impl Comparison {
 struct Audit {
     positive: u32,
     tied: u32,
-    reversed: u32,
+    negative: u32,
     small: u32,
     missing: u32,
     opponent: u32,
@@ -573,7 +566,7 @@ impl Audit {
                 if value.positive() {
                     self.positive += 1;
                 } else if value.negative() {
-                    self.reversed += 1;
+                    self.negative += 1;
                 } else {
                     self.tied += 1;
                 }
@@ -584,11 +577,29 @@ impl Audit {
         }
     }
 
+    // Direction counts use the metric's orientation. A reversal is
+    // relative to the pooled contrast and cannot be inferred for a tie.
+    fn exception(&self, axis: &str, overall: Option<Delta>) -> Option<String> {
+        let reversed = match overall {
+            Some(d) if d.positive() => self.negative,
+            Some(d) if d.negative() => self.positive,
+            _ => 0,
+        };
+        match (reversed, self.opponent) {
+            (0, 0) => None,
+            (n, 0) => Some(format!("{axis}で全体と逆の差が{n}区分")),
+            (0, n) => Some(format!("{axis}で本人側の変化幅が相手以下の区分が{n}件")),
+            (n, m) => Some(format!(
+                "{axis}で全体と逆の差が{n}区分、本人側の変化幅が相手以下の区分が{m}件"
+            )),
+        }
+    }
+
     const fn counts(&self) -> [u32; 6] {
         [
             self.positive,
             self.tied,
-            self.reversed,
+            self.negative,
             self.small,
             self.missing,
             self.opponent,

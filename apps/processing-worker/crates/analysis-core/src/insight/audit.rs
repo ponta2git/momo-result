@@ -230,6 +230,7 @@ struct Summary {
     reassigned_personal: usize,
     after_shuffle: follow::Counts,
     personal_after_shuffle: follow::Counts,
+    fixed_personal_after_shuffle: follow::Counts,
     failures: usize,
     terminal_scopes: usize,
     overlapping_scopes: usize,

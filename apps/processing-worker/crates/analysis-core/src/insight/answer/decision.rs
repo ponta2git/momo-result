@@ -165,7 +165,7 @@ fn perspective(id: &str) -> &'static str {
         "H4" => "同じ番手を引いたら、前後に動く人の位置と進路を確かめます。",
         "H5" => "銀次の被害で手持ちの現金が減ったら、残金で選べる手を考えます。",
         "H6" => "前の試合で下位に終わったら、先着を急ぐ前に手元の選択肢を比べます。",
-        "H7" => "先着できたら、援助金を得た後に入賞を守る手を考えます。",
+        "H7" => "先着して援助金を得たら、その使い道と次の目的地への移動手段を考えます。",
         "H8" => "出費が重なったら、手元の現金で次の行き先を選べるかを確かめます。",
         "P-S" => "先着の見込みが変わっても、入賞を争うために次の移動を残せるか考えます。",
         _ => "この相手と順位を争うなら、相手が次の自分の手番までに届く駅も考えます。",
@@ -202,7 +202,19 @@ pub(super) fn proposal(
     };
     let [a, b] = goals;
     let (presentation, actions) = match hint {
-        "single" => ("single", vec![first.render(id, one, a)]),
+        "single" => {
+            let goal = if id.starts_with(['X', 'Y', 'Z']) {
+                "この相手より上の順位を狙う"
+            } else {
+                match (id, metric) {
+                    ("H1", _) => a,
+                    (_, Metric::Revenue) => "今期の収益を増やして入賞を狙う",
+                    (_, Metric::Destination) => "先着の援助金で入賞を狙う",
+                    _ => a,
+                }
+            };
+            ("single", vec![first.render(id, one, goal)])
+        }
         "tradeoff" => (
             "tradeoff",
             vec![

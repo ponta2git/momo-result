@@ -127,12 +127,7 @@ pub(super) fn build(
     sources: &mut BTreeMap<String, Base>,
 ) -> Result<()> {
     let comparisons = rows(snapshot.review, "opponentComparisons")?;
-    for ((other, display), alias) in target
-        .names
-        .iter()
-        .filter(|(id, _)| *id != &target.subject)
-        .zip(["X", "Y", "Z"])
-    {
+    for (alias, other, display) in target.opponents() {
         let pair = comparisons
             .iter()
             .find(|row| {

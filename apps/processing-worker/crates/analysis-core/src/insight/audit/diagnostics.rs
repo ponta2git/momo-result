@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Panel, Prepared, Result, Summary, Target, follow, list};
-use crate::insight::{EvidenceUse, Metric, Source, facts::Condition};
+use crate::insight::{
+    EvidenceUse, Metric, Source,
+    facts::{self, Condition},
+};
 
 fn trace(p: &Prepared, id: &str, panel: &Panel, target: &Target) -> Result<Value> {
     let source = p.sources.get(id).ok_or("unknown choice")?;
@@ -145,6 +148,10 @@ pub(super) struct Candidate {
     support: bool,
     counter: bool,
     direction: Option<&'static str>,
+    #[serde(skip)]
+    fixed_personal: Option<(Condition, Metric)>,
+    #[serde(rename = "fixedDirection", skip_serializing_if = "Option::is_none")]
+    fixed_direction: Option<&'static str>,
 }
 
 pub(super) type Profile = BTreeMap<String, Candidate>;
@@ -179,8 +186,29 @@ pub(super) fn profile(
                 .iter()
                 .any(|e| e.get("kind").and_then(Value::as_str) == Some(kind))
         };
+        // Reselection can change the chosen metric. Report the original
+        // contrast separately so a selection change cannot hide its sign.
+        let mut fixed_direction = None;
+        let mut fixed_personal = None;
         let direction = if let Some(all) = baseline {
             summary.reassigned_personal += usize::from(measure.personal);
+            if let Some(original) = all.get(id)
+                && let Some((condition, metric)) = original.fixed_personal
+            {
+                let after = facts::contrast(
+                    &panel.contexts,
+                    &target.subject,
+                    None,
+                    condition,
+                    metric,
+                    None,
+                )?;
+                fixed_direction = Some(
+                    summary
+                        .fixed_personal_after_shuffle
+                        .compare(original.measure.contrast, after),
+                );
+            }
             all.get(id).map(|original| {
                 let same = original.measure.metric == measure.metric && original.turn == turn;
                 let before = original.measure.contrast;
@@ -193,6 +221,12 @@ pub(super) fn profile(
         } else {
             summary.candidates += 1;
             summary.personal += usize::from(measure.personal);
+            if measure.personal {
+                fixed_personal = Some((
+                    Condition::freeze(id, &panel.contexts, &target.subject, turn)?,
+                    source.metric.ok_or("missing personal metric")?,
+                ));
+            }
             match measure.counts {
                 None | Some([0, _] | [_, 0]) => summary.unavailable += 1,
                 Some([a, b]) if a.min(b) < 3 => summary.small += 1,
@@ -206,6 +240,8 @@ pub(super) fn profile(
                 measure,
                 turn,
                 direction,
+                fixed_personal,
+                fixed_direction,
                 opponent: follow::opponent(target, id)
                     .and_then(|key| target.names.get(key))
                     .cloned(),

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::{PrepareError, Target};
 
-pub(super) fn fold(value: &str) -> String {
+fn fold(value: &str) -> String {
     value
         .chars()
         .filter(|c| {
@@ -31,4 +31,15 @@ pub(super) fn check(target: &Target) -> Result<(), PrepareError> {
         return Err(PrepareError::Scope);
     }
     Ok(())
+}
+
+impl Target {
+    // These aliases also identify the peer columns and tied revenue leaders.
+    pub(super) fn opponents(&self) -> impl Iterator<Item = (&'static str, &str, &str)> {
+        self.names
+            .iter()
+            .filter(|(id, _)| **id != self.subject)
+            .zip(["X", "Y", "Z"])
+            .map(|((id, display), alias)| (alias, id.as_str(), display.as_str()))
+    }
 }

@@ -41,15 +41,6 @@ pub(super) struct Fact {
     pub(super) citation: Option<Value>,
 }
 
-fn opponents(target: &Target) -> impl Iterator<Item = (&'static str, &str, &str)> {
-    target
-        .names
-        .iter()
-        .filter(|(id, _)| **id != target.subject)
-        .zip(["X", "Y", "Z"])
-        .map(|((id, display), alias)| (alias, id.as_str(), display.as_str()))
-}
-
 // A candidate is either a previously ranked standard condition, one of the
 // published head-to-head metrics, or a fixed (never searched) shop contrast.
 struct Candidate<'a> {
@@ -130,6 +121,13 @@ impl Candidate<'_> {
         });
         let fields = input.as_object_mut().ok_or(BAD)?;
         let mut detail = baseline.describe(condition, &records, fields);
+        if self.opponent.is_none() && self.published.is_some() && defined {
+            let quality = crate::compute::conditional_quality_status(records.len());
+            fields.insert("quality".into(), json!(quality));
+            if quality == "reference" {
+                detail.push("該当する試合が8戦未満のため、この条件での比較は参考値です。".into());
+            }
+        }
         if let (Some(c), Some(metric)) = (comparison, self.metric) {
             c.explain(fields, &mut detail, metric, self.opponent.is_some());
             peers.explain(fields, &mut detail, metric);
@@ -204,7 +202,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<BTreeMap<
             published: Some(item),
         })?;
     }
-    for (alias, other, display) in opponents(target) {
+    for (alias, other, display) in target.opponents() {
         let pair = rows(snapshot.review, "opponentComparisons")?
             .iter()
             .find(|row| {
@@ -240,7 +238,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<BTreeMap<
     Ok(facts)
 }
 
-/// Re-evaluate only the previously chosen comparison on the following event.
+/// Re-evaluate a previously selected comparison without re-fitting its condition.
 #[cfg(test)]
 pub(super) fn contrast(
     contexts: &[MatchContext],

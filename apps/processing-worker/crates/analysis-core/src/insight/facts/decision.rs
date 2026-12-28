@@ -5,7 +5,6 @@ use serde_json::{Map, Value, json};
 use super::{
     Candidate, Comparison, Condition, Delta, EvidenceUse, Metric, Record, Result, Snapshot, Target,
     comparison::{Split, signed},
-    opponents,
 };
 use crate::stats::cliffs_delta;
 
@@ -148,7 +147,7 @@ impl Decision {
             Self::Undefined => "平均順位が最も悪い番手を一つに決められません。",
             Self::Missing => "両方の群がそろわず、差を比べられません。",
             Self::Tied => "比較した両群で平均に差がありません。",
-            Self::Small => "少ない側が2戦以下なので、参考値です。",
+            Self::Small => "片方の群の試合が少ないため、参考にとどめます。",
             Self::Excluded => {
                 "標準の選定で、この条件を独立した提案の根拠にできる指標が残りませんでした。"
             }
@@ -194,6 +193,11 @@ impl Decision {
                     "{subject}の両方がそろわず、本人と相手の{metric}の差を比べられません。"
                 );
             }
+            if self == Self::Reversed {
+                return format!(
+                    "{subject}を比べると、上位のときのほうが{metric}で相手との差が本人に不利な向きに動きました。この差から手を勧めるのは見送ります。"
+                );
+            }
             if self == Self::Opponent
                 && measured
                     .and_then(|m| m.all.delta())
@@ -213,6 +217,11 @@ impl Decision {
         }
         if self == Self::Missing {
             return format!("{topic}では{groups}の両方がそろわず、{metric}を比べられません。");
+        }
+        if self == Self::Reversed && c.metric == Some(Metric::Shop) {
+            return format!(
+                "{topic}では、入賞したときのほうが下位のときより{metric}が少なめでした。売り場への立ち寄りを増やす提案は見送ります。"
+            );
         }
         format!(
             "{topic}では、{groups}に分けて{metric}を比べました。{}",
@@ -321,7 +330,7 @@ impl<'a> Peers<'a> {
         let own = measured.all.delta();
         let mut ascending = usize::from(own.is_some_and(Delta::positive));
         let mut descending = usize::from(own.is_some_and(Delta::negative));
-        for (_, id, display) in opponents(target) {
+        for (_, id, display) in target.opponents() {
             // Apply the same actual turn, or the same percentile definition
             // on each person's own history. Do not reuse their chosen driver.
             let condition =

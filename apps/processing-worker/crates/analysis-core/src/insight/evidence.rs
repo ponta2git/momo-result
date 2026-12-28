@@ -532,10 +532,14 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         .any(|id| matches!(id.as_str(), "N-S" | "P-S"))
         .then(|| all.get("shop").ok_or(BAD))
         .transpose()?;
+    let peers = target
+        .opponents()
+        .map(|(alias, _, name)| (alias, name))
+        .collect::<BTreeMap<_, _>>();
     let input = json!({
         "scope":{"game":"桃鉄2・1年勝負","period":period,
             "map":target.map.map_or_else(||json!("東西合計"),|m|json!(m)),
-            "subject":target.names.get(&target.subject),"matches":snapshot.contexts.len(), "outcomes":all.get("outcomes").ok_or(BAD)?},
+            "subject":target.names.get(&target.subject),"peers":peers,"matches":snapshot.contexts.len(), "outcomes":all.get("outcomes").ok_or(BAD)?},
         "shop":shop,
         "history":history(target,snapshot)?,
         "evidence":evidence,"choices":choices,

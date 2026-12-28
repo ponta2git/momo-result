@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::{BAD, Condition, Record, Result, Snapshot, Target, opponents, shop};
+use super::{BAD, Condition, Record, Result, Snapshot, Target, shop};
 use crate::stats::{median_f64, rate};
 
 #[derive(Default)]
@@ -105,7 +105,8 @@ fn revenue(target: &Target, records: &[Record<'_>], win: bool) -> Result<Revenue
     let mut amounts = Vec::new();
     let mut leaders = BTreeMap::<String, usize>::new();
     for row in records.iter().filter(|r| r.positive == win) {
-        let others = opponents(target)
+        let others = target
+            .opponents()
             .map(|(alias, id, _)| Ok((alias, row.game.player(id)?.revenue_man_yen)))
             .collect::<Result<Vec<_>>>()?;
         let best = others.iter().map(|(_, amount)| *amount).max().ok_or(BAD)?;
@@ -173,7 +174,8 @@ fn margins(
     let leaders = if eligible.is_empty() {
         String::new()
     } else {
-        let people = opponents(target)
+        let people = target
+            .opponents()
             .map(|(alias, _, name)| {
                 let prefix = if names_shown {
                     String::new()

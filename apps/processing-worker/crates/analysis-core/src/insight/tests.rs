@@ -403,7 +403,18 @@ fn only_allowed_facts_cross_the_generation_boundary() -> Result<(), PrepareError
     ] {
         assert!(!wire.contains(forbidden), "{forbidden}");
     }
-    assert!(wire.contains("ハル"));
+    assert_eq!(
+        p.request().input.pointer("/scope/peers"),
+        Some(&json!({"X":"ハル","Y":"カエデ","Z":"ソラ"}))
+    );
+    let h1 = p.sources.get("H1").ok_or(PrepareError::Evidence)?;
+    assert_eq!(h1.input.get("quality"), Some(&json!("reference")));
+    assert!(
+        h1.citation
+            .get("comparison")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("8戦未満"))
+    );
     assert_eq!(
         p.request().input.pointer("/history/achievements"),
         Some(&Value::Null)
@@ -737,5 +748,25 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn matching_negative_slices_are_not_reversals() -> Result<(), Box<dyn std::error::Error>> {
+    let mut input = super::facts::fixture(8, 4);
+    for row in &mut input.player_matches {
+        row.incidents.card_shop = i32::from(row.member_id == "member-0" && row.rank > 2);
+    }
+    let p = super::audit::synthetic(&input, "member-0", ["甲", "乙", "丙", "丁"])?;
+    let fact = p.sources.get("P-S").ok_or("shop")?;
+    assert_eq!(fact.input.get("contrast"), Some(&json!(-1.0)));
+    let detail = fact
+        .citation
+        .get("comparison")
+        .and_then(Value::as_str)
+        .ok_or("detail")?;
+    assert!(!detail.contains("逆転") && !detail.contains("全体と逆"));
+    assert!(detail.contains("負8") && detail.contains("-1.00回"));
+    assert!(fact.statement.contains("少なめ") && fact.statement.contains("見送ります"));
     Ok(())
 }

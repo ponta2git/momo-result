@@ -278,3 +278,41 @@ fn gap_residuals_are_zero_without_rounding_exact_candidate_contrasts() {
         json!({"noBaseline":1,"baselineZero":1,"zero":1,"unavailable":1,"same":1,"reverse":1})
     );
 }
+
+#[test]
+fn shuffled_personal_differences_are_also_checked_with_the_original_metric() -> Result<()> {
+    let mut input = fixture(8, 4);
+    for row in &mut input.player_matches {
+        row.incidents.card_shop = i32::from(row.member_id == "member-0" && row.rank <= 2);
+    }
+    let normalized = input.try_into_normalized()?;
+    let replay = Replay::new(&normalized, "east")?;
+    let mut summary = Summary::default();
+    let base = super::profiles(
+        &replay,
+        &calculate(&normalized, "east")?,
+        0,
+        None,
+        &mut Vec::new(),
+        &mut summary,
+    )?;
+    let variant = replay
+        .variant(8, Some(&mut EventShuffle::new(54)))?
+        .try_into_normalized()?;
+    let mut log = Vec::new();
+    super::profiles(
+        &replay,
+        &calculate(&variant, "east")?,
+        1,
+        Some(&base),
+        &mut log,
+        &mut summary,
+    )?;
+    assert!(summary.personal > 0);
+    let text = std::str::from_utf8(&log)?;
+    assert_eq!(text.matches("fixedDirection").count(), summary.personal);
+    assert!(
+        text.contains(r#""fixedDirection":"same""#) || text.contains(r#""fixedDirection":"zero""#)
+    );
+    Ok(())
+}

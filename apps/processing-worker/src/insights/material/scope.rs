@@ -52,6 +52,7 @@ pub(super) async fn prepare<T: Send + 'static>(
     DECODER
         .run(move || {
             contexts.sort_unstable_by_key(MatchContext::match_index);
+            MatchContext::number_seasons(&mut contexts);
             let aggregate = decode(&row, "aggregate_payload", "aggregate_checksum")?;
             let review = decode(&row, "review_payload", "review_checksum")?;
             let achievements = (scope == ScopeRef::Overall)
@@ -152,12 +153,7 @@ async fn contexts(
         (&limit, Type::INT8),
     ];
     let rows = tx
-        .query_typed_raw(
-            "SELECT match_id, source_match_revision::text, payload, checksum
-         FROM series_analysis_match_context_artifacts
-         WHERE artifact_id = $1 AND scope_key = $2 AND encoded_bytes <= $3 AND item_count = 4",
-            parameters,
-        )
+        .query_typed_raw(include_str!("contexts.sql"), parameters)
         .await?;
     tokio::pin!(rows);
     let mut result = Vec::with_capacity(count);
@@ -188,13 +184,16 @@ async fn decode_batch(rows: Vec<Row>) -> Result<Vec<MatchContext>, MaterialError
         .run(move || {
             rows.into_iter()
                 .map(|row| {
-                    let context: MatchContext = decode(&row, "payload", "checksum")?;
+                    let mut context: MatchContext = decode(&row, "payload", "checksum")?;
                     if context.match_id() != row.try_get::<_, &str>("match_id")?
                         || context.source_revision()
                             != row.try_get::<_, &str>("source_match_revision")?
                     {
                         return Err(INVALID);
                     }
+                    let extra = serde_json::from_value(row.try_get("supplement")?)
+                        .map_err(|_error| INVALID)?;
+                    context.attach(&extra, region(&row)?.ok_or(INVALID)?)?;
                     Ok(context)
                 })
                 .collect()

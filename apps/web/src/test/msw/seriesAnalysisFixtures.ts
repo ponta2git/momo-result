@@ -683,8 +683,13 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
       {
         id: "arrival",
         label: "目的地への到着回数",
-        comparison:
-          "最終順位で分けた試合ごとの平均です。\n同じ開催内で両群の試合を組み合わせました。優勝側が優位な組が多いのは2開催、逆は0開催、同数は1開催でした。\n開催を一つずつ除いても、全試合と比べた成績の差と、両群の指標の平均差は、どちらも向きが変わりませんでした。",
+        comparison: [
+          "勝利した試合のほうが、目的地への平均到着回数が多くなっています。",
+          "",
+          "全12戦（3開催）のうち、優勝は3戦（25%）、2位は3戦（25%）、3・4位は6戦（50%）でした。",
+          "同じ開催内で両群の試合を組み合わせました。優勝側が優位な組が多いのは2開催、逆は0開催、同数は1開催でした。",
+          "開催を一つずつ除いても、平均到着回数の差の向きは変わりませんでした。",
+        ].join("\n"),
         unit: "回",
         groups: [
           { label: "勝利", count: 3, mean: 7 / 3 },
@@ -768,6 +773,7 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
             ...reading,
             citations: reading.citations.map((c) => ({
               ...c,
+              comparison: "全11戦を最終順位で分けて、目的地への平均到着回数を比べました。",
               groups: [
                 { label: "勝利", count: 3, mean: 7 / 3 },
                 { label: "非勝利", count: 8, mean: 1 },

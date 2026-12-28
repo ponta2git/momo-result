@@ -1,5 +1,7 @@
 import type { Page, Route } from "@playwright/test";
 
+import { memberDisplayName } from "../../../src/shared/domain/members";
+import { makeFourPlayerResults, makeIncidents, makeMatchDetail } from "../../../src/test/factories";
 import {
   analysisArtifact,
   makeFourPlayerSeriesAnalysisReview,
@@ -12,6 +14,86 @@ import {
 } from "../../../src/test/msw/seriesAnalysisFixtures";
 import type { confirmedContext } from "./records";
 
+function makeReviewWithMatch(context: typeof confirmedContext) {
+  const { gameTitleId, matchId } = context;
+  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
+  // Both readings link to one confirmed game. The revenue order runs
+  // opposite to the final ranks so the two cannot be mistaken for each other.
+  const players = makeFourPlayerResults(
+    [3, 0, 3, 2].map((destination, index) => ({
+      incidents: makeIncidents({ destination }),
+      revenueManYen: 7 + index,
+    })),
+  );
+  const game = makeMatchDetail({ ...context, layoutFamily: "momotetsu_2", players });
+  for (const player of reviewFixture.players) {
+    if (player.previous) player.previous.artifact.gameTitleId = gameTitleId;
+    const citation = (player.current ?? player.previous?.reading)?.citations[0];
+    const example = citation?.examples[0];
+    if (!citation || !example) continue;
+    const result = players.find(({ memberId }) => memberId === player.memberId);
+    if (!result) throw new Error("missing player in comparison game");
+    const focused = {
+      ...example,
+      matchId,
+      matchIndex: 1,
+      playedAt: game.playedAt,
+      rank: result.rank,
+      value: result.incidents.destination,
+    };
+    if (player.memberId === "member_eu") {
+      // The same loss is compared against two victories with more and fewer arrivals.
+      citation.examples = [
+        example,
+        focused,
+        {
+          ...example,
+          kind: "counter",
+          matchId: "match-5",
+          matchIndex: 5,
+          playedAt: "2026-07-05T12:00:00Z",
+          value: 1,
+        },
+        { ...focused, kind: "counter" },
+      ];
+    } else if (player.previous) {
+      citation.examples = [
+        { ...example, matchId: "match-6", matchIndex: 6, playedAt: "2026-07-06T12:00:00Z" },
+        { ...focused, kind: "counter" },
+      ];
+    } else {
+      citation.examples[0] = focused;
+    }
+  }
+  const matchContextFixture = makeSeriesAnalysisMatchContext();
+  matchContextFixture.matchId = matchId;
+  if (matchContextFixture.match) {
+    matchContextFixture.match.matchIndex = 1;
+    matchContextFixture.match.playedAt = game.playedAt;
+    matchContextFixture.match.players = players.map(
+      ({ memberId, rank, revenueManYen, totalAssetsManYen }) => ({
+        memberId,
+        displayName: memberDisplayName(memberId),
+        rank,
+        previousRank: null,
+        cumulativeAverageAfter: rank,
+        cumulativeAverageBefore: null,
+        cumulativeAverageDelta: null,
+        cumulativeAverageDirection: "first_observation",
+        revenueManYen,
+        totalAssetsManYen,
+        revenueRank: 5 - rank,
+        revenueAssetRate: revenueManYen / totalAssetsManYen,
+      }),
+    );
+    matchContextFixture.match.focusedItemIds = [
+      `recent-rank:member_ponta:${matchId}`,
+      `match:${matchId}`,
+    ];
+  }
+  return { game, reviewFixture, matchContextFixture };
+}
+
 export async function installAnalysisResponses(page: Page, context: typeof confirmedContext) {
   const { gameTitleId, gameTitleName, mapMasterId, matchId, seasonMasterId } = context;
   const masterIdSuffix = gameTitleId;
@@ -21,7 +103,7 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
     gameTitleId,
     inputRevision: "1",
   };
-  const reviewFixture = makeFourPlayerSeriesAnalysisReview();
+  const { game, reviewFixture, matchContextFixture } = makeReviewWithMatch(context);
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
@@ -67,34 +149,9 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   }
   reviewFixture.artifact = artifact;
   reviewFixture.scope = analysisScope;
-  for (const player of reviewFixture.players) {
-    const citation = (player.current ?? player.previous?.reading)?.citations[0];
-    const example = citation?.examples[0];
-    if (example) Object.assign(example, { matchId, matchIndex: 1 });
-    if (player.memberId === "member_eu" && citation && example) {
-      // The same victory is compared against two different losses.
-      const loss = citation.examples[1];
-      if (!loss) throw new Error("missing comparison game");
-      citation.examples = [
-        example,
-        { ...loss, kind: "support", matchId: "match-5", matchIndex: 5, value: 1 },
-        { ...example, kind: "counter" },
-        { ...loss, value: 4 },
-      ];
-    }
-    if (player.previous) player.previous.artifact.gameTitleId = gameTitleId;
-  }
-  const matchContextFixture = makeSeriesAnalysisMatchContext();
   matchContextFixture.artifact = artifact;
-  matchContextFixture.matchId = matchId;
   matchContextFixture.scope = analysisScope;
-  if (matchContextFixture.match) {
-    matchContextFixture.match.matchIndex = 1;
-    matchContextFixture.match.focusedItemIds = [
-      `recent-rank:member_ponta:${matchId}`,
-      `match:${matchId}`,
-    ];
-  }
+  await page.route(`**/api/matches/${matchId}`, (route) => route.fulfill({ json: game }));
 
   const scopedQuery = { artifactId: artifact.artifactId, gameTitleId, seasonMasterId, mapMasterId };
   const drilldown = makeSeriesAnalysisDrilldown("expectedRankGap.evidence");

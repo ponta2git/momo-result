@@ -66,10 +66,10 @@ pub(super) fn seed<'a>(
 }
 
 /// `SplitMix64` stream; stateless enough to make the permutation order part of the contract.
-pub(super) struct Permutations(u64);
+pub(crate) struct Permutations(u64);
 
 impl Permutations {
-    pub(super) const fn new(seed: u64) -> Self {
+    pub(crate) const fn new(seed: u64) -> Self {
         Self(seed)
     }
 
@@ -89,7 +89,7 @@ impl Permutations {
     }
 
     /// Fisher–Yates order: position `j` receives the value originally at `order[j]`.
-    pub(super) fn shuffle(&mut self) -> Option<[usize; PLAYER_COUNT]> {
+    pub(crate) fn shuffle(&mut self) -> Option<[usize; PLAYER_COUNT]> {
         let mut order = [0, 1, 2, 3];
         for position in (1..PLAYER_COUNT).rev() {
             let other = self.below(position + 1)?;

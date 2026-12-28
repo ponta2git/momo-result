@@ -69,6 +69,7 @@ struct Publication {
     title: String,
     revision: i64,
     members: BTreeMap<String, (Uuid, String)>,
+    maps: BTreeMap<String, Map>,
 }
 
 /// The mutable labels used in one prepared input never travel to the ledger. Compare
@@ -119,8 +120,33 @@ impl Labels {
                 return Ok(false);
             }
         }
-        Ok(true)
+        // Even a combined scope uses the East/West meaning of its component maps.
+        Ok(self.publication.maps == map_labels(tx, &self.publication.artifact).await?)
     }
+}
+
+async fn map_labels(
+    tx: &Transaction<'_>,
+    artifact: &str,
+) -> Result<BTreeMap<String, Map>, MaterialError> {
+    let mut maps = BTreeMap::new();
+    for row in tx
+        .query_typed(
+            "SELECT s.map_master_id, m.name AS map_name
+         FROM series_analysis_scope_aggregate_artifacts s
+         JOIN series_analysis_artifact_identities a ON a.legacy_id=s.artifact_id
+         JOIN map_masters m ON m.game_title_id=a.game_title_id AND m.legacy_id=s.map_master_id
+         WHERE s.artifact_id=$1 AND s.map_master_id IS NOT NULL AND s.season_master_id IS NULL",
+            &[(&artifact, Type::TEXT)],
+        )
+        .await?
+    {
+        maps.insert(
+            row.try_get("map_master_id")?,
+            scope::region(&row)?.ok_or(MaterialError::Invalid)?,
+        );
+    }
+    Ok(maps)
 }
 
 /// Dispatch leases are issued in scope order. Keep only the remaining inputs
@@ -152,6 +178,8 @@ impl Pending {
         // A fill after partial success can have a single missing member.
         let mut selected = siblings.to_vec();
         selected.push(member);
+        selected.sort_unstable();
+        selected.dedup();
         let mut players = prepare(
             client,
             artifact,
@@ -303,6 +331,7 @@ async fn publication(
         }
     }
     let publication = Publication {
+        maps: map_labels(tx, &artifact).await?,
         artifact,
         title: row.try_get("game_title_id")?,
         revision: row.try_get("input_revision")?,

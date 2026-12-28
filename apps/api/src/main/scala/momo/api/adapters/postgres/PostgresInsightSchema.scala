@@ -11,13 +11,13 @@ import momo.api.util.Sha256
  * against a partially installed ledger, even when the original storage tables already exist.
  */
 private[postgres] object PostgresInsightSchema:
-  val ConfigKey = "review-insight-v3"
+  val ConfigKey = "review-insight-v4"
 
   // Only a fully stopped, known predecessor may be activated under this release.
   // Other versions (including a newer release during rollback) are stop-only.
   def configurable(key: String, flags: Controls): Boolean =
     key == ConfigKey ||
-      (key == "review-insight-v2" &&
+      ((key == "review-insight-v2" || key == "review-insight-v3") &&
         !flags.ocrEnabled && !flags.manualEnabled && !flags.dispatchEnabled &&
         !flags.readingEnabled)
 

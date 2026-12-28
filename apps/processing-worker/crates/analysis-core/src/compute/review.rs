@@ -23,7 +23,8 @@ mod statistics;
 mod template;
 
 #[cfg(test)]
-use presentation::{candidate_json, conditional_quality_status};
+use presentation::candidate_json;
+pub(crate) use presentation::conditional_quality_status;
 use presentation::{common_topic_json, playbook_json};
 use template::action_connection;
 

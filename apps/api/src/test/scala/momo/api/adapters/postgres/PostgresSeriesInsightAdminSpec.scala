@@ -242,7 +242,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
-  test("only an explicit restart after a full v2 shutdown retires old OCR and manual requests"):
+  test("only an explicit restart after a full v3 shutdown retires old OCR and manual requests"):
     withLedger {
       def key = sql"SELECT config_key FROM series_insight_controls".query[String].unique.transact(
         transactor
@@ -253,7 +253,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         initial <- overview
         accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
         _ <- reserve
-        _ <- useConfig("review-insight-v2")
+        _ <- useConfig("review-insight-v3")
         old <- overview
         blocked <- preview("east")
         denied <- request(fill(old), operator, "b" * 64)
@@ -289,13 +289,13 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(blocked, ReservationEstimate.unavailable)
         assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
         assertEquals(early.left.map(_.code), Left("CONFLICT"))
-        assertEquals(before, "review-insight-v2")
+        assertEquals(before, "review-insight-v3")
         assert(paused.supported)
         assertEquals(paused.controls, stopped)
         assertEquals(paused.pendingRequests, 2)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
-        assertEquals(after, "review-insight-v3")
+        assertEquals(after, "review-insight-v4")
         assertEquals(current.controls, enabled)
         assertEquals(current.pendingRequests, 0)
         assertEquals(current.latestRequestStatus, Some("cancelled"))

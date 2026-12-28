@@ -96,11 +96,17 @@ describe("ReviewView", () => {
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(answer.limitations)).toBeVisible();
     const source = within(dialog.getByRole("region", { name: "目的地への到着回数" }));
+    expect(source.getByText(/勝利した試合のほうが/u)).toBeVisible();
+    expect(source.getByText("平均 2.33回")).toBeVisible();
+    expect(source.queryByText(/同じ開催内で/u)).not.toBeInTheDocument();
+    await user.click(source.getByRole("button", { name: /比較の内訳/u }));
+    expect(source.getByText(/全12戦/u)).toHaveTextContent(
+      "優勝は3戦（25%）、2位は3戦（25%）、3・4位は6戦（50%）",
+    );
     expect(source.getByText(/同じ開催内で/u)).toHaveTextContent(/同数は1開催/u);
     expect(source.getByText(/開催を一つずつ除いても/u)).toHaveTextContent(
-      /どちらも向きが変わりません/u,
+      /平均到着回数の差の向きは変わりません/u,
     );
-    expect(dialog.getByText("平均 2.33回")).toBeVisible();
     expect(dialog.getByRole("link", { name: "第10戦の試合結果を開く" })).toHaveAttribute(
       "href",
       "/matches/match-10",
@@ -294,14 +300,16 @@ describe("ReviewView", () => {
   it("uses only the cited evidence, retains half ranks, distinguishes close means and escapes plain text", async () => {
     const user = userEvent.setup();
     const { review, answer, first, reading } = sampleProposal();
+    review.scope.matchCount = 1000;
     const citation: ReviewCitation = {
       id: "profit",
       label: "物件収益の順位",
-      comparison: "相手より先に終えた試合とそれ以外の試合",
+      comparison:
+        "相手より上位の試合と下位の試合で、差（相手−本人）の平均を比べます。\n\n本人側は+0.25位、相手側は+0.251位、比較差は−0.001位です。\n\n<em>参考値です。</em>",
       unit: "差（位）",
       groups: [
-        { label: "上位", count: 6, mean: 1.001 },
-        { label: "下位", count: 6, mean: 1.002 },
+        { label: "相手より上位", count: 500, mean: 1.001 },
+        { label: "相手より下位", count: 500, mean: 1.002 },
       ],
       examples: [
         {
@@ -328,33 +336,77 @@ describe("ReviewView", () => {
     await user.click(screen.getByRole("button", { name: "この手の根拠" }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByText("目的地への到着回数")).not.toBeInTheDocument();
-    expect(dialog.getByText("平均差 1.001位")).toBeVisible();
-    expect(dialog.getByText("平均差 1.002位")).toBeVisible();
-    expect(dialog.getByText("本人は1.5位（最終2位）")).toBeVisible();
-    expect(dialog.getByText("相手は1.5位（最終3位）")).toBeVisible();
+    expect(dialog.getByText(/差（相手−本人）の平均/u)).toBeVisible();
+    expect(dialog.getByText("平均差 +1.001位")).toBeVisible();
+    expect(dialog.getByText("平均差 +1.002位")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "比較の内訳（物件収益の順位）" }));
+    expect(
+      dialog.getByText("本人側は+0.25位、相手側は+0.251位、比較差は−0.001位です。"),
+    ).toBeVisible();
+    expect(dialog.getByText("<em>参考値です。</em>")).toBeVisible();
+    const support = dialog.getByRole("group", { name: "傾向に沿う例" });
+    expect(support).toHaveTextContent("本人は1.5位（最終2位）");
+    expect(support).toHaveTextContent("相手は1.5位（最終3位）");
     expect(dialog.queryByRole("heading", { name: "反例" })).not.toBeInTheDocument();
   });
 
   it.each([
-    { ahead: 201, behind: 201, gain: 1, expected: ["0.005", "-0.005"] },
-    { ahead: 4, behind: 21_000, gain: 0, expected: ["0", "-0.00005"] },
+    { ahead: 4, behind: 4, gain: 2, loss: 2, expected: ["+0.5", "-0.5"] },
+    { ahead: 4, behind: 4, gain: 0, loss: 0, expected: ["0", "0"] },
+    { ahead: 201, behind: 201, gain: 1, loss: 1, expected: ["+0.005", "-0.005"] },
+    { ahead: 4, behind: 21_000, gain: 0, loss: 1, expected: ["0", "-0.00005"] },
   ])(
-    "preserves the sign of small gaps over $behind games",
-    async ({ ahead, behind, gain, expected }) => {
+    "pairs signed arrival gaps with their respective groups (+$gain/$ahead ahead, -$loss/$behind behind)",
+    async ({ ahead, behind, gain, loss, expected }) => {
       const user = userEvent.setup();
       const { review, reading } = sampleProposal();
       const citation = reading.citations[0];
       if (!citation) throw new Error("Missing evidence");
       review.scope.matchCount = ahead + behind;
+      citation.label = "相手との目的地到着回数の差";
+      citation.comparison = "差（本人−相手）の平均を比べます。";
+      citation.examples = [];
       citation.unit = "差（回）";
       citation.groups = [
         { label: "相手より上位", count: ahead, mean: gain / ahead },
-        { label: "相手より下位", count: behind, mean: -1 / behind },
+        { label: "相手より下位", count: behind, mean: -loss / behind },
       ];
       renderReview(review);
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       const dialog = within(await screen.findByRole("dialog"));
-      for (const value of expected) expect(dialog.getByText(`平均差 ${value}回`)).toBeVisible();
+      expect(dialog.getByText(/差（本人−相手）の平均/u)).toBeVisible();
+      expect(dialog.getByRole("group", { name: `相手より上位（${ahead}戦）` })).toHaveTextContent(
+        `平均差 ${expected[0]}回`,
+      );
+      expect(
+        dialog.getByRole("group", {
+          name: `相手より下位（${behind.toLocaleString("ja-JP")}戦）`,
+        }),
+      ).toHaveTextContent(`平均差 ${expected[1]}回`);
+    },
+  );
+
+  it.each([
+    { other: 1 + Number.EPSILON, rounded: false },
+    { other: 1.00001, rounded: true },
+  ])(
+    "only flags a hidden difference when comparing 1 with $other beyond floating-point noise",
+    async ({ other, rounded }) => {
+      const user = userEvent.setup();
+      const { review, reading } = sampleProposal();
+      const citation = reading.citations[0];
+      if (!citation) throw new Error("Missing evidence");
+      review.scope.matchCount = 200_000;
+      citation.comparison = "優勝した試合と、それ以外の試合で平均を比べます。";
+      citation.groups = [
+        { label: "優勝", count: 100_000, mean: 1 },
+        { label: "非優勝", count: 100_000, mean: other },
+      ];
+      renderReview(review);
+      await user.click(screen.getByRole("button", { name: "根拠と反例" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getAllByText("平均 1回")).toHaveLength(2);
+      expect(dialog.queryAllByText(/表示上の桁数/u)).toHaveLength(rounded ? 1 : 0);
     },
   );
 
@@ -373,6 +425,8 @@ describe("ReviewView", () => {
       expect(await screen.findByRole("dialog")).toHaveAccessibleDescription(
         /おーたか.*前回分.*11戦/u,
       );
+      expect(screen.getByText(/全11戦を最終順位で分けて/u)).toBeVisible();
+      expect(screen.queryByRole("button", { name: /比較の内訳/u })).not.toBeInTheDocument();
       const next = structuredClone(review);
       next.players = next.players.map((entry) =>
         entry.memberId === player.memberId

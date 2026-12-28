@@ -1,0 +1,298 @@
+//! G7 exercises the completed reading, including its action, scope and
+//! cited matches. Only the confirmed results change between readings.
+use super::{
+    AnalysisInput, EvidenceUse, Prepared, Test, Value, fixture, json, player, schedule, source,
+};
+use crate::insight::{Metric, Reading};
+
+fn render(p: &Prepared, reference: &str, layout: &str) -> Test<Reading> {
+    let raw = json!({"ref":reference, "presentation":layout});
+    let reading = p
+        .validate(p.binding(), &raw)
+        .map_err(|r| format!("valid {reference} reading failed: {r:?}"))?;
+    assert_eq!(
+        reading.citations.as_slice(),
+        std::slice::from_ref(&source(p, reference)?.citation)
+    );
+    Ok(reading)
+}
+
+// Both topics share the schedule. A alternates first and fourth, the
+// other three places rotate. Only the eighth event contradicts the
+// expected direction. This guarantees real support AND counterexamples.
+fn topical(shop: bool) -> AnalysisInput {
+    let mut input = fixture(8, 4);
+    for (n, game) in (0..).zip(input.player_matches.as_chunks_mut::<4>().0.iter_mut()) {
+        let event = n / 4;
+        let slot = n % 4;
+        let ahead = slot % 2 == 0;
+        let high = ahead != (event == 7);
+        for (p, row) in (0..4).zip(game) {
+            row.rank = match (p, ahead) {
+                (0, true) => 1,
+                (0, false) => 4,
+                _ => 1 + i32::from(ahead) + (p - 1 + event + slot) % 3,
+            };
+            row.total_assets_man_yen = 1000 - row.rank * 100;
+            row.revenue_man_yen = match (shop, p, high) {
+                (false, 0, true) => 400,
+                (false, 0, false) => 100,
+                _ => 200,
+            };
+            row.incidents.card_shop = 2 * i32::from(shop && high == (p == 0));
+        }
+    }
+    input
+}
+
+#[test]
+fn topical_samples_have_support_and_counterexamples_for_every_allowed_choice() -> Test {
+    for (shop, metric) in [(true, Metric::Shop), (false, Metric::Revenue)] {
+        let p = player(&topical(shop), 0)?;
+        let (choices, contrast, values) = if shop {
+            (&["N-S", "P-S"][..], 1.5, [2.0, 0.0, 0.0, 2.0])
+        } else {
+            (&["X-R", "Y-R", "Z-R"][..], 3.0, [1.0, 4.0, 4.0, 1.0])
+        };
+        assert_eq!(p.choices, choices);
+        for id in &p.choices {
+            let f = source(&p, id)?;
+            assert_eq!(f.metric, Some(metric));
+            assert_eq!(f.usage, EvidenceUse::Action);
+            assert_eq!(f.input.get("counts"), Some(&json!([16, 16])));
+            assert_eq!(f.input.get("contrast"), Some(&json!(contrast)));
+            if !shop {
+                assert_eq!(f.input.get("parts"), Some(&json!([2.25, -0.75])));
+            }
+            let reading = render(&p, id, "branch")?;
+            let examples = reading
+                .citations
+                .first()
+                .and_then(|c| c.get("examples"))
+                .and_then(Value::as_array)
+                .ok_or("missing examples")?;
+            assert_eq!(examples.len(), 4);
+            let expected = [
+                ("support", 1),
+                ("support", 4),
+                ("counter", 1),
+                ("counter", 4),
+            ];
+            for (item, ((kind, rank), value)) in
+                examples.iter().zip(expected.into_iter().zip(values))
+            {
+                assert_eq!(item.get("kind"), Some(&json!(kind)));
+                assert_eq!(item.get("rank"), Some(&json!(rank)));
+                assert_eq!(item.get("value"), Some(&json!(value)));
+                let index = item
+                    .get("matchIndex")
+                    .and_then(Value::as_u64)
+                    .ok_or("match")?;
+                assert_eq!(index > 28, kind == "counter");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prose<'a>(answer: &'a Value, field: &str) -> Test<&'a str> {
+    answer
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing {field}").into())
+}
+
+// Compare the reason and both alternatives, not just the reference or status.
+fn proposal(p: &Prepared, id: &str) -> Test<Value> {
+    let answer = render(p, id, "branch")?.answer;
+    assert_eq!(answer.get("status"), Some(&json!("proposal")));
+    assert_eq!(answer.get("evidence"), Some(&json!([id])));
+    assert!(prose(&answer, "observation")?.contains("カード売り場への平均停車回数が多め"));
+    assert!(prose(&answer, "reasoning")?.contains("先着"));
+    assert!(prose(&answer, "check")?.contains("カード売り場停車回数"));
+    let actions = answer
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or("missing actions")?;
+    let [first, second] = actions.as_slice() else {
+        return Err("branch lost its alternative".into());
+    };
+    for action in [first, second] {
+        assert_eq!(action.get("refs"), Some(&json!([id])));
+    }
+    assert_ne!(prose(first, "when")?, prose(second, "when")?);
+    assert!(prose(first, "choose")?.contains("売り場"));
+    assert!(prose(second, "choose")?.contains("直行"));
+    assert!(prose(second, "choose")?.contains("見送"));
+    Ok(answer)
+}
+
+fn hold(p: &Prepared, id: &str, reason: &str) -> Test {
+    let answer = render(p, id, "single")?.answer;
+    assert_eq!(answer.get("status"), Some(&json!("hold")));
+    assert_eq!(answer.get("holdRefs"), Some(&json!([id])));
+    assert!(prose(&answer, "hold")?.contains(reason));
+    assert!(prose(&answer, "check")?.contains("カード売り場停車回数"));
+    for field in [
+        "actions",
+        "reasoning",
+        "mechanism",
+        "alternative",
+        "headline",
+    ] {
+        assert!(
+            answer.get(field).is_none(),
+            "hold leaked a proposal's {field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reversal_and_disappearance_withdraw_the_move_for_different_reasons() -> Test {
+    let original = schedule(Some("member-0"));
+    let initial = player(&original, 0)?;
+    let supported = proposal(&initial, "P-S")?;
+    assert!(prose(&supported, "observation")?.contains("選択範囲全体"));
+    let restricted = proposal(&initial, "N-S")?;
+    assert!(prose(&restricted, "observation")?.contains("目的地に着かなかった試合"));
+    assert_ne!(restricted.get("reasoning"), supported.get("reasoning"));
+    assert_ne!(restricted.get("check"), supported.get("check"));
+    for (reverse, contrast, why) in [(true, -1.0, "少なめ"), (false, 0.0, "差がありません")]
+    {
+        let mut variant = original.clone();
+        for row in &mut variant.player_matches {
+            if row.member_id == "member-0" {
+                row.incidents.card_shop = i32::from(reverse && row.rank > 2);
+            }
+        }
+        let after = player(&variant, 0)?;
+        for id in ["P-S", "N-S"] {
+            assert_eq!(
+                source(&after, id)?.input.get("contrast"),
+                Some(&json!(contrast))
+            );
+            hold(&after, id, why)?;
+            let response = json!({"ref":id,"presentation":"branch"});
+            assert!(
+                after
+                    .validate(after.binding(), &response)
+                    .is_err_and(|r| r.code == "invalid_hold")
+            );
+            assert!(
+                after
+                    .validate(initial.binding(), &response)
+                    .is_err_and(|r| r.code == "stale_source")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
+    let original = schedule(Some("member-0"));
+    let initial = player(&original, 0)?;
+    let paired = proposal(&initial, "X-S")?;
+    assert!(prose(&paired, "observation")?.contains("乙より上位"));
+    let mut variant = original.clone();
+    for row in &mut variant.player_matches {
+        if row.member_id == "member-1" {
+            // B is first exactly when A finishes behind B.
+            row.incidents.card_shop = 2 * i32::from(row.rank == 1);
+        }
+    }
+    let after = player(&variant, 0)?;
+    let delta = 2.0 / 3.0;
+    assert_eq!(
+        source(&initial, "X-S")?.input.get("parts"),
+        Some(&json!([delta, 0.0]))
+    );
+    let changed = source(&after, "X-S")?;
+    assert_eq!(changed.input.get("parts"), Some(&json!([delta, -2.0])));
+    assert_eq!(changed.input.get("reason"), Some(&json!("opponent")));
+    let response = json!({"ref":"X-S","presentation":"branch"});
+    assert!(
+        after
+            .validate(after.binding(), &response)
+            .is_err_and(|r| r.code == "insufficient_evidence")
+    );
+    // A's podium comparison still stands. No advice transfers from
+    // A to the stationary B by reading the original pair backwards.
+    let remaining = proposal(&after, "P-S")?;
+    assert!(!prose(&remaining, "observation")?.contains("ほかの3人"));
+    assert!(prose(&paired, "check")?.contains("同じ相手"));
+    assert!(!prose(&remaining, "check")?.contains("同じ相手"));
+    assert_ne!(paired.get("reasoning"), remaining.get("reasoning"));
+    let stationary = player(&original, 1)?;
+    assert_eq!(
+        source(&stationary, "X-S")?.input.get("parts"),
+        Some(&json!([0.0, -delta]))
+    );
+    hold(&stationary, "X-S", "変わったのは相手の平均だけ")?;
+    Ok(())
+}
+
+#[test]
+fn personal_evidence_transfers_with_records_and_shared_evidence_stays_shared() -> Test {
+    let original = schedule(Some("member-0"));
+    let initial = proposal(&player(&original, 0)?, "P-S")?;
+    assert!(prose(&initial, "observation")?.contains("ほかの3人"));
+    let mut traded = original.clone();
+    super::swap_first_two(&mut traded);
+    hold(&player(&traded, 0)?, "P-S", "差がありません")?;
+    let recipient = proposal(&player(&traded, 1)?, "P-S")?;
+    assert_eq!(recipient, initial);
+
+    let mut common = original;
+    for row in &mut common.player_matches {
+        row.incidents.card_shop = i32::from(row.rank <= 2);
+    }
+    let shared = proposal(&player(&common, 0)?, "P-S")?;
+    assert!(prose(&shared, "observation")?.contains("4人全員"));
+    assert!(!prose(&shared, "observation")?.contains("ほかの3人"));
+    assert_eq!(shared.get("check"), initial.get("check"));
+    Ok(())
+}
+
+// The independent H5 observation in S10 must remain publishable for
+// everybody. The new shop finding belongs to C, without a claim about B.
+pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) -> Test {
+    let prior = render(before, "H5", "branch")?;
+    let stable = render(after, "H5", "branch")?;
+    assert_eq!(prior.answer.get("status"), Some(&json!("proposal")));
+    assert_eq!(prior.answer, stable.answer);
+    assert_eq!(prior.citations, stable.citations);
+    let response = json!({"ref":"N-S","presentation":"branch"});
+    assert!(
+        before
+            .validate(before.binding(), &response)
+            .is_err_and(|r| r.code == "insufficient_evidence")
+    );
+    if index == 2 {
+        let reading = proposal(after, "N-S")?;
+        assert!(prose(&reading, "observation")?.contains("目的地に着かなかった試合"));
+        assert!(prose(&reading, "check")?.contains("目的地に着かなかった試合"));
+        assert_ne!(prior.answer.get("reasoning"), reading.get("reasoning"));
+        assert_ne!(prior.answer.get("actions"), reading.get("actions"));
+        assert!(!prose(&reading, "observation")?.contains("ほかの3人"));
+        assert!(!reading.to_string().contains("乙"));
+    } else {
+        assert_eq!(before.choices, after.choices);
+        for id in &before.choices {
+            let old = render(before, id, "branch")?;
+            let new = render(after, id, "branch")?;
+            assert_eq!(old.answer, new.answer, "changed {id} for player {index}");
+            assert_eq!(
+                old.citations, new.citations,
+                "changed {id} for player {index}"
+            );
+        }
+        assert!(
+            after
+                .validate(after.binding(), &response)
+                .is_err_and(|r| r.code == "insufficient_evidence")
+        );
+    }
+    Ok(())
+}

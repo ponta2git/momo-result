@@ -5,6 +5,8 @@
 
 use crate::model::{AnalysisInput, IncidentCounts, PlayerMatchInput};
 
+mod g7;
+
 /// A balanced schedule. Each player rotates through the ranks and turns,
 /// with the two maps exchanged after the first four events.
 pub(in crate::insight) fn fixture(events: i32, games: i32) -> AnalysisInput {
@@ -97,6 +99,19 @@ fn schedule(only: Option<&str>) -> AnalysisInput {
     data
 }
 
+fn swap_first_two(data: &mut AnalysisInput) {
+    for row in &mut data.player_matches {
+        row.member_id = match row.member_id.as_str() {
+            "member-0" => "member-1".into(),
+            "member-1" => "member-0".into(),
+            _ => continue,
+        };
+    }
+    for row in &mut data.player_matches {
+        row.owner_member_id = "member-1".into();
+    }
+}
+
 #[test]
 fn s1_common_direction_and_specificity_follow_the_record() -> Test {
     let common = schedule(None);
@@ -116,16 +131,7 @@ fn s1_common_direction_and_specificity_follow_the_record() -> Test {
     let mut data = schedule(Some("member-0"));
     for owner in [0, 1] {
         if owner == 1 {
-            for row in &mut data.player_matches {
-                row.member_id = match row.member_id.as_str() {
-                    "member-0" => "member-1".into(),
-                    "member-1" => "member-0".into(),
-                    _ => continue,
-                };
-            }
-            for row in &mut data.player_matches {
-                row.owner_member_id = "member-1".into();
-            }
+            swap_first_two(&mut data);
         }
         for index in 0..4 {
             let selection = player(&data, index)?;
@@ -516,6 +522,7 @@ fn s10_a_peer_missing_from_the_condition_prevents_claiming_uniqueness() -> Test 
         assert!(!pooled.statement.contains("ほかの3人"));
         assert_permission(&before, "N-S", false)?;
         assert_permission(&after, "N-S", index == 2)?;
+        g7::s10_readings(&before, &after, index)?;
     }
     Ok(())
 }

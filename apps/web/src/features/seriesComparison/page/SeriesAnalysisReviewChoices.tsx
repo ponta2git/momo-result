@@ -1,4 +1,4 @@
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Columns2, GitFork, List, MoveRight } from "lucide-react";
 
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
@@ -14,6 +14,13 @@ const headings = {
   single: "試してみる手",
   list: "選べる手",
 } satisfies Record<ReviewProposal["presentation"], string>;
+
+const indicators = {
+  branch: GitFork,
+  tradeoff: Columns2,
+  single: MoveRight,
+  list: List,
+} satisfies Record<ReviewProposal["presentation"], typeof ArrowRight>;
 
 function ActionFact({ label, value }: { label: string; value: string }) {
   return (
@@ -41,43 +48,31 @@ export function ReviewChoices({
   const branch = presentation === "branch";
   const list = presentation === "list";
   const first = actions[0];
+  // The worker accepts equivalent endings such as 「とき」 and 「場合」 for tradeoffs.
+  // Keep the first condition as supplied instead of normalizing the text again.
   const sharedWhen = compare || (list && actions.every(({ when }) => when === first?.when));
+  const sharedGoal = list && actions.every(({ goal }) => goal === first?.goal);
+  const title = headings[presentation];
+  const Icon = indicators[presentation];
+  const showQuestion = question !== proposal.headline && question !== title;
   const sharedSwitch =
     actions.length > 1 && actions.every((action) => action.switch === first?.switch);
   const details = compare ? "利点と手番直後の判断" : "得失と手番直後の判断";
   return (
-    <section aria-label={headings[presentation]} className="@container/choices grid min-w-0 gap-2">
-      <h3 className={cn(contentText.heading, "flex min-w-0 items-start gap-2 text-pretty")}>
-        {branch || compare ? (
-          <svg
-            aria-hidden="true"
-            className="size-5 shrink-0 text-text-secondary"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          >
-            <path
-              d={
-                branch
-                  ? "M2 3v11q0 2 2 2h12m-14-12q0 2 2 2h12m-3-3 3 3-3 3m0 4 3 3-3 3"
-                  : "M2 3h16v14H2zM2 8h16M2 13h16M10 3v14"
-              }
-            />
-          </svg>
-        ) : null}
-        {compare ? headings.tradeoff : question}
-      </h3>
-      {compare ? <p>{question}</p> : null}
-      {sharedWhen && first && first.when !== question ? (
+    <section aria-label={title} className="@container/choices grid min-w-0 gap-3">
+      <h3 className={cn(contentText.primary, "text-balance")}>{showQuestion ? question : title}</h3>
+      {showQuestion ? (
+        <p className={cn(contentText.heading, "flex items-center gap-2")}>
+          <Icon aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
+          {title}
+        </p>
+      ) : null}
+      {sharedWhen && first && first.when !== question && first.when !== proposal.headline ? (
         <ActionFact label="共通の場面" value={first.when} />
       ) : null}
-      {list && !sharedWhen ? (
-        <p>
-          複数の条件が同時に当てはまるときは、何を優先するか、どこで手を変えるかを比べましょう。
-        </p>
+      {sharedGoal && first ? <ActionFact label="共通の狙い" value={first.goal} /> : null}
+      {list && !sharedWhen && !sharedGoal ? (
+        <p>複数の条件が同時に当てはまるときは、何を優先するかで手を選びます。</p>
       ) : null}
       <ul
         className={cn(
@@ -91,6 +86,12 @@ export function ReviewChoices({
       >
         {actions.map((action, index) => {
           const actionKey = `${identity}:action:${index}`;
+          // Branches answer the question by condition. Tradeoffs share a situation
+          // and lists may overlap, so distinguish the latter two by their goals.
+          const showWhen =
+            !sharedWhen && action.when !== question && action.when !== proposal.headline;
+          const criterion =
+            compare || (list && !sharedGoal) ? action.goal : showWhen ? action.when : undefined;
           return (
             <li
               key={actionKey}
@@ -114,19 +115,14 @@ export function ReviewChoices({
                   className="absolute top-5 bottom-0 left-0 border-l border-border-strong"
                 />
               ) : null}
-              {compare ? (
-                <>
-                  <h4 className={contentText.compactPrimary}>{action.goal}</h4>
-                  <ActionFact label="選ぶ手" value={action.choose} />
-                  <ActionFact label="引き受けるリスク" value={action.concession} />
-                </>
-              ) : (
-                <>
-                  {sharedWhen || action.when === question ? null : <p>{action.when}</p>}
-                  <h4 className={contentText.compactPrimary}>{action.choose}</h4>
-                  {list ? <ActionFact label="優先すること" value={action.goal} /> : null}
-                </>
-              )}
+              {criterion && criterion !== action.choose ? (
+                <h4 className={cn(contentText.heading, "text-balance")}>{criterion}</h4>
+              ) : null}
+              {list && showWhen && action.when !== criterion && action.when !== action.choose ? (
+                <ActionFact label="場面" value={action.when} />
+              ) : null}
+              <p className={contentText.compactPrimary}>{action.choose}</p>
+              {compare ? <ActionFact label="引き受けるリスク" value={action.concession} /> : null}
               {sharedSwitch ? null : <ActionFact label="手を変える目安" value={action.switch} />}
               <Disclosure
                 defaultOpen={navigation?.isReviewExpanded(actionKey)}
@@ -138,7 +134,9 @@ export function ReviewChoices({
                 <FactList
                   ariaLabel={`${action.choose}の詳しい判断`}
                   items={[
-                    ...(compare || list ? [] : [{ id: "goal", label: "狙い", value: action.goal }]),
+                    ...(compare || list || action.goal === action.choose
+                      ? []
+                      : [{ id: "goal", label: "狙い", value: action.goal }]),
                     { id: "benefit", label: "利点", value: action.benefit },
                     ...(compare
                       ? []

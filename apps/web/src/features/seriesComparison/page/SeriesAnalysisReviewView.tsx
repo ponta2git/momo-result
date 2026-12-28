@@ -22,19 +22,19 @@ import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { Notice } from "@/shared/ui/feedback/Notice";
-import { SegmentedControl } from "@/shared/ui/forms/SegmentedControl";
+import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
 import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
 const messages = {
-  not_generated: "このプレーヤーと条件の組み合わせでは、まだAI考察を生成していません。",
-  unsupported: "この作品では、まだAI考察を利用できません。",
-  reserved: "次の通常分析をもとにAI考察を生成する予約があり、公開を待っています。",
+  not_generated: "このプレーヤーと条件の組み合わせでは、まだ考察を生成していません。",
+  unsupported: "この作品では、まだ考察を利用できません。",
+  reserved: "考察の生成は予約済みです。次の通常分析の公開を待っています。",
   generating:
-    "AI考察の生成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」で確認できます。",
-  failed: "今回のAI考察を生成できませんでした。運用担当が再度依頼できます。",
+    "考察の生成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」で確認できます。",
+  failed: "今回の考察を生成できませんでした。運用担当が再度依頼できます。",
   budget_shortfall:
-    "予算が足りず、AI考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
+    "予算が足りず、考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
 } satisfies Record<Exclude<ReviewPlayer["status"], "ready">, string>;
 
 export function ReviewView({
@@ -61,7 +61,7 @@ export function ReviewView({
   return (
     <section
       aria-labelledby={purposeTabId("review")}
-      className="grid min-w-0 gap-4"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4"
       id={purposePanelId("review")}
       role="tabpanel"
     >
@@ -72,32 +72,31 @@ export function ReviewView({
         </div>
       ) : selected && response ? (
         <>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-            <span className={contentText.heading}>対象プレーヤー</span>
-            <SegmentedControl
-              label="対象プレーヤー"
-              presentation="plain"
-              options={players.map(({ memberId, displayName }) => ({
-                value: memberId,
-                label: displayName,
-              }))}
-              value={selected.memberId}
-              onValueChange={(memberId) => onMemberChange?.(memberId)}
-            />
-          </div>
-          <section
-            className="grid min-w-0 gap-3 wrap-anywhere"
-            id={`review-member-${selected.memberId}`}
+          <TabsRoot
+            value={selected.memberId}
+            onValueChange={(value) => {
+              if (typeof value === "string") onMemberChange?.(value);
+            }}
           >
-            <h2
-              className={cn(contentText.heading, "flex flex-wrap items-center gap-1")}
-              tabIndex={-1}
-            >
-              <MemberSequenceLabel memberId={selected.memberId}>
-                {selected.displayName}
-              </MemberSequenceLabel>
-              の次戦に向けたAI考察
-            </h2>
+            <TabsList activateOnFocus={false} aria-label="対象プレーヤー" variant="underline">
+              {players.map(({ memberId, displayName }) => (
+                <TabsTab
+                  aria-controls={`review-member-${memberId}`}
+                  id={`review-tab-${memberId}`}
+                  key={memberId}
+                  value={memberId}
+                >
+                  {displayName}
+                </TabsTab>
+              ))}
+            </TabsList>
+          </TabsRoot>
+          <section
+            aria-labelledby={`review-tab-${selected.memberId}`}
+            className="grid min-w-0 gap-4"
+            id={`review-member-${selected.memberId}`}
+            role="tabpanel"
+          >
             <PlayerReview
               key={JSON.stringify([
                 selected.memberId,
@@ -165,11 +164,17 @@ function PlayerReview({
 
   return (
     <>
+      <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className={cn(contentText.heading, "min-w-0 text-balance")} tabIndex={-1}>
+          <MemberSequenceLabel memberId={memberId}>{displayName}の次戦に向けて</MemberSequenceLabel>
+        </h2>
+        {reading ? <span className={contentText.supporting}>戦績をもとにAIが生成</span> : null}
+      </header>
       {!current && status !== "ready" ? (
         <Notice
           title={
             previous
-              ? `${past ? "前回分のAI考察を表示中" : "前回分のAI考察があります"}（${scope}・${previousStamp}）`
+              ? `${past ? "前回の考察を表示中" : "前回の考察があります"}（${scope}・${previousStamp}）`
               : undefined
           }
           tone={past ? "warning" : "info"}
@@ -184,7 +189,7 @@ function PlayerReview({
                     setShowPrevious(!showPrevious);
                   }}
                 >
-                  {past ? "最新の状態に戻る" : "前回分のAI考察を見る"}
+                  {past ? "最新の状態に戻る" : "前回の考察を見る"}
                 </Button>
               ) : null}
               <Button variant="quiet" size="sm" onClick={onOverview}>
@@ -225,26 +230,28 @@ function Reading({
     </p>
   ) : null;
   const check = (
-    <div className="grid gap-1">
-      <h4 className={contentText.heading}>試合後に確かめること</h4>
+    <div className="grid gap-1 border-t border-border pt-3">
+      <h4 className={cn(contentText.heading, "text-balance")}>試合後に確かめること</h4>
       <p>{answer.check}</p>
     </div>
   );
   if (answer.status === "hold") {
     return (
       <div
-        className={cn(contentText.body, readableTextWidthClass, "grid justify-items-start gap-3")}
+        className={cn(contentText.body, readableTextWidthClass, "grid min-w-0 gap-3 text-pretty")}
       >
-        <h3 className={contentText.primary}>今回は判断を保留</h3>
+        <h3 className={cn(contentText.primary, "text-balance")}>今回は判断を保留</h3>
         {previousMatchNote}
-        <ReviewEvidence
-          identity={identity}
-          title="保留の根拠"
-          description={description}
-          citations={citations}
-          limitations={answer.hold}
-          refs={answer.holdRefs}
-        />
+        <div>
+          <ReviewEvidence
+            identity={identity}
+            title="保留の根拠"
+            description={description}
+            citations={citations}
+            limitations={answer.hold}
+            refs={answer.holdRefs}
+          />
+        </div>
         {check}
       </div>
     );
@@ -252,14 +259,23 @@ function Reading({
   const alternativeId = `${identity}:alternative`;
   return (
     <article
-      className={cn(contentText.body, "grid min-w-0 items-start gap-6 lg:grid-cols-2 lg:gap-8")}
+      className={cn(
+        contentText.body,
+        "grid min-w-0 items-start gap-6 text-pretty lg:grid-cols-2 lg:gap-8",
+      )}
     >
-      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-3")}>
-        <h3 className={cn(contentText.primary, "text-pretty")}>{answer.headline}</h3>
-        <p>{answer.observation}</p>
-        <p>{answer.mechanism}</p>
-        <p>{answer.reasoning}</p>
-        {previousMatchNote}
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+        <h3 className={cn(contentText.primary, "text-balance")}>{answer.headline}</h3>
+        <div className="grid gap-1">
+          <h4 className={contentText.heading}>戦績に見られる傾向</h4>
+          <p>{answer.observation}</p>
+          {previousMatchNote}
+        </div>
+        <div className="grid gap-2">
+          <h4 className={contentText.heading}>考えられる理由</h4>
+          <p>{answer.mechanism}</p>
+          {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
+        </div>
         <div className="grid justify-items-start gap-1">
           <ReviewEvidence
             identity={identity}

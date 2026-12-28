@@ -384,7 +384,7 @@ describe("MatchDetailPage", () => {
       recordedWith: "ocr",
       insightReservation: "reserved",
     });
-    const receipt = /AI考察を予約しました/u;
+    const receipt = /次戦の考察を予約しました/u;
 
     // A state meant for another match is not this match's moment.
     await act(() =>

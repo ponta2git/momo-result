@@ -15,12 +15,12 @@ const switches = [
   [
     "ocrEnabled",
     "OCR確定時に予約を受け付ける",
-    "試合を確定できる人が、次の通常分析の公開1回分のAI考察を予約できます。",
+    "試合を確定できる人が、次の通常分析の公開1回分の考察を予約できます。",
   ],
   [
     "manualEnabled",
     "管理画面で生成依頼を受け付ける",
-    "運用担当と管理者が、選択した作品のAI考察の生成を依頼できます。",
+    "運用担当と管理者が、選択した作品の考察の生成を依頼できます。",
   ],
   [
     "dispatchEnabled",
@@ -29,7 +29,7 @@ const switches = [
   ],
   [
     "readingEnabled",
-    "戦績比較にAI考察を表示する",
+    "戦績比較に次戦の考察を表示する",
     "非表示にしても、受付と送信の設定は変わりません。",
   ],
 ] as const;
@@ -54,7 +54,7 @@ export function InsightControlsDialog({
   const changed = draft && switches.some(([key]) => controls[key] !== draft[key]);
   return (
     <AlertDialog
-      title={`${gameTitleName}のAI考察の設定`}
+      title={`考察の設定（${gameTitleName}）`}
       description="受付を停止しても、受付済みの依頼は残ります。通常分析と試合の確定には影響しません。"
       open={Boolean(draft)}
       onOpenChange={(open) => setDraft(open ? controls : undefined)}

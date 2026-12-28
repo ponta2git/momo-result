@@ -56,6 +56,8 @@ describe("ReviewView", () => {
     expect(screen.getByRole("heading", { name: answer.headline })).toBeVisible();
     const branch = within(screen.getByRole("region", { name: "状況で使い分ける手" }));
     expect(branch.getByRole("heading", { name: answer.question })).toBeVisible();
+    expect(branch.getByRole("heading", { name: first.when })).toBeVisible();
+    expect(branch.getByRole("heading", { name: second.when })).toBeVisible();
     expect(branch.getByText(first.switch)).toBeVisible();
     expect(branch.getByText(second.switch)).toBeVisible();
     for (const text of [
@@ -154,10 +156,12 @@ describe("ReviewView", () => {
     const user = userEvent.setup();
     const { review, answer, first, second } = sampleProposal();
     answer.presentation = "tradeoff";
-    second.when = first.when;
+    second.when = `${first.when}場合`;
+    first.when = `${first.when}とき`;
     second.switch = first.switch;
     renderReview(review);
     expect(screen.getByText(first.when)).toBeVisible();
+    expect(screen.queryByText(second.when)).not.toBeInTheDocument();
     expect(screen.getByText(first.switch)).toBeVisible();
     expect(screen.getByText(answer.question)).toBeVisible();
     for (const button of screen.getAllByRole("button", { name: /利点と手番直後の判断/u })) {
@@ -166,6 +170,36 @@ describe("ReviewView", () => {
     expect(screen.getByText(first.watch)).toBeVisible();
     expect(screen.getByText(second.watch)).toBeVisible();
     expect(screen.getAllByText(first.switch)).toHaveLength(1);
+  });
+
+  it("states a shared goal once and distinguishes the conditions for a list", () => {
+    const { review, answer, first, second } = sampleProposal();
+    answer.presentation = "list";
+    second.goal = first.goal;
+    renderReview(review);
+    const choices = within(screen.getByRole("region", { name: "選べる手" }));
+    expect(choices.getAllByText(first.goal)).toHaveLength(1);
+    for (const { when, choose } of answer.actions) {
+      const item = choices.getByRole("heading", { name: when }).closest("li");
+      if (!item) throw new Error("Missing choice");
+      expect(within(item).getByText(choose)).toBeVisible();
+    }
+  });
+
+  it("keeps the decision and action visible when the single condition repeats the headline", () => {
+    const { review, answer, first } = sampleProposal();
+    answer.presentation = "single";
+    answer.actions = [first];
+    answer.headline = answer.question;
+    answer.reasoning = answer.mechanism;
+    first.when = answer.question;
+    renderReview(review);
+    expect(screen.getAllByText(answer.question)).toHaveLength(1);
+    expect(screen.getAllByText(answer.mechanism)).toHaveLength(1);
+    const choice = within(screen.getByRole("region", { name: "試してみる手" }));
+    expect(choice.getByRole("heading", { name: "試してみる手" })).toBeVisible();
+    expect(choice.getByText(first.choose)).toBeVisible();
+    expect(choice.getByText(first.switch)).toBeVisible();
   });
 
   it("clarifies the previous match within the selected scope only for a reading citing H6", () => {
@@ -327,9 +361,9 @@ describe("ReviewView", () => {
       player.status = status;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(screen.getByText(/前回分のAI考察があります.*公開・11戦/u)).toBeVisible();
-      await user.click(screen.getByRole("button", { name: "前回分のAI考察を見る" }));
-      expect(screen.getByText(/前回分のAI考察を表示中.*11戦/u)).toBeVisible();
+      expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
+      expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       expect(await screen.findByRole("dialog")).toHaveAccessibleDescription(
         /おーたか.*前回分.*11戦/u,
@@ -356,10 +390,8 @@ describe("ReviewView", () => {
       );
       update(next);
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(screen.queryByText(/前回分のAI考察を表示中/u)).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/前回の考察を表示中/u)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
     },
@@ -381,9 +413,7 @@ describe("ReviewView", () => {
       player.previous = null;
       const { onViewChange } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "今の差を見る" }));
       expect(onViewChange).toHaveBeenCalledWith("overview");
     },

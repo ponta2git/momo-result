@@ -163,7 +163,7 @@ function SettlementList({
           {chargeLabel(receipt.charge)}の{formatInsightMonth(receipt.result.month)}分を
           {formatUsdMicros(receipt.result.amountMicros)}
           {receipt.result.action === "correct" ? "に訂正" : "で精算"}しました。
-          AI考察は再送されません。再生成が必要な場合は、元の処理の終了を確認してから改めて依頼してください。
+          考察は再送されません。再生成が必要な場合は、元の処理の終了を確認してから改めて依頼してください。
         </Notice>
       ) : null}
       {settlement.failed ? (

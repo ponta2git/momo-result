@@ -27,7 +27,7 @@ const estimate: ReservationEstimate = {
   targets: 24,
   maxMicros: 3_360_000,
 };
-const choice = { name: "次の通常分析の公開に向けてAI考察を予約する（任意）" };
+const choice = { name: "次戦の考察を予約する（任意）" };
 
 async function start(receipt?: ConfirmMatchResponse["insightReservation"], loseFirst = false) {
   setDevUser();
@@ -75,7 +75,9 @@ describe("OCR insight reservations", () => {
     const { dialog, open, user, submissions, keys } = await start("reserved", true);
     const checkbox = await dialog.findByRole("checkbox", choice);
     expect(checkbox).not.toBeChecked();
-    expect(checkbox).toHaveAccessibleDescription(/最大3\.36米ドル.*OpenAI/u);
+    expect(checkbox).toHaveAccessibleDescription(
+      /最大3\.36米ドル.*表示名と確定済みの戦績.*OpenAIに送信し、AIが考察を生成/u,
+    );
     expect(reads).toEqual([
       { gameTitleId: "gt_momotetsu_2", seasonMasterId: "season_current", mapMasterId: "map_east" },
     ]);
@@ -94,7 +96,7 @@ describe("OCR insight reservations", () => {
     expect(consent).not.toBeChecked();
     await user.click(consent);
     await user.click(retry.getByRole("button", { name: "試合を確定して予約" }));
-    expect(await screen.findByText(/AI考察を予約しました/u)).toBeVisible();
+    expect(await screen.findByText(/次戦の考察を予約しました/u)).toBeVisible();
     expect(screen.getByRole("link", { name: "次の試合を記録" })).toBeVisible();
     expect(reads).toHaveLength(2);
     expect(submissions).toHaveLength(2);
@@ -122,7 +124,7 @@ describe("OCR insight reservations", () => {
     expect(
       await screen.findByRole("heading", { name: "試合詳細を読み込めませんでした" }),
     ).toBeVisible();
-    expect(screen.getByText(/AI考察を予約しました/u)).toBeVisible();
+    expect(screen.getByText(/次戦の考察を予約しました/u)).toBeVisible();
     expect(submissions).toHaveLength(1);
   });
 
@@ -136,7 +138,7 @@ describe("OCR insight reservations", () => {
         http.get(path, () => HttpResponse.json({ ...estimate, pendingReservation: true })),
       );
       const { dialog, user, submissions } = await start(receipt);
-      expect(await dialog.findByText("この作品のAI考察は予約済みです")).toBeVisible();
+      expect(await dialog.findByText("次戦の考察は予約済みです")).toBeVisible();
       expect(dialog.queryByRole("checkbox", choice)).not.toBeInTheDocument();
       await user.click(dialog.getByRole("button", { name: "試合を確定（予約済み）" }));
       expect(await screen.findByText(message)).toBeVisible();

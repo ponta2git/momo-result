@@ -151,10 +151,10 @@ describe("series analysis section navigation", () => {
       const user = userEvent.setup();
       const response = structuredClone(review);
       const router = await setup({ url: initialUrl, response });
-      await user.click(screen.getByRole("radio", { name: "ぽんた" }));
+      await user.click(screen.getByRole("tab", { name: "ぽんた" }));
       expect(router.state.location.hash).toBe("#review-member-member_ponta");
       // The router can publish its hash before React replaces the previous player's buttons.
-      expect(await screen.findByRole("heading", { name: /ぽんた.*AI考察/u })).toBeVisible();
+      expect(await screen.findByRole("heading", { name: /ぽんたの次戦に向けて/u })).toBeVisible();
       const alternative = screen.getByRole("button", { name: "別の見方" });
       await user.click(alternative);
       expect(alternative).toHaveAttribute("aria-expanded", "true");
@@ -171,7 +171,7 @@ describe("series analysis section navigation", () => {
         "aria-expanded",
         "true",
       );
-      expect(screen.getByRole("radio", { name: "ぽんた" })).toBeChecked();
+      expect(screen.getByRole("tab", { name: "ぽんた" })).toHaveAttribute("aria-selected", "true");
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       await user.click(within(await screen.findByRole("dialog")).getByRole("link", link));
       expect(await screen.findByText("試合の結果")).toBeInTheDocument();
@@ -261,9 +261,9 @@ describe("series analysis section navigation", () => {
     expect(window.history.scrollRestoration).toBe(restoration);
     window.dispatchEvent(new Event("pageshow"));
     expect(window.history.scrollRestoration).toBe("manual");
-    const choice = screen.getByRole("radio", { name: "ぽんた" });
+    const choice = screen.getByRole("tab", { name: "ぽんた" });
     await user.click(choice);
-    expect(choice).toBeChecked();
+    expect(choice).toHaveAttribute("aria-selected", "true");
     expect(choice).toHaveFocus();
     expect(router.state.location.search).toBe(initialUrl.slice(initialUrl.indexOf("?")));
     await act(async () => router.navigate(-1));

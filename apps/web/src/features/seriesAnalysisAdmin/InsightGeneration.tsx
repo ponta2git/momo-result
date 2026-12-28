@@ -78,8 +78,8 @@ export function InsightGeneration({
   const waiting = overview.analysisStatus === "updating";
   const label = rebuild ? "全件を作り直す" : "不足分だけ生成する";
   const explanation = rebuild
-    ? "成功済みの分にも改めて費用がかかります。新しいAI考察がチェックに通るまで、現在のAI考察を残します。"
-    : "未生成と失敗分を補います。同じ通常分析と設定で成功済みのAI考察は再利用します。";
+    ? "成功済みの分にも改めて費用がかかります。新しい考察がチェックに通るまで、現在の考察を残します。"
+    : "未生成と失敗分を補います。同じ通常分析と設定で成功済みの考察は再利用します。";
   const remaining = overview.budget.availableMicros - estimate.maxMicros;
   return (
     <div className={cn(taskActionPanelClass, "tabular-nums")}>
@@ -142,7 +142,7 @@ export function InsightGeneration({
           confirmLabel={
             rebuild ? `全${estimate.targets}件を作り直す` : `不足分${estimate.targets}件を生成する`
           }
-          title={`${gameTitleName}のAI考察の生成を依頼しますか？`}
+          title={`「${gameTitleName}」で次戦の考察を生成しますか？`}
           tone="primary"
           description={`${label}（${estimate.targets}件）。${explanation}`}
           pendingLabel="依頼中"
@@ -177,7 +177,7 @@ export function InsightGeneration({
               <p>現在はOpenAIへの送信を停止中です。送信を再開すると生成が始まります。</p>
             )}
             <p>
-              プレーヤーの表示名と確定済みの戦績などをOpenAIに送信します。生成に失敗しても、送信済みの分には費用がかかることがあります。
+              プレーヤーの表示名と確定済みの戦績などをOpenAIに送信し、AIが考察を生成します。生成に失敗しても、送信済みの分には費用がかかることがあります。
             </p>
           </div>
         </AlertDialog>

@@ -25,7 +25,7 @@ setupMsw();
 
 const path = "/api/admin/series-analysis/insights";
 const gameTitleId = "gt_momotetsu_2";
-const regionName = "桃太郎電鉄2のAI考察";
+const regionName = "次戦の考察（桃太郎電鉄2）";
 const generation = /件の依頼内容を確認/u;
 
 function renderAdmin(role: "admin" | "operator" = "admin") {
@@ -87,8 +87,11 @@ describe("AI insight administration", () => {
     expect(region).toHaveTextContent(/24件の確保上限 3\.36米ドル.*確保後の残り予算 3\.64米ドル/u);
     expect(meter).toHaveAttribute("aria-valuenow", "7");
     await user.click(screen.getByRole("button", { name: generation }));
-    const dialog = screen.getByRole("alertdialog", { name: /桃太郎電鉄2のAI考察/u });
+    const dialog = screen.getByRole("alertdialog", {
+      name: "「桃太郎電鉄2」で次戦の考察を生成しますか？",
+    });
     expect(dialog).toHaveTextContent("3.36米ドル");
+    expect(dialog).toHaveTextContent(/表示名と確定済みの戦績.*OpenAIに送信し、AIが考察を生成/u);
     expect(commands).toHaveLength(0);
     const submit = within(dialog).getByRole("button", { name: "全24件を作り直す" });
     await user.click(submit);
@@ -143,7 +146,7 @@ describe("AI insight administration", () => {
     await user.click(screen.getByRole("radio", { name: "不足分だけ生成する" }));
     await user.click(screen.getByRole("button", { name: generation }));
     await user.click(screen.getByRole("button", { name: "不足分2件を生成する" }));
-    expect(await screen.findByText(/AI考察の生成を受け付けました/u)).toBeVisible();
+    expect(await screen.findByText(/考察の生成を受け付けました/u)).toBeVisible();
     expect(commands).toEqual([
       {
         gameTitleId,
@@ -165,14 +168,14 @@ describe("AI insight administration", () => {
     expect(screen.getByRole("button", { name: generation })).toBeDisabled();
     data.blockingUnknown = 0;
     data.rebuildPending = true;
-    await user.click(screen.getByRole("button", { name: "AI考察の状態を更新" }));
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     expect(await screen.findByText(/全件の作り直しを受け付けています/u)).toBeVisible();
     expect(screen.getByRole("button", { name: generation })).toBeDisabled();
     data.rebuildPending = false;
     data.analysisStatus = "updating";
     data.reusable = 0;
     data.fill = { ...data.rebuild, quote: "new-fill" };
-    await user.click(screen.getByRole("button", { name: "AI考察の状態を更新" }));
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     expect(await screen.findByText(/通常分析の公開後に生成します/u)).toBeVisible();
     expect(screen.getByRole("button", { name: generation })).toBeEnabled();
   });
@@ -255,19 +258,19 @@ describe("AI insight administration", () => {
     expect(await screen.findByText("成功済み 24件")).toBeVisible();
     expect(screen.getByRole("button", { name: generation })).toBeEnabled();
     await user.click(screen.getByRole("radio", { name: "不足分だけ生成する" }));
-    expect(screen.getByText(/補うAI考察はありません/u)).toBeVisible();
+    expect(screen.getByText(/補う考察はありません/u)).toBeVisible();
   });
 
   it("withholds inconsistent estimates and keeps controls available for stopping an unsupported version", async () => {
     const data = readState();
     data.fill.shortfallMicros = 1;
     const user = renderAdmin();
-    expect(await screen.findByText("AI考察の状態を確認できません")).toBeVisible();
+    expect(await screen.findByText("考察の状態を確認できません")).toBeVisible();
     expect(screen.queryByRole("button", { name: generation })).toBeNull();
     data.fill.shortfallMicros = 0;
     data.supported = false;
     data.controls.ocrEnabled = false;
-    await user.click(screen.getByRole("button", { name: "AI考察の状態を更新" }));
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     await user.click(await screen.findByRole("button", { name: "受付・送信・表示の設定" }));
     expect(screen.getByRole("checkbox", { name: /OCR確定時/u })).toBeDisabled();
     const sending = screen.getByRole("checkbox", { name: "OpenAIへの送信を許可する" });
@@ -308,16 +311,16 @@ describe("AI insight administration", () => {
       }),
     );
     const user = renderAdmin();
-    expect(await screen.findByText("AI考察の状態を確認できません")).toBeVisible();
+    expect(await screen.findByText("考察の状態を確認できません")).toBeVisible();
     expect(screen.getByRole("button", { name: "この作品を再計算" })).toBeEnabled();
     failed = false;
-    await user.click(screen.getByRole("button", { name: "AI考察の状態を更新" }));
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     expect(await screen.findByRole("button", { name: generation })).toBeEnabled();
     await selectOption(user, screen.getByRole("combobox", { name: "対象作品" }), "other");
-    expect(await screen.findByRole("region", { name: "別作品のAI考察" })).toBeVisible();
+    expect(await screen.findByRole("region", { name: "次戦の考察（別作品）" })).toBeVisible();
     expect(screen.queryByRole("button", { name: generation })).toBeNull();
     await act(async () => switched.resolve());
-    expect(await screen.findByText(/この作品では現在、AI考察を利用できません/u)).toBeVisible();
+    expect(await screen.findByText(/この作品では現在、考察を利用できません/u)).toBeVisible();
     expect(screen.queryByRole("meter")).toBeNull();
   });
 });

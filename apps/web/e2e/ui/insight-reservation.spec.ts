@@ -50,11 +50,11 @@ test("offers an optional OCR reservation and shows its receipt only on arrival",
   await open.click();
   const dialog = page.getByRole("dialog", { name: "この内容で確定しますか？" });
   const reserve = dialog.getByRole("checkbox", {
-    name: /次の通常分析の公開に向けてAI考察を予約する/u,
+    name: /次戦の考察を予約する/u,
   });
   await expect(reserve).toBeVisible();
   await expect(reserve).not.toBeChecked();
-  await expect(dialog).toContainText("前回分のAI考察を生成中です");
+  await expect(dialog).toContainText("前回の考察を生成中です");
   await expect(dialog).toContainText("最大3.36米ドル");
   await reserve.check();
   await dialog.getByRole("button", { name: "戻って修正" }).click();
@@ -63,7 +63,7 @@ test("offers an optional OCR reservation and shows its receipt only on arrival",
   await expect(reserve).not.toBeChecked();
   await reserve.check();
   await dialog.getByRole("button", { name: "試合を確定して予約" }).click();
-  const receipt = page.getByText(/AI考察を予約しました/u);
+  const receipt = page.getByText(/次戦の考察を予約しました/u);
   await expect(receipt).toBeVisible();
   await expect(page.getByRole("link", { name: "次の試合を記録" })).toHaveAttribute(
     "href",

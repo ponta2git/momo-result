@@ -78,7 +78,7 @@ export function generationBlock(
   if (!estimate.targets)
     return overview.inProgress > 0
       ? "不足分はすべて生成中です。新しい依頼は不要です。"
-      : "すべて成功済みです。補うAI考察はありません。";
+      : "すべて成功済みです。補う考察はありません。";
   if (estimate.shortfallMicros > 0) {
     return `残り予算${formatUsdMicros(overview.budget.availableMicros)}に対して${formatUsdMicros(estimate.shortfallMicros)}不足しています。予算に余裕ができてから依頼してください。`;
   }

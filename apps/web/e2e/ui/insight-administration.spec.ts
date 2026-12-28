@@ -32,7 +32,7 @@ test("checks the shared budget and explicitly confirms a rebuild on a narrow scr
   });
 
   await page.goto(`/admin/analysis?gameTitleId=${gameTitleId}`);
-  const region = page.getByRole("region", { name: `${gameTitleName}のAI考察` });
+  const region = page.getByRole("region", { name: `次戦の考察（${gameTitleName}）` });
   const remaining = region.getByRole("meter");
   await expect(remaining).toHaveAttribute("aria-valuenow", "7");
   await expect(region.getByRole("radio", { name: "不足分だけ生成する" })).toBeChecked();
@@ -43,7 +43,7 @@ test("checks the shared budget and explicitly confirms a rebuild on a narrow scr
   const review = region.getByRole("button", { name: "24件の依頼内容を確認" });
   await review.click();
   const dialog = page.getByRole("alertdialog", {
-    name: `${gameTitleName}のAI考察の生成を依頼しますか？`,
+    name: `「${gameTitleName}」で次戦の考察を生成しますか？`,
   });
   await expect(dialog).toContainText("3.36米ドル");
   await dialog.getByRole("button", { name: "キャンセル" }).click();
@@ -117,7 +117,7 @@ test("resolving an uncertain charge refreshes the shared balance without retryin
     });
   });
   await page.goto(`/admin/analysis?gameTitleId=${gameTitleId}`);
-  const region = page.getByRole("region", { name: `${gameTitleName}のAI考察` });
+  const region = page.getByRole("region", { name: `次戦の考察（${gameTitleName}）` });
   const generate = region.getByRole("button", { name: "2件の依頼内容を確認" });
   await expect(generate).toBeDisabled();
   await region.getByRole("button", { name: "送信結果不明の精算と履歴" }).click();

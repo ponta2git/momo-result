@@ -105,17 +105,28 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(tab).toBeFocused();
   await expect(page.getByRole("region", { name: "選択中の試合" })).toBeVisible();
   const review = page.getByRole("tabpanel", { name: "次戦に備える" });
-  const people = review.getByRole("group", { name: "対象プレーヤー" });
-  await expect(people.getByRole("radio", { name: "ぽんた" })).toBeChecked();
+  const people = review.getByRole("tablist", { name: "対象プレーヤー" });
+  const current = people.getByRole("tab", { name: "ぽんた" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(review.getByRole("tabpanel", { name: "ぽんた" })).toBeVisible();
   const tradeoff = review.getByRole("region", { name: "目的ごとの得失を比べる" });
+  await expect(
+    tradeoff.getByRole("heading", { name: /移動カードを買える余裕がありますか/u }),
+  ).toBeVisible();
   await expect(tradeoff.getByRole("heading", { name: "優勝を狙う" })).toBeVisible();
   await expect(tradeoff.getByRole("heading", { name: "下位を避ける" })).toBeVisible();
   await expect(tradeoff.getByText("引き受けるリスク")).toHaveCount(2);
   await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
   await expect(tradeoff.getByText("手を変える目安")).toHaveCount(2);
   await page.setViewportSize({ height: 844, width: 390 });
-  await people.getByText("いーゆー", { exact: true }).click();
-  await expect(people.getByRole("radio", { name: "いーゆー" })).toBeFocused();
+  const next = people.getByRole("tab", { name: "いーゆー" });
+  await current.press("ArrowLeft");
+  await expect(next).toBeFocused();
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(tradeoff).toBeVisible();
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(review.getByRole("tabpanel", { name: "いーゆー" })).toBeVisible();
   await expect(page).toHaveURL(
     (url) =>
       url.hash === "#review-member-member_eu" &&
@@ -149,7 +160,7 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   await expect(hand).toHaveAttribute("aria-expanded", "true");
-  await expect(people.getByRole("radio", { name: "いーゆー" })).toBeChecked();
+  await expect(next).toHaveAttribute("aria-selected", "true");
 });
 
 test("keeps previous evidence explicit on mobile and leaves it when returning to the latest status", async ({
@@ -159,9 +170,9 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await page.setViewportSize({ height: 812, width: 375 });
   await openAnalysis(page, analysis);
   await page.getByRole("tab", { name: "次戦に備える" }).click();
-  const people = page.getByRole("group", { name: "対象プレーヤー" });
+  const people = page.getByRole("tablist", { name: "対象プレーヤー" });
   await people.getByText("おーたか", { exact: true }).click();
-  const past = page.getByRole("button", { name: "前回分のAI考察を見る" });
+  const past = page.getByRole("button", { name: "前回の考察を見る" });
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await past.click();
@@ -198,7 +209,10 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await page.getByRole("button", { name: "最新の状態に戻る" }).click();
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
-  await expect(people.getByRole("radio", { name: "おーたか" })).toBeChecked();
+  await expect(people.getByRole("tab", { name: "おーたか" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 });
 
 test("keeps a hold and its sources distinct from selectable actions", async ({
@@ -208,7 +222,7 @@ test("keeps a hold and its sources distinct from selectable actions", async ({
   await openAnalysis(page, analysis);
   await page.getByRole("tab", { name: "次戦に備える" }).click();
   await page
-    .getByRole("group", { name: "対象プレーヤー" })
+    .getByRole("tablist", { name: "対象プレーヤー" })
     .getByText("あかねまみ", { exact: true })
     .click();
   await expect(page.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();

@@ -61,10 +61,7 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
         </Notice>
       ) : null}
       {data.unknown > 0 ? (
-        <Notice
-          tone="warning"
-          title={`この作品で送信結果が不明なAI考察が${data.unknown}件あります`}
-        >
+        <Notice tone="warning" title={`この作品で送信結果が不明な考察が${data.unknown}件あります`}>
           {admin
             ? "「送信結果不明の精算と履歴」で費用を確認し、精算してください。"
             : "管理者に費用の確認と精算を依頼してください。"}
@@ -85,7 +82,7 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
           {!controls.manualEnabled && "管理画面での受付は停止中です。"}
           {!controls.dispatchEnabled &&
             "OpenAIへの送信は停止中です。受付済みの依頼は送信の再開を待ちます。"}
-          {!controls.readingEnabled && "戦績比較ではAI考察を非表示にしています。"}
+          {!controls.readingEnabled && "戦績比較では考察を非表示にしています。"}
         </p>
       ) : null}
     </div>
@@ -93,9 +90,9 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
 }
 
 const receipts = {
-  configured: "AI考察の設定を保存しました。",
-  ready: "AI考察の生成を受け付けました。「AI考察の状態を更新」で進み具合を確認できます。",
-  waiting: "AI考察の生成を受け付けました。通常分析の公開後に生成対象を確定します。",
+  configured: "考察の設定を保存しました。",
+  ready: "考察の生成を受け付けました。「考察の状態を更新」で進み具合を確認できます。",
+  waiting: "考察の生成を受け付けました。通常分析の公開後に生成対象を確定します。",
 };
 
 export function SeriesInsightAdministration({
@@ -113,12 +110,12 @@ export function SeriesInsightAdministration({
   const canManage = data && (data.supported || data.controls.version !== undefined);
   return (
     <section
-      aria-label={`${gameTitleName}のAI考察`}
+      aria-label={`次戦の考察（${gameTitleName}）`}
       className="grid min-w-0 gap-4 border-y border-border py-6"
     >
       <header className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <h2 className={cn(contentText.heading, "min-w-0 text-balance break-words")}>
-          {gameTitleName}のAI考察
+          次戦の考察（{gameTitleName}）
         </h2>
         <div className={inlineActionGroupClass}>
           {data && canManage && admin ? (
@@ -136,21 +133,21 @@ export function SeriesInsightAdministration({
               icon={<RefreshCw />}
               disabled={state.refreshDisabled}
               pending={state.refreshing}
-              pendingLabel="AI考察の状態を更新中"
+              pendingLabel="考察の状態を更新中"
               size="sm"
               variant="secondary"
               onClick={state.refresh}
             >
-              AI考察の状態を更新
+              考察の状態を更新
             </Button>
           ) : null}
         </div>
       </header>
       {state.receipt ? <Notice tone="success">{receipts[state.receipt]}</Notice> : null}
       {state.error ? (
-        <Notice title="AI考察の状態を確認できません" tone="warning">
+        <Notice title="考察の状態を確認できません" tone="warning">
           {data ? "前回取得した内容を表示しています。" : null}
-          「AI考察の状態を更新」で再度お試しください。通常分析は引き続き操作できます。
+          「考察の状態を更新」で再度お試しください。通常分析は引き続き操作できます。
         </Notice>
       ) : null}
       {!data && state.refreshing ? <Skeleton className="min-h-32" /> : null}
@@ -174,7 +171,7 @@ export function SeriesInsightAdministration({
         </>
       ) : data ? (
         <p className={cn(contentText.body, "text-pretty")}>
-          この作品では現在、AI考察を利用できません。
+          この作品では現在、考察を利用できません。
         </p>
       ) : null}
       {admin && canManage ? (

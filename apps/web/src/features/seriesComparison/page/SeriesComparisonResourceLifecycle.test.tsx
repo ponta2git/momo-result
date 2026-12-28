@@ -91,7 +91,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       );
       const { queryClient } = renderPage(path);
       if (previous)
-        await user.click(await screen.findByRole("button", { name: "前回分のAI考察を見る" }));
+        await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
       await user.click(await screen.findByRole("button", { name: "根拠と反例" }));
       expect(screen.getByRole("dialog")).toBeVisible();
       try {
@@ -110,9 +110,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       }
       await screen.findByText("戦績データを読み込めません");
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
     },
   );
 
@@ -160,7 +158,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       const { queryClient } = renderPage(
         "/analytics/series?focusMatchId=match-12#review-member-member_otaka",
       );
-      await user.click(await screen.findByRole("button", { name: "前回分のAI考察を見る" }));
+      await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       expect(within(screen.getByRole("dialog")).getAllByRole("link").length).toBeGreaterThan(0);
       denied = true;
@@ -173,9 +171,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       await waitFor(() => expect(reviews).toBe(2));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
     },
   );
 
@@ -195,16 +191,14 @@ describe("SeriesComparisonPage resource lifecycle", () => {
         ),
       );
       const { queryClient } = renderPage("/analytics/series#review-member-member_otaka");
-      await user.click(await screen.findByRole("button", { name: "前回分のAI考察を見る" }));
+      await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       expect(screen.getByRole("dialog")).toBeVisible();
       changed = true;
       await act(async () => invalidate(queryClient, "match-5"));
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
     },
   );
 
@@ -246,15 +240,13 @@ describe("SeriesComparisonPage resource lifecycle", () => {
         }),
       );
       const { queryClient } = renderPage("/analytics/series#review-member-member_otaka");
-      await user.click(await screen.findByRole("button", { name: "前回分のAI考察を見る" }));
+      await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByRole("article")).toBeVisible();
       await user.click(screen.getByRole("button", { name: "表示を更新" }));
       await waitFor(() => expect(requests).toBe(status === 410 ? 3 : 2));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "前回分のAI考察を見る" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
       const retry = await screen.findByRole("button", { name: "戦績データを再読み込み" });
       await user.click(retry);
       await waitFor(() => expect(requests).toBe(status === 410 ? 4 : 3));
@@ -274,14 +266,14 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       }),
     );
     const { queryClient } = renderPage("/analytics/series#review-member-member_otaka");
-    await user.click(await screen.findByRole("button", { name: "前回分のAI考察を見る" }));
+    await user.click(await screen.findByRole("button", { name: "前回の考察を見る" }));
     await user.click(screen.getByRole("tab", { name: "分析する" }));
     await screen.findByRole("heading", { name: "順位と基礎比較" });
     await act(async () => invalidateAfterMatchUpdated(queryClient, "match-5"));
     await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
-    await screen.findByText(/AI考察の生成を受け付けました/u);
+    await screen.findByText(/考察の生成を受け付けました/u);
     expect(requests).toBe(2);
-    expect(screen.queryByRole("button", { name: "前回分のAI考察を見る" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
   });
 
   it("reads newly completed answers on return even when the analysis version has not changed", async () => {
@@ -300,7 +292,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       }),
     );
     renderPage();
-    await screen.findByText(/AI考察の生成を受け付けました/u);
+    await screen.findByText(/考察の生成を受け付けました/u);
     await user.click(screen.getByRole("tab", { name: "分析する" }));
     await screen.findByRole("heading", { name: "順位と基礎比較" });
     ready = true;

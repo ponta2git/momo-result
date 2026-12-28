@@ -70,29 +70,32 @@ function InsightReservation({
     return (
       <Notice presentation="bare" tone={preview === "failed" ? "warning" : "info"}>
         {preview === "loading"
-          ? "AI考察の見積もりを取得しています。"
-          : "AI考察の見積もりを取得できませんでした。"}
+          ? "考察の見積もりを取得しています。"
+          : "考察の見積もりを取得できませんでした。"}
         予約せずに試合を確定できます。
       </Notice>
     );
   }
   const { pendingReservation, generating, targets, maxMicros } = preview;
   return (
-    <section aria-label="AI考察の予約" className="grid min-w-0 gap-2 border-t border-border pt-4">
+    <section
+      aria-label="次戦の考察の予約"
+      className="grid min-w-0 gap-2 border-t border-border pt-4"
+    >
       {generating ? (
         <Notice presentation="bare" tone="warning">
-          前回分のAI考察を生成中です。次の通常分析が公開されると未送信分は中止され、送信済み分の費用は残ります。
+          前回の考察を生成中です。次の通常分析が公開されると未送信分は中止され、送信済み分の費用は残ります。
           {pendingReservation ? null : "今回の試合を含めるには新しい予約が必要です。"}
         </Notice>
       ) : null}
       {pendingReservation ? (
-        <Notice presentation="bare" title="この作品のAI考察は予約済みです">
+        <Notice presentation="bare" title="次戦の考察は予約済みです">
           通常分析の公開前に確定すれば、今回の試合も含めてまとめて1回だけ生成します。追加の予約は不要です。
         </Notice>
       ) : (
         <CheckboxField
           aria-describedby={estimateId}
-          label="次の通常分析の公開に向けてAI考察を予約する（任意）"
+          label="次戦の考察を予約する（任意）"
           description="選ばなくても、試合の確定と通常分析は進みます。"
           checked={checked}
           disabled={pending}
@@ -109,7 +112,7 @@ function InsightReservation({
           公開までに条件が増えると見積額も増えます。さらに次の通常分析の公開には新たな予約が必要です。
         </p>
         <p className={cn(contentText.supporting, "text-pretty")}>
-          予約時に費用はかかりません。生成時にプレーヤーの表示名と確定済みの戦績などをOpenAIに送信します。月間の共通予算が足りない場合は送信しません。
+          予約時に費用はかかりません。次の通常分析が公開されると、プレーヤーの表示名と確定済みの戦績などをOpenAIに送信し、AIが考察を生成します。月間の共通予算が足りない場合は送信しません。
         </p>
       </div>
     </section>

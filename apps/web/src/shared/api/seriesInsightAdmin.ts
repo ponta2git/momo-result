@@ -58,7 +58,7 @@ export async function getSeriesInsightOverview(
     ...options,
     decodeResponse: decodeSeriesInsightOverview,
   });
-  if (!consistentEstimates(overview)) throw new Error("AI考察の件数と費用を照合できません。");
+  if (!consistentEstimates(overview)) throw new Error("考察の件数と費用を照合できません。");
   return overview;
 }
 

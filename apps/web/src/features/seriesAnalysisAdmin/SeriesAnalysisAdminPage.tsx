@@ -222,7 +222,7 @@ export function SeriesAnalysisAdminPage() {
                     )}
                   </div>
                   <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
-                    再計算だけではAI考察の新しい依頼は発生しません。新しい通常分析が公開されると、前の通常分析の未送信分は中止されます。
+                    再計算だけでは次戦の考察を新たに生成しません。新しい通常分析が公開されると、前の分析でまだ送信していない分は中止されます。
                   </p>
                   {administration.recalculation.titleReserved ? (
                     <p className={cn(contentText.supporting, readableTextWidthClass)}>

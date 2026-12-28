@@ -200,7 +200,7 @@ export function OutlookGoalQuestion({
             links={
               <>
                 <LinkButton size="sm" variant="quiet" to={reviewHref}>
-                  {names[0]}の行動仮説を見る
+                  {names[0]}の次戦に向けた考察を見る
                 </LinkButton>
                 <LinkButton size="sm" variant="quiet" to={matchHref}>
                   {matchLabel}

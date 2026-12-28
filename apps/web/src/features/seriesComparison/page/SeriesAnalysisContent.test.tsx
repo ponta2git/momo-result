@@ -148,7 +148,7 @@ describe("SeriesAnalysisContent", () => {
         : player,
     );
     renderContent(reviewBundle(review), "/analytics/series#review-member-member_ponta");
-    expect(screen.getByRole("radio", { name: "ぽんた" })).toBeChecked();
+    expect(screen.getByRole("tab", { name: "ぽんた" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
   });

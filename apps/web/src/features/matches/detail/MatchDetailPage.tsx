@@ -39,12 +39,11 @@ import { contentText } from "@/shared/ui/typography";
 
 const reservationResults = {
   reserved:
-    "AI考察を予約しました。次の通常分析の公開時に、この作品の全条件・4人分が生成対象になります。",
-  included:
-    "今回の試合もAI考察の予約に含まれました。次の通常分析の公開時にまとめて1回だけ生成します。",
-  not_reserved: "今回の試合を含むAI考察の予約はありません。",
-  unavailable: "AI考察の予約は受け付けられませんでした。通常分析は進みます。",
-  unknown: "AI考察の予約結果は運用担当にご確認ください。試合を再度確定する必要はありません。",
+    "次戦の考察を予約しました。次の通常分析の公開時に、この作品の全条件・4人分が生成対象になります。",
+  included: "今回の試合も予約に含まれました。次の通常分析の公開時にまとめて1回だけ生成します。",
+  not_reserved: "今回の試合を含む考察の予約はありません。",
+  unavailable: "考察の予約は受け付けられませんでした。通常分析は進みます。",
+  unknown: "考察の予約結果は運用担当にご確認ください。試合を再度確定する必要はありません。",
 } satisfies Record<InsightReceipt, string>;
 
 function ReservationReceipt({ arrival }: { arrival: ConfirmedArrival | undefined }) {

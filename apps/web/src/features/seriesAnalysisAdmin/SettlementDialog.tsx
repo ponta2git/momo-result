@@ -106,7 +106,7 @@ export function SettlementDialog({
               : command?.basis === "maximum"
                 ? "実費が判明した場合、1回だけ訂正できます。"
                 : "実費または未着で確定すると、後から変更できません。"}
-            AI考察は再送されません。
+            考察は再送されません。
           </p>
         </div>
       </div>

@@ -144,8 +144,13 @@ fn only_explicit_known_rates_and_isolated_test_endpoints_are_accepted() -> Resul
 #[test]
 fn does_not_count_or_price_unknown_or_oversized_inputs() {
     let mut request = material();
-    request.version = "unrecognized";
-    assert!(super::bodies(&request).is_none(), "unrecognized request");
+    for version in ["review-insight-v4", "unrecognized"] {
+        request.version = version;
+        assert!(
+            super::bodies(&request).is_none(),
+            "{version} must not be sent"
+        );
+    }
     let mut large = material();
     large.input = json!({"data": "x".repeat(super::REQUEST_BYTES)});
     assert!(super::bodies(&large).is_none(), "oversized request");

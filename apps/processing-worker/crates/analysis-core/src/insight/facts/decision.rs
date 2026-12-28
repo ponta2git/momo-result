@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Candidate, Comparison, Condition, Delta, EvidenceUse, Metric, Record, Result, Snapshot, Target,
-    comparison::{Split, signed},
+    comparison::{Axis, Split, signed},
 };
 use crate::stats::cliffs_delta;
 
@@ -21,7 +21,7 @@ pub(super) enum Decision {
     NoEvent,
     Within,
     Omit,
-    Slice,
+    Slice(Axis),
     Attribution,
     Action,
 }
@@ -81,8 +81,8 @@ impl Decision {
         if candidate.opponent.is_some() && !delta.dominates() {
             return Self::Opponent;
         }
-        if measured.reversed(false) {
-            return Self::Slice;
+        if let Some(axis) = measured.first_reversal(false) {
+            return Self::Slice(axis);
         }
         if candidate.opponent.is_some() && measured.dominance_lost() {
             return Self::Attribution;
@@ -118,7 +118,7 @@ impl Decision {
             Self::NoEvent => "no_event",
             Self::Within => "within",
             Self::Omit => "omit",
-            Self::Slice => "slice",
+            Self::Slice(_) => "slice",
             Self::Attribution => "attribution",
             Self::Action => "action",
         }
@@ -137,7 +137,7 @@ impl Decision {
             | Self::NoEvent
             | Self::Within
             | Self::Omit
-            | Self::Slice
+            | Self::Slice(_)
             | Self::Attribution => EvidenceUse::Context,
         }
     }
@@ -159,7 +159,9 @@ impl Decision {
             Self::NoEvent => "同じ開催内に両方の群がそろった例がなく、差の向きを確かめられません。",
             Self::Within => "同一開催内で比べると、正の差が出た開催が逆向きの開催を上回りません。",
             Self::Omit => "開催を一つずつ除くと、比較の成立と差の向きが安定していません。",
-            Self::Slice => "十分な件数がある内訳で向きが逆転するため、全体の差を提案に使いません。",
+            Self::Slice(_) => {
+                "十分な件数がある内訳で向きが逆転するため、全体の差を提案に使いません。"
+            }
             Self::Attribution => {
                 "内訳によっては本人側の変化幅が相手以下のため、本人側が一貫して大きいとは言えません。"
             }
@@ -183,6 +185,20 @@ impl Decision {
         } else {
             "入賞と下位"
         };
+        if let Self::Slice(axis) = self {
+            let comparison = if c.opponent.is_some() {
+                format!(
+                    "{}より上位の試合と下位の試合で、相手との{metric}の差",
+                    c.label
+                )
+            } else {
+                format!("{topic}で、{groups}の{metric}の差")
+            };
+            return format!(
+                "{comparison}を比べると、{}では全体と逆の傾向でした。ひとまとめにして手を決めるのは見送ります。",
+                axis.label()
+            );
+        }
         if c.opponent.is_some() {
             let subject = format!("{}より上位の試合と下位の試合", c.label);
             if self == Self::Tied {
@@ -218,7 +234,7 @@ impl Decision {
         if self == Self::Missing {
             return format!("{topic}では{groups}の両方がそろわず、{metric}を比べられません。");
         }
-        if self == Self::Reversed && c.metric == Some(Metric::Shop) {
+        if self == Self::Reversed && c.metric == Some(Metric::Shop) && c.id != "H1" {
             return format!(
                 "{topic}では、入賞したときのほうが下位のときより{metric}が少なめでした。売り場への立ち寄りを増やす提案は見送ります。"
             );
@@ -247,9 +263,9 @@ impl Decision {
             "H8" => "銀次の被害かマイナス駅への停車があった試合",
             _ => c.label,
         };
-        let caveat = if measured
-            .is_some_and(|m| m.reversed(true) && m.all.delta().is_some_and(Delta::positive))
-        {
+        let caveat = if measured.is_some_and(|m| {
+            m.first_reversal(true).is_some() && m.all.delta().is_some_and(Delta::positive)
+        }) {
             "少数ながら逆向きの内訳もあります。"
         } else {
             ""
@@ -326,7 +342,7 @@ impl<'a> Peers<'a> {
         }
         let mut others = Vec::new();
         let mut personal = decision == Decision::Action && measured.supports_personal();
-        let mut supported = decision == Decision::Action && !measured.reversed(true);
+        let mut supported = decision == Decision::Action && measured.first_reversal(true).is_none();
         let own = measured.all.delta();
         let mut ascending = usize::from(own.is_some_and(Delta::positive));
         let mut descending = usize::from(own.is_some_and(Delta::negative));
@@ -356,8 +372,8 @@ impl<'a> Peers<'a> {
                 && split.delta().is_some_and(Delta::material)
                 && peer.within.mostly_positive()
                 && peer.omit.stable()
-                && !peer.reversed(false)
-                && !peer.reversed(true)
+                && peer.first_reversal(false).is_none()
+                && peer.first_reversal(true).is_none()
                 && separated(&matches, metric);
             ascending += usize::from(positive);
             descending += usize::from(split.delta().is_some_and(Delta::negative));

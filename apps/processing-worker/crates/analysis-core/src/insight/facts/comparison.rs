@@ -355,10 +355,10 @@ impl Comparison {
         }
     }
 
-    pub(super) fn reversed(&self, small: bool) -> bool {
-        self.slices
-            .values()
-            .any(|split| split.small() == small && split.delta().is_some_and(Delta::negative))
+    pub(super) fn first_reversal(&self, small: bool) -> Option<Axis> {
+        self.slices.iter().find_map(|(&axis, split)| {
+            (split.small() == small && split.delta().is_some_and(Delta::negative)).then_some(axis)
+        })
     }
 
     pub(super) fn dominance_lost(&self) -> bool {
@@ -536,7 +536,7 @@ impl Comparison {
 
     pub(super) fn supports_personal(&self) -> bool {
         self.omit.always_positive()
-            && !self.reversed(true)
+            && self.first_reversal(true).is_none()
             && self
                 .slices
                 .iter()

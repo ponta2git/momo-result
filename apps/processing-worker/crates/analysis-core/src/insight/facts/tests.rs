@@ -214,6 +214,7 @@ fn s2_removing_any_event_preserves_the_pooled_gap_but_each_map_reverses() -> Tes
                 assert!(fact.statement.contains("逆向きの内訳"));
             } else {
                 assert_eq!(fact.input.get("reason"), Some(&json!("slice")));
+                assert!(fact.statement.contains("東日本") && fact.statement.contains("逆の傾向"));
                 assert_eq!(fact.input.pointer("/axes/0/2"), Some(&json!(2)));
                 assert_permission(&selected, id, false)?;
             }

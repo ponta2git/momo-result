@@ -104,7 +104,13 @@ describe("ReviewView", () => {
     expect(dialog.getByText(answer.limitations)).toBeVisible();
     const source = within(dialog.getByRole("region", { name: "目的地への到着回数" }));
     expect(source.getByText(/勝利した試合のほうが/u)).toBeVisible();
-    expect(source.getByText("平均 2.33回")).toBeVisible();
+    const comparison = within(source.getByRole("table", { name: "目的地への到着回数の比較" }));
+    expect(comparison.getByRole("row", { name: /^勝利/u })).toHaveTextContent(
+      "勝利（3戦）平均 2.33回",
+    );
+    expect(comparison.getByRole("row", { name: /^非勝利/u })).toHaveTextContent(
+      "非勝利（9戦）平均 1回",
+    );
     expect(source.queryByText(/同じ開催内で/u)).not.toBeInTheDocument();
     await user.click(source.getByRole("button", { name: /比較の内訳/u }));
     expect(source.getByText(/全12戦/u)).toHaveTextContent(
@@ -383,14 +389,13 @@ describe("ReviewView", () => {
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       const dialog = within(await screen.findByRole("dialog"));
       expect(dialog.getByText(/差（本人−相手）の平均/u)).toBeVisible();
-      expect(dialog.getByRole("group", { name: `相手より上位（${ahead}戦）` })).toHaveTextContent(
-        `平均差 ${expected[0]}回`,
+      const comparison = within(dialog.getByRole("table", { name: `${citation.label}の比較` }));
+      expect(comparison.getByRole("row", { name: /相手より上位/u })).toHaveTextContent(
+        `相手より上位（${ahead}戦）平均差 ${expected[0]}回`,
       );
-      expect(
-        dialog.getByRole("group", {
-          name: `相手より下位（${behind.toLocaleString("ja-JP")}戦）`,
-        }),
-      ).toHaveTextContent(`平均差 ${expected[1]}回`);
+      expect(comparison.getByRole("row", { name: /相手より下位/u })).toHaveTextContent(
+        `相手より下位（${behind.toLocaleString("ja-JP")}戦）平均差 ${expected[1]}回`,
+      );
     },
   );
 
@@ -417,6 +422,51 @@ describe("ReviewView", () => {
       expect(dialog.queryAllByText(/表示上の桁数/u)).toHaveLength(rounded ? 1 : 0);
     },
   );
+
+  it("shows the reason for a hold before opening the table and keeps missing averages distinct from zero", async () => {
+    const user = userEvent.setup();
+    const review = makeFourPlayerSeriesAnalysisReview();
+    const player = review.players.find(({ current }) => current?.answer.status === "hold");
+    const reading = player?.current;
+    const citation = reading?.citations[0];
+    if (!player || reading?.answer.status !== "hold" || !citation) throw new Error("Missing hold");
+    citation.groups = [
+      { label: "勝利", count: 0, mean: null },
+      { label: "非勝利", count: 12, mean: 0 },
+    ];
+    renderReview(review, player.memberId);
+    expect(screen.getByText(reading.answer.hold)).toBeVisible();
+    expect(screen.getByText(reading.answer.check)).toBeVisible();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保留の根拠を見る" }));
+    const table = within(await screen.findByRole("table", { name: `${citation.label}の比較` }));
+    expect(table.getByRole("row", { name: /^勝利/u })).toHaveTextContent(
+      "勝利（0戦）比較できません",
+    );
+    expect(table.getByRole("row", { name: /^非勝利/u })).toHaveTextContent(
+      "非勝利（12戦）平均 0回",
+    );
+  });
+
+  it("keeps the current charts out of a previous hold", async () => {
+    const user = userEvent.setup();
+    const { review, player, previous } = samplePrevious();
+    previous.reading.answer = {
+      status: "hold",
+      hold: "開催ごとに結果が異なりました。",
+      holdRefs: ["arrival"],
+      check: "次の開催も目的地への到着回数を確かめます。",
+    };
+    renderReview(review, player.memberId);
+    await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
+    expect(screen.getByText(previous.reading.answer.hold)).toBeVisible();
+    expect(
+      screen.queryByRole("navigation", { name: "選択範囲の全試合を分析" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "今の差を見る" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "最新の状態に戻る" }));
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+  });
 
   it.each(["generating", "failed", "budget_shortfall"] as const)(
     "retains the previous generation only by choice during %s and drops it upon current publication",

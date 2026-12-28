@@ -120,6 +120,32 @@ async function setup({
 }
 
 describe("series analysis section navigation", () => {
+  it("opens each full-scope chart from a hold and restores the player and link on Back", async () => {
+    const user = userEvent.setup();
+    const scope =
+      "/analytics/series?gameTitleId=gt_momotetsu_2&seasonMasterId=season_current&mapMasterId=map_east&focusMatchId=match-12";
+    const player = "#review-member-member_akane_mami";
+    const router = await setup({ url: scope + player });
+    for (const [label, heading, hash] of [
+      ["試合ごとの資産と収益", "試合ごとの資産と収益", "#metric-strategy-scatter"],
+      ["目的地と順位", "目的地到着と順位", "#metric-destination-outcome"],
+    ] as const) {
+      const links = screen.getByRole("navigation", { name: "選択範囲の全試合を分析" });
+      const link = within(links).getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", `${scope}&view=drivers${hash}`);
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("heading", { name: heading })).toHaveFocus());
+      expect(router.state.location.hash).toBe(hash);
+      await act(async () => router.navigate(-1));
+      await waitFor(() => expect(screen.getByRole("link", { name: label })).toHaveFocus());
+      expect(router.state.location.hash).toBe(player);
+      expect(screen.getByRole("tab", { name: "あかねまみ" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
+  });
+
   it.each(["before", "after"])(
     "does not reopen a cancelled match when leaving %s arrival",
     async (when) => {

@@ -7,6 +7,7 @@ import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigat
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
+  HoldAnalysisLinks,
   purposePanelId,
   purposeTabId,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
@@ -192,9 +193,11 @@ function PlayerReview({
                   {past ? "最新の状態に戻る" : "前回の考察を見る"}
                 </Button>
               ) : null}
-              <Button variant="quiet" size="sm" onClick={onOverview}>
-                今の差を見る
-              </Button>
+              {past ? null : (
+                <Button variant="quiet" size="sm" onClick={onOverview}>
+                  今の差を見る
+                </Button>
+              )}
             </div>
           }
         >
@@ -204,6 +207,7 @@ function PlayerReview({
       {reading ? (
         <Reading
           key={identity}
+          isCurrent={!past}
           reading={reading}
           description={`${displayName}・${scope}・${stamp}`}
           identity={identity}
@@ -217,10 +221,12 @@ function Reading({
   reading,
   description,
   identity,
+  isCurrent,
 }: {
   reading: ReviewReading;
   description: string;
   identity: string;
+  isCurrent: boolean;
 }) {
   const navigation = useSeriesAnalysisNavigation();
   const { answer, citations } = reading;
@@ -238,9 +244,14 @@ function Reading({
   if (answer.status === "hold") {
     return (
       <div
-        className={cn(contentText.body, readableTextWidthClass, "grid min-w-0 gap-3 text-pretty")}
+        className={cn(
+          contentText.body,
+          readableTextWidthClass,
+          "grid min-w-0 gap-3 text-pretty wrap-anywhere",
+        )}
       >
         <h3 className={cn(contentText.primary, "text-balance")}>今回は判断を保留</h3>
+        <p>{answer.hold}</p>
         {previousMatchNote}
         <div>
           <ReviewEvidence
@@ -252,6 +263,7 @@ function Reading({
             refs={answer.holdRefs}
           />
         </div>
+        {isCurrent ? <HoldAnalysisLinks /> : null}
         {check}
       </div>
     );

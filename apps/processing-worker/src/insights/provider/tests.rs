@@ -19,7 +19,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + 
 
 fn material() -> Request {
     Request {
-        version: "review-insight-v2",
+        version: momo_analysis_core::insight::VERSION,
         instructions: "次戦に向けて提案してください。",
         input: json!({"opponents":["アオイ","ハル","ソラ"]}),
         schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),

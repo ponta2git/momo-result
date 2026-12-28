@@ -57,7 +57,6 @@ pub(super) fn answer() -> Value {
             "alternative",
             "question",
             "check",
-            "limitations",
         ],
         &[
             ("status", choices(&["proposal"])),

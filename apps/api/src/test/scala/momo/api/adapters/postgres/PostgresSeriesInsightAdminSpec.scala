@@ -57,6 +57,18 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
   private def requestCount: IO[Int] =
     sql"SELECT count(*)::int FROM series_insight_requests".query[Int].unique.transact(transactor)
 
+  private def mutation = PostgresSeriesAnalysisMutationOps.enqueueMatchMutation(List(title))
+  private def reserve =
+    (mutation *> sql"""
+      INSERT INTO series_insight_requests(
+        id, game_title_id, requested_by, operation, idempotency_key_hash, request_hash,
+        analysis_request_id, input_revision)
+      SELECT gen_random_uuid(), j.game_title_id, a.id, 'ocr', j.legacy_id, j.legacy_id, j.id, j.input_revision
+      FROM series_analysis_job_requests j JOIN series_analysis_title_states USING (game_title_id, input_revision)
+      JOIN momo_login_accounts a ON a.legacy_id = ${user.value}
+      WHERE j.legacy_game_title_id = ${title.value}
+    """.update.run).transact(transactor).map(rows => assertEquals(rows, 1))
+
   test(
     "the pinned pre-ledger database stays unavailable while an installed ledger starts disabled"
   ):
@@ -228,6 +240,71 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assert(!latest.supported)
         assertEquals(latest.controls, stopped)
         assertEquals(count, 0)
+    }
+
+  test("only an explicit restart after a full v2 shutdown retires old OCR and manual requests"):
+    withLedger {
+      def key = sql"SELECT config_key FROM series_insight_controls".query[String].unique.transact(
+        transactor
+      )
+      for
+        _ <- seedSeason
+        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        initial <- overview
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- reserve
+        _ <- useConfig("review-insight-v2")
+        old <- overview
+        blocked <- preview("east")
+        denied <- request(fill(old), operator, "b" * 64)
+        early <- configure(
+          manual.copy(expectedVersion = old.controls.version, readingEnabled = true),
+          admin
+        )
+        stopped <-
+          configure(Configure(title, old.controls.version, false, false, false, false), admin)
+            .map(assertRight)
+        before <- key
+        paused <- overview
+        legacyVersion <-
+          sql"SELECT extract(epoch FROM changed_at)::text FROM series_insight_controls"
+            .query[String].unique.transact(transactor)
+        stale <- configure(manual.copy(expectedVersion = Some(legacyVersion)), admin)
+        resume = manual.copy(expectedVersion = paused.controls.version, ocrEnabled = true)
+        forbidden <- configure(resume, operator)
+        enabled <- configure(resume, admin).map(assertRight)
+        after <- key
+        current <- overview
+        estimate <- preview("east")
+        replay <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        cancelled <- sql"""
+          SELECT r.operation FROM series_insight_requests r JOIN series_insight_events e
+            ON e.request_id = r.id AND r.reason_code = e.code
+          WHERE r.status = 'cancelled' AND e.code = 'configuration_changed' ORDER BY r.operation
+        """.query[String].to[List].transact(transactor)
+        staleQuote <- request(fill(initial), operator, "b" * 64)
+        fresh <- request(fill(current), operator, "c" * 64).map(assertRight)
+      yield
+        assert(!old.supported)
+        assertEquals(blocked, ReservationEstimate.unavailable)
+        assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(early.left.map(_.code), Left("CONFLICT"))
+        assertEquals(before, "review-insight-v2")
+        assert(paused.supported)
+        assertEquals(paused.controls, stopped)
+        assertEquals(paused.pendingRequests, 2)
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(after, "review-insight-v3")
+        assertEquals(current.controls, enabled)
+        assertEquals(current.pendingRequests, 0)
+        assertEquals(current.latestRequestStatus, Some("cancelled"))
+        assertEquals(current.budget, initial.budget)
+        assert(estimate.available && !estimate.pendingReservation)
+        assertEquals(replay, accepted)
+        assertEquals(cancelled, List("fill", "ocr"))
+        assertEquals(staleQuote.left.map(_.code), Left("CONFLICT"))
+        assertEquals(fresh.status, "waiting")
     }
 
   test("counts only populated scopes and rejects stale or unconfirmed work without side effects"):
@@ -518,17 +595,6 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
     "an OCR reservation covered by a rebuild shows its status but a real cancellation remains visible"
   ):
     withLedger {
-      def mutation = PostgresSeriesAnalysisMutationOps.enqueueMatchMutation(List(title))
-      def reserve =
-        (mutation *> sql"""
-          INSERT INTO series_insight_requests(
-            id, game_title_id, requested_by, operation, idempotency_key_hash, request_hash,
-            analysis_request_id, input_revision)
-          SELECT gen_random_uuid(), j.game_title_id, a.id, 'ocr', j.legacy_id, j.legacy_id, j.id, j.input_revision
-          FROM series_analysis_job_requests j JOIN series_analysis_title_states USING (game_title_id, input_revision)
-          JOIN momo_login_accounts a ON a.legacy_id = ${user.value}
-          WHERE j.legacy_game_title_id = ${title.value}
-        """.update.run).transact(transactor).map(rows => assertEquals(rows, 1))
       def cancel(reason: String) =
         sql"""
           UPDATE series_insight_requests SET status = 'cancelled', reason_code = $reason

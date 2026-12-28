@@ -80,8 +80,7 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
         <p className={cn(contentText.body, readableTextWidthClass)}>
           {!controls.ocrEnabled && "OCR確定時の予約は停止中です。"}
           {!controls.manualEnabled && "管理画面での受付は停止中です。"}
-          {!controls.dispatchEnabled &&
-            "OpenAIへの送信は停止中です。受付済みの依頼は送信の再開を待ちます。"}
+          {!controls.dispatchEnabled && "OpenAIへの送信は停止中です。"}
           {!controls.readingEnabled && "戦績比較では考察を非表示にしています。"}
         </p>
       ) : null}

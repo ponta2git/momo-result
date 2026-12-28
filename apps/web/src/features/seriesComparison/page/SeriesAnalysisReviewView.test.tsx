@@ -95,6 +95,11 @@ describe("ReviewView", () => {
     await user.click(trigger);
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(answer.limitations)).toBeVisible();
+    const source = within(dialog.getByRole("region", { name: "目的地への到着回数" }));
+    expect(source.getByText(/同じ開催内で/u)).toHaveTextContent(/同数は1開催/u);
+    expect(source.getByText(/開催を一つずつ除いても/u)).toHaveTextContent(
+      /どちらも向きが変わりません/u,
+    );
     expect(dialog.getByText("平均 2.33回")).toBeVisible();
     expect(dialog.getByRole("link", { name: "第10戦の試合結果を開く" })).toHaveAttribute(
       "href",

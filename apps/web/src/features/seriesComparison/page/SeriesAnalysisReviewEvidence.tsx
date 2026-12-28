@@ -101,7 +101,7 @@ export function ReviewEvidence({
           .map((citation) => (
             <section className="grid min-w-0 gap-3" key={citation.id} aria-label={citation.label}>
               <h3 className={contentText.compactPrimary}>{citation.label}</h3>
-              <p>{citation.comparison}</p>
+              <p className="whitespace-pre-line">{citation.comparison}</p>
               {citation.groups.length > 0 ? (
                 <GroupMeans groups={citation.groups} unit={citation.unit} />
               ) : null}

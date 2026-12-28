@@ -147,8 +147,8 @@ impl Context<'_> {
     async fn setup(&self, client: &Client) -> TestResult {
         client.execute(
             "INSERT INTO series_insight_controls(game_title_id,config_key,changed_by,enabled,manual_enabled,ocr_enabled)
-             SELECT $1,'review-insight-v2',id,true,true,true FROM momo_login_accounts WHERE legacy_id='account_ponta'",
-            &[&self.title]).await?;
+             SELECT $1,$2,id,true,true,true FROM momo_login_accounts WHERE legacy_id='account_ponta'",
+            &[&self.title, &momo_analysis_core::insight::VERSION]).await?;
         Ok(())
     }
 

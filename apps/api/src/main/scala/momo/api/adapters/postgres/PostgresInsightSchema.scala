@@ -3,12 +3,27 @@ package momo.api.adapters.postgres
 import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.implicits.*
 
+import momo.api.domain.SeriesInsight.Controls
+import momo.api.util.Sha256
+
 /**
  * Existing installations may not yet have the separate insight ledger. Never accept requests
  * against a partially installed ledger, even when the original storage tables already exist.
  */
 private[postgres] object PostgresInsightSchema:
-  val ConfigKey = "review-insight-v2"
+  val ConfigKey = "review-insight-v3"
+
+  // Only a fully stopped, known predecessor may be activated under this release.
+  // Other versions (including a newer release during rollback) are stop-only.
+  def configurable(key: String, flags: Controls): Boolean =
+    key == ConfigKey ||
+      (key == "review-insight-v2" &&
+        !flags.ocrEnabled && !flags.manualEnabled && !flags.dispatchEnabled &&
+        !flags.readingEnabled)
+
+  // An admin form opened on the previous API must not activate a different generator.
+  def versioned(flags: Controls): Controls =
+    flags.copy(version = flags.version.map(value => Sha256.hexUtf8(s"$ConfigKey|$value")))
 
   val available: ConnectionIO[Boolean] = sql"""
     SELECT EXISTS (

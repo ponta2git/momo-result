@@ -263,7 +263,7 @@ describe("series analysis section navigation", () => {
     expect(window.history.scrollRestoration).toBe("manual");
     const choice = screen.getByRole("tab", { name: "ぽんた" });
     await user.click(choice);
-    expect(choice).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(choice).toHaveAttribute("aria-selected", "true"));
     expect(choice).toHaveFocus();
     expect(router.state.location.search).toBe(initialUrl.slice(initialUrl.indexOf("?")));
     await act(async () => router.navigate(-1));

@@ -268,6 +268,14 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       batch: UUID,
       size: Int,
       firstScope: String,
+  ): ConnectionIO[Unit] = startBatch(requestId, batch, size, firstScope, "fixture")
+
+  protected def startBatch(
+      requestId: String,
+      batch: UUID,
+      size: Int,
+      firstScope: String,
+      binding: String,
   ): ConnectionIO[Unit] =
     val request = UUID.fromString(requestId)
     (sql"""
@@ -285,7 +293,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       sql"""
       INSERT INTO series_insight_attempts(id, batch_id, game_title_id, artifact_id, scope_key,
         member_id, binding, month, max_micros)
-      SELECT gen_random_uuid(), b.id, b.game_title_id, b.artifact_id, scopes.key, m.id, 'fixture',
+      SELECT gen_random_uuid(), b.id, b.game_title_id, b.artifact_id, scopes.key, m.id, $binding,
              date_trunc('month', now() AT TIME ZONE 'Asia/Tokyo')::date, 140000
       FROM series_insight_batches b CROSS JOIN members m CROSS JOIN $scopes
       WHERE b.id = $batch ORDER BY (scopes.key = $firstScope) DESC, scopes.key, m.legacy_id LIMIT $size

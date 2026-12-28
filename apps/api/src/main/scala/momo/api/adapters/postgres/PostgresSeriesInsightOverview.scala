@@ -141,21 +141,30 @@ private[postgres] object PostgresSeriesInsightOverview:
       artifact: Option[UUID],
       config: String
   ): ConnectionIO[Activity] =
+    // A rebuild can change the prompt without changing the public format. Keep the
+    // old reading visible after a failure, but quote the new input for that target.
+    // Only the worker can verify a binding before its first recorded attempt.
     sql"""
+      WITH latest AS (
+        SELECT DISTINCT ON (a.scope_key, a.member_id)
+          a.scope_key, a.member_id, a.binding, a.status, b.mode, b.status AS batch_status
+        FROM series_insight_batches b JOIN series_insight_attempts a ON a.batch_id = b.id
+        WHERE b.game_title_id = $title AND b.artifact_id = $artifact AND b.config_key = $config
+        ORDER BY a.scope_key, a.member_id, (b.status = 'running') DESC, b.created_at DESC, b.id DESC
+      ), reusable AS (
+        SELECT t.scope_key, t.member_id
+        FROM latest t JOIN series_insight_readings r USING (scope_key, member_id)
+        JOIN series_insight_attempts a ON a.id = r.attempt_id
+        JOIN series_insight_batches b ON b.id = a.batch_id
+        WHERE r.artifact_id = $artifact AND a.status = 'succeeded'
+          AND b.config_key = $config AND a.binding = t.binding
+      )
       SELECT
-        (SELECT count(*)::int FROM series_insight_readings r
-          JOIN series_insight_attempts a ON a.id = r.attempt_id
-          JOIN series_insight_batches b ON b.id = a.batch_id
-          WHERE r.artifact_id = $artifact AND a.status = 'succeeded' AND b.config_key = $config),
-        (SELECT count(*)::int FROM series_insight_attempts a
-          JOIN series_insight_batches b ON b.id = a.batch_id
-          WHERE a.artifact_id = $artifact AND a.status IN ('queued','leased','sending')
-            AND b.mode = 'fill' AND b.status = 'running' AND b.config_key = $config
-            AND NOT EXISTS (SELECT 1 FROM series_insight_readings r
-              JOIN series_insight_attempts old ON old.id = r.attempt_id
-              JOIN series_insight_batches done ON done.id = old.batch_id
-              WHERE (r.artifact_id,r.scope_key,r.member_id) = (a.artifact_id,a.scope_key,a.member_id)
-                AND done.config_key = $config AND old.status = 'succeeded')),
+        (SELECT count(*)::int FROM reusable),
+        (SELECT count(*)::int FROM latest t
+          WHERE t.status IN ('queued','leased','sending') AND t.mode = 'fill' AND t.batch_status = 'running'
+            AND NOT EXISTS (SELECT 1 FROM reusable r
+              WHERE (r.scope_key, r.member_id) = (t.scope_key, t.member_id))),
         (SELECT count(*)::int FROM series_insight_attempts
           WHERE game_title_id = $title AND status = 'unknown'),
         (SELECT count(*)::int FROM series_insight_attempts WHERE artifact_id = $artifact AND status = 'unknown'),

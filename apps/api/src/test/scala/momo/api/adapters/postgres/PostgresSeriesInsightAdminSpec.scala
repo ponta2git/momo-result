@@ -683,3 +683,52 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(changed.fill.targets, 32)
         assertEquals(changed.budget.spentMicros, 12000L)
     }
+
+  test("a retained reading covers only the last known input for its target"):
+    withLedger {
+      def start(accepted: Accepted, binding: String) =
+        val batch = UUID.randomUUID()
+        startBatch(accepted.requestId, batch, 1, "overall", binding).transact(transactor).as(batch)
+      def failedRebuild(view: Overview, binding: String) =
+        for
+          accepted <- request(rebuild(view), admin, UUID.randomUUID().toString).map(assertRight)
+          batch <- start(accepted, binding)
+          _ <-
+          (sql"""
+              UPDATE series_insight_attempts SET status = 'failed', charged_micros = 0,
+                failure_code = 'dispatch_revoked', lease_id = NULL, lease_until = NULL, finished_at = now()
+              WHERE batch_id = $batch
+            """.update.run *>
+            sql"""
+              UPDATE series_insight_batches SET status = 'failed', finished_at = now() WHERE id = $batch
+            """.update.run).transact(transactor)
+          result <- overview
+        yield result
+      for
+        initial <- ready
+        accepted <- request(fill(initial), admin, "a" * 64).map(assertRight)
+        _ <- recordAttempt(accepted.requestId, "overall", None)
+        current <- overview
+        same <- failedRebuild(current, "fixture")
+        changed <- failedRebuild(same, "revised")
+        retained <-
+          sql"SELECT count(*) FROM series_insight_readings".query[Long].unique.transact(transactor)
+        reverted <- failedRebuild(changed, "fixture")
+        revised <- failedRebuild(reverted, "revised")
+        unrelated <- request(fill(revised), admin, "b" * 64).map(assertRight)
+        _ <- recordAttempt(unrelated.requestId, "map:east", None)
+        otherScope <- overview
+        retry <- request(fill(otherScope), admin, "c" * 64).map(assertRight)
+        _ <- start(retry, "revised")
+        busy <- overview
+      yield
+        assertEquals(same.reusable, 1)
+        assertEquals(changed.reusable, 0)
+        assertEquals(changed.fill.targets, 32)
+        assertEquals(retained, 1L)
+        assertEquals(reverted.reusable, 1)
+        assertEquals(otherScope.reusable, 1)
+        assertEquals(busy.reusable, 1)
+        assertEquals(busy.inProgress, 1)
+        assertEquals(busy.fill.targets, 30)
+    }

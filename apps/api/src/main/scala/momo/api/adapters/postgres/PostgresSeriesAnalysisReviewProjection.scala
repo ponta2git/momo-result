@@ -138,7 +138,10 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
     old.inputRevision < current.inputRevision &&
     old.gameTitleId == current.gameTitleId && old.algorithmVersion == current.algorithmVersion &&
     SeriesAnalysisArtifactContract.supports(old.artifactSchemaVersion, Some(previous.contractId)) &&
-    previous.reading.matchCount > 0 && previous.reading.matchCount < count &&
+    // The title gained matches, but all additions may be outside this season or map.
+    previous.reading.matchCount > 0 && previous.reading.matchCount <= count &&
+    (previous.reading.scope != SeriesAnalysisScope.Overall ||
+      previous.reading.matchCount < count) &&
     previous.revisions.size == previous.reading.matchCount &&
     publication.revisions.size == count &&
     previous.revisions.forall { case (id, revision) =>

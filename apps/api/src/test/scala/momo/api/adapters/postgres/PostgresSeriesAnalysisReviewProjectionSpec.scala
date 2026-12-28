@@ -85,6 +85,30 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
       assertEquals(player.right.downField("previous").focus, Some(Json.Null))
     }
 
+  test("additions outside a season preserve its previous reading only for unchanged matches"):
+    val season = SeriesAnalysisScope.Season(SeasonMasterId.unsafeFromString("earlier"))
+    val seasonChunk = chunk.copy(
+      scope = season,
+      payload = payload.mapObject(_.add(
+        "scope",
+        json("""{"kind":"season","seasonMasterId":"earlier","matchCount":2}""")
+      ))
+    )
+    val prior = previous.copy(reading = previous.reading.copy(scope = season))
+    def priorReading(revisions: Map[String, Long]): Option[Json] =
+      val publication = pending.copy(revisions = revisions, previous = Some(prior))
+      val result =
+        assertRight(PostgresSeriesAnalysisReviewProjection(
+          seasonChunk,
+          true,
+          Map("a" -> publication)
+        ))
+      result.payload.hcursor.downField("players").downArray.downField("previous").focus
+
+    assert(priorReading(previous.revisions).exists(_.isObject))
+    assertEquals(priorReading(previous.revisions.updated("uncited", 3L)), Some(Json.Null))
+    assertEquals(priorReading(Map("cited" -> 1L, "other" -> 2L)), Some(Json.Null))
+
   test("a current proposal or a decision to hold survives a retry and supersedes the previous one"):
     List(proposal, hold).foreach { body =>
       val player = render(pending.copy(current =

@@ -175,6 +175,9 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
         "sourceMatchRevision",
         "hasMemo",
         "owner",
+        "\"do\":",
+        "\"avoid\":",
+        "\"when\":",
         "playedAt",
     ] {
         assert!(
@@ -236,6 +239,8 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
         "after",
         "opponentComparisons",
         "playbookByPlayer",
+        "peers",
+        "vsSelf",
     ] {
         assert!(
             !reading.to_string().contains(field),

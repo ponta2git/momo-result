@@ -59,6 +59,42 @@ fn group_sizes(row: &Value) -> Result<Option<[u64; 2]>> {
     ]))
 }
 
+fn selected(metrics: &[Value]) -> Option<&Value> {
+    metrics
+        .iter()
+        .find(|m| m.get("decision").and_then(Value::as_str) == Some("selected"))
+}
+
+// Context for choosing a topic, never a citation. Count only like-for-like
+// comparisons. In particular, different weakest turn orders are different
+// situations and a missing selection is not evidence of a different tendency.
+fn peer_selections(
+    players: &[Value],
+    subject: &str,
+    row: &Value,
+    metric: Metric,
+) -> Result<[usize; 2]> {
+    let mut same = 0;
+    let mut compared = 0;
+    for player in players {
+        if name(player.get("player").ok_or(BAD)?, "memberId")? == subject {
+            continue;
+        }
+        let Some(peer) = rows(player, "comparisons")?.iter().find(|other| {
+            ["category", "split", "playOrder"]
+                .iter()
+                .all(|key| other.get(key) == row.get(key))
+        }) else {
+            continue;
+        };
+        if let Some(choice) = selected(rows(peer, "metrics")?) {
+            compared += 1;
+            same += usize::from(Metric::parse(choice)? == metric);
+        }
+    }
+    Ok([same, compared])
+}
+
 fn material(
     target: &Target,
     snapshot: Snapshot<'_>,
@@ -78,9 +114,7 @@ fn material(
     } else {
         rows(row, "metrics")?
     };
-    let selected = metrics
-        .iter()
-        .find(|v| v.get("decision") == Some(&json!("selected")));
+    let selected = selected(metrics);
     let metric = selected.map(Metric::parse).transpose()?;
     let state = row
         .get("status")
@@ -91,6 +125,17 @@ fn material(
         (Some(_), "primary" | "secondary" | "common") => EvidenceUse::Action,
         (Some(_), _) => EvidenceUse::Context,
     };
+    let peers = metric
+        .filter(|_| usage == EvidenceUse::Action)
+        .map(|m| {
+            peer_selections(
+                rows(snapshot.review, "playbookByPlayer")?,
+                &target.subject,
+                row,
+                m,
+            )
+        })
+        .transpose()?;
     let (support, counter, examples) = if let Some(m) = metric {
         let mut pairs = Examples {
             target,
@@ -120,7 +165,7 @@ fn material(
     let with_order = |text: &str| {
         order.map_or_else(|| text.to_owned(), |order| format!("{text}（{order}番手）"))
     };
-    // Keep the evaluated wording in the model input independent of the reader-facing caption.
+    // The model receives the condition, never the reader-facing caption.
     let caption = with_order(match id {
         "H3" => "総資産が本人の下位25%水準以下",
         "H4" => "平均順位が最も悪い番手",
@@ -151,6 +196,7 @@ fn material(
     Ok(json!({
         "ref":id,"condition":with_order(label),"split":split,"n":sizes,"use":usage == EvidenceUse::Action,"state":state,
         "reason":row.get("reason").and_then(Value::as_str),"class":row.get("classification").and_then(Value::as_str),
+        "peers":peers,"vsSelf":row.get("symptomDifference").and_then(Value::as_f64),
         "acrossEvents":row.get("eventSupport").and_then(Value::as_str),
         "events":row.get("eventCount").and_then(Value::as_u64),
         "metrics":metrics.iter().map(measure).collect::<Result<Vec<_>>>()?,
@@ -162,8 +208,6 @@ fn card(value: &Value) -> Result<Value> {
     let coverage = value.get("conditionCoverage").ok_or(BAD)?;
     Ok(json!({
         "ref":condition(value)?.0, "heading":name(value,"heading")?,
-        "when":name(value,"triggerCondition")?,"do":name(value,"recommendedAction")?,
-        "avoid":name(value,"avoidAction")?,"check":name(value,"postMatchCheck")?,
         "strength":name(value,"evidenceStrength")?,
         "distinct":count(coverage,"distinctMatchCount")?,"overlap":count(coverage,"overlappingMatchCount")?,
     }))
@@ -205,9 +249,44 @@ pub(super) fn build(
     }
     Ok((
         json!({
-            "read":"限定条件。winは優勝と非優勝、podiumは入賞と下位の順でnが戦数、meanが指標平均。deltaはよい向きにそろえたCliffのδ。pairsは比較組、withinは同一開催内の組、metrics.eventsは開催の[よい,同じ,逆]の件数。acrossEventsは開催を順に除く検査。選んだ指標はselectedのみ。条件は重複します。",
+            "read":"限定条件。winは優勝と非優勝、podiumは入賞と下位の順でnが戦数、meanが指標平均。deltaはよい向きにそろえたCliffのδ。pairsは比較組、withinは同一開催内の組、metrics.eventsは開催の[よい,同じ,逆]の件数。acrossEventsは開催を順に除く検査。選んだ指標はselectedのみ。条件は重複します。選定の補助に限り、vsSelfは本人の全試合に対するこの条件での優勝率差（win）または平均順位の改善幅（podium）、正なら好成績。peersは同条件の他者の[同じ指標の採用人数,何かの指標を採用できた人数]。",
             "primary":primary,"cards":cards,"common":topics,"conditions":conditions
         }),
         primary,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_context_matches_the_condition_and_keeps_missing_selections_out() {
+        let condition = |order, metric: &str| {
+            json!({
+                "category":"playOrder", "split":"podium", "playOrder":order,
+                "metrics":[{"decision":"selected","metricId":metric}]
+            })
+        };
+        let own = condition(1, "revenueRank");
+        let player = |id, row: Value| json!({"player":{"memberId":id},"comparisons":[row]});
+        let players = [
+            player("self", own.clone()),
+            player("peer-a", condition(1, "revenueRank")),
+            player("peer-b", condition(1, "cardShop")),
+            player("peer-c", condition(2, "revenueRank")),
+        ];
+        assert_eq!(
+            peer_selections(&players, "self", &own, Metric::Revenue),
+            Ok([1, 2])
+        );
+        let missing = json!({
+            "category":"playOrder", "split":"podium", "playOrder":1,
+            "metrics":[{"decision":"weak_symptom","metricId":"revenueRank"}]
+        });
+        assert_eq!(
+            peer_selections(&[player("peer-a", missing)], "self", &own, Metric::Revenue),
+            Ok([0, 0])
+        );
+    }
 }

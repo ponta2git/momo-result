@@ -59,12 +59,31 @@ fn subject_moves_more(metric: Metric, ahead: &Value, behind: &Value) -> Result<b
     })
 }
 
+// A group disappearing when one event is removed is not a neutral result.
+const fn consistent_across_events(within: [u64; 4], omit: [u64; 4]) -> bool {
+    let [positive, _, negative, _] = within;
+    let [consistent, _, reversed, missing] = omit;
+    positive > negative && consistent > 0 && reversed == 0 && missing == 0
+}
+
+type Candidates = BTreeMap<&'static str, Vec<String>>;
+
+// A repeated contrast identifies a topic, not independent replications:
+// the same games appear in every opponent comparison. Keep all ties and
+// leave the tactical decision and any exception to the author of the reading.
+fn repeated_topics(mut candidates: Candidates) -> Candidates {
+    let most = candidates.values().map(Vec::len).max().unwrap_or_default();
+    candidates.retain(|_, ids| most > 1 && ids.len() == most);
+    candidates
+}
+
 struct Comparison<'a> {
     target: &'a Target,
     snapshot: Snapshot<'a>,
     other: &'a str,
     alias: &'static str,
     display: &'a str,
+    comparable: bool,
 }
 
 impl Comparison<'_> {
@@ -72,7 +91,7 @@ impl Comparison<'_> {
         &self,
         row: &Value,
         sources: &mut BTreeMap<String, Source>,
-        focus: &mut Vec<String>,
+        focus: &mut Candidates,
     ) -> Result<Value> {
         let metric = Metric::parse(row)?;
         let id = format!("{}-{}", self.alias, metric.key());
@@ -109,16 +128,13 @@ impl Comparison<'_> {
         };
         let within = signs(row.get("within").ok_or(BAD)?)?;
         let omit = signs(row.get("omit").ok_or(BAD)?)?;
-        let [positive, _, negative, _] = within;
-        let [consistent, _, reversed, _] = omit;
         // A hint for selecting a topic, never new permission to cite it.
-        if contrast.is_some_and(|d| d > 0.0)
-            && positive > negative
-            && consistent > 0
-            && reversed == 0
+        if self.comparable
+            && contrast.is_some_and(|d| d > 0.0)
+            && consistent_across_events(within, omit)
             && subject_moves_more(metric, ahead, behind)?
         {
-            focus.push(id.clone());
+            focus.entry(metric.key()).or_default().push(id.clone());
         }
         let difference = match metric {
             Metric::Revenue | Metric::Minus => "相手−本人",
@@ -157,7 +173,7 @@ pub(super) fn build(
     let comparisons = rows(snapshot.review, "opponentComparisons")?;
     let heads = rows(snapshot.aggregate.get("headToHead").ok_or(BAD)?, "entries")?;
     let mut opponents = Vec::new();
-    let mut focus = Vec::new();
+    let mut focus = Candidates::new();
     for ((other, display), alias) in target
         .names
         .iter()
@@ -170,24 +186,21 @@ pub(super) fn build(
         };
         let pair = comparisons.iter().find(matches).ok_or(BAD)?;
         let head = heads.iter().find(matches).ok_or(BAD)?;
+        let quality = name(pair, "qualityStatus")?;
         let comparison = Comparison {
             target,
             snapshot,
             other,
             alias,
             display,
+            comparable: quality == "ok",
         };
-        let mut hints = Vec::new();
         let metrics = rows(pair, "metrics")?
             .iter()
-            .map(|m| comparison.metric(m, sources, &mut hints))
+            .map(|m| comparison.metric(m, sources, &mut focus))
             .collect::<Result<Vec<_>>>()?;
         if metrics.len() != 4 {
             return Err(BAD);
-        }
-        let quality = name(pair, "qualityStatus")?;
-        if quality == "ok" {
-            focus.extend(hints);
         }
         opponents.push(json!({"alias":alias,"displayName":display,"quality":quality,
             "betterRankRate":number(head,"betterRankRate")?,"rankDiff":number(head,"averageRankDiff")?,
@@ -195,13 +208,42 @@ pub(super) fn build(
     }
     Ok(json!({
         "read":"対象の全試合。上位率、平均順位差（相手−本人）、平均資産差（本人−相手、万円）。本人が相手より上位のaheadと下位のbehindは[戦数,開催数,本人平均,相手平均,差平均,差が正,同じ,負の戦数]。差はRとMで相手−本人、DとSで本人−相手。contrastはaheadの差平均からbehindを引いた値。withinは同一開催、omitは開催を順に除いた結果で[正,ゼロ,負,比較不能]の開催数。supportはcontrastの向きと合う例。referenceは少数のため試す候補に限ります。",
-        "focus":focus,"players":opponents
+        "focus":repeated_topics(focus),"players":opponents
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_repeated_topics_without_forcing_a_winner_or_a_different_recommendation() {
+        let one = Candidates::from([("D", vec!["X-D".into()])]);
+        assert!(repeated_topics(one.clone()).is_empty());
+        let tied = Candidates::from([
+            ("S", vec!["X-S".into(), "Y-S".into()]),
+            ("M", vec!["Y-M".into(), "Z-M".into()]),
+        ]);
+        let mut candidates = tied.clone();
+        candidates.extend(one);
+        assert_eq!(repeated_topics(candidates.clone()), tied);
+        let strongest = vec!["X-R".into(), "Y-R".into(), "Z-R".into()];
+        candidates.insert("R", strongest.clone());
+        assert_eq!(
+            repeated_topics(candidates),
+            Candidates::from([("R", strongest)])
+        );
+    }
+
+    #[test]
+    fn losing_one_comparison_group_is_not_stable_evidence() {
+        let within = [1, 0, 0, 1];
+        assert!(consistent_across_events(within, [1, 1, 0, 0]));
+        assert!(!consistent_across_events(within, [1, 0, 0, 1]));
+        assert!(!consistent_across_events(within, [1, 0, 1, 0]));
+        assert!(!consistent_across_events(within, [0, 2, 0, 0]));
+        assert!(!consistent_across_events([1, 0, 1, 0], [2, 0, 0, 0]));
+    }
 
     #[test]
     fn opponent_gap_is_shared_but_the_personal_hint_is_directional() {

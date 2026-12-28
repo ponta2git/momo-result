@@ -118,7 +118,27 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(tradeoff.getByText("引き受けるリスク")).toHaveCount(2);
   await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
   await expect(tradeoff.getByText("手を変える目安")).toHaveCount(2);
+  const evidence = review.getByRole("button", { name: "根拠と反例" });
+  await evidence.click();
+  const summary = page.getByRole("dialog", { name: "根拠と反例" });
+  await summary.getByRole("button", { name: /比較の内訳/u }).click();
+  await expect(summary.getByText(/全12戦/u)).toBeVisible();
+  await expect(summary.getByText("本人は3回（最終1位）")).toBeVisible();
+  const win = summary.getByRole("link", { name: "第1戦の試合結果を開く" });
+  await win.click();
+  await checkRecordedResult(page, "ぽんた", 1, 3);
+  await page.goBack();
+  await expect(win).toBeFocused();
   await page.setViewportSize({ height: 844, width: 390 });
+  await expect(summary.getByText(/開催を一つずつ除いても/u)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(summary).toHaveCount(0);
+  await expect(evidence).toBeFocused();
+  await evidence.click();
+  await expect(summary.getByText(/全12戦/u)).toBeVisible();
+  await summary.getByRole("button", { name: "ダイアログを閉じる" }).click();
+  await expect(summary).toHaveCount(0);
+  await expect(evidence).toBeFocused();
   const next = people.getByRole("tab", { name: "いーゆー" });
   await current.press("ArrowLeft");
   await expect(next).toBeFocused();
@@ -147,17 +167,24 @@ test("distinguishes priorities from board conditions and restores the exact acti
   const trigger = branches.getByRole("button", { name: "この手の根拠" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "この手の根拠" });
+  const breakdown = dialog.getByRole("button", { name: /比較の内訳/u });
+  await expect(breakdown).toHaveAttribute("aria-expanded", "false");
+  await breakdown.press("Enter");
+  await expect(dialog.getByText(/同じ開催内で/u)).toBeVisible();
   const counter = dialog.getByRole("group", { name: "逆の結果になった組み合わせ" });
   await expect(counter.getByRole("link")).toHaveCount(2);
+  await expect(counter.getByText("2回（最終4位）")).toBeVisible();
   await expect(dialog.getByRole("link", { name: "第1戦の試合結果を開く" })).toHaveCount(2);
   const link = counter.getByRole("link", { name: "第1戦の試合結果を開く" });
   await link.click();
-  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  await checkRecordedResult(page, "いーゆー", 4, 2);
   await page.goBack();
   await expect(page).toHaveURL(reviewUrl);
   await expect(link).toBeFocused();
   await expect(link).toBeInViewport();
-  await page.keyboard.press("Escape");
+  await expect(breakdown).toHaveAttribute("aria-expanded", "true");
+  await dialog.getByRole("button", { name: "ダイアログを閉じる" }).click();
+  await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await expect(hand).toHaveAttribute("aria-expanded", "true");
   await expect(next).toHaveAttribute("aria-selected", "true");
@@ -179,9 +206,12 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await page.getByRole("button", { name: "根拠と反例" }).click();
   const dialog = page.getByRole("dialog", { name: "根拠と反例" });
   await expect(dialog).toHaveAccessibleDescription(/おーたか.*前回分.*11戦/u);
+  await expect(dialog.getByText(/全11戦/u)).toBeVisible();
+  await expect(dialog.getByText(/全12戦/u)).toHaveCount(0);
+  await expect(dialog.getByText("本人は3回（最終3位）")).toBeVisible();
   const link = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
   await link.click();
-  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  await checkRecordedResult(page, "おーたか", 3, 3);
   // The article is mutable even while the pinned calculation stays the same.
   // Do not restore the dialog until the API confirms that its previous reading still exists.
   const recheck = createDeferred();
@@ -269,6 +299,16 @@ test("keeps the gap subject and focused match when opening evidence and returnin
   await expect(page.getByRole("table", { name: "記録別の見込みとの差（ぽんた）" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("focusMatchId")).toBe(analysis.matchId);
 });
+
+async function checkRecordedResult(page: Page, player: string, rank: number, arrivals: number) {
+  await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
+  const row = page
+    .getByRole("list", { name: "試合の順位と成績" })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("heading", { name: player }) });
+  await expect(row.getByText(`${rank}位`, { exact: true })).toBeVisible();
+  await expect(row.getByLabel(`${player}の事件簿`)).toContainText(`目的地${arrivals}回`);
+}
 
 async function openAnalysis(page: Page, context: AnalysisContext) {
   const params = new URLSearchParams({

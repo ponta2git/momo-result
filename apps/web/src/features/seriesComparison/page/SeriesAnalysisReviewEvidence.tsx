@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef, useState } from "react";
 import type { Ref } from "react";
 
 import {
@@ -12,6 +12,7 @@ import type { ReviewCitation } from "@/shared/api/seriesAnalysis";
 import { formatSeriesMatchIndex } from "@/shared/domain/matchLabels";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
+import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { Dialog } from "@/shared/ui/feedback/Dialog";
 import { contentText } from "@/shared/ui/typography";
 
@@ -28,32 +29,83 @@ function individualUnit(unit: string) {
 }
 
 function GroupMeans({ groups, unit }: Pick<ReviewCitation, "groups" | "unit">) {
+  const groupId = useId();
   const measure = individualUnit(unit);
-  const meanLabel = measure === unit ? "平均" : "平均差";
+  const isDifference = measure !== unit;
   const means = groups.flatMap(({ mean }) => (mean === null ? [] : [mean]));
+  // At most two groups. Ignore floating-point noise when deciding whether
+  // rounding hides a difference. The comparison itself is supplied by Rust.
+  const [first, second] = means;
+  const distinct =
+    first !== undefined &&
+    second !== undefined &&
+    Math.abs(first - second) > Number.EPSILON * Math.max(Math.abs(first), Math.abs(second));
   // Intl renders opposite signs as distinct strings even when both round to zero.
   const rounded =
     means.some((mean) => mean !== 0 && formatDecimal(Math.abs(mean)) === formatDecimal(0)) ||
-    new Set(means.map(formatDecimal)).size < new Set(means).size;
+    (distinct && formatDecimal(first) === formatDecimal(second));
   const format = rounded ? precise.format : formatDecimal;
-  const indistinct = rounded && new Set(means.map(format)).size < new Set(means).size;
+  const indistinct = distinct && format(first) === format(second);
+  const formatMean = (mean: number | null) => {
+    if (mean === null) return "比較できません";
+    const sign = isDifference && mean > 0 ? "+" : "";
+    return `${isDifference ? "平均差" : "平均"} ${sign}${format(mean === 0 ? 0 : mean)}${measure}`;
+  };
   return (
     <>
       <dl className="grid gap-1">
-        {groups.map(({ label, count, mean }) => (
+        {groups.map(({ label, count, mean }, index) => (
           <div
             key={label}
+            role="group"
+            aria-labelledby={`${groupId}-${index}`}
             className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3"
           >
-            <dt>
+            <dt id={`${groupId}-${index}`}>
               {label}（{formatInteger(count)}戦）
             </dt>
-            <dd>{mean === null ? "比較できません" : `${meanLabel} ${format(mean)}${measure}`}</dd>
+            <dd>{formatMean(mean)}</dd>
           </div>
         ))}
       </dl>
       {indistinct ? (
         <p className={contentText.supporting}>表示上の桁数では同じ値になります。</p>
+      ) : null}
+    </>
+  );
+}
+
+function Comparison({ citation, identity }: { citation: ReviewCitation; identity: string }) {
+  const navigation = useSeriesAnalysisNavigation();
+  const detailId = `${identity}:comparison:${citation.id}`;
+  // Rust owns the wording, signs and denominators. A blank line separates
+  // the optional breakdown from the conclusions that must remain visible.
+  const [summary, ...details] = citation.comparison.split("\n\n");
+  const lines = [...details.join("\n").matchAll(/[^\n]+/gu)];
+  return (
+    <>
+      <div className="grid min-w-0 gap-1">
+        <h3 className={contentText.compactPrimary}>{citation.label}</h3>
+        <p className="whitespace-pre-line">{summary}</p>
+      </div>
+      {citation.groups.length > 0 ? (
+        <GroupMeans groups={citation.groups} unit={citation.unit} />
+      ) : null}
+      {lines.length > 0 ? (
+        <Disclosure
+          summary="比較の内訳"
+          ariaLabel={`比較の内訳（${citation.label}）`}
+          defaultOpen={navigation?.isReviewExpanded(detailId)}
+          onOpenChange={(open) => navigation?.rememberReviewExpanded(detailId, open)}
+          panelPadding="sm"
+          presentation="framed"
+        >
+          <div className="grid min-w-0 gap-2">
+            {lines.map((line) => (
+              <p key={line.index}>{line[0]}</p>
+            ))}
+          </div>
+        </Disclosure>
       ) : null}
     </>
   );
@@ -77,6 +129,7 @@ export function ReviewEvidence({
   const navigation = useSeriesAnalysisNavigation();
   const returned =
     navigation?.returnedMatch?.dialog === identity ? navigation.returnedMatch : undefined;
+  const [openedByTrigger, setOpenedByTrigger] = useState(false);
   const initialFocus = useRef<HTMLAnchorElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
@@ -85,8 +138,9 @@ export function ReviewEvidence({
       description={description}
       finalFocus={trigger}
       initialFocus={returned ? initialFocus : undefined}
-      open={returned ? true : undefined}
+      open={openedByTrigger || returned !== undefined}
       onOpenChange={(open) => {
+        setOpenedByTrigger(open);
         if (returned && !open) navigation?.dismissReturnedMatch();
       }}
       trigger={
@@ -95,16 +149,17 @@ export function ReviewEvidence({
         </Button>
       }
     >
-      <div className={cn(contentText.body, "grid min-w-0 gap-5 wrap-anywhere tabular-nums")}>
+      <div
+        className={cn(
+          contentText.body,
+          "grid min-w-0 gap-5 text-pretty wrap-anywhere tabular-nums",
+        )}
+      >
         {citations
           .filter(({ id }) => refs.includes(id))
           .map((citation) => (
             <section className="grid min-w-0 gap-3" key={citation.id} aria-label={citation.label}>
-              <h3 className={contentText.compactPrimary}>{citation.label}</h3>
-              <p className="whitespace-pre-line">{citation.comparison}</p>
-              {citation.groups.length > 0 ? (
-                <GroupMeans groups={citation.groups} unit={citation.unit} />
-              ) : null}
+              <Comparison citation={citation} identity={identity} />
               {(["support", "counter"] as const).map((kind) => (
                 <ExampleGroup
                   key={kind}
@@ -175,12 +230,14 @@ function ExampleGroup({
                 <p>
                   {paired && opponentValue === null ? null : "本人は"}
                   {formatDecimal(value)}
-                  {unit}（最終{rank}位）
+                  {unit}
+                  <span className="inline-block">（最終{rank}位）</span>
                 </p>
                 {opponentValue !== null && opponentRank !== null ? (
                   <p>
                     相手は{formatDecimal(opponentValue)}
-                    {unit}（最終{opponentRank}位）
+                    {unit}
+                    <span className="inline-block">（最終{opponentRank}位）</span>
                   </p>
                 ) : null}
                 <p className={contentText.supporting}>{formatDateTime(playedAt)}</p>

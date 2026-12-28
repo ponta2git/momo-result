@@ -3,7 +3,7 @@ import type { Ref } from "react";
 import { useParams } from "react-router";
 
 import { useConfirmedArrival } from "@/features/matches/confirmedArrival";
-import type { ConfirmedArrival } from "@/features/matches/confirmedArrival";
+import type { ConfirmedArrival, InsightReceipt } from "@/features/matches/confirmedArrival";
 import { MatchAchievements } from "@/features/matches/detail/MatchAchievements";
 import { MatchDetailAdjacentNavigation } from "@/features/matches/detail/MatchDetailAdjacentNavigation";
 import { MatchDetailIdentity } from "@/features/matches/detail/MatchDetailIdentity";
@@ -30,11 +30,35 @@ import { useAdjacentNavigationFocus } from "@/shared/navigation/useAdjacentNavig
 import { inlineActionGroupClass } from "@/shared/ui/actions/actionGroup";
 import { LinkButton } from "@/shared/ui/actions/LinkButton";
 import { cn } from "@/shared/ui/cn";
+import { Notice } from "@/shared/ui/feedback/Notice";
 import { Skeleton } from "@/shared/ui/feedback/Skeleton";
 import { PageContentSurface } from "@/shared/ui/layout/PageContentSurface";
 import { PageFrame } from "@/shared/ui/layout/PageFrame";
 import { PageHeader } from "@/shared/ui/layout/PageHeader";
 import { contentText } from "@/shared/ui/typography";
+
+const reservationResults = {
+  reserved:
+    "AI考察を予約しました。次の分析公開時に、この作品の全条件・全員分が生成の対象になります。",
+  included: "今回の試合もAI考察の予約に含まれました。次の分析公開時にまとめて1回だけ生成します。",
+  not_reserved: "今回の試合を含むAI考察の予約はありません。",
+  unavailable: "AI考察の予約は受け付けられませんでした。通常の分析は進みます。",
+  unknown: "AI考察の予約結果は運用担当にご確認ください。試合を再度確定する必要はありません。",
+} satisfies Record<InsightReceipt, string>;
+
+function ReservationReceipt({ arrival }: { arrival: ConfirmedArrival | undefined }) {
+  const receipt = arrival?.insightReservation;
+  if (!receipt) return null;
+  return (
+    <Notice
+      presentation="nested"
+      title="試合を確定しました"
+      tone={receipt === "unavailable" || receipt === "unknown" ? "warning" : "success"}
+    >
+      {reservationResults[receipt]}
+    </Notice>
+  );
+}
 
 export function MatchDetailPage() {
   const { matchId = "", publicId } = useParams<{ matchId: string; publicId: string }>();
@@ -45,6 +69,8 @@ export function MatchDetailPage() {
 
 function MatchDetailScreen() {
   const view = useMatchDetail();
+  const { matchId } = useParams<{ matchId: string }>();
+  const arrival = useConfirmedArrival(view.kind === "ready" ? view.match.matchId : matchId);
   const titleRef = useAdjacentNavigationFocus(view.kind !== "loading");
 
   return (
@@ -52,14 +78,19 @@ function MatchDetailScreen() {
       {view.kind === "loading" ? (
         <MatchDetailLoading />
       ) : view.kind === "ready" ? (
-        <MatchDetailReadyContent view={view} titleRef={titleRef} />
+        <MatchDetailReadyContent view={view} titleRef={titleRef} confirmedArrival={arrival} />
       ) : (
         <MatchDetailLoadFailed
           notFound={view.kind === "notFound"}
           retrying={view.refresh.pending}
           onRetry={view.refresh.run}
           titleRef={titleRef}
-          recovery={<MatchNoteRecoveryPanel />}
+          recovery={
+            <>
+              <ReservationReceipt arrival={arrival} />
+              <MatchNoteRecoveryPanel />
+            </>
+          }
         />
       )}
     </MatchNoteProvider>
@@ -69,12 +100,13 @@ function MatchDetailScreen() {
 function MatchDetailReadyContent({
   view,
   titleRef,
+  confirmedArrival,
 }: {
   view: MatchDetailReadyView;
   titleRef: Ref<HTMLHeadingElement>;
+  confirmedArrival: ConfirmedArrival | undefined;
 }) {
   const { analysis, identity, match, navigation } = view;
-  const confirmedArrival = useConfirmedArrival(match.matchId);
   const ledgerRows = view.ledgerRows.map(({ incidents, ...row }) => ({
     ...row,
     details: incidents ? (
@@ -140,6 +172,7 @@ function MatchDetailReadyContent({
       />
 
       <PageContentSurface className="grid gap-6">
+        <ReservationReceipt arrival={confirmedArrival} />
         <div className="grid gap-4">
           <MatchDetailIdentity
             id="match-detail-identity"

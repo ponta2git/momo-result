@@ -385,3 +385,28 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
     }
     Ok(())
 }
+
+// Second place vs third/fourth among the games in which the subject
+// never arrived. An arrival reward cannot explain either historical group.
+#[test]
+fn revenue_without_arriving_cannot_be_explained_by_a_first_arrival_reward() -> Test {
+    let mut data = fixture(8, 4);
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            row.incidents.destination = i32::from(row.rank == 1);
+            row.revenue_man_yen = if row.rank == 2 { 400 } else { 0 };
+        }
+    }
+    let p = player(&data, 0)?;
+    let f = source(&p, "H2")?;
+    assert_eq!(f.input.get("counts"), Some(&json!([8, 16])));
+    assert_eq!(f.metric, Some(Metric::Revenue));
+    assert_eq!(f.usage, EvidenceUse::Action);
+    let answer = render(&p, "H2", "branch")?.answer;
+    assert!(prose(&answer, "observation")?.contains("目的地に着かなかった試合"));
+    assert!(prose(&answer, "alternative")?.contains("手札"));
+    for key in ["mechanism", "alternative"] {
+        assert!(!prose(&answer, key)?.contains("援助金"), "{key}");
+    }
+    Ok(())
+}

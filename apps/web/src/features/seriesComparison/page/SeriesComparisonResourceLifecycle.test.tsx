@@ -20,8 +20,10 @@ import {
   makeSeriesAnalysisOptions,
   makeSeriesAnalysisReview,
   makeFourPlayerSeriesAnalysisReview,
+  makeSeriesAnalysisScopeStatus,
   makeSeriesAnalysisStatus,
 } from "@/test/msw/seriesAnalysisFixtures";
+import { makeShortWindowOutlookSummary } from "@/test/msw/seriesAnalysisOutlookFixtures";
 import { server } from "@/test/msw/server";
 import { createTestQueryClient } from "@/test/queryClient";
 import { renderWithRouter } from "@/test/router";
@@ -62,6 +64,50 @@ function expiredArtifact() {
 }
 
 describe("SeriesComparisonPage resource lifecycle", () => {
+  it("drops the previous outlook warning when a title becomes empty and its replacement fails", async () => {
+    const user = userEvent.setup();
+    const single = await makeShortWindowOutlookSummary([[1, 2, 3, 4]]);
+    server.use(
+      http.get("/api/analytics/series-comparison/v1/outlook-summary", () =>
+        HttpResponse.json({
+          ...single,
+          qualityStatus: "reference",
+          recent: { ...single.recent, qualityStatus: "reference" },
+        }),
+      ),
+    );
+    const { queryClient } = renderPage("/analytics/series?view=outlook");
+    const summary = within(await screen.findByRole("region", { name: "比較条件" }));
+    expect(await summary.findByText("総合成績は参考値")).toBeVisible();
+    expect(summary.getByText("1戦")).toBeVisible();
+
+    const replacement = { ...analysisArtifact, artifactId: "empty", inputRevision: "13" };
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/status", () =>
+        HttpResponse.json(makeSeriesAnalysisStatus({ currentArtifact: replacement })),
+      ),
+      http.get("/api/analytics/series-comparison/v2/scope-status", () =>
+        HttpResponse.json(
+          makeSeriesAnalysisScopeStatus({
+            artifactId: replacement.artifactId,
+            state: "empty",
+            currentHasMatches: false,
+            publishedHasMatches: false,
+          }),
+        ),
+      ),
+      http.get(
+        "/api/analytics/series-comparison/v1/outlook-summary",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    );
+    await user.click(await summary.findByRole("button", { name: "表示を更新" }));
+    expect(await summary.findByText("0戦")).toBeVisible();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(summary.getByText("対象試合なし")).toBeVisible();
+    expect(summary.queryByText(/参考値/u)).not.toBeInTheDocument();
+  });
+
   it.each([
     { name: "current", path: "/analytics/series", previous: false },
     { name: "previous", path: "/analytics/series#review-member-member_otaka", previous: true },

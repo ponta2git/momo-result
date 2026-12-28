@@ -56,14 +56,18 @@ export function SeriesAnalysisScopeBar({
   const scopeBar = useRef<HTMLElement>(null);
   const summaryId = useId();
   const quality = response && "dataQuality" in response ? response.dataQuality.summary : undefined;
-  const qualityAdvisories = quality
-    ? [
-        quality.referenceCount > 0 ? `参考値 ${quality.referenceCount}項目` : null,
-        quality.noTargetCount > 0 ? `対象なし ${quality.noTargetCount}項目` : null,
-      ].filter((entry): entry is string => entry !== null)
-    : response && "qualityStatus" in response && response.qualityStatus === "reference"
-      ? ["総合成績は参考値"]
-      : [];
+  const referenceLabel =
+    quality && quality.referenceCount > 0
+      ? `参考値 ${quality.referenceCount}項目`
+      : response && "qualityStatus" in response && response.qualityStatus === "reference"
+        ? "総合成績は参考値"
+        : null;
+  const qualityAdvisories = [
+    referenceLabel,
+    quality && quality.noTargetCount > 0 ? `対象なし ${quality.noTargetCount}項目` : null,
+  ]
+    .filter(Boolean)
+    .join("・");
   const mapLabel =
     mapOptions.find((option) => option.value === mapValue)?.label ?? "マップを確認中";
   const seasonLabel =
@@ -101,12 +105,12 @@ export function SeriesAnalysisScopeBar({
               <span className={contentText.supporting}>
                 {mapLabel}・{seasonLabel}
               </span>
-              {qualityAdvisories.length > 0 ? (
+              {!scopeEmpty && qualityAdvisories ? (
                 <span className="inline-flex items-center gap-1 text-xs text-text-primary">
-                  {quality && quality.referenceCount > 0 ? (
+                  {referenceLabel ? (
                     <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
                   ) : null}
-                  {qualityAdvisories.join("・")}
+                  {qualityAdvisories}
                 </span>
               ) : null}
             </span>

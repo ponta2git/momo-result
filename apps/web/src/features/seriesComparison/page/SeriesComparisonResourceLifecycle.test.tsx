@@ -16,6 +16,8 @@ import { setupMsw } from "@/test/msw/lifecycle";
 import {
   analysisArtifact,
   makeSeriesAnalysisAggregate,
+  makeSeriesAnalysisMatchContext,
+  makeSeriesAnalysisOptions,
   makeSeriesAnalysisReview,
   makeFourPlayerSeriesAnalysisReview,
   makeSeriesAnalysisStatus,
@@ -629,6 +631,8 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     const { router } = renderPage("/analytics/series?view=overview");
 
     expect(await screen.findByRole("region", { name: "戦績比較" })).toBeInTheDocument();
+    expect(await screen.findByText("全マップ・全シーズン")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "全シーズンで見る" })).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: /比較対象を変更/u }));
     await selectOption(user, screen.getByRole("combobox", { name: "シーズン" }), "season_current");
     await selectOption(user, screen.getByRole("combobox", { name: "マップ" }), "map_east");
@@ -643,5 +647,72 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       gameTitleId: analysisArtifact.gameTitleId,
       artifactId: analysisArtifact.artifactId,
     });
+  });
+
+  it("widens a linked match to all seasons on the same map and restores the link on Back", async () => {
+    const user = userEvent.setup();
+    const options = makeSeriesAnalysisOptions();
+    const other = {
+      gameTitleId: "other_title",
+      displayName: "別の作品",
+      confirmedMatchCount: 0,
+      seasons: [],
+      maps: [],
+      seasonMapPairs: [],
+    };
+    const map = { kind: "map", mapMasterId: "map_east", displayName: "東日本編", matchCount: 12 };
+    const season = {
+      ...map,
+      kind: "season_map",
+      seasonMasterId: "season_current",
+      displayName: "今シーズン・東日本編",
+    };
+    const requests: Array<Record<string, string>> = [];
+    server.use(
+      http.get("/api/analytics/series-comparison/v2/options", () =>
+        HttpResponse.json({
+          ...options,
+          defaultGameTitleId: other.gameTitleId,
+          titles: [other, ...options.titles],
+        }),
+      ),
+      http.get("/api/analytics/series-comparison/v3/match-context", () =>
+        HttpResponse.json({ ...makeSeriesAnalysisMatchContext(), scope: season }),
+      ),
+      http.get("/api/analytics/series-comparison/v5/aggregate", ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        requests.push(Object.fromEntries(params));
+        return HttpResponse.json({
+          ...makeSeriesAnalysisAggregate(),
+          scope: params.has("seasonMasterId") ? season : map,
+        });
+      }),
+    );
+    const selected = { gameTitleId: analysisArtifact.gameTitleId, mapMasterId: map.mapMasterId };
+    const linked = {
+      ...selected,
+      view: "flow",
+      seasonMasterId: season.seasonMasterId,
+      focusMatchId: "match-12",
+    };
+    const { router } = renderPage(`/analytics/series?${new URLSearchParams(linked)}`);
+    const selection = () => Object.fromEntries(new URLSearchParams(router.state.location.search));
+    const clearMatch = { name: "この試合の選択を解除" };
+    expect(await screen.findByRole("button", clearMatch)).toBeVisible();
+    expect(selection()).toEqual(linked);
+
+    await user.click(screen.getByRole("button", { name: "全シーズンで見る" }));
+    await waitFor(() =>
+      expect(requests.at(-1)).toEqual({ ...selected, artifactId: analysisArtifact.artifactId }),
+    );
+    expect(selection()).toEqual({ ...selected, view: "flow" });
+    await waitFor(() => expect(screen.queryByRole("button", clearMatch)).not.toBeInTheDocument());
+    const summary = screen.getByRole("region", { name: "比較条件" });
+    expect(summary).toHaveFocus();
+    expect(summary).toHaveAccessibleDescription(/東日本編・全シーズン/u);
+
+    await act(async () => router.navigate(-1));
+    expect(await screen.findByRole("button", clearMatch)).toBeVisible();
+    expect(selection()).toEqual(linked);
   });
 });

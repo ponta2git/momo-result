@@ -1,5 +1,5 @@
 import { RefreshCw, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type {
   SeriesComparisonAggregate,
@@ -53,6 +53,8 @@ export function SeriesAnalysisScopeBar({
   seriesValue: string;
 }) {
   const [open, setOpen] = useState(false);
+  const scopeBar = useRef<HTMLElement>(null);
+  const summaryId = useId();
   const quality = response && "dataQuality" in response ? response.dataQuality.summary : undefined;
   const qualityAdvisories = quality
     ? [
@@ -62,19 +64,20 @@ export function SeriesAnalysisScopeBar({
     : response && "qualityStatus" in response && response.qualityStatus === "reference"
       ? ["総合成績は参考値"]
       : [];
-  const detailFilterLabels = [
-    seasonValue
-      ? `シーズン ${seasonOptions.find((option) => option.value === seasonValue)?.label ?? "選択中"}`
-      : null,
-    mapValue
-      ? `マップ ${mapOptions.find((option) => option.value === mapValue)?.label ?? "選択中"}`
-      : null,
-  ].filter((entry): entry is string => entry !== null);
-
+  const mapLabel =
+    mapOptions.find((option) => option.value === mapValue)?.label ?? "マップを確認中";
+  const seasonLabel =
+    seasonOptions.find((option) => option.value === seasonValue)?.label ?? "シーズンを確認中";
   const selectedSeries = seriesOptions.find((option) => option.value === seriesValue);
 
   return (
-    <section aria-label="比較条件" className="@container/analysis-scope grid min-w-0 gap-2">
+    <section
+      ref={scopeBar}
+      aria-describedby={summaryId}
+      aria-label="比較条件"
+      className="@container/analysis-scope grid min-w-0 gap-2"
+      tabIndex={-1}
+    >
       <Disclosure
         keepMounted
         ariaLabel="比較対象を変更"
@@ -82,7 +85,7 @@ export function SeriesAnalysisScopeBar({
         panelPadding="sm"
         summary={
           <span className="grid gap-1">
-            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1" id={summaryId}>
               <span className={fieldText.label}>
                 {selectedSeries?.summaryLabel ?? selectedSeries?.label ?? "対象作品を選択"}
               </span>
@@ -95,9 +98,9 @@ export function SeriesAnalysisScopeBar({
                       ? "対戦数を確認中"
                       : "対戦数未取得"}
               </span>
-              {detailFilterLabels.length > 0 ? (
-                <span className={contentText.supporting}>{detailFilterLabels.join("・")}</span>
-              ) : null}
+              <span className={contentText.supporting}>
+                {mapLabel}・{seasonLabel}
+              </span>
               {qualityAdvisories.length > 0 ? (
                 <span className="inline-flex items-center gap-1 text-xs text-text-primary">
                   {quality && quality.referenceCount > 0 ? (
@@ -121,16 +124,16 @@ export function SeriesAnalysisScopeBar({
             onValueChange={(nextValue) => onSeriesChange(nextValue)}
           />
           <SelectField
-            label="シーズン"
-            options={seasonOptions}
-            value={seasonValue}
-            onValueChange={(nextValue) => onSeasonChange(nextValue)}
-          />
-          <SelectField
             label="マップ"
             options={mapOptions}
             value={mapValue}
             onValueChange={(nextValue) => onMapChange(nextValue)}
+          />
+          <SelectField
+            label="シーズン"
+            options={seasonOptions}
+            value={seasonValue}
+            onValueChange={(nextValue) => onSeasonChange(nextValue)}
           />
         </div>
       </Disclosure>
@@ -144,17 +147,31 @@ export function SeriesAnalysisScopeBar({
                 ? "分析結果を読み込み中"
                 : "分析結果は未取得です"}
         </span>
-        <Button
-          disabled={!canRefresh}
-          icon={<RefreshCw />}
-          pending={refreshing}
-          pendingLabel="表示を更新中"
-          size="sm"
-          variant="quiet"
-          onClick={onRefresh}
-        >
-          表示を更新
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {seasonValue ? (
+            <Button
+              size="sm"
+              variant="quiet"
+              onClick={() => {
+                scopeBar.current?.focus({ preventScroll: true });
+                onSeasonChange("");
+              }}
+            >
+              全シーズンで見る
+            </Button>
+          ) : null}
+          <Button
+            disabled={!canRefresh}
+            icon={<RefreshCw />}
+            pending={refreshing}
+            pendingLabel="表示を更新中"
+            size="sm"
+            variant="quiet"
+            onClick={onRefresh}
+          >
+            表示を更新
+          </Button>
+        </div>
       </div>
     </section>
   );

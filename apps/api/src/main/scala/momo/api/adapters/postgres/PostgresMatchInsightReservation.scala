@@ -2,8 +2,8 @@ package momo.api.adapters.postgres
 
 import cats.MonadThrow
 import cats.syntax.all.*
-import org.typelevel.doobie.{ConnectionIO, Fragment}
 import org.typelevel.doobie.implicits.*
+import org.typelevel.doobie.{ConnectionIO, Fragment}
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresSeriesAnalysisMutationOps.MatchRequest

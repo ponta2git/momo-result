@@ -119,7 +119,15 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
     ) scopes(key,kind,season,map_key)
   """
 
+  protected def overallReview: ConnectionIO[(Array[Byte], Int)] =
+    ("{}".getBytes(StandardCharsets.UTF_8), 1).pure[ConnectionIO]
+
   private def publish(id: UUID): ConnectionIO[Unit] =
+    overallReview.flatMap((bytes, depth) => publish(id, bytes, depth))
+
+  private def publish(id: UUID, review: Array[Byte], depth: Int): ConnectionIO[Unit] =
+    val reviewSize = review.length
+    val reviewChecksum = "sha256:" + momo.api.util.Sha256.hex(review)
     val artifact = id.toString
     val payload = "{}".getBytes(StandardCharsets.UTF_8)
     val digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
@@ -131,7 +139,8 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
       SELECT $artifact, g.legacy_id, s.input_revision, s.algorithm_version, s.artifact_schema_version,
-             $digest, $digest, 8, 8, 0, 16, 3, 4, 78, 78, ARRAY(SELECT key FROM $scopes)
+             $digest, $digest, 8, 8, 0, 4 * (SELECT count(*)::int FROM matches), 3, 4, 44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches),
+             44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches), ARRAY(SELECT key FROM $scopes)
       FROM series_analysis_title_states s JOIN game_titles g ON g.id = s.game_title_id
       WHERE g.legacy_id = ${title.value}
     """.update.run *>
@@ -139,19 +148,30 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       INSERT INTO series_analysis_scope_aggregate_artifacts
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
          decoded_bytes, item_count, nesting_depth, checksum)
-      SELECT $artifact, key, kind, season, map_key, $payload, 2, 2, 4, 1, $digest FROM $scopes
+      SELECT $artifact, key, kind, season, map_key, $payload, 2, 2,
+          4 * (SELECT count(*)::int FROM matches m
+            JOIN season_masters s ON s.id = m.season_master_id
+            JOIN map_masters p ON p.id = m.map_master_id
+            WHERE (season IS NULL OR season = s.legacy_id) AND (map_key IS NULL OR map_key = p.legacy_id)),
+          1, $digest FROM $scopes
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_scope_review_artifacts
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
          decoded_bytes, item_count, nesting_depth, checksum)
-      SELECT $artifact, key, kind, season, map_key, $payload, 2, 2, 4, 1, $digest FROM $scopes
+      SELECT $artifact, key, kind, season, map_key,
+        CASE WHEN key = 'overall' THEN $review ELSE $payload END,
+        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
+        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
+        4, CASE WHEN key = 'overall' THEN $depth ELSE 1 END,
+        CASE WHEN key = 'overall' THEN $reviewChecksum ELSE $digest END
+      FROM $scopes
     """.update.run *>
       sql"""
       INSERT INTO series_analysis_match_context_artifacts
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, match_id,
          source_match_revision, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)
-      SELECT $artifact, key, kind, season, map_key, m.legacy_id, 1, $payload, 2, 2, 1, 1, $digest
+      SELECT $artifact, key, kind, season, map_key, m.legacy_id, m.analysis_revision, $payload, 2, 2, 1, 1, $digest
       FROM $scopes CROSS JOIN matches m
       JOIN season_masters s ON s.id = m.season_master_id
       JOIN map_masters p ON p.id = m.map_master_id
@@ -208,6 +228,14 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       scope: String,
       unknownCause: Option[String],
   ): ConnectionIO[Unit] =
+    recordAttemptTx(requestId, scope, unknownCause, """{"answer":{},"citations":[]}""")
+
+  protected def recordAttemptTx(
+      requestId: String,
+      scope: String,
+      unknownCause: Option[String],
+      reading: String,
+  ): ConnectionIO[Unit] =
     val batch = UUID.randomUUID()
     val outcome = unknownCause match
       case Some(cause) =>
@@ -226,7 +254,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         """.update.run *>
           sql"""
           INSERT INTO series_insight_readings(artifact_id, game_title_id, scope_key, member_id, attempt_id, reading)
-          SELECT artifact_id, game_title_id, scope_key, member_id, id, '{"answer":{},"citations":[]}'::jsonb
+          SELECT artifact_id, game_title_id, scope_key, member_id, id, $reading::jsonb
           FROM series_insight_attempts WHERE batch_id = $batch
         """.update.run *>
           sql"""

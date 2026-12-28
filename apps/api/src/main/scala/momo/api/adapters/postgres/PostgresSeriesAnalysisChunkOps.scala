@@ -19,6 +19,7 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       material: ChunkMaterial,
       displayMetadata: Option[DisplayMetadata] = None,
       reviewSupported: Boolean = false,
+      readings: Option[PostgresSeriesInsightReadings.Snapshot] = None,
   )
 
   enum ChunkMaterial:
@@ -51,9 +52,9 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
   private final case class MemberDisplayNameRow(id: String, displayName: String)
 
   /**
-   * Each resource uses one SELECT for its identity, readable pointers and bounded payload. The
-   * statement snapshot protects that classification against publication and cleanup without a
-   * longer repeatable-read transaction or separate existence probes.
+   * Ordinary resources classify the pointer and bounded payload in one statement. The review
+   * also needs the independently published readings, so the repository pins a short snapshot
+   * across those reads. Neither path holds a connection during decoding.
    */
   def load(
       request: SeriesAnalysisChunkRequest,
@@ -63,6 +64,30 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       normalizeRequest(request).flatMap(normalized =>
         normalized.kind match
           case SeriesAnalysisChunkKind.MatchContext => matchContextCio(normalized, config)
+          case SeriesAnalysisChunkKind.Review =>
+            regularChunkCio(normalized, config).flatMap(_.traverse { loaded =>
+              loaded.material match
+                case ChunkMaterial.Stored(row, _)
+                    if loaded.reviewSupported && row.itemCount.exists(_ > 0) =>
+                  PostgresSeriesInsightReadings.load(row, normalized.scope, config)
+                    .flatMap {
+                      case None => loaded.pure[ConnectionIO]
+                      case Some(snapshot) =>
+                        // A rename can withdraw a reading without changing the artifact ID.
+                        // Fetch these labels in the very same snapshot as the answer.
+                        displayMetadata(
+                          row.artifact,
+                          normalized.scope,
+                          snapshot.memberIds,
+                          config,
+                          Nil
+                        )
+                          .map(labels =>
+                            loaded.copy(readings = Some(snapshot), displayMetadata = Some(labels))
+                          )
+                    }
+                case _ => loaded.pure[ConnectionIO]
+            })
           case _ => regularChunkCio(normalized, config)
       )
 

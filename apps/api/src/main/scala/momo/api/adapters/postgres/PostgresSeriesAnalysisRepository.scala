@@ -144,7 +144,9 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
   private def decodeChunk(
       request: SeriesAnalysisChunkRequest
   ): F[Either[AppError, (DecodedSeriesAnalysisChunk, Option[DisplayMetadata])]] = transactChunk(
-    PostgresSeriesAnalysisChunkOps.load(request, readConfig)
+    (if request.kind == SeriesAnalysisChunkKind.Review then
+       sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY".update.run.void
+     else ().pure[ConnectionIO]) *> PostgresSeriesAnalysisChunkOps.load(request, readConfig)
   ).flatMap {
     case Left(error) => error.asLeft[(DecodedSeriesAnalysisChunk, Option[DisplayMetadata])].pure[F]
     case Right(loaded) => Async[F].blocking(
@@ -172,7 +174,8 @@ final class PostgresSeriesAnalysisRepository[F[_]: Async] private[postgres] (
           loaded.request,
           readConfig,
           matchSnapshot.map(_.sourceMatchRevision),
-          loaded.reviewSupported
+          loaded.reviewSupported,
+          loaded.readings,
         )
         .flatMap(PostgresSeriesAnalysisOutlookProjection(_, loaded.request.projection))
         .flatMap(chunk =>

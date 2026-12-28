@@ -57,7 +57,7 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       achievements: List[AddMatchAchievement],
   ): F[Either[AppError, MatchConfirmationResult]] =
     val program = draft match
-      case None => insert(record, updatedAt, achievements, None)
+      case None => insert(record, updatedAt, achievements, None, fromOcr = false)
       case Some(expected) =>
         val ocrGuard = if expected.reservation.isEmpty then Fragment.empty
         else fr"""
@@ -120,7 +120,7 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       updatedAt: Instant,
       achievements: List[AddMatchAchievement],
       reservation: Option[OcrInsightReservation],
-      fromOcr: Boolean = false,
+      fromOcr: Boolean,
   ): ConnectionIO[MatchConfirmationResult] =
     (for
       before <- PostgresAchievementMatchLocks.affectedTitles(List(record.heldEventId))

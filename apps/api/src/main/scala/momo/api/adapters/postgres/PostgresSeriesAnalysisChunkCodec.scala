@@ -86,7 +86,7 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       config: SeriesAnalysisReadConfig,
       sourceMatchRevision: Option[Long],
   ): Either[AppError, DecodedSeriesAnalysisChunk] =
-    decode(row, request, config, sourceMatchRevision, reviewSupported = false)
+    decode(row, request, config, sourceMatchRevision, reviewSupported = false, readings = None)
 
   def decode(
       row: SeriesAnalysisStoredChunk,
@@ -94,6 +94,7 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
       config: SeriesAnalysisReadConfig,
       sourceMatchRevision: Option[Long],
       reviewSupported: Boolean,
+      readings: Option[PostgresSeriesInsightReadings.Snapshot],
   ): Either[AppError, DecodedSeriesAnalysisChunk] =
     val metadata = (
       row.scopeKind,
@@ -161,7 +162,14 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
         )
         projected <- request.kind match
           case SeriesAnalysisChunkKind.Review =>
-            PostgresSeriesAnalysisReviewProjection(chunk, reviewSupported, Map.empty)
+            val publications =
+              readings.fold(Map.empty[String, PostgresSeriesAnalysisReviewProjection.Publication])(
+                _.publications(
+                  chunk,
+                  raw => decodeReading(raw, config, encoded, inspection.nodeCount)
+                )
+              )
+            PostgresSeriesAnalysisReviewProjection(chunk, reviewSupported, publications)
           case SeriesAnalysisChunkKind.MatchContext =>
             val matched = json.hcursor.downField("match").withFocus(publicMatch).top
             matched.toRight(AppError.Internal("Missing match context.")).map(value =>
@@ -170,6 +178,24 @@ private[postgres] object PostgresSeriesAnalysisChunkCodec:
           case _ => chunk.asRight[AppError]
       yield projected
     }
+
+  // The current and previous readings are mutually exclusive for a player. Charge all four
+  // against the same materialization permit as the private review. A corrupt reading should
+  // suppress that player’s answer without blocking the remaining players.
+  private def decodeReading(
+      raw: Array[Byte],
+      config: SeriesAnalysisReadConfig,
+      storedBytes: Int,
+      storedNodes: Int
+  ): Option[Json] =
+    val bytes = storedBytes.toLong + MaximumMemberCount.toLong * raw.length
+    val nodes = (config.admittedJsonNodeLimit(bytes) - storedNodes) / MaximumMemberCount
+    for
+      _ <- Option.when(bytes <= config.maxEncodedBytes && bytes <= config.maxDecodedBytes &&
+        nodes > 0)(())
+      _ <- validateJsonTextBounds(raw, config.maxNestingDepth, nodes).toOption
+      json <- JawnParser(raw.length, allowDuplicateKeys = false).parseByteArray(raw).toOption
+    yield json
 
   def hydrateAndRender(
       chunk: DecodedSeriesAnalysisChunk,

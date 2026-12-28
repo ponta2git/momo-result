@@ -37,26 +37,8 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
   }""")
   private val chunk = DecodedSeriesAnalysisChunk(artifact, scope, payload, List("a", "b"), 0)
 
-  private val proposal = json("""{
-    "answer":{
-      "status":"proposal","presentation":"single","headline":"先着を狙う",
-      "observation":"到着が多い","mechanism":"援助金を得られる","reasoning":"相手の購入を遅らせる",
-      "alternative":"序盤に差がついた可能性","question":"今の手で届くか","limitations":"手札は不明",
-      "evidence":["gap"],"check":"到着回数を振り返る",
-      "actions":[{"when":"先着できそう","goal":"先着","choose":"直行","benefit":"援助金",
-        "concession":"移動手段の消費","watch":"相手の位置","switch":"先着されたら補充","refs":["gap"]}]
-    },
-    "citations":[{"id":"gap","label":"到着","comparison":"上位と下位","unit":"回",
-      "groups":[{"label":"上位","count":1,"mean":1.5},{"label":"下位","count":1,"mean":0}],
-      "examples":[{"kind":"support","matchId":"cited","matchIndex":1,
-        "playedAt":"2026-08-07T00:00:00Z","rank":1,"value":1.5,"opponentRank":2,"opponentValue":0}]}]
-  }""")
-  private val hold = proposal.mapObject(_.add(
-    "answer",
-    json("""{
-    "status":"hold","hold":"条件が重なる","check":"次回を見る","holdRefs":["gap"]
-  }""")
-  ))
+  private val proposal = PostgresSeriesReviewExamples.proposal
+  private val hold = PostgresSeriesReviewExamples.hold
   private val current = Reading("new", artifact, scope, "a", 3, "rules", proposal)
   private val previous = Previous(
     "prior",
@@ -242,3 +224,27 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
 
   private def json(value: String): Json = parse(value).fold(error => fail(error.message), identity)
 end PostgresSeriesAnalysisReviewProjectionSpec
+
+private[postgres] object PostgresSeriesReviewExamples:
+  private def json(value: String): Json =
+    parse(value).fold(error => munit.Assertions.fail(error.message), identity)
+  val proposal = json("""{
+    "answer":{
+      "status":"proposal","presentation":"single","headline":"先着を狙う",
+      "observation":"到着が多い","mechanism":"援助金を得られる","reasoning":"相手の購入を遅らせる",
+      "alternative":"序盤に差がついた可能性","question":"今の手で届くか","limitations":"手札は不明",
+      "evidence":["gap"],"check":"到着回数を振り返る",
+      "actions":[{"when":"先着できそう","goal":"先着","choose":"直行","benefit":"援助金",
+        "concession":"移動手段の消費","watch":"相手の位置","switch":"先着されたら補充","refs":["gap"]}]
+    },
+    "citations":[{"id":"gap","label":"到着","comparison":"上位と下位","unit":"回",
+      "groups":[{"label":"上位","count":1,"mean":1.5},{"label":"下位","count":1,"mean":0}],
+      "examples":[{"kind":"support","matchId":"cited","matchIndex":1,
+        "playedAt":"2026-08-07T00:00:00Z","rank":1,"value":1.5,"opponentRank":2,"opponentValue":0}]}]
+  }""")
+  val hold = proposal.mapObject(_.add(
+    "answer",
+    json("""{
+    "status":"hold","hold":"条件が重なる","check":"次回を見る","holdRefs":["gap"]
+  }""")
+  ))

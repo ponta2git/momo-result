@@ -13,6 +13,8 @@ private[api] object SeriesAnalysisArtifactContract:
     "/momo/api/series-analysis-schemas/series-analysis-publication-contract-v2.json"
   private val Contract = loadContract()
 
+  // Maximum length of opaqueId in the artifact schema, including legacy match IDs.
+  val OpaqueIdCodePoints = 128
   val ArtifactSchemaVersion: Int = Contract.hcursor.get[Int]("artifactSchemaVersion")
     .fold(error => sys.error(s"Invalid artifact schema version: $error"), identity)
   val ValidationContractId: String = Contract.hcursor.get[String]("validationContractId")

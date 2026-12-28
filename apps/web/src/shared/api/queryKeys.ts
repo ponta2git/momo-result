@@ -130,9 +130,14 @@ export const seriesAnalysisKeys = {
   matchContextRoot: () => ["series-analysis", "artifact", "v3", "match-context"] as const,
   matchContext: (params: unknown) =>
     ["series-analysis", "artifact", "v3", "match-context", "http-v3", params] as const,
-  adminRoot: () => ["series-analysis", "admin", "overview"] as const,
+  adminRoot: () => ["series-analysis", "admin"] as const,
   adminOverview: (gameTitleId: string | undefined) =>
-    ["series-analysis", "admin", "overview", gameTitleId ?? "default"] as const,
+    [...seriesAnalysisKeys.adminRoot(), "overview", gameTitleId ?? "default"] as const,
+  insightRoot: () => [...seriesAnalysisKeys.adminRoot(), "insights"] as const,
+  insightOverview: (gameTitleId: string) =>
+    [...seriesAnalysisKeys.insightRoot(), gameTitleId] as const,
+  settlementsRoot: () => [...seriesAnalysisKeys.adminRoot(), "settlements"] as const,
+  settlements: (params: unknown) => [...seriesAnalysisKeys.settlementsRoot(), params] as const,
 };
 
 export const seriesPlayerRadarKeys = {

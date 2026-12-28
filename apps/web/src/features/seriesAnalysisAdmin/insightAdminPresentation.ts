@@ -34,7 +34,7 @@ const batchLabels = {
 } satisfies Record<Batch["status"], string>;
 
 export function batchSummary(batch: Batch) {
-  if (batch.targets === 0) return "不足分はなく、新しい送信はありませんでした。";
+  if (batch.targets === 0) return ["不足分はなく、新しい送信はありませんでした。"];
   const counts = [
     [batch.succeeded, "成功"],
     [batch.inProgress, "生成中"],
@@ -45,7 +45,7 @@ export function batchSummary(batch: Batch) {
   return [
     `${batchLabels[batch.status]}（全${batch.targets}件）`,
     ...counts.filter(([count]) => count > 0).map(([count, label]) => `${label}${count}件`),
-  ].join("　");
+  ];
 }
 
 export function insufficientBatch(batch: Batch) {

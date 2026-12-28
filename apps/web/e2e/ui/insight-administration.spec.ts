@@ -1,4 +1,8 @@
 import type { SeriesInsightRequest } from "../../src/shared/api/seriesInsightAdmin";
+import type {
+  InsightCharge,
+  SettlementCommand,
+} from "../../src/shared/api/seriesInsightSettlements";
 import { makeSeriesAnalysisAdminOverview } from "../../src/test/msw/seriesAnalysisFixtures";
 import { makeSeriesInsightAdminOverview } from "../../src/test/msw/seriesInsightAdminFixtures";
 import { expect, installUiAuth, test } from "./support";
@@ -58,6 +62,81 @@ test("checks the shared budget and explicitly confirms a rebuild on a narrow scr
       confirmedTargets: 24,
       confirmedMaxMicros: 3360000,
       confirmRebuild: true,
+    },
+  ]);
+});
+
+test("resolving an uncertain charge refreshes the shared balance without retrying generation", async ({
+  page,
+}) => {
+  const analysis = makeSeriesAnalysisAdminOverview();
+  const overview = makeSeriesInsightAdminOverview();
+  if (!analysis.selectedTitle || !overview.latestBatch) throw new Error("missing analysis fixture");
+  const { gameTitleId, gameTitleName } = analysis.selectedTitle;
+  const charge: InsightCharge = {
+    attemptRef: "a".repeat(64),
+    gameTitleName,
+    memberName: "青",
+    scopeKind: "overall",
+    sentAt: "2026-12-01T06:00:00Z",
+    month: overview.budget.month,
+    maxMicros: 140_000,
+    cause: "timeout",
+  };
+  overview.unknown = 1;
+  overview.blockingUnknown = 1;
+  overview.latestBatch.failed = 0;
+  overview.latestBatch.unknown = 1;
+  overview.budget.reservedMicros = charge.maxMicros;
+  overview.budget.availableMicros = 7_860_000;
+  const commands: SettlementCommand[] = [];
+  await installUiAuth(page);
+  await page.route(/\/api\/admin\/series-analysis\/overview(?:\?.*)?$/u, (route) =>
+    route.fulfill({ json: analysis }),
+  );
+  await page.route(/\/api\/admin\/series-analysis\/insights(?:\?.*)?$/u, (route) =>
+    route.fulfill({ json: overview }),
+  );
+  await page.route("**/api/admin/series-analysis/insights/settlements?*", (route) =>
+    route.fulfill({ json: { state: "unknown", items: commands.length > 0 ? [] : [charge] } }),
+  );
+  await page.route("**/api/admin/series-analysis/insights/settlements", async (route) => {
+    const body = route.request().postDataJSON() as SettlementCommand;
+    commands.push(body);
+    overview.unknown = 0;
+    overview.blockingUnknown = 0;
+    if (overview.latestBatch) {
+      overview.latestBatch.failed = 1;
+      overview.latestBatch.unknown = 0;
+    }
+    overview.budget.availableMicros += charge.maxMicros - body.amountMicros;
+    overview.budget.spentMicros += body.amountMicros;
+    overview.budget.reservedMicros = 0;
+    await route.fulfill({
+      json: { ...body, month: charge.month, decidedAt: "2026-12-01T10:00:00Z" },
+    });
+  });
+  await page.goto(`/admin/analysis?gameTitleId=${gameTitleId}`);
+  const region = page.getByRole("region", { name: `${gameTitleName}のAI考察` });
+  const generate = region.getByRole("button", { name: "2件の依頼内容を確認" });
+  await expect(generate).toBeDisabled();
+  await region.getByRole("button", { name: "結果不明の精算と履歴" }).click();
+  await region.getByRole("button", { name: "精算する" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByText("利用明細で実費を確認", { exact: true }).click();
+  await dialog.getByRole("textbox", { name: "実費（米ドル）" }).fill("0.004001");
+  await dialog.getByRole("button", { name: "0.004001米ドルで精算" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(region.getByText("該当する明細はありません。")).toBeVisible();
+  await expect(region.getByRole("meter")).toHaveAttribute("aria-valuenow", "7.995999");
+  await expect(generate).toBeEnabled();
+  expect(commands).toEqual([
+    {
+      attemptRef: charge.attemptRef,
+      action: "resolve",
+      basis: "usage",
+      amountMicros: 4001,
+      reasonCode: "provider_usage",
     },
   ]);
 });

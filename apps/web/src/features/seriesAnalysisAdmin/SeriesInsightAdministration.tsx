@@ -48,7 +48,12 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
         </div>
       )}
       {latestBatch ? (
-        <p className={contentText.supporting}>直近の一括処理　{batchSummary(latestBatch)}</p>
+        <p className={cn(contentText.supporting, "flex flex-wrap gap-x-3 gap-y-1")}>
+          <span>直近の一括処理</span>
+          {batchSummary(latestBatch).map((result) => (
+            <span key={result}>{result}</span>
+          ))}
+        </p>
       ) : null}
       {insufficient ? (
         <Notice tone="warning" title="直近の処理は予算不足で停止しました">

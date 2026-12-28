@@ -271,7 +271,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
     await screen.findByRole("heading", { name: "順位と基礎比較" });
     await act(async () => invalidateAfterMatchUpdated(queryClient, "match-5"));
     await user.click(screen.getByRole("tab", { name: "次戦に備える" }));
-    await screen.findByText(/考察を作成中です/u);
+    await screen.findByText(/考察の作成を受け付けました/u);
     expect(requests).toBe(2);
     expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
   });
@@ -292,7 +292,7 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       }),
     );
     renderPage();
-    await screen.findByText(/考察を作成中です/u);
+    await screen.findByText(/考察の作成を受け付けました/u);
     await user.click(screen.getByRole("tab", { name: "分析する" }));
     await screen.findByRole("heading", { name: "順位と基礎比較" });
     ready = true;

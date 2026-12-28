@@ -186,6 +186,15 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
         wire.contains("ハル"),
         "approved display names must be usable"
     );
+    assert!(wire.contains("総資産が本人の下位四分位以下"));
+    assert!(!wire.contains("下位25%水準"));
+    assert_eq!(
+        prepared
+            .sources
+            .get("H3")
+            .and_then(|s| s.citation.get("label")),
+        Some(&json!("総資産が本人の下位25%水準以下"))
+    );
     assert_eq!(
         request.input.pointer("/history/achievements"),
         Some(&Value::Null)
@@ -193,6 +202,17 @@ fn projection_preserves_ties_and_only_exports_permitted_data() -> Result<(), Pre
     let reading = prepared.validate(prepared.binding(), &proposal(&prepared));
     assert!(reading.is_ok(), "valid input must project: {reading:?}");
     let reading = json!(reading.ok());
+    for (path, direction) in [
+        ("/citations/0/comparison", "本人−相手"),
+        ("/citations/1/comparison", "相手−本人"),
+    ] {
+        assert!(
+            reading
+                .pointer(path)
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(direction))
+        );
+    }
     assert_eq!(
         reading.pointer("/citations/0/groups/0/count"),
         Some(&json!(4))

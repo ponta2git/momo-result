@@ -76,11 +76,12 @@ impl Comparison<'_> {
             (Value::Null, Value::Null)
         };
         let difference = match metric {
-            Metric::Revenue | Metric::Minus => "相手から本人を引いた",
-            Metric::Destination | Metric::Shop => "本人から相手を引いた",
+            Metric::Revenue | Metric::Minus => "相手−本人",
+            Metric::Destination | Metric::Shop => "本人−相手",
         };
         let label = format!("{}との{}の差", self.display, metric.label());
-        let comparison = format!("対象の全試合を最終順位で分け、{difference}差の平均を比べます。");
+        let comparison =
+            format!("対象の全試合を最終順位の上下で分け、差（{difference}）の平均を比べます。");
         let groups=[("相手より上位",ahead),("相手より下位",behind)].map(|(group_label,g)|{
             json!({"label":group_label,"count":g.get("matchCount").and_then(Value::as_u64),"mean":g.get("gapMean").and_then(Value::as_f64)})
         });

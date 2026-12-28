@@ -91,8 +91,8 @@ impl Metric {
         match self {
             Self::Revenue => "物件収益順位",
             Self::Destination => "目的地到着回数",
-            Self::Minus => "マイナス駅回数",
-            Self::Shop => "カード売り場回数",
+            Self::Minus => "マイナス駅停車回数",
+            Self::Shop => "カード売り場停車回数",
         }
     }
 

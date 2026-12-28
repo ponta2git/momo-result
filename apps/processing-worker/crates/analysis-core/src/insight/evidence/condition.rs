@@ -116,14 +116,21 @@ fn material(
         .zip(means)
         .map(|((count, group), mean)| json!({"label":group,"count":count,"mean":mean}))
         .collect::<Vec<_>>();
-    let condition_label = row.get("playOrder").and_then(Value::as_u64).map_or_else(
-        || label.to_owned(),
-        |order| format!("{label}（{order}番手）"),
-    );
+    let order = row.get("playOrder").and_then(Value::as_u64);
+    let with_order = |text: &str| {
+        order.map_or_else(|| text.to_owned(), |order| format!("{text}（{order}番手）"))
+    };
+    // Keep the evaluated wording in the model input independent of the reader-facing caption.
+    let caption = with_order(match id {
+        "H3" => "総資産が本人の下位25%水準以下",
+        "H4" => "平均順位が最も悪い番手",
+        "H8" => "銀次の被害またはマイナス駅停車あり",
+        _ => label,
+    });
     let comparison = metric.map_or_else(
         || {
             if sizes.is_some() {
-                "採用した指標がないため、対象となる試合数のみを示します。".to_owned()
+                "比べる指標がないため、該当する試合の数だけを表示します。".to_owned()
             } else {
                 "該当する番手を特定できないため、試合を分けられません。".to_owned()
             }
@@ -135,14 +142,14 @@ fn material(
         sources,
         id,
         Source {
-            citation: json!({"id":id,"label":condition_label,"comparison":comparison,"groups":groups,"unit":unit,"examples":examples}),
+            citation: json!({"id":id,"label":caption,"comparison":comparison,"groups":groups,"unit":unit,"examples":examples}),
             opponent: None,
             metric,
             usage,
         },
     )?;
     Ok(json!({
-        "ref":id,"condition":condition_label,"split":split,"n":sizes,"use":usage == EvidenceUse::Action,"state":state,
+        "ref":id,"condition":with_order(label),"split":split,"n":sizes,"use":usage == EvidenceUse::Action,"state":state,
         "reason":row.get("reason").and_then(Value::as_str),"class":row.get("classification").and_then(Value::as_str),
         "acrossEvents":row.get("eventSupport").and_then(Value::as_str),
         "events":row.get("eventCount").and_then(Value::as_u64),

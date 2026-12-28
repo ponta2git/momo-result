@@ -543,6 +543,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         "shop":shop,
         "history":history(target,snapshot)?,
         "evidence":evidence,"choices":choices,
+        "knowledge":super::knowledge::project(target.rule_set,&sources)?,
         "hold":!sources.values().any(|s| s.usage == EvidenceUse::Action),
     });
     if restricted(&input)

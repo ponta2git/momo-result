@@ -13,6 +13,7 @@ import momo.api.domain.{MapMaster, SeriesAnalysisScope}
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.TestTags
+import momo.api.util.Sha256
 
 final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFixtures:
   override protected def databaseTag: munit.Tag = TestTags.CanonicalDbIntegration
@@ -242,33 +243,43 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
-  test("only an explicit restart after a full v3 shutdown retires old OCR and manual requests"):
+  List("review-insight-v2", "review-insight-v3", "review-insight-v4").foreach { previous =>
+    test(s"$previous retires waiting OCR and manual requests only on restart after full shutdown"):
+      restartAfterShutdown(previous)
+  }
+
+  private def restartAfterShutdown(previous: String): IO[Unit] =
     withLedger {
       def key = sql"SELECT config_key FROM series_insight_controls".query[String].unique.transact(
         transactor
       )
       for
         _ <- seedSeason
-        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <-
+          configure(manual.copy(ocrEnabled = true, readingEnabled = true), admin).map(assertRight)
         initial <- overview
         accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
         _ <- reserve
-        _ <- useConfig("review-insight-v3")
+        _ <- useConfig(previous)
         old <- overview
         blocked <- preview("east")
         denied <- request(fill(old), operator, "b" * 64)
-        early <- configure(
-          manual.copy(expectedVersion = old.controls.version, readingEnabled = true),
-          admin
-        )
+        // Stopping intake and dispatch still leaves the previous reader enabled.
+        partial <-
+          configure(Configure(title, old.controls.version, false, false, false, true), admin)
+            .map(assertRight)
+        early <- configure(manual.copy(expectedVersion = partial.version), admin)
         stopped <-
-          configure(Configure(title, old.controls.version, false, false, false, false), admin)
+          configure(Configure(title, partial.version, false, false, false, false), admin)
             .map(assertRight)
         before <- key
         paused <- overview
-        legacyVersion <-
-          sql"SELECT extract(epoch FROM changed_at)::text FROM series_insight_controls"
-            .query[String].unique.transact(transactor)
+        stamp <- sql"SELECT extract(epoch FROM changed_at)::text FROM series_insight_controls"
+          .query[String].unique.transact(transactor)
+        // The v4 form already had a release-bound version. Keep the same timestamp.
+        legacyVersion =
+          if previous == "review-insight-v4" then Sha256.hexUtf8(s"$previous|$stamp")
+          else stamp
         stale <- configure(manual.copy(expectedVersion = Some(legacyVersion)), admin)
         resume = manual.copy(expectedVersion = paused.controls.version, ocrEnabled = true)
         forbidden <- configure(resume, operator)
@@ -282,20 +293,20 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
             ON e.request_id = r.id AND r.reason_code = e.code
           WHERE r.status = 'cancelled' AND e.code = 'configuration_changed' ORDER BY r.operation
         """.query[String].to[List].transact(transactor)
-        staleQuote <- request(fill(initial), operator, "b" * 64)
+        staleQuote <- request(fill(old), operator, "b" * 64)
         fresh <- request(fill(current), operator, "c" * 64).map(assertRight)
       yield
         assert(!old.supported)
         assertEquals(blocked, ReservationEstimate.unavailable)
         assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
         assertEquals(early.left.map(_.code), Left("CONFLICT"))
-        assertEquals(before, "review-insight-v3")
+        assertEquals(before, previous)
         assert(paused.supported)
         assertEquals(paused.controls, stopped)
         assertEquals(paused.pendingRequests, 2)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
-        assertEquals(after, "review-insight-v4")
+        assertEquals(after, "review-insight-v5")
         assertEquals(current.controls, enabled)
         assertEquals(current.pendingRequests, 0)
         assertEquals(current.latestRequestStatus, Some("cancelled"))
@@ -303,6 +314,8 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assert(estimate.available && !estimate.pendingReservation)
         assertEquals(replay, accepted)
         assertEquals(cancelled, List("fill", "ocr"))
+        assertEquals(old.fill.targets, current.fill.targets)
+        assertEquals(old.fill.maxMicros, current.fill.maxMicros)
         assertEquals(staleQuote.left.map(_.code), Left("CONFLICT"))
         assertEquals(fresh.status, "waiting")
     }

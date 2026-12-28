@@ -1,6 +1,6 @@
 //! A response selects a complete, locally bound decision. It cannot introduce
 //! independent prose, numbers, evidence links, subjects or action rationales.
-use super::{EvidenceUse, Metric, Prepared, Reading, Rejection};
+use super::{EvidenceUse, Metric, Prepared, Reading, Rejection, Source, knowledge};
 use serde_json::{Value, json};
 
 mod decision;
@@ -22,14 +22,22 @@ const fn invalid(field: &'static str, code: &'static str) -> Rejection {
 
 // Keep the follow-up test on the exact same population and split. In
 // particular, finishing ahead of one opponent is not the podium split.
-fn follow_up(id: &str, metric: Option<Metric>) -> String {
-    let Some(metric) = metric else {
+fn follow_up(id: &str, source: &Source) -> String {
+    let Some(metric) = source.metric else {
         return "次の開催後に、この条件に当てはまる試合の順位の内訳をもう一度確かめます。".into();
     };
     let measure = metric.label();
+    let review = match source.input.get("reason").and_then(Value::as_str) {
+        Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
+        Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
+        Some("omit") => "一つの開催を外しても同じ向きか確かめます。",
+        Some("opponent" | "attribution") => "どちらの変化幅が大きいかに注目します。",
+        Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
+        _ => "",
+    };
     if id.starts_with(['X', 'Y', 'Z']) {
         return format!(
-            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。"
+            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。{review}"
         );
     }
     let games = match id {
@@ -49,9 +57,11 @@ fn follow_up(id: &str, metric: Option<Metric>) -> String {
         "入賞したときと下位のとき"
     };
     let mut check = format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。");
-    if matches!(id, "P-S" | "N-S") {
-        check
-            .push_str("到着した試合も含めて、売り場への停車の有無と優勝・下位の割合も確認します。");
+    check.push_str(review);
+    if metric == Metric::Shop && source.usage == EvidenceUse::Action {
+        check.push_str(
+            "全試合を到着の有無で分け、売り場への停車の有無別に優勝・下位の割合も確認します。",
+        );
     }
     check
 }
@@ -88,12 +98,14 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         }
         _ => return Err(invalid("presentation", "shape")),
     };
-    let check = follow_up(id, source.metric);
+    let check = follow_up(id, source);
     let answer = if source.usage == EvidenceUse::Action {
         let metric = source
             .metric
             .ok_or_else(|| invalid("ref", "missing_metric"))?;
-        decision::proposal(metric, id, &source.statement, hint, &check)
+        let guide = knowledge::selected(prepared, metric)
+            .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
+        decision::proposal(metric, guide, id, source, hint, &check)
     } else {
         if hint != "single" {
             return Err(invalid("presentation", "invalid_hold"));

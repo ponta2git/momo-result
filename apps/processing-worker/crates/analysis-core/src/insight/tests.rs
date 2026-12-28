@@ -3,6 +3,8 @@
     reason = "test setup propagates fixture errors while assertions identify the failing public contract"
 )]
 
+mod knowledge;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};

@@ -1,7 +1,8 @@
-//! Each family describes a possible future position, not reconstructed play.
-//! The two moves are alternatives. A layout hint only selects an approved
-//! framing of those moves, never a different observation or objective.
-use super::{Metric, Value, json};
+//! Conditional tactics. No state of the board is inferred from a result.
+//! A layout may change how we compare the moves, never which observations,
+//! playable options or deadlines they depend on.
+use super::{Metric, Source, Value, json};
+use crate::insight::knowledge::Guide;
 
 struct Move {
     goal: &'static str,
@@ -14,7 +15,6 @@ struct Move {
 
 impl Move {
     fn render(&self, id: &str, when: &str, goal: &str) -> Value {
-        let when = format!("次の自分の手番も残り、{when}");
         json!({"when":when,"goal":goal,"choose":self.choose,
             "benefit":self.benefit,"concession":self.concession,
             "watch":self.watch,"switch":self.switch,"refs":[id]})
@@ -23,159 +23,175 @@ impl Move {
 
 struct Decision {
     headline: &'static str,
-    question: &'static str,
     mechanism: &'static str,
     reasoning: &'static str,
     alternative: &'static str,
-    situation: &'static str,
-    branch: [&'static str; 2],
     moves: [Move; 2],
 }
 
+const RACE: &str = "誰かが実際に着いたら、旧目的地は追いません。自分の手番が残るときだけ、新しい目的地と全員の位置を見直します。";
+
 const SHOP: Decision = Decision {
-    headline: "売り場を経由する前に、次の行き先を比べます",
-    question: "売り場で補充すると、今の手札より行き先が広がりますか？",
-    mechanism: "移動の選択肢が増えれば、目的地が変わっても進路を選び直しやすくなりそうです。",
-    reasoning: "補充のために使う手番と、その後に使える手番を比べます。寄り道の間に相手が先着すると行き先も変わるので、今の目的地以外に届く駅も考えます。",
-    alternative: "もともと移動に余裕があり、途中で売り場を選べた可能性もあります。手札で十分に動けるなら、寄り道を省いて先着を狙います。",
-    situation: "手持ちの移動カードで先着を狙える一方、途中の売り場で補充もできるとき",
-    branch: [
-        "手持ちでは届く駅が少なく、売り場を経由できるとき",
-        "手持ちの移動カードで目的地に届きそうで、寄ると先を越されそうなとき",
-    ],
+    headline: "売り場へ寄る前に、先を越せる人が残っていないか見ます",
+    mechanism: "補充で届く物件駅が増え、先着を逃しても収益を取りに行けたのかもしれません。",
+    reasoning: "次の自分の手番までに3人のうち一人でも先着しそうなら、今の手札で狙えるうちに直行します。自分の最終手番にも、後で使うための購入は見送ります。",
+    alternative: "もともと手札に余裕があって寄れただけかもしれません。今の手札と補充後で届く駅を比べ、候補が同じなら、全員が遠くても寄り道を省きます。",
     moves: [
         Move {
-            goal: "移動手段を増やして下位を避ける",
-            choose: "近道を見送って売り場に止まり、予算と空き枠の範囲で行き先を増やせる移動カードを探します。",
-            benefit: "予算に合うカードがあれば、次の移動の候補を増やせます。",
-            concession: "先着を狙う相手に距離を詰める時間を渡します。",
-            watch: "品ぞろえと、買い足せば新たに届く駅を確かめます。",
-            switch: "手持ちで足りるか、買えるカードがなければ購入を見送り、次は今の手札で進みます。",
+            goal: "次の行き先を残して下位を避ける",
+            choose: "直行を見送り、行ける売り場で品ぞろえと所持枠を確認します。予算内で新たな駅へ届く移動カードだけを買います。",
+            benefit: "先着を逃しても、次の手で収益を狙える駅へ向かえます。",
+            concession: "今の先着機会を一度譲ります。相手が着いたときに自分が最遠なら、通常は貧乏神がつきます。",
+            watch: "相手が一人動くたびに、残る人の進路と、買ったカードを使える手番を確かめます。",
+            switch: "相手が先着圏に入ったら、まだ誰も着いていないうちに、次の寄り道をやめて直行を優先します。",
         },
         Move {
-            goal: "先着で優勝を狙う",
-            choose: "売り場での補充を見送り、移動カードを使って目的地へ直行します。",
-            benefit: "補充に使う手番を先着争いに回せます。",
-            concession: "先着を逃すと、次に使える移動手段が減ります。",
-            watch: "直後に動く相手が今の目的地に届いたかを見ます。",
-            switch: "先着されたら、新しい目的地への道沿いで補充できる駅を探します。",
+            goal: "今の先着で援助金を得て優勝を狙う",
+            choose: "売り場を見送り、手持ちの移動カードで今の目的地へ直行します。",
+            benefit: "先に動けるうちに援助金を狙い、最遠で取り残される危険も減らせます。",
+            concession: "最後のカードを使い切って先着を逃すと、次の行き先を選びにくくなります。",
+            watch: "相手が動いたら、実際に着いた人がいるか、ほかに届きそうな人がいるかを確かめます。",
+            switch: "一人が離れても、ほかに届きそうな人が残る間は急ぎます。全員が遠ざかり、補充後にも動けるなら寄り道を再検討します。",
         },
     ],
 };
 const DESTINATION: Decision = Decision {
-    headline: "先着争いに移動カードを使う場面を絞ります",
-    question: "次の手番を待つと相手に先を越されそうですか？",
-    mechanism: "先着を争う場面まで移動カードを残せると、相手より先に届いて援助金を得る機会が増えそうです。",
-    reasoning: "ほかの人が次の自分の手番までに届きそうなら、今の手札で先着を争う価値が上がります。実際に先着されると目的地が変わるので、今は遠いならカードを残す意味があります。",
-    alternative: "目的地が近くに移ったために到着が増えた可能性もあります。通常の移動でも届きそうなら、カードを残して次の行き先に備えます。",
-    situation: "移動カードを使えば今の目的地が射程に入るとき",
-    branch: [
-        "カードで届きそうで、待つと先を越されそうなとき",
-        "手持ちの移動カードを使わなくても、次の手番まで先着を争えそうなとき",
-    ],
+    headline: "相手に先を越される前に、最後の移動カードを切るか決めます",
+    mechanism: "通常の移動では届きにくい距離を手札で埋め、先着の援助金を得る機会が増えたのかもしれません。",
+    reasoning: "次の自分の手番までに3人のうち一人でも届きそうなら、今カードで縮められる距離を重く見ます。最終手番は温存しても次に使えません。",
+    alternative: "新しい目的地が近く、移動カードに頼らず着けた可能性もあります。普通のサイコロでも十分に届きそうで、後に難所が残るなら温存します。",
     moves: [
         Move {
-            goal: "先着で優勝を狙う",
-            choose: "途中の買い物を見送り、移動カードを使って目的地に向かいます。",
-            benefit: "相手が動く前に到着を狙えます。",
-            concession: "届かなかった場合にも使ったカードは残りません。",
-            watch: "直後の相手の到着と、残った手札を確かめます。",
-            switch: "先着されたら、今の進路を離れて新しい目的地に向き直ります。",
+            goal: "先着の援助金で優勝を狙う",
+            choose: "途中の買い物を見送り、移動カードを使って今の目的地を狙います。",
+            benefit: "相手が動く前に、先着できる経路を増やせます。",
+            concession: "届かなくてもカードを失い、次の移動手段が減ります。",
+            watch: "移動後の距離と手札、続いて動ける相手を確かめます。",
+            switch: "一人が離れても、ほかに届きそうな人がいれば先着を急ぎます。全員が遠く通常の移動でも競えるなら、追加のカードは残します。",
         },
         Move {
-            goal: "移動手段を残して下位を避ける",
-            choose: "移動カードは残し、通常のサイコロで目的地へ近づきます。",
-            benefit: "行き先が変わっても、手札で距離を稼げます。",
-            concession: "相手に先着の機会を残します。",
-            watch: "ほかの相手が目的地に近づいたかを見ます。",
-            switch: "先着を争う相手が増えたら、次の手番でカードを使います。",
+            goal: "次の移動手段を残して下位を避ける",
+            choose: "移動カードの使用を見送り、普通のサイコロで近づきます。",
+            benefit: "進路が変わっても、必要なときに距離を稼げます。",
+            concession: "出目次第で、相手が先に動ける時間を渡します。",
+            watch: "自分の出目で残った距離と、相手が動くたびに変わる先着の見込みを見ます。",
+            switch: "まだ誰も着かず、待つと先を越されそうなら、次に動けるときにカードを使う価値が上がります。",
         },
     ],
 };
 const REVENUE: Decision = Decision {
-    headline: "物件を買う前に、決算までに残す現金を決めます",
-    question: "物件を買っても、移動カードを買う余裕は残りますか？",
-    mechanism: "決算まで保有できる物件なら、見込める収益が最後の差を縮める助けになるかもしれません。",
-    reasoning: "先着争いで相手が近づくと、移動のための出費も考えたいところです。通常の購入で現金は物件に替わります。今期の収益と次に必要な現金の両方を考えます。",
-    alternative: "先着などで現金に余裕ができてから物件を増やせた可能性もあります。手元が苦しいときは安い物件でも買うのを待ちます。",
-    situation: "補充の予算を残して収益の見込める物件を買えるとき",
-    branch: [
-        "今期の収益が見込め、購入後も補充の予算が残るとき",
-        "購入すると補充の予算が足りないとき",
-    ],
+    headline: "今期の収益と引き換えに、次の移動費まで使うかを考えます",
+    mechanism: "移動費を残して収益を上積みできれば、先着を狙いながら決算で総資産の差を縮められたのかもしれません。",
+    reasoning: "通常価格で同額の物件に替わるなら、購入額は損益に含めません。最終手番で独占や他の収支がなければ、総資産の差は今期の追加収益だけです。ゼロなら買う利点はなく、決算後に収益を足し直しません。",
+    alternative: "先着の援助金などで現金に余裕ができ、後から物件を買えた可能性もあります。まだ得ていない援助金を当てにしないと移動費が足りないなら、購入を見送ります。",
     moves: [
         Move {
-            goal: "決算の収益で優勝を狙う",
-            choose: "移動カードの予算を取り分け、残りで買える物件から決算での見込み収益が最も高いものを選びます。",
-            benefit: "決算で受け取れる収益を増やす機会があります。",
-            concession: "手元の現金が減り、次の駅での買い物が限られます。",
-            watch: "購入後の現金で次の補充ができるかを見ます。",
-            switch: "補充の予算を割り込むなら追加購入をやめます。",
+            goal: "決算で収益を上積みして優勝を狙う",
+            choose: "独占の成否も含め、3月末に受け取る収益が増える物件を買います。移動費を切り崩す追加購入は見送ります。",
+            benefit: "決算まで持ち続ければ、残る手番がなくても今期の収益を得られます。",
+            concession: "現金が減り、相手が先着して進路が変わると、新たな移動費を出しにくくなります。",
+            watch: "残金と、追加で買った場合に今期の収益がさらに増えるかを確かめます。",
+            switch: "収益が増えないか、実際に使える次の移動手段を失うなら、そこで買うのをやめます。",
         },
         Move {
-            goal: "現金不足による下位転落を避ける",
-            choose: "今の駅での購入を見送り、移動カードの補充に現金を残します。",
-            benefit: "相手に先着されても次の移動を準備できます。",
-            concession: "今の物件を相手に買われる可能性があります。",
-            watch: "次に買える物件と手持ちの移動カードを確かめます。",
-            switch: "補充が不要になり、決算までに物件駅に止まれたら購入を検討します。",
+            goal: "現金不足で動けなくなるのを防ぎ下位を避ける",
+            choose: "今の物件を見送り、次に使える移動カードの購入資金を残します。",
+            benefit: "先着を争える間に移動を補えます。",
+            concession: "今期の収益を譲り、戻る前に相手が同じ物件を買う機会を残します。",
+            watch: "次の自分の手番までに3人の誰が目的地や物件駅に届きそうかを見ます。",
+            switch: "先着されて行き先が替わったら必要な予算も変わります。次に買える時点で移動費が浮き、今期の収益が増えるなら購入に戻ります。",
         },
     ],
 };
 const MINUS: Decision = Decision {
-    headline: "近道で失いそうな現金と、遠回りの手間を比べます",
-    question: "マイナス駅に止まっても次の買い物ができそうですか？",
-    mechanism: "マイナス駅での出費を抑えられれば、物件や移動手段を買う余裕が残りそうです。",
-    reasoning: "迂回する間に、相手が先着することもあります。次の買い物に必要な現金と、争っている相手の位置を見比べます。",
-    alternative: "目的地への道にマイナス駅が少なかった可能性もあります。迂回しても出費の危険が変わらなければ、近道を選びます。",
-    situation: "買い物の予算を確保でき、近道のマイナス駅と出費を避ける遠回りを選べるとき",
-    branch: [
-        "近道のマイナス駅で出費すると次の買い物が難しく、迂回できるとき",
-        "マイナス駅の出費に耐えられ、近道なら先着を争えそうなとき",
-    ],
+    headline: "近道で赤マスに止まる前に、残したい現金を決めます",
+    mechanism: "赤マスの出費を避けた分、到着までの移動手段や物件に現金を回せたのかもしれません。",
+    reasoning: "青マスの収入も赤マスの支出も回数だけで金額は決まりません。次の自分の手番までに3人のうち一人でも届きそうなら、迂回で譲る先着の機会も大きくなります。",
+    alternative: "そもそも目的地への近道に赤マスが少なかったのかもしれません。実際に止まれる駅を比べ、遠回りでも同じ出費を避けられないなら近道に戻します。",
     moves: [
         Move {
-            goal: "出費を抑えて下位を避ける",
-            choose: "目的地への近道を外れ、遠回りでも出費のない停車先を選びます。",
-            benefit: "次の買い物に使う現金を守りやすくなります。",
-            concession: "近道を通る相手に先着の機会を渡します。",
-            watch: "先着を狙う相手と目的地の距離を見ます。",
-            switch: "相手に先着されたら、新しい目的地に合わせて迂回を切り上げます。",
+            goal: "手元の現金を守って下位を避ける",
+            choose: "近道を見送り、少し遠くても赤マスの出費を避けられる駅を選びます。",
+            benefit: "次の買い物に回せる現金を守れます。",
+            concession: "急ぐ相手に先着を譲り、到着時に自分が最遠なら通常は貧乏神がつきます。",
+            watch: "相手が動くたびに、先着しそうな人と自分が最遠になる危険を確かめます。",
+            switch: "先着されると自分が最遠になりそうなら、出費を抑えるより距離を詰める手を優先します。",
         },
         Move {
-            goal: "先着で優勝を狙う",
-            choose: "遠回りを見送り、先着を争える近道のマイナス駅に止まります。",
-            benefit: "遠回りするより目的地に近づけます。",
-            concession: "停車で現金を失い、次の購入が限られるおそれがあります。",
-            watch: "停車後の残金と相手の進路を見ます。",
-            switch: "次の買い物に響くほど現金が減ったら、次は出費の少ない道を選びます。",
+            goal: "先着の援助金で優勝を狙う",
+            choose: "迂回を見送り、赤マスに止まってでも近道で目的地へ近づきます。",
+            benefit: "相手に先を越される前に先着を争えます。",
+            concession: "出費のうえ先着を逃すと、買い物に回す現金が減ったままです。",
+            watch: "残金と、先を争う3人がそれぞれどこまで近づいたかを確かめます。",
+            switch: "一人が離れても競合が残れば急ぎます。全員が遠ざかり、迂回しても間に合うなら出費を避けます。",
         },
     ],
 };
 
-// These prompts are prospective. They never take a final rank or an end-of-game
-// condition as information that was available during the original match.
-fn perspective(id: &str) -> &'static str {
-    match id {
-        "H1" => "収益で先頭を争えそうなとき、優勝に向けてほかにどこで差をつけられるか考えます。",
-        "H2" | "N-S" => {
-            "先着を逃しても入賞を争えるように、まだ目的地に着いていない場面を考えます。"
+// Start with the actual split. Final outcomes may motivate a question,
+// but are never a trigger the reader must anticipate during play.
+fn focus(id: &str, metric: Metric, source: &Source) -> String {
+    let scope = if source.input.get("personal") == Some(&Value::Bool(true)) {
+        "ほかの3人と違う点なので、まず自分の選び方を確かめます。"
+    } else if source.input.get("commonSupported") == Some(&Value::Bool(true)) {
+        "自分にも表れた卓共通の傾向です。"
+    } else {
+        ""
+    };
+    let why = match (id, metric) {
+        ("H1", _) => {
+            "物件収益で上位に入っても優勝を逃した試合があります。収益以外に差がつく一手を探します。"
         }
-        "H3" => "総資産で出遅れたら、手元の現金と保有物件を分けて考えます。",
-        "H4" => "同じ番手を引いたら、前後に動く人の位置と進路を確かめます。",
-        "H5" => "銀次の被害で手持ちの現金が減ったら、残金で選べる手を考えます。",
-        "H6" => "前の試合で下位に終わったら、先着を急ぐ前に手元の選択肢を比べます。",
-        "H7" => "先着して援助金を得たら、その使い道と次の目的地への移動手段を考えます。",
-        "H8" => "出費が重なったら、手元の現金で次の行き先を選べるかを確かめます。",
-        "P-S" => "先着の見込みが変わっても、入賞を争うために次の移動を残せるか考えます。",
-        _ => "この相手と順位を争うなら、相手が次の自分の手番までに届く駅も考えます。",
-    }
+        ("N-S" | "H2", Metric::Shop) => {
+            "先着できなかった試合にも停車の差があります。補充で目的地以外に届く駅が増えるかが手掛かりです。"
+        }
+        ("H2", _) => {
+            "到着なしでも入賞と下位に分かれました。援助金が入らなくても選べる手に注目します。"
+        }
+        ("H3", _) => {
+            "総資産が伸びなかった試合でも入賞の余地がありました。手元の現金と次の出費を見比べます。"
+        }
+        ("H4", _) => {
+            "苦戦した番手でも結果が分かれました。同じ番手を引いたら、自分より早く動ける人を盤面で確かめます。"
+        }
+        ("H5", _) => {
+            "銀次の被害があっても入賞した試合があります。被害後に手元の現金でどこまで動けるかに注目します。"
+        }
+        ("H6", _) => {
+            "下位の次の試合で結果が分かれました。取り返そうと急ぐ前に、次の一手に残せるものを見ます。"
+        }
+        ("H7", Metric::Minus) => {
+            "到着できた試合でも、赤マスに止まる回数に差がありました。援助金を狙う途中で次の買い物を諦めずに済むかが焦点です。"
+        }
+        ("H7", _) => "到着した試合にも下位があります。援助金だけで安心せず、次に残る手を比べます。",
+        ("H8", Metric::Revenue) => {
+            "出費のある試合で収益順位に差が出ました。手元が減ったときこそ、買うと失う移動の機会を先に見積もります。"
+        }
+        ("H8", _) => "出費のある試合でも入賞できています。出費の後に選べる進路を見比べます。",
+        ("P-S", _) => {
+            "入賞した試合に多い立ち寄りが、先着の機会を一度譲っても見合うのはどんなときかを考えます。"
+        }
+        (_, Metric::Revenue) => {
+            "相手との収益順位の差は、自分の順位の動きのほうが大きい比較です。その相手が同じ物件駅に届く前に、買っても動けるかを確かめます。"
+        }
+        (_, Metric::Destination) => {
+            "相手の到着回数の変化より、自分の変化が大きい比較です。その相手に先を越される前に使える手札を見ます。"
+        }
+        (_, Metric::Shop) => {
+            "相手より自分の停車回数の変化が大きいので、その相手と競るときに寄り道で譲る時間を見ます。"
+        }
+        (_, Metric::Minus) => {
+            "相手より自分の停車回数の変化が大きいので、その相手が近道を選んだ場合に、どこまで迂回できるかを見ます。"
+        }
+    };
+    format!("{scope}{why}")
 }
 
 pub(super) fn proposal(
     metric: Metric,
+    guide: &Guide,
     id: &str,
-    statement: &str,
+    source: &Source,
     hint: &str,
     check: &str,
 ) -> Value {
@@ -186,10 +202,8 @@ pub(super) fn proposal(
         Metric::Minus => &MINUS,
     };
     let [first, second] = &decision.moves;
-    let [one, two] = decision.branch;
-    // H1 splits wins from non-wins. The observed direction there belongs
-    // to the win-seeking move, even for preparation or avoiding a cash loss.
-    let goals = match (id, metric) {
+    let [one, two] = guide.branches;
+    let [a, b] = match (id, metric) {
         ("H1", Metric::Shop) => [
             "補充して次の先着で優勝を狙う",
             "今の先着で援助金を狙い下位を避ける",
@@ -200,26 +214,20 @@ pub(super) fn proposal(
         ],
         _ => [first.goal, second.goal],
     };
-    let [a, b] = goals;
     let (presentation, actions) = match hint {
         "single" => {
             let goal = if id.starts_with(['X', 'Y', 'Z']) {
                 "この相手より上の順位を狙う"
             } else {
-                match (id, metric) {
-                    ("H1", _) => a,
-                    (_, Metric::Revenue) => "今期の収益を増やして入賞を狙う",
-                    (_, Metric::Destination) => "先着の援助金で入賞を狙う",
-                    _ => a,
-                }
+                a
             };
             ("single", vec![first.render(id, one, goal)])
         }
         "tradeoff" => (
             "tradeoff",
             vec![
-                first.render(id, decision.situation, a),
-                second.render(id, decision.situation, b),
+                first.render(id, guide.tradeoff, a),
+                second.render(id, guide.tradeoff, b),
             ],
         ),
         _ => (
@@ -227,10 +235,20 @@ pub(super) fn proposal(
             vec![first.render(id, one, a), second.render(id, two, b)],
         ),
     };
-    let reasoning = format!("{}{}", perspective(id), decision.reasoning);
+
+    let review = if metric == Metric::Revenue {
+        "次に動けるなら、相手3人が先に着くと必要な移動費が変わるかも見ます。"
+    } else {
+        RACE
+    };
+    let reasoning = format!(
+        "{}{}{review}",
+        focus(id, metric, source),
+        decision.reasoning
+    );
     json!({"status":"proposal","presentation":presentation,"headline":decision.headline,
-        "observation":statement,"mechanism":decision.mechanism,"reasoning":reasoning,
-        "alternative":decision.alternative,"question":decision.question,"check":check,
+        "observation":source.statement,"mechanism":decision.mechanism,"reasoning":reasoning,
+        "alternative":decision.alternative,"question":guide.question,"check":check,
         "actions":actions,"evidence":[id],
-        "limitations":"試合終了時の記録からは、途中の位置や手札、購入・使用の有無や順序は分かりません。反例が見当たらなくても、手の効果は確かめられません。"})
+        "limitations":"終局の記録からは途中の位置や手札、購入・使用の有無や順序は分かりません。経路や値段は実際のマップで確認してください。指標が動いても、手を試した証明にはなりません。"})
 }

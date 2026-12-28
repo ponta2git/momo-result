@@ -10,10 +10,24 @@ fn render(p: &Prepared, reference: &str, layout: &str) -> Test<Reading> {
     let reading = p
         .validate(p.binding(), &raw)
         .map_err(|r| format!("valid {reference} reading failed: {r:?}"))?;
+    let evidence = source(p, reference)?;
     assert_eq!(
         reading.citations.as_slice(),
-        std::slice::from_ref(&source(p, reference)?.citation)
+        std::slice::from_ref(&evidence.citation)
     );
+    if layout == "branch" {
+        // Each alternative must retain the playable condition offered
+        // for this particular topic, even when another topic also fits.
+        let topic = evidence.metric.ok_or("missing metric")?.key();
+        let conditions =
+            ["0", "1"].map(|index| reading.answer.pointer(&format!("/actions/{index}/when")));
+        assert_eq!(
+            p.request
+                .input
+                .pointer(&format!("/knowledge/topics/{topic}/branches")),
+            Some(&json!(conditions))
+        );
+    }
     Ok(reading)
 }
 
@@ -122,6 +136,7 @@ fn proposal(p: &Prepared, id: &str) -> Test<Value> {
     }
     assert_ne!(prose(first, "when")?, prose(second, "when")?);
     assert!(prose(first, "choose")?.contains("売り場"));
+    assert!(prose(first, "choose")?.contains("見送"));
     assert!(prose(second, "choose")?.contains("直行"));
     assert!(prose(second, "choose")?.contains("見送"));
     Ok(answer)
@@ -194,6 +209,7 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     let original = schedule(Some("member-0"));
     let initial = player(&original, 0)?;
     let paired = proposal(&initial, "X-S")?;
+    let personal = proposal(&initial, "P-S")?;
     assert!(prose(&paired, "observation")?.contains("乙より上位"));
     let mut variant = original.clone();
     for row in &mut variant.player_matches {
@@ -221,6 +237,8 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     // A to the stationary B by reading the original pair backwards.
     let remaining = proposal(&after, "P-S")?;
     assert!(!prose(&remaining, "observation")?.contains("ほかの3人"));
+    assert_ne!(remaining.get("reasoning"), personal.get("reasoning"));
+    assert_eq!(remaining.get("actions"), personal.get("actions"));
     assert!(prose(&paired, "check")?.contains("同じ相手"));
     assert!(!prose(&remaining, "check")?.contains("同じ相手"));
     assert_ne!(paired.get("reasoning"), remaining.get("reasoning"));
@@ -251,6 +269,8 @@ fn personal_evidence_transfers_with_records_and_shared_evidence_stays_shared() -
     let shared = proposal(&player(&common, 0)?, "P-S")?;
     assert!(prose(&shared, "observation")?.contains("4人全員"));
     assert!(!prose(&shared, "observation")?.contains("ほかの3人"));
+    assert_ne!(shared.get("reasoning"), initial.get("reasoning"));
+    assert_eq!(shared.get("actions"), initial.get("actions"));
     assert_eq!(shared.get("check"), initial.get("check"));
     Ok(())
 }

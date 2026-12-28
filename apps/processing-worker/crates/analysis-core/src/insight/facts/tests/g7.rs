@@ -482,9 +482,9 @@ fn post_match_checks_keep_the_original_split_and_metric() -> Test {
     assert_eq!(both.input.get("reason"), Some(&json!("excluded")));
     assert_eq!(both.input.get("counts"), Some(&json!([16, 16])));
     let hold = render(&no_metric, "H2", "single")?.answer;
-    let check = prose(&hold, "check")?;
-    assert!(check.contains("目的地に着かなかった試合") && check.contains("平均順位"));
-    assert!(!check.contains("何戦あるか"));
+    let recheck = prose(&hold, "check")?;
+    assert!(recheck.contains("目的地に着かなかった試合") && recheck.contains("平均順位"));
+    assert!(!recheck.contains("何戦あるか"));
 
     for row in &mut data.player_matches {
         if row.member_id == "member-0" {

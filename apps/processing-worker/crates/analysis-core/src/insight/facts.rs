@@ -145,8 +145,15 @@ impl Candidate<'_> {
         } else {
             None
         };
+        let mut statement = decision.statement(self, &peers, comparison);
+        if let Some(exception) = decision.small_exception(self, comparison) {
+            if decision == Decision::Action {
+                statement.push_str(&exception);
+            } else {
+                detail.push(exception);
+            }
+        }
         detail.push(decision.explanation(self.metric).into());
-        let statement = decision.statement(self, &peers, comparison);
         Ok(Fact {
             input,
             statement,

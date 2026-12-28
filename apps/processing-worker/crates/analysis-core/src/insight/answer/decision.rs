@@ -105,5 +105,5 @@ pub(super) fn proposal(
         "observation":source.statement,"mechanism":guide.mechanism,"reasoning":reasoning,
         "alternative":guide.alternative,"question":guide.question,"check":check,
         "actions":actions,"evidence":[id],
-        "limitations":"途中の位置や手札、購入や使用、カードの売却益は記録されていません。経路や値段は盤面で確認してください。記録の変化から、選んだ手や勝因は特定できません。"})
+        "limitations":"途中の位置や手札、購入・使用の有無や順序、カードの売却益は記録されていません。経路や値段は盤面で確認してください。記録の変化から、選んだ手や勝因は特定できません。"})
 }

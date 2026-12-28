@@ -315,6 +315,55 @@ impl Decision {
         )
     }
 
+    // A reversal of the paired gap need not reverse the subject's own
+    // change. Name the two groups even when no move can be recommended.
+    pub(super) fn small_exception(
+        self,
+        c: &Candidate<'_>,
+        measured: Option<&Comparison>,
+    ) -> Option<String> {
+        let comparison = measured?;
+        let axis = comparison.first_reversal(true)?.label();
+        let positive = comparison.all.delta()?.positive();
+        if c.opponent.is_some() {
+            let (all, part) = if positive {
+                ("上位", "下位")
+            } else {
+                ("下位", "上位")
+            };
+            return Some(if self == Self::Action {
+                format!(
+                    "ただし、試合数の少ない{axis}では、相手との平均差は{part}の試合のほうが大きくなりました。"
+                )
+            } else {
+                format!(
+                    "相手との平均差が大きいのは、全体では{all}の試合、試合数の少ない{axis}では{part}の試合です。"
+                )
+            });
+        }
+        let kind = c.metric?;
+        let (first, second) = if c.id == "H1" {
+            ("優勝", "優勝以外")
+        } else {
+            ("入賞", "下位")
+        };
+        let order = if positive {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        let part = compared(kind, order.reverse());
+        Some(if self == Self::Action {
+            format!("ただし、試合数の少ない{axis}では{first}したときのほうが{part}でした。")
+        } else {
+            let all = compared(kind, order);
+            let metric = kind.label();
+            format!(
+                "{first}の試合の{metric}の平均を{second}の試合と比べると、全体では{all}でしたが、試合数の少ない{axis}では{part}でした。"
+            )
+        })
+    }
+
     pub(super) fn statement(
         self,
         c: &Candidate<'_>,
@@ -333,15 +382,8 @@ impl Decision {
             "H8" => "銀次の被害かマイナス駅への停車があった試合",
             _ => c.label,
         };
-        let caveat = if measured.is_some_and(|m| {
-            m.first_reversal(true).is_some() && m.all.delta().is_some_and(Delta::positive)
-        }) {
-            "試合数の少ない内訳には、逆の結果もあります。"
-        } else {
-            ""
-        };
         if self != Self::Action {
-            return format!("{}{caveat}", self.hold(c, topic, measured));
+            return self.hold(c, topic, measured);
         }
         let change = match c.metric {
             Some(Metric::Revenue) => "物件収益の平均順位が上でした",
@@ -352,7 +394,7 @@ impl Decision {
         };
         let mut statement = if c.opponent.is_some() {
             format!(
-                "選択範囲全体で{}より上位の試合と下位の試合を比べると、上位のときのほうが本人の{change}。相手と比べても、下位のときより本人に有利な結果です。",
+                "選択範囲全体で{}より上位の試合と下位の試合を比べると、上位のときのほうが本人の{change}。相手との平均差も上位の試合のほうが大きくなりました。",
                 c.label
             )
         } else if c.id == "H1" {
@@ -365,7 +407,6 @@ impl Decision {
         } else if peers.supported {
             statement.push_str("4人全員に同じ傾向がありました。");
         }
-        statement.push_str(caveat);
         statement
     }
 }

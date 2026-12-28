@@ -72,12 +72,6 @@ impl Group {
             && agrees(row.get("gapMean"), self.mean(self.own - self.other))
     }
 
-    fn averages(self, unit: &str) -> Option<String> {
-        let own = self.mean(self.own.abs())?;
-        let other = self.mean(self.other.abs())?;
-        Some(format!("本人が{own:.2}{unit}、相手が{other:.2}{unit}"))
-    }
-
     const fn without(self, part: Self) -> Self {
         Self {
             count: self.count - part.count,
@@ -368,8 +362,12 @@ impl Comparison {
     }
 
     pub(super) fn first_reversal(&self, small: bool) -> Option<Axis> {
+        let all = self.all.delta()?;
         self.slices.iter().find_map(|(&axis, split)| {
-            (split.small() == small && split.delta().is_some_and(Delta::negative)).then_some(axis)
+            let part = split.delta()?;
+            let reversed =
+                (all.positive() && part.negative()) || (all.negative() && part.positive());
+            (split.small() == small && reversed).then_some(axis)
         })
     }
 
@@ -402,15 +400,7 @@ impl Comparison {
                 let [u, v] = delta.parts();
                 fields.insert("parts".into(), json!([u, v]));
                 let [u, v] = [u, v].map(signed);
-                if let (Some(upper), Some(lower)) =
-                    (self.all.upper.averages(unit), self.all.lower.averages(unit))
-                {
-                    detail.push(format!(
-                        "{}の平均は、上位の試合では{upper}、下位の試合では{lower}です。",
-                        metric.label()
-                    ));
-                }
-                detail.push(format!("下位の試合を基準に、{sign}で表すと、本人は{u}{unit}、相手は{v}{unit}です。上位の平均差から下位の平均差を引くと{difference}{unit}です。差は平均を丸める前に計算します。"));
+                detail.push(format!("一人ずつ下位の試合と比べます。上位の試合で{sign}とすると、本人は{u}{unit}、相手は{v}{unit}です。上位の平均差から下位の平均差を引くと{difference}{unit}です。"));
             } else {
                 detail.push(format!(
                     "表の上の行で{sign}として、平均の差は{difference}{unit}です。"
@@ -525,7 +515,7 @@ impl Comparison {
         fields.insert("slices".into(), json!(examples));
         if !breakdown.is_empty() {
             let order = if paired {
-                "上位の戦数／下位の戦数と、上位の平均差から下位の平均差を引いた値を示します。"
+                "戦数は上位／下位の順です。数値は上位の平均差から下位の平均差を引いた値、括弧内は一人ずつ比べた値です。"
             } else {
                 ""
             };

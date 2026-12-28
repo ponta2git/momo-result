@@ -8068,6 +8068,7 @@
             "type" : "string",
             "enum" : [
               "reserved",
+              "included",
               "unavailable"
             ]
           }
@@ -27493,7 +27494,9 @@
         "required" : [
           "available",
           "targets",
-          "maxMicros"
+          "maxMicros",
+          "pendingReservation",
+          "generating"
         ],
         "properties" : {
           "available" : {
@@ -27506,6 +27509,12 @@
           "maxMicros" : {
             "type" : "integer",
             "format" : "int64"
+          },
+          "pendingReservation" : {
+            "type" : "boolean"
+          },
+          "generating" : {
+            "type" : "boolean"
           }
         }
       },

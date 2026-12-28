@@ -131,7 +131,7 @@ final class WorkerWakingRepositoriesSpec extends MomoCatsEffectSuite:
         private val unused = UnsupportedAnalysisRepositories.insights[IO]
         export unused.{overview, settlements}
         def preview(title: GameTitleId, scope: SeriesAnalysisScope) =
-          IO.pure(Right(ReservationEstimate(true, 4, 560000L)))
+          IO.pure(Right(ReservationEstimate(true, 4, 560000L, false, false)))
         def settle(command: SeriesInsightSettlement.Command, actor: AccountId, keyHash: String) =
           IO.pure(Right(SeriesInsightSettlement.Receipt(
             command.attemptRef,

@@ -26,6 +26,7 @@ import momo.api.domain.{
 }
 import momo.api.errors.{AppError, AppException}
 import momo.api.repositories.{
+  InsightReservationStatus,
   MatchConfirmationRepository,
   MatchConfirmationResult,
   MatchDraftConfirmation,
@@ -95,7 +96,15 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
             case Some(images) =>
               PostgresOcrSubmissions.abortForDrafts(List(expected.draftId), updatedAt) *>
                 PostgresSourceImageLifecycle.stageDeletion(images.imageIds, updatedAt) *>
-                insert(record, updatedAt, achievements, expected.reservation) <*
+                insert(
+                  record,
+                  updatedAt,
+                  achievements,
+                  expected.reservation,
+                  fromOcr = expected.revenueDraftId.isDefined ||
+                    expected.totalAssetsDraftId.isDefined ||
+                    expected.incidentLogDraftId.isDefined
+                ) <*
                 attachConfirmedMatch(expected, record) <*
                 PostgresResultNotificationCancellation.draftsUnavailable(
                   List(expected.draftId),
@@ -111,6 +120,7 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       updatedAt: Instant,
       achievements: List[AddMatchAchievement],
       reservation: Option[OcrInsightReservation],
+      fromOcr: Boolean = false,
   ): ConnectionIO[MatchConfirmationResult] =
     (for
       before <- PostgresAchievementMatchLocks.affectedTitles(List(record.heldEventId))
@@ -132,6 +142,12 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       requests <- enqueueMatchRequests(before :+ record.gameTitleId)
       _ <- PostgresSeriesPlayerRadarMutationOps.changed(before :+ record.gameTitleId, None)
       result <- reservation match
+        case None if fromOcr =>
+          PostgresMatchInsightReservation.included(record).map {
+            case true =>
+              MatchConfirmationResult.ConfirmedWithReservation(InsightReservationStatus.Included)
+            case false => MatchConfirmationResult.Confirmed
+          }
         case None => MatchConfirmationResult.Confirmed.pure[ConnectionIO]
         case Some(intent) => PostgresMatchInsightReservation.reserve(record, requests, intent)
             .map(MatchConfirmationResult.ConfirmedWithReservation.apply)

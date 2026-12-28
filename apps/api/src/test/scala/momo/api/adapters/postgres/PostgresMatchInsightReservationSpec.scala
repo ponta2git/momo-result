@@ -113,9 +113,21 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
           writePost(path, first.mapObject(_.remove("reserveInsight")), actor, Some(key)),
           Status.Conflict
         )
+        reservation <- app.expectOk[Json](readGet(
+          Uri.unsafeFromString("/api/analytics/series-comparison/v2/insight-reservation")
+            .withQueryParam("gameTitleId", title.id.toString)
+            .withQueryParam("seasonMasterId", s"season-${title.legacy}")
+            .withQueryParam("mapMasterId", s"map-${title.legacy}"),
+          actor
+        ))
+        _ = assertEquals(jsonField[Boolean](reservation, "pendingReservation"), migrated)
+        _ = assertEquals(jsonField[Boolean](reservation, "generating"), false)
         next <- draft(title, 3, true)
         normal <- save(app, next.mapObject(_.remove("reserveInsight")), fresh)
-        _ = assertEquals(normal.hcursor.downField("insightReservation").focus, None)
+        _ = assertEquals(
+          normal.hcursor.get[String]("insightReservation").toOption,
+          Option.when(migrated)("included")
+        )
         requests <-
           sql"""SELECT legacy_game_title_id,input_revision FROM series_analysis_job_requests
           ORDER BY legacy_game_title_id,input_revision""".query[(

@@ -10,6 +10,7 @@ final case class OcrInsightReservation(idempotencyKeyHash: String, requestHash: 
     derives CanEqual
 
 enum InsightReservationStatus(val wire: String) derives CanEqual:
+  case Included extends InsightReservationStatus("included")
   case Reserved extends InsightReservationStatus("reserved")
   case Unavailable extends InsightReservationStatus("unavailable")
 

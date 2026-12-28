@@ -196,6 +196,18 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
+  test("OCR distinguishes a running generation from coverage of the next update"):
+    withLedger {
+      for
+        _ <- seedSeason
+        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        view <- overview
+        accepted <- request(fill(view), operator, "e" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId)
+        estimate <- preview("east")
+      yield assertEquals(estimate, ReservationEstimate(true, 32, 4480000L, false, true))
+    }
+
   test("OCR estimates count a new season and map pair once, without persisting a request"):
     withLedger {
       for
@@ -210,9 +222,9 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         unsupported <- preview("east")
         count <- requestCount
       yield
-        assertEquals(closed, ReservationEstimate(false, 0, 0L))
-        assertEquals(existing, ReservationEstimate(true, 32, 4480000L))
-        assertEquals(extra, ReservationEstimate(true, 36, 5040000L))
+        assertEquals(closed, ReservationEstimate(false, 0, 0L, false, false))
+        assertEquals(existing, ReservationEstimate(true, 32, 4480000L, false, false))
+        assertEquals(extra, ReservationEstimate(true, 36, 5040000L, false, false))
         assertEquals(invalid, closed)
         assertEquals(unsupported, closed)
         assertEquals(count, 0)

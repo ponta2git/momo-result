@@ -230,7 +230,7 @@ object ConfirmMatchResponse:
   )
   given Schema[ConfirmMatchResponse] = Schema.derived[ConfirmMatchResponse]
     .modifyUnsafe[String]("insightReservation", Schema.ModifyCollectionElements)(
-      _.validate(Validator.enumeration(List("reserved", "unavailable")))
+      _.validate(Validator.enumeration(List("reserved", "included", "unavailable")))
     )
 
 final case class UpdateMatchRequest(

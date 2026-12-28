@@ -64,7 +64,10 @@ private[postgres] object PostgresSeriesInsightOverview:
   def preview(title: UUID, scope: SeriesAnalysisScope)(using ids: PostgresIdentities)
       : ConnectionIO[ReservationEstimate] =
     sql"""
-      SELECT ${countTargets(title, fr"UNION ALL SELECT s.id, m.id")}
+      SELECT ${countTargets(title, fr"UNION ALL SELECT s.id, m.id")},
+        ${PostgresMatchInsightReservation.pending(fr"c.game_title_id")},
+        EXISTS (SELECT 1 FROM series_insight_batches b
+          WHERE b.game_title_id = $title AND b.status IN ('preparing','running'))
       FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
       JOIN series_insight_controls c ON c.game_title_id = s.game_title_id
       WHERE s.game_title_id = $title AND c.ocr_enabled AND c.config_key = $ConfigKey
@@ -72,9 +75,10 @@ private[postgres] object PostgresSeriesInsightOverview:
         AND ${PostgresInsightMaps.supportsMatches(fr"$title")}
         AND s.id = ${ids.lookup(Entity.SeasonMasters, scope.seasonMasterId.map(_.value))}
         AND m.id = ${ids.lookup(Entity.MapMasters, scope.mapMasterId.map(_.value))}
-    """.query[Int].option.map {
-      case Some(n) => ReservationEstimate(true, n, MaxTargetMicros * n)
-      case None => ReservationEstimate(false, 0, 0L)
+    """.query[(Int, Boolean, Boolean)].option.map {
+      case Some((n, pending, generating)) =>
+        ReservationEstimate(true, n, MaxTargetMicros * n, pending, generating)
+      case None => ReservationEstimate.unavailable
     }
 
   // A preview includes the unconfirmed pair. A pending recalculation uses the committed matches.

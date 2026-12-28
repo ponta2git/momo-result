@@ -34,7 +34,16 @@ object SeriesInsight:
       confirmedMaxMicros: Long,
       confirmRebuild: Boolean,
   )
-  final case class ReservationEstimate(available: Boolean, targets: Int, maxMicros: Long)
+  final case class ReservationEstimate(
+      available: Boolean,
+      targets: Int,
+      maxMicros: Long,
+      pendingReservation: Boolean,
+      generating: Boolean,
+  )
+  object ReservationEstimate:
+    val unavailable =
+      ReservationEstimate(false, 0, 0L, pendingReservation = false, generating = false)
   final case class Accepted(requestId: String, status: String)
   final case class Budget(
       month: String,

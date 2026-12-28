@@ -1371,7 +1371,7 @@ export interface components {
             matchNoInEvent: number;
             createdAt: string;
             /** @enum {string} */
-            insightReservation?: "reserved" | "unavailable";
+            insightReservation?: "reserved" | "included" | "unavailable";
         };
         /** CorrectAchievementClaimRequest */
         CorrectAchievementClaimRequest: {
@@ -4757,6 +4757,8 @@ export interface components {
             targets: number;
             /** Format: int64 */
             maxMicros: number;
+            pendingReservation: boolean;
+            generating: boolean;
         };
         /** SeriesInsightSettlementPage */
         SeriesInsightSettlementPage: {

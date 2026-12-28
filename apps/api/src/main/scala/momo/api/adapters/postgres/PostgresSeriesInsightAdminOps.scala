@@ -81,7 +81,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       installed <- EitherT.liftF(PostgresInsightSchema.available)
       estimate <- EitherT.liftF(
         if installed && row.supported then PostgresSeriesInsightOverview.preview(row.id, scope)
-        else ReservationEstimate(false, 0, 0L).pure[ConnectionIO]
+        else ReservationEstimate.unavailable.pure[ConnectionIO]
       )
     yield estimate).value
 

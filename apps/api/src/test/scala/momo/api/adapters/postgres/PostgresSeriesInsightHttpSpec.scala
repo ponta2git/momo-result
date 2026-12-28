@@ -67,7 +67,9 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
             Json.obj(
               "available" -> Json.True,
               "targets" -> Json.fromInt(36),
-              "maxMicros" -> Json.fromLong(5040000L)
+              "maxMicros" -> Json.fromLong(5040000L),
+              "pendingReservation" -> Json.False,
+              "generating" -> Json.False
             )
           )
           current <- app.expectOk[Json](readGet(view, operator.value))

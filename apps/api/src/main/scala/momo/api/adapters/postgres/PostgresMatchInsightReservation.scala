@@ -2,7 +2,7 @@ package momo.api.adapters.postgres
 
 import cats.MonadThrow
 import cats.syntax.all.*
-import org.typelevel.doobie.ConnectionIO
+import org.typelevel.doobie.{ConnectionIO, Fragment}
 import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
@@ -14,6 +14,24 @@ import momo.api.repositories.{InsightReservationStatus, OcrInsightReservation}
 /** Called only inside draft confirmation, after the ordinary analysis requests are recorded. */
 private[postgres] object PostgresMatchInsightReservation:
   import InsightReservationStatus.*
+
+  // A ready request already belongs to an earlier publication. A manual quote may
+  // require reconfirmation if this game adds a scope, so only promise OCR coverage.
+  def pending(title: Fragment): Fragment = fr"""EXISTS (
+    SELECT 1 FROM series_insight_requests i
+    WHERE i.game_title_id = $title AND i.operation = 'ocr' AND i.status = 'waiting'
+  )"""
+
+  // Recheck under the title lock acquired by enqueueMatchRequests. A preview can become
+  // stale before confirmation, and an unchecked box must never create a new reservation.
+  def included(record: MatchRecord)(using ids: PostgresIdentities): ConnectionIO[Boolean] =
+    PostgresInsightSchema.available.flatMap {
+      case false => false.pure[ConnectionIO]
+      case true =>
+        sql"SELECT ${pending(ids.lookup(Entity.GameTitles, record.gameTitleId.value))}".query[
+          Boolean
+        ].unique
+    }
 
   def reserve(
       record: MatchRecord,

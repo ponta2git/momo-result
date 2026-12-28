@@ -20,6 +20,10 @@ const fn invalid(field: &'static str, code: &'static str) -> Rejection {
     Rejection { field, code }
 }
 
+fn paired(id: &str) -> bool {
+    id.starts_with(['X', 'Y', 'Z'])
+}
+
 // Keep the follow-up test on the exact same population and split. In
 // particular, finishing ahead of one opponent is not the podium split.
 fn follow_up(id: &str, source: &Source) -> String {
@@ -50,7 +54,7 @@ fn follow_up(id: &str, source: &Source) -> String {
         return format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。");
     };
     let measure = metric.label();
-    let paired = id.starts_with(['X', 'Y', 'Z']);
+    let paired = paired(id);
     let review = match source.input.get("reason").and_then(Value::as_str) {
         Some("slice") => "全体と差の向きが逆になった内訳でも、同じ比較をやり直します。",
         Some("within" | "no_event") => "同じ開催内に両方の群がそろったときの向きを見ます。",
@@ -61,17 +65,20 @@ fn follow_up(id: &str, source: &Source) -> String {
         Some("small" | "missing") => "まず両方の群に試合が増えたかを見ます。",
         _ => "",
     };
-    if paired {
-        return format!(
-            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。{review}"
-        );
-    }
-    let mut check = format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。");
+    let mut check = if paired {
+        format!(
+            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。"
+        )
+    } else {
+        format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。")
+    };
     check.push_str(review);
-    if matches!(id, "P-S" | "N-S") && source.usage == EvidenceUse::Action {
-        check.push_str(
-            "補足として、到着の有無で分けた両方の群で、売り場への停車別に入賞と下位の割合も確認します。",
-        );
+    if metric == Metric::Shop && source.usage == EvidenceUse::Action {
+        check.push_str(match id {
+            "H2" | "N-S" => "補足として、到着した試合でも同じように停車回数を比べます。",
+            "H7" => "補足として、到着しなかった試合でも同じように停車回数を比べます。",
+            _ => "補足として、到着の有無でさらに分けても、停車回数の差が同じ向きか確かめます。",
+        });
     }
     check
 }

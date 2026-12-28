@@ -241,6 +241,7 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     assert_eq!(remaining.get("actions"), personal.get("actions"));
     assert!(prose(&paired, "check")?.contains("同じ相手"));
     assert!(prose(&paired, "check")?.contains("変化幅"));
+    assert!(prose(&paired, "check")?.contains("到着の有無"));
     assert!(!prose(&remaining, "check")?.contains("同じ相手"));
     assert_ne!(paired.get("reasoning"), remaining.get("reasoning"));
     let stationary = player(&original, 1)?;

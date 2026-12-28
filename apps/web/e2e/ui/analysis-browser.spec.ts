@@ -115,9 +115,9 @@ test("distinguishes priorities from board conditions and restores the exact acti
   ).toBeVisible();
   await expect(tradeoff.getByRole("heading", { name: "優勝を狙う" })).toBeVisible();
   await expect(tradeoff.getByRole("heading", { name: "下位を避ける" })).toBeVisible();
-  await expect(tradeoff.getByText("引き受けるリスク")).toHaveCount(2);
+  await expect(tradeoff.getByText("譲る機会・リスク")).toHaveCount(2);
   await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
-  await expect(tradeoff.getByText("手を変える目安")).toHaveCount(2);
+  await expect(tradeoff.getByText("手を見直す目安")).toHaveCount(2);
   const evidence = review.getByRole("button", { name: "根拠と反例" });
   await evidence.click();
   const summary = page.getByRole("dialog", { name: "根拠と反例" });
@@ -157,13 +157,21 @@ test("distinguishes priorities from board conditions and restores the exact acti
   const question = "カードを使うと、相手の手番より先に目的地へ届きそうですか？";
   await expect(branches.getByRole("heading", { name: question })).toBeVisible();
   await expect(review.getByText(question)).toHaveCount(1);
-  await expect(branches.getByText("手を変える目安")).toHaveCount(2);
-  const second = branches.getByRole("listitem").filter({ hasText: "使っても先着は難しい" });
-  await expect(second.getByText("相手が遠回りしたら、先着できるか考え直します。")).toBeVisible();
-  const hand = second.getByRole("button", { name: /カードを残して赤マスを避ける/u });
+  const first = branches.getByRole("listitem").filter({ hasText: "相手も先着を狙えるとき" });
+  await expect(first.getByText(/売り場を見送り、移動カードで/u)).toBeVisible();
+  await expect(first.getByText("外すと次の移動手段が減ります。")).toBeVisible();
+  await expect(first.getByText(/競う相手が残れば直行を続け、全員が離れたら/u)).toBeVisible();
+  const second = branches.getByRole("listitem").filter({ hasText: "届きそうな相手がいないとき" });
+  await expect(second.getByText("相手に援助金を譲るかもしれません。")).toBeVisible();
+  await expect(second.getByText(/先着されそうで手持ちで届くなら/u)).toBeVisible();
+  const alternative = review.getByRole("button", { name: /別の見方/u });
+  await alternative.click();
+  await expect(review.getByText(/代わりのカードが残るなら/u)).toBeVisible();
+  const hand = second.getByRole("button", { name: /カードを残し、通常のサイコロ/u });
   await hand.press("Enter");
   await expect(hand).toHaveAttribute("aria-expanded", "true");
-  await expect(second.getByText("手を変える目安")).toHaveCount(1);
+  await expect(second.getByText("目的地に近い人と自分の位置を比べます。")).toBeVisible();
+  await expect(first.getByRole("button")).toHaveAttribute("aria-expanded", "false");
   const trigger = branches.getByRole("button", { name: "この手の根拠" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "この手の根拠" });
@@ -187,6 +195,8 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await expect(hand).toHaveAttribute("aria-expanded", "true");
+  await expect(alternative).toHaveAttribute("aria-expanded", "true");
+  await expect(review.getByText(/代わりのカードが残るなら/u)).toBeVisible();
   await expect(next).toHaveAttribute("aria-selected", "true");
 });
 

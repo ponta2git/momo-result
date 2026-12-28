@@ -155,7 +155,7 @@ describe("series analysis section navigation", () => {
       expect(router.state.location.hash).toBe("#review-member-member_ponta");
       // The router can publish its hash before React replaces the previous player's buttons.
       expect(await screen.findByRole("heading", { name: /ぽんたの次戦に向けて/u })).toBeVisible();
-      const alternative = screen.getByRole("button", { name: "別の見方" });
+      const alternative = screen.getByRole("button", { name: /別の見方/u });
       await user.click(alternative);
       expect(alternative).toHaveAttribute("aria-expanded", "true");
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
@@ -167,7 +167,7 @@ describe("series analysis section navigation", () => {
       await waitFor(() => expect(restored.getByRole("link", link)).toHaveFocus());
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.getByRole("button", { name: "根拠と反例" })).toHaveFocus());
-      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
         "aria-expanded",
         "true",
       );
@@ -192,7 +192,7 @@ describe("series analysis section navigation", () => {
       }
       expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
         "aria-expanded",
         "false",
       );

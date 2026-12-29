@@ -34,48 +34,68 @@ const switches = [
   ],
 ] as const;
 
+const descriptions = {
+  current:
+    "受付を止めても、受付済みの依頼は残ります。ただし、生成設定の版が変わると、旧版で受け付けた未開始の依頼は取り消されます。必要な分は改めて依頼してください。",
+  stopOnly:
+    "現在は停止のみ可能です。すべてのチェックを外して保存すると、受付・送信・表示が停止します。",
+  upgrade:
+    "チェックした項目を新版で有効にします。旧版で受け付けた未開始の依頼は取り消されます。生成中の未送信分も中止します。必要な分は改めて依頼してください。",
+  stop: "新版には切り替えず、受付・送信・表示をすべて停止します。",
+};
+
 export function InsightControlsDialog({
   controls,
   gameTitleId,
   gameTitleName,
-  supported,
+  mode,
   disabled,
   onSave,
 }: {
   controls: SeriesInsightControls;
   gameTitleId: string;
   gameTitleName: string;
-  supported: boolean;
+  mode: "current" | "upgrade" | "stopOnly";
   disabled: boolean;
   onSave: (request: SeriesInsightControlsRequest) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<SeriesInsightControls>();
   const stale = draft && draft.version !== controls.version;
   const changed = draft && switches.some(([key]) => controls[key] !== draft[key]);
+  const action =
+    mode === "upgrade" && draft && switches.every(([key]) => !draft[key]) ? "stop" : mode;
+  const cannotSave = disabled || stale || (!changed && action !== "upgrade");
   return (
     <AlertDialog
       title={`考察の設定（${gameTitleName}）`}
-      description={
-        supported
-          ? "受付を止めても、受付済みの依頼は残ります。ただし、生成設定の版が変わると、旧版で受け付けた未開始の依頼は取り消されます。必要な分は改めて依頼してください。"
-          : "現在は停止のみ可能です。すべてのチェックを外して保存し、設定を再開できる場合は必要な項目を選んでもう一度保存してください。"
-      }
+      description={descriptions[action]}
       open={Boolean(draft)}
       onOpenChange={(open) => setDraft(open ? controls : undefined)}
-      confirmDisabled={disabled || !changed || stale}
-      confirmLabel="設定を保存"
+      confirmDisabled={cannotSave}
+      confirmLabel={
+        action === "upgrade"
+          ? "新版で有効にする"
+          : action === "stop"
+            ? "すべて停止する"
+            : "設定を保存"
+      }
       pendingLabel="設定を保存中"
       tone="primary"
       trigger={
         <Button disabled={disabled} icon={<Settings />} size="sm" variant="secondary">
-          受付・送信・表示の設定
+          {mode === "upgrade" ? "新版の設定を確認" : "受付・送信・表示の設定"}
         </Button>
       }
       formatError={formatInsightCommandError}
       onConfirm={async () => {
-        if (!draft || disabled || stale || !changed) return;
+        if (!draft || cannotSave) return;
         const { version, ...flags } = draft;
-        await onSave({ gameTitleId, ...flags, ...(version ? { expectedVersion: version } : {}) });
+        await onSave({
+          gameTitleId,
+          ...flags,
+          ...(version ? { expectedVersion: version } : {}),
+          ...(action === "upgrade" ? { confirmUpgrade: true } : {}),
+        });
       }}
     >
       {draft ? (
@@ -84,7 +104,7 @@ export function InsightControlsDialog({
             <CheckboxField
               key={key}
               checked={draft[key]}
-              disabled={disabled || stale || (!supported && !controls[key])}
+              disabled={disabled || stale || (mode === "stopOnly" && !controls[key])}
               description={description}
               label={label}
               onChange={(event) => setDraft({ ...draft, [key]: event.currentTarget.checked })}

@@ -94,6 +94,12 @@ const receipts = {
   waiting: "考察の生成を受け付けました。通常分析の公開後に生成対象を確定します。",
 };
 
+function controlsMode(data: SeriesInsightOverview | undefined) {
+  if (data?.supported) return "current";
+  if (!data?.controls.version) return undefined;
+  return data.upgradeAvailable ? "upgrade" : "stopOnly";
+}
+
 export function SeriesInsightAdministration({
   gameTitleId,
   gameTitleName,
@@ -105,8 +111,7 @@ export function SeriesInsightAdministration({
 }) {
   const state = useInsightAdministration(gameTitleId, active);
   const { data, admin } = state;
-  // A newer configuration can still be switched off by an administrator.
-  const canManage = data && (data.supported || data.controls.version !== undefined);
+  const mode = controlsMode(data);
   return (
     <section
       aria-label={`次戦の考察（${gameTitleName}）`}
@@ -117,17 +122,17 @@ export function SeriesInsightAdministration({
           次戦の考察（{gameTitleName}）
         </h2>
         <div className={inlineActionGroupClass}>
-          {data && canManage && admin ? (
+          {data && mode && admin ? (
             <InsightControlsDialog
               controls={data.controls}
               disabled={!state.canConfigure}
               gameTitleId={gameTitleId}
               gameTitleName={gameTitleName}
-              supported={data.supported}
+              mode={mode}
               onSave={(body) => state.submit({ kind: "configure", body })}
             />
           ) : null}
-          {canManage || state.error || state.refreshing ? (
+          {mode || state.error || state.refreshing ? (
             <Button
               icon={<RefreshCw />}
               disabled={state.refreshDisabled}
@@ -168,12 +173,22 @@ export function SeriesInsightAdministration({
             ) : null}
           </div>
         </>
+      ) : mode === "upgrade" ? (
+        <Notice tone="warning" title="考察の設定が旧版のため、受付・送信・表示を一時停止しています">
+          {admin
+            ? "「新版の設定を確認」から、チェックを変更せずにこれまでの設定を引き継げます。"
+            : "管理者に新版の設定を依頼してください。"}
+        </Notice>
+      ) : mode === "stopOnly" ? (
+        <Notice tone="warning" title="現在の考察の設定に対応していません">
+          {admin ? "設定の停止のみ可能です。" : "管理者に設定の確認を依頼してください。"}
+        </Notice>
       ) : data ? (
         <p className={cn(contentText.body, "text-pretty")}>
           この作品では現在、考察を利用できません。
         </p>
       ) : null}
-      {admin && canManage ? (
+      {admin && mode ? (
         <SeriesAnalysisSettlementPanel
           active={active}
           gameTitleId={gameTitleId}

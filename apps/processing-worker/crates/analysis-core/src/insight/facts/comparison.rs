@@ -1,7 +1,7 @@
 //! Compare group means without rounding the two means, their difference,
 //! or the two players' contributions before deciding their signs and order.
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 use super::{BAD, Map, MatchContext, Metric, Player, Record, Result};
 use crate::numeric::{exact_i64_as_f64, floor_i64};
@@ -158,12 +158,18 @@ impl Delta {
         2 * self.own.abs() >= self.denominator
     }
 
-    pub(super) const fn dominates(self) -> bool {
-        self.own.abs() > self.other.abs()
+    // The gap may grow even when both players' own averages drop.
+    // Use exact numerators for each direction and for the size comparison.
+    pub(super) fn directions(self) -> [Ordering; 2] {
+        [self.own.cmp(&0), self.other.cmp(&0)]
     }
 
-    pub(super) const fn unchanged(self) -> bool {
-        self.own == 0
+    pub(super) fn magnitude_order(self) -> Ordering {
+        self.own.abs().cmp(&self.other.abs())
+    }
+
+    pub(super) fn dominates(self) -> bool {
+        self.magnitude_order().is_gt()
     }
 
     #[expect(
@@ -355,16 +361,20 @@ impl Comparison {
         }
     }
 
-    pub(super) fn reversed(&self, small: bool) -> bool {
-        self.slices
-            .values()
-            .any(|split| split.small() == small && split.delta().is_some_and(Delta::negative))
+    pub(super) fn first_reversal(&self, small: bool) -> Option<Axis> {
+        let all = self.all.delta()?;
+        self.slices.iter().find_map(|(&axis, split)| {
+            let part = split.delta()?;
+            let reversed =
+                (all.positive() && part.negative()) || (all.negative() && part.positive());
+            (split.small() == small && reversed).then_some(axis)
+        })
     }
 
-    pub(super) fn dominance_lost(&self) -> bool {
-        self.slices
-            .values()
-            .any(|split| !split.small() && split.delta().is_some_and(|value| !value.dominates()))
+    pub(super) fn first_lost_dominance(&self) -> Option<Axis> {
+        self.slices.iter().find_map(|(&axis, split)| {
+            (!split.small() && split.delta().is_some_and(|d| !d.dominates())).then_some(axis)
+        })
     }
 
     pub(super) fn explain(
@@ -376,8 +386,10 @@ impl Comparison {
     ) {
         let unit = metric.unit();
         let sign = match metric {
-            Metric::Revenue | Metric::Minus => "小さいほど良いので引く順は逆です。",
-            Metric::Destination | Metric::Shop => "前の群から後の群を引きます。",
+            Metric::Revenue => "順位が上なら＋、下なら−",
+            Metric::Minus => "停車が少なければ＋、多ければ−",
+            Metric::Destination => "到着が多ければ＋、少なければ−",
+            Metric::Shop => "停車が多ければ＋、少なければ−",
         };
         fields.insert("within".into(), json!(self.within.counts()));
         fields.insert("omit".into(), json!(self.omit.counts()));
@@ -388,16 +400,11 @@ impl Comparison {
                 let [u, v] = delta.parts();
                 fields.insert("parts".into(), json!([u, v]));
                 let [u, v] = [u, v].map(signed);
-                let attribution = if delta.unchanged() {
-                    "本人の平均は変わっていません。"
-                } else if delta.dominates() {
-                    "丸め前の値では本人側の変化幅が大きいです。"
-                } else {
-                    "丸め前の値では本人側の変化幅は相手以下です。"
-                };
-                detail.push(format!("上位と下位で比べた平均の変化は、本人{u}{unit}、相手{v}{unit}、本人から相手を引くと{difference}{unit}です。{sign}{attribution}"));
+                detail.push(format!("一人ずつ下位の試合と比べます。上位の試合で{sign}とすると、本人は{u}{unit}、相手は{v}{unit}です。上位の平均差から下位の平均差を引くと{difference}{unit}です。"));
             } else {
-                detail.push(format!("本人の平均の差は{difference}{unit}です。{sign}"));
+                detail.push(format!(
+                    "表の上の行で{sign}として、平均の差は{difference}{unit}です。"
+                ));
                 let check = |label, signs: Signs| {
                     let [positive, tied, negative, missing] = signs.counts();
                     format!(
@@ -507,8 +514,13 @@ impl Comparison {
         }
         fields.insert("slices".into(), json!(examples));
         if !breakdown.is_empty() {
+            let order = if paired {
+                "戦数は上位／下位の順です。数値は上位の平均差から下位の平均差を引いた値、括弧内は一人ずつ比べた値です。"
+            } else {
+                ""
+            };
             detail.push(format!(
-                "東西・シーズン・番手・開催内の試合順を別々に点検しました。内訳の例は{}です。",
+                "東西・シーズン・番手・開催内の試合順を別々に点検しました。{order}内訳の例は{}です。",
                 breakdown.join("、")
             ));
         }
@@ -536,7 +548,7 @@ impl Comparison {
 
     pub(super) fn supports_personal(&self) -> bool {
         self.omit.always_positive()
-            && !self.reversed(true)
+            && self.first_reversal(true).is_none()
             && self
                 .slices
                 .iter()
@@ -588,9 +600,11 @@ impl Audit {
         match (reversed, self.opponent) {
             (0, 0) => None,
             (n, 0) => Some(format!("{axis}で全体と逆の差が{n}区分")),
-            (0, n) => Some(format!("{axis}で本人側の変化幅が相手以下の区分が{n}件")),
+            (0, n) => Some(format!(
+                "{axis}で本人の平均の違いが相手と同じか、より小さい区分が{n}件"
+            )),
             (n, m) => Some(format!(
-                "{axis}で全体と逆の差が{n}区分、本人側の変化幅が相手以下の区分が{m}件"
+                "{axis}で全体と逆の差が{n}区分、本人の平均の違いが相手と同じか、より小さい区分が{m}件"
             )),
         }
     }

@@ -131,7 +131,12 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
     seedSeason *> configure *>
       request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
 
-  test("v2 successes retain their charge but cannot be reused or shown as current or previous"):
+  List("review-insight-v2", "review-insight-v4", "review-insight-v5").foreach { previous =>
+    test(s"$previous successes keep their charge but cannot be reused or shown after upgrade"):
+      previousReadings(previous)
+  }
+
+  private def previousReadings(previous: String): IO[Unit] =
     withLedger {
       httpAppResource("insight-upgrade").use { app =>
         def overview =
@@ -145,7 +150,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           _ <- seedSeason *> configure
           id <- request(rebuild = false)
           rejected <- request(rebuild = false)
-          _ <- useConfig("review-insight-v2")
+          _ <- useConfig(previous)
           _ <- succeed(id, PostgresSeriesReviewExamples.proposal)
           _ <- rejectEstimate(rejected)
           old <- overview

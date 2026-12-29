@@ -3,6 +3,8 @@
     reason = "test setup propagates fixture errors while assertions identify the failing public contract"
 )]
 
+mod knowledge;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -455,14 +457,14 @@ fn s5_directed_comparison_is_bound_to_one_verified_decision() -> Result<(), Prep
         Some(&json!("ハルとの目的地到着回数の差"))
     );
     assert_eq!(citation.get("unit"), Some(&json!("差（回）")));
-    assert!(
-        citation
-            .get("comparison")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("本人−相手")
-                && s.contains("同じ開催内")
-                && s.contains("開催を一つずつ除いて"))
-    );
+    let (summary, detail) = citation
+        .get("comparison")
+        .and_then(Value::as_str)
+        .and_then(|text| text.split_once("\n\n"))
+        .ok_or(PrepareError::Evidence)?;
+    assert!(summary.contains("最終順位") && summary.contains("多ければ＋"));
+    assert!(!summary.contains("開催"));
+    assert!(detail.contains("同じ開催内") && detail.contains("開催を一つずつ除いて"));
     assert!(
         reading
             .answer
@@ -626,6 +628,14 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
         assert_eq!(result.answer.get("status"), Some(&json!("hold")));
         assert_eq!(result.answer.get("holdRefs"), Some(&json!([id])));
         assert!(result.answer.get("actions").is_none());
+        if id == "H5" {
+            let check = result
+                .answer
+                .get("check")
+                .and_then(Value::as_str)
+                .ok_or(PrepareError::Evidence)?;
+            assert!(check.contains("銀次") && check.contains("入賞") && check.contains("下位"));
+        }
     }
     assert!(
         held.validate(held.binding(), &json!({"ref":"fake"}))
@@ -738,7 +748,15 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             assert!(text("/observation").contains(metric));
             assert!(text("/check").contains(metric) && text("/check").contains("優勝を逃した"));
             assert!(text("/actions/0/goal").contains("優勝"));
-            assert!(text("/actions/0/when").contains("手番も残り"));
+            let when = text("/actions/0/when");
+            if shop || layout == "tradeoff" {
+                assert!(when.contains("手番も残り"));
+            } else {
+                // Avoiding a pointless expense can also be the last move.
+                // A shortcut only pays off if we still get a chance to arrive.
+                assert!(when.contains("最終手番で近づくだけ"));
+                assert!(text("/actions/0/switch").contains("次に先着を争え"));
+            }
             if layout != "single" {
                 assert!(text("/actions/1/goal").contains("下位"));
                 assert_eq!(

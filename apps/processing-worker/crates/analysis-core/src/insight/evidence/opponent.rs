@@ -19,44 +19,146 @@ fn signs(value: &Value) -> Result<[u64; 4]> {
 
 // Both distributions describe the sign of the difference of the two
 // mean gaps. Only non-missing observations belong in a denominator.
-fn directions([positive, tied, negative, missing]: [u64; 4], reversed: bool) -> Result<String> {
-    let (same, opposite) = if reversed {
-        (negative, positive)
-    } else {
-        (positive, negative)
-    };
-    let compared = same
+fn directions([positive, tied, negative, missing]: [u64; 4]) -> Result<String> {
+    let compared = positive
         .checked_add(tied)
-        .and_then(|n| n.checked_add(opposite))
+        .and_then(|n| n.checked_add(negative))
         .ok_or(BAD)?;
     Ok(if compared == 0 {
         format!("全{missing}件で比較できませんでした。")
-    } else if same == compared && missing == 0 {
-        format!("全{compared}件で差の向きが全体と同じでした。")
+    } else if missing == 0 && (positive == compared || negative == compared) {
+        let group = if positive == compared {
+            "上位"
+        } else {
+            "下位"
+        };
+        format!("全{compared}件で{group}の試合のほうが平均差は大きくなりました。")
     } else {
         let unavailable = if missing == 0 {
             String::new()
         } else {
-            format!("ほかに比較できないケースが{missing}件ありました。")
+            format!("ほか{missing}件は比較できませんでした。")
         };
         format!(
-            "比較できた{compared}件のうち、全体と同じ向きが{same}件、差なしが{tied}件、逆向きが{opposite}件でした。{unavailable}"
+            "比較できた{compared}件のうち、平均差が上位の試合で大きいのが{positive}件、同じが{tied}件、下位の試合で大きいのが{negative}件でした。{unavailable}"
         )
     })
 }
 
 fn event_summary(contrast: Option<f64>, within: [u64; 4], omit: [u64; 4]) -> Result<String> {
     let Some(delta) = contrast else {
-        return Ok("両方の群がそろわず、平均差を比較できません。".into());
+        return Ok("上位と下位の試合がそろわず、平均差を比較できません。".into());
     };
     if delta == 0.0 {
-        return Ok("両群の平均差は同じでした。".into());
+        return Ok("上位と下位の試合で、平均差は同じでした。".into());
     }
-    let local = directions(within, delta < 0.0)?;
-    let removed = directions(omit, delta < 0.0)?;
+    let local = directions(within)?;
+    let removed = directions(omit)?;
     Ok(format!(
         "同じ開催内で比べると、{local}\n開催を一つずつ除いて残りの試合で比べると、{removed}"
     ))
+}
+
+// The same pair of gaps can reflect a change in either player's mean.
+// These four means are checked against the records by Group::agrees_with.
+fn averages(group: &Value) -> Result<Option<[f64; 2]>> {
+    match (
+        number(group, "subjectMean")?,
+        number(group, "opponentMean")?,
+    ) {
+        (Some(own), Some(other)) => Ok(Some([own, other])),
+        (None, None) => Ok(None),
+        _ => Err(BAD),
+    }
+}
+
+// Use extra precision only if rounding could hide the difference between
+// players, between groups or between the sizes of their changes. This
+// affects presentation only; the decisions use the exact integer sums.
+fn precision([own, other]: [f64; 2], [own_below, other_below]: [f64; 2]) -> usize {
+    // Equal changes can differ by a few ulps after subtracting four
+    // rounded means (e.g. 4/3 and 10/3 against 7/3). Bound cancellation
+    // by the input magnitudes, never by a minimum size of a real trend.
+    let change_gap = (own - own_below).abs() - (other - other_below).abs();
+    let roundoff = 2.0 * f64::EPSILON * (own + other + own_below + other_below);
+    let margins = [
+        own,
+        other,
+        own_below,
+        other_below,
+        own - other,
+        own_below - other_below,
+        own - own_below,
+        other - other_below,
+        if change_gap.abs() <= roundoff {
+            0.0
+        } else {
+            change_gap
+        },
+    ];
+    let mut step = 0.01;
+    for digits in 2..9 {
+        if margins.iter().all(|n| *n == 0.0 || n.abs() >= 2.0 * step) {
+            return digits;
+        }
+        step *= 0.1;
+    }
+    9
+}
+
+fn comparison(
+    metric: Metric,
+    ahead: &Value,
+    behind: &Value,
+    row: &Value,
+    contrast: Option<f64>,
+) -> Result<String> {
+    let meaning = match metric {
+        Metric::Revenue => "本人の物件収益順位が相手より上なら＋、下なら−です。",
+        Metric::Minus => "本人のマイナス駅への停車が相手より少なければ＋、多ければ−です。",
+        Metric::Destination => "本人の目的地への到着が相手より多ければ＋、少なければ−です。",
+        Metric::Shop => "本人のカード売り場への停車が相手より多ければ＋、少なければ−です。",
+    };
+    let mut lines = vec![format!(
+        "上位・下位は、相手と比べた本人の最終順位です。{meaning}"
+    )];
+    let upper = averages(ahead)?;
+    let lower = averages(behind)?;
+    let digits = match (upper, lower) {
+        (Some(a), Some(b)) => precision(a, b),
+        (Some(a), None) | (None, Some(a)) => precision(a, a),
+        (None, None) => 2,
+    };
+    let unit = metric.unit();
+    for (label, values) in [("上位", upper), ("下位", lower)] {
+        if let Some([own, other]) = values {
+            lines.push(format!(
+                "{label}の平均は本人が{own:.digits$}{unit}、相手が{other:.digits$}{unit}です。"
+            ));
+        }
+    }
+    if number(ahead, "gapMean")?.is_some_and(|n| n < 0.0)
+        && number(behind, "gapMean")?.is_some_and(|n| n < 0.0)
+    {
+        lines.push("平均差がともにマイナスのときは、ゼロに近いほうが大きい値です。".into());
+    }
+    let within = signs(row.get("within").ok_or(BAD)?)?;
+    let omit = signs(row.get("omit").ok_or(BAD)?)?;
+    // Only the per-event counts belong behind the disclosure boundary.
+    if digits > 2
+        || [upper, lower]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|n| (100.0 * n).fract() != 0.0)
+    {
+        lines.push("差は平均を丸める前に計算します。".into());
+    }
+    if contrast.is_some_and(|delta| delta != 0.0) {
+        lines.push(String::new());
+    }
+    lines.push(event_summary(contrast, within, omit)?);
+    Ok(lines.join("\n"))
 }
 
 struct Comparison<'a> {
@@ -94,17 +196,8 @@ impl Comparison<'_> {
             examples.pair(row.get(pro), "support", reversed)?;
             examples.pair(row.get(con), "counter", reversed)?;
         }
-        let within = signs(row.get("within").ok_or(BAD)?)?;
-        let omit = signs(row.get("omit").ok_or(BAD)?)?;
-        let difference = match metric {
-            Metric::Revenue | Metric::Minus => "相手−本人",
-            Metric::Destination | Metric::Shop => "本人−相手",
-        };
         let label = format!("{}との{}の差", self.display, metric.label());
-        let events = event_summary(contrast, within, omit)?;
-        let comparison = format!(
-            "相手より上位の試合と下位の試合で、差（{difference}）の平均を比べます。\n{events}"
-        );
+        let comparison = comparison(metric, ahead, behind, row, contrast)?;
         let groups=[("相手より上位",ahead),("相手より下位",behind)].map(|(group_label,g)|{
             json!({"label":group_label,"count":g.get("matchCount").and_then(Value::as_u64),"mean":g.get("gapMean").and_then(Value::as_f64)})
         });
@@ -158,29 +251,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rounding_does_not_hide_small_differences_or_swap_attribution() {
+        assert!(precision([0.001, 0.001], [0.001, 0.001]) >= 3);
+        let events = json!({"positive":1, "zero":0, "negative":0, "unavailable":0});
+        let row = json!({"within":events, "omit":events});
+        let group = |own: f64, other: f64| {
+            json!({
+                "subjectMean": own, "opponentMean": other, "gapMean": own - other
+            })
+        };
+        // To two places the upper mean looks the same as the lower, or
+        // the two players appear to have changed by exactly the same amount.
+        for (upper, lower, contrast, expected) in [
+            (group(1.003, 2.0), group(1.0, 2.0), 0.003, "1.003回"),
+            (group(2.003, 1.0), group(1.0, 2.0), 2.003, "2.003回"),
+        ] {
+            assert!(
+                comparison(Metric::Shop, &upper, &lower, &row, Some(contrast)).is_ok_and(|text| {
+                    text.split_once("\n\n").is_some_and(|(summary, detail)| {
+                        summary.contains(expected)
+                            && !detail.contains(expected)
+                            && summary.contains("丸める前")
+                    })
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn equal_changes_in_thirds_do_not_show_spurious_decimal_places() {
+        let upper = [4.0 / 3.0, 10.0 / 3.0];
+        let lower = [7.0 / 3.0; 2];
+        assert_eq!(precision(upper, lower), 2);
+        assert_eq!(precision(lower, upper), 2);
+        assert!(precision(upper, [lower[0], lower[1] + 1e-7]) >= 7);
+    }
+
+    #[test]
     fn event_counts_keep_each_opponent_and_each_test_separate() {
         let omit = [9, 0, 0, 0];
-        for (within, expected) in [
-            (
-                [4, 1, 1, 3],
-                "比較できた6件のうち、全体と同じ向きが4件、差なしが1件、逆向きが1件",
-            ),
-            (
-                [3, 2, 2, 2],
-                "比較できた7件のうち、全体と同じ向きが3件、差なしが2件、逆向きが2件",
-            ),
-        ] {
-            assert!(event_summary(Some(0.25), within, omit).is_ok_and(|s| {
-                s.contains(expected) && s.ends_with("全9件で差の向きが全体と同じでした。")
-            }));
+        for within in [[4, 1, 1, 3], [3, 2, 2, 2]] {
+            // Even a negative pooled contrast must not swap the two
+            // groups when describing a particular set of event counts.
+            for contrast in [0.25, -0.25] {
+                assert!(event_summary(Some(contrast), within, omit).is_ok_and(|s| {
+                    let [upper, equal, lower, missing] = within;
+                    s.contains(&format!("比較できた{}件", 9 - missing))
+                        && s.contains(&format!("上位の試合で大きいのが{upper}件"))
+                        && s.contains(&format!("同じが{equal}件"))
+                        && s.contains(&format!("下位の試合で大きいのが{lower}件"))
+                        && s.contains(&format!("ほか{missing}件"))
+                        && s.contains("全9件で上位")
+                }));
+            }
         }
-        assert!(
-            event_summary(Some(-0.25), [1, 0, 2, 1], [0, 0, 4, 0]).is_ok_and(|s| s
-                .contains("全体と同じ向きが2件")
-                && s.contains("逆向きが1件")
-                && s.contains("比較できないケースが1件")
-                && s.contains("全4件で差の向きが全体と同じ"))
-        );
+        assert!(directions([0, 0, 4, 0]).is_ok_and(|s| s.contains("全4件で下位")));
     }
 
     #[test]

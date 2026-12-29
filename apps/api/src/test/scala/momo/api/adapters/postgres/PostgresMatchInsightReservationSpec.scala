@@ -170,7 +170,7 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
         _ = assume(migrated, "Requires the momo-db insight ledger migrations")
         first <- draft(title, 1, true)
         _ <- save(app, first, fresh)
-        _ <- sql"""UPDATE series_insight_controls SET config_key = 'review-insight-v2'
+        _ <- sql"""UPDATE series_insight_controls SET config_key = 'review-insight-v4'
           WHERE game_title_id = ${title.id}""".update.run.transact(transactor)
         next <- draft(title, 2, true)
         receipt <- save(app, next.mapObject(_.remove("reserveInsight")), fresh)

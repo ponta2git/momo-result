@@ -57,10 +57,10 @@ fn event_summary(row: &Value, selected: &Value, group: &str) -> Result<String> {
     // whether a change was a tie, a reversal or a missing group.
     let across = match name(row, "eventSupport")? {
         "consistent" => {
-            "開催を一つずつ除いても、全試合と比べた成績の差と、両群の指標の平均差は、どちらも向きが変わりませんでした。"
+            "開催を一つずつ外しても、全試合と比べた成績の良し悪しも、どちらの群で指標の平均が高いかも変わりませんでした。"
         }
         "event_dependent" => {
-            "開催を一つずつ除くと、成績と指標の両方で差の向きが保たれるとは確認できませんでした。"
+            "開催を一つずつ外すと、成績と指標の両方で同じ結果になるとは確認できませんでした。"
         }
         "small_group" => "少ない側が1戦だけのため、参考値です。",
         _ => return Err(BAD),
@@ -102,7 +102,7 @@ fn describe(
     Ok(if let (Some(m), Some(choice)) = (metric, selected) {
         let events = event_summary(row, choice, group)?;
         format!(
-            "この条件に該当する試合で、{}の平均を比べます。\n{events}",
+            "この条件に該当する試合で、{}の平均を比べます。\n\n{events}",
             m.label()
         )
     } else if has_groups {
@@ -249,8 +249,8 @@ mod tests {
         assert!(summary(5, "consistent").is_ok_and(|s| {
             s.contains("入賞側が優位な組が多いのは2開催、逆は0開催、同数は1開催")
                 && s.contains("ほかの2開催は片方の群だけ")
-                && s.contains("開催を一つずつ除いても")
-                && s.contains("どちらも向きが変わりません")
+                && s.contains("開催を一つずつ外しても")
+                && s.contains("どちらの群で指標の平均が高いかも変わりません")
         }));
         assert!(summary(3, "event_dependent").is_ok_and(|s| {
             s.contains("確認できませんでした") && !s.contains("差がなくな") && !s.contains("ほかの")

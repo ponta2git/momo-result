@@ -12,6 +12,7 @@ import {
 import type { SeriesComparisonAggregate } from "@/shared/api/seriesAnalysis";
 import { formatSeriesMatchIndex } from "@/shared/domain/matchLabels";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
+import { cn } from "@/shared/ui/cn";
 import { contentText } from "@/shared/ui/typography";
 
 export function AssetRevenueHistograms({
@@ -76,7 +77,10 @@ export function RevenueConversionMatrices({
       <div className="grid gap-4 lg:grid-cols-2">
         {entries.map((entry) => {
           return (
-            <article className={memberChartCardClass} key={entry.memberId}>
+            <article
+              className={cn(memberChartCardClass, "max-sm:rounded-none max-sm:border-0 max-sm:p-0")}
+              key={entry.memberId}
+            >
               <h3 className={contentText.heading}>
                 <MemberSequenceLabel memberId={entry.memberId}>
                   {entry.displayName}

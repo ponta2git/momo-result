@@ -1,6 +1,6 @@
 //! A response selects a complete, locally bound decision. It cannot introduce
 //! independent prose, numbers, evidence links, subjects or action rationales.
-use super::{EvidenceUse, Metric, Prepared, Reading, Rejection};
+use super::{EvidenceUse, Metric, Prepared, Reading, Rejection, Source, knowledge};
 use serde_json::{Value, json};
 
 mod decision;
@@ -20,18 +20,13 @@ const fn invalid(field: &'static str, code: &'static str) -> Rejection {
     Rejection { field, code }
 }
 
+fn paired(id: &str) -> bool {
+    id.starts_with(['X', 'Y', 'Z'])
+}
+
 // Keep the follow-up test on the exact same population and split. In
 // particular, finishing ahead of one opponent is not the podium split.
-fn follow_up(id: &str, metric: Option<Metric>) -> String {
-    let Some(metric) = metric else {
-        return "次の開催後に、この条件に当てはまる試合の順位の内訳をもう一度確かめます。".into();
-    };
-    let measure = metric.label();
-    if id.starts_with(['X', 'Y', 'Z']) {
-        return format!(
-            "次の開催後も、同じ相手より上位の試合と下位の試合に分け、{measure}の平均が本人と相手でどう違うか比べます。"
-        );
-    }
+fn follow_up(id: &str, source: &Source) -> String {
     let games = match id {
         "H1" => "物件収益が上位だった試合",
         "H2" | "N-S" => "目的地に着かなかった試合",
@@ -48,10 +43,58 @@ fn follow_up(id: &str, metric: Option<Metric>) -> String {
     } else {
         "入賞したときと下位のとき"
     };
-    let mut check = format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。");
-    if matches!(id, "P-S" | "N-S") {
-        check
-            .push_str("到着した試合も含めて、売り場への停車の有無と優勝・下位の割合も確認します。");
+    let reason = source.input.get("reason").and_then(Value::as_str);
+    let Some(metric) = source.metric else {
+        return match reason {
+            Some("undefined") => {
+                "次の開催後は、番手別の平均順位から、最も苦戦した番手を一つに絞れるか確かめます。"
+                    .into()
+            }
+            Some("excluded") => {
+                let outcome = if id == "H1" {
+                    "優勝率"
+                } else {
+                    "平均順位"
+                };
+                format!(
+                    "次の開催後は、{games}と選択範囲全体で本人の{outcome}を比べます。{groups}で違いの出る指標があるかも見直します。"
+                )
+            }
+            _ => format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。"),
+        };
+    };
+    let measure = metric.label();
+    let paired = paired(id);
+    let review = match reason {
+        Some("slice") => "同じ内訳でも比べ、全体と結果が食い違う間は判断を保留します。",
+        Some("within" | "no_event") => "両方の試合がある開催に絞っても、同じ結果が続くかを見ます。",
+        Some("omit") => "開催を一つずつ外しても、同じ結果になるか確かめます。",
+        Some("attribution") if paired => {
+            "同じ内訳でも、本人と相手のどちらの平均が大きく変わるか見ます。"
+        }
+        Some("opponent") if paired => {
+            "本人の平均の違いが相手と同じか、それより小さい間は判断を保留します。"
+        }
+        Some("action") if paired => "本人の平均のほうが大きく変わるかも確かめます。",
+        Some("small" | "missing") => "まず両方の試合が増えたかを見ます。",
+        _ => "",
+    };
+    let mut check = if paired {
+        format!(
+            "次の開催後も、同じ相手より最終順位が上の試合と下の試合に分け、{measure}の平均を本人と相手で別々に比べます。"
+        )
+    } else {
+        format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。")
+    };
+    check.push_str(review);
+    if matches!(metric, Metric::Shop | Metric::Minus) && source.usage == EvidenceUse::Action {
+        check.push_str(match id {
+            "H2" | "N-S" => "到着した試合でも同じように停車回数を比べます。",
+            "H7" => "到着しなかった試合でも同じように停車回数を比べます。",
+            _ if paired && metric == Metric::Minus => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が少ないかを見ます。",
+            _ if paired => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が多いかを見ます。",
+            _ => "到着の有無でさらに分け、それぞれで同じように停車回数を比べます。",
+        });
     }
     check
 }
@@ -88,12 +131,14 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         }
         _ => return Err(invalid("presentation", "shape")),
     };
-    let check = follow_up(id, source.metric);
+    let check = follow_up(id, source);
     let answer = if source.usage == EvidenceUse::Action {
         let metric = source
             .metric
             .ok_or_else(|| invalid("ref", "missing_metric"))?;
-        decision::proposal(metric, id, &source.statement, hint, &check)
+        let guide = knowledge::selected(prepared, metric)
+            .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
+        decision::proposal(metric, guide, id, source, hint, &check)
     } else {
         if hint != "single" {
             return Err(invalid("presentation", "invalid_hold"));

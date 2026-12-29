@@ -120,6 +120,34 @@ async function setup({
 }
 
 describe("series analysis section navigation", () => {
+  it("opens the full-scope outcomes from a hold and restores the match, player and link on Back", async () => {
+    const user = userEvent.setup();
+    const scope =
+      "/analytics/series?gameTitleId=gt_momotetsu_2&seasonMasterId=season_current&mapMasterId=map_east&focusMatchId=match-12";
+    const player = "#review-member-member_akane_mami";
+    const router = await setup({ url: scope + player });
+    for (const [label, heading, hash] of [
+      ["物件収益と最終順位", "物件収益と最終順位", "#metric-revenue-outcome"],
+      ["目的地と順位", "目的地到着と順位", "#metric-destination-outcome"],
+    ] as const) {
+      const links = screen.getByRole("navigation", { name: "選択範囲の全試合を分析" });
+      expect(within(links).getAllByRole("link")).toHaveLength(2);
+      const link = within(links).getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", `${scope}&view=drivers${hash}`);
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("heading", { name: heading })).toHaveFocus());
+      expect(router.state.location.hash).toBe(hash);
+      await act(async () => router.navigate(-1));
+      await waitFor(() => expect(screen.getByRole("link", { name: label })).toHaveFocus());
+      expect(router.state.location.pathname + router.state.location.search).toBe(scope);
+      expect(router.state.location.hash).toBe(player);
+      expect(screen.getByRole("tab", { name: "あかねまみ" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
+  });
+
   it.each(["before", "after"])(
     "does not reopen a cancelled match when leaving %s arrival",
     async (when) => {
@@ -155,7 +183,7 @@ describe("series analysis section navigation", () => {
       expect(router.state.location.hash).toBe("#review-member-member_ponta");
       // The router can publish its hash before React replaces the previous player's buttons.
       expect(await screen.findByRole("heading", { name: /ぽんたの次戦に向けて/u })).toBeVisible();
-      const alternative = screen.getByRole("button", { name: "別の見方" });
+      const alternative = screen.getByRole("button", { name: /別の見方/u });
       await user.click(alternative);
       expect(alternative).toHaveAttribute("aria-expanded", "true");
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
@@ -167,7 +195,7 @@ describe("series analysis section navigation", () => {
       await waitFor(() => expect(restored.getByRole("link", link)).toHaveFocus());
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.getByRole("button", { name: "根拠と反例" })).toHaveFocus());
-      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
         "aria-expanded",
         "true",
       );
@@ -192,7 +220,7 @@ describe("series analysis section navigation", () => {
       }
       expect(await screen.findByRole("tabpanel", { name: "次戦に備える" })).toBeVisible();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "別の見方" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
         "aria-expanded",
         "false",
       );

@@ -773,7 +773,7 @@ describe("HeldEventsPage", () => {
       expect(router.state.location.search).toBe("?minMatchCount=2&sort=held_asc"),
     );
 
-    await user.click(await screen.findByRole("button", { name: "確定試合数 2試合以上 を解除" }));
+    await user.click(await findEnabledButton("確定試合数 2試合以上 を解除"));
     await waitFor(() => expect(router.state.location.search).toBe("?sort=held_asc"));
     expect(screen.queryByRole("list", { name: "適用中の条件" })).not.toBeInTheDocument();
   });

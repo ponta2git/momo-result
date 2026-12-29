@@ -5,6 +5,8 @@
 
 use crate::model::{AnalysisInput, IncidentCounts, PlayerMatchInput};
 
+mod g7;
+
 /// A balanced schedule. Each player rotates through the ranks and turns,
 /// with the two maps exchanged after the first four events.
 pub(in crate::insight) fn fixture(events: i32, games: i32) -> AnalysisInput {
@@ -55,6 +57,14 @@ fn source<'a>(p: &'a Prepared, key: &str) -> Test<&'a Source> {
     p.sources.get(key).ok_or_else(|| "missing source".into())
 }
 
+fn comparison_text(fact: &Source) -> Test<(&str, &str)> {
+    fact.citation
+        .get("comparison")
+        .and_then(Value::as_str)
+        .and_then(|text| text.split_once("\n\n"))
+        .ok_or_else(|| "missing comparison or disclosure boundary".into())
+}
+
 // These tests observe the worker's final permission and validated reading.
 // A hold can cite a non-actionable result, but never turn it into a proposal.
 fn assert_permission(p: &Prepared, id: &str, allowed: bool) -> Test {
@@ -97,6 +107,19 @@ fn schedule(only: Option<&str>) -> AnalysisInput {
     data
 }
 
+fn swap_first_two(data: &mut AnalysisInput) {
+    for row in &mut data.player_matches {
+        row.member_id = match row.member_id.as_str() {
+            "member-0" => "member-1".into(),
+            "member-1" => "member-0".into(),
+            _ => continue,
+        };
+    }
+    for row in &mut data.player_matches {
+        row.owner_member_id = "member-1".into();
+    }
+}
+
 #[test]
 fn s1_common_direction_and_specificity_follow_the_record() -> Test {
     let common = schedule(None);
@@ -116,16 +139,7 @@ fn s1_common_direction_and_specificity_follow_the_record() -> Test {
     let mut data = schedule(Some("member-0"));
     for owner in [0, 1] {
         if owner == 1 {
-            for row in &mut data.player_matches {
-                row.member_id = match row.member_id.as_str() {
-                    "member-0" => "member-1".into(),
-                    "member-1" => "member-0".into(),
-                    _ => continue,
-                };
-            }
-            for row in &mut data.player_matches {
-                row.owner_member_id = "member-1".into();
-            }
+            swap_first_two(&mut data);
         }
         for index in 0..4 {
             let selection = player(&data, index)?;
@@ -205,9 +219,15 @@ fn s2_removing_any_event_preserves_the_pooled_gap_but_each_map_reverses() -> Tes
             }
             if copies == 1 {
                 assert_eq!(fact.input.pointer("/axes/0/3"), Some(&json!(2)));
-                assert!(fact.statement.contains("逆向きの内訳"));
+                assert_eq!(fact.input.get("reason"), Some(&json!("weak")));
+                let (_, detail) = comparison_text(fact)?;
+                assert!(detail.contains("試合数の少ない東日本"));
+                assert!(!fact.statement.contains("逆"));
             } else {
                 assert_eq!(fact.input.get("reason"), Some(&json!("slice")));
+                let (all, east) = fact.statement.split_once("東日本").ok_or("missing area")?;
+                assert!(all.contains("本人は多め") && east.contains("本人は少なめ"));
+                assert!(all.contains("相手は同じ") && east.contains("相手は同じ"));
                 assert_eq!(fact.input.pointer("/axes/0/2"), Some(&json!(2)));
                 assert_permission(&selected, id, false)?;
             }
@@ -233,24 +253,332 @@ fn s3_opponent_change_missing_group_reference_and_tie_are_different() -> Test {
             } else {
                 1
             };
+            // Fewer arrivals and more minus stops have the very same
+            // oriented score. The raw observations must still differ.
+            row.incidents.minus_station = 2 - row.incidents.destination;
             ahead
         });
         let selection = player(&data, 0)?;
-        let source = source(&selection, "X-D")?;
-        assert_eq!(source.input.get("reason"), Some(&json!(reason)));
+        let arrival = source(&selection, "X-D")?;
+        assert_eq!(arrival.input.get("reason"), Some(&json!(reason)));
         assert_permission(&selection, "X-D", false)?;
+        let (summary, detail) = comparison_text(arrival)?;
+        assert_eq!(summary.contains("平均差を比較できません"), upper == 0);
+        assert_eq!(summary.contains("上位の平均は"), upper != 0);
+        assert_eq!(summary.contains("平均差は同じ"), tie);
+        assert!(!detail.contains("上位の平均は"));
         if reason == "opponent" {
-            assert_eq!(source.input.get("contrast"), Some(&json!(2.0)));
-            assert_eq!(source.input.get("parts"), Some(&json!([0.0, -2.0])));
-            assert_eq!(source.input.get("within"), Some(&json!([1, 0, 0, 2])));
-            assert!(
-                source
-                    .citation
-                    .get("comparison")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.contains("本人の平均は変わっていません"))
-            );
+            assert_eq!(arrival.input.get("contrast"), Some(&json!(2.0)));
+            assert_eq!(arrival.input.get("parts"), Some(&json!([0.0, -2.0])));
+            assert_eq!(arrival.input.get("within"), Some(&json!([1, 0, 0, 2])));
+            assert!(arrival.statement.contains("本人は同じ、相手は少なめ"));
+            assert!(summary.contains("本人が1.00回、相手が0.00回"));
+            assert!(summary.contains("本人が1.00回、相手が2.00回"));
+            assert!(!detail.contains("本人が1.00回"));
+            let minus = source(&selection, "X-M")?;
+            assert_eq!(minus.input.get("parts"), arrival.input.get("parts"));
+            assert!(minus.statement.contains("本人は同じ、相手は多め"));
         }
+    }
+    Ok(())
+}
+
+fn revenue_order(row: &mut PlayerMatchInput, [own, other, third, fourth]: [i32; 4]) {
+    let rank = match row.member_id.as_str() {
+        "member-0" => own,
+        "member-1" => other,
+        "member-2" => third,
+        _ => fourth,
+    };
+    row.revenue_man_yen = 500 - 100 * rank;
+}
+
+#[test]
+fn identical_rank_gaps_show_different_people_moving_before_the_disclosure() -> Test {
+    // The two chart bars and both sample sizes are identical. Only one
+    // comparison supports a move by the subject.
+    for (other_moves_more, expected, parts, eligibility) in [
+        (
+            false,
+            ["本人が1.00位、相手が2.00位", "本人が3.00位、相手が2.00位"],
+            [2.0, 0.0],
+            "action",
+        ),
+        (
+            true,
+            ["本人が3.00位、相手が4.00位", "本人が2.00位、相手が1.00位"],
+            [-1.0, -3.0],
+            "opponent",
+        ),
+    ] {
+        let data = paired(3, 2, |_, game, row| {
+            let ahead = game == 0;
+            let order = match (other_moves_more, ahead) {
+                (false, true) => [1, 2, 3, 4],
+                (false, false) => [3, 2, 1, 4],
+                (true, true) => [3, 4, 1, 2],
+                (true, false) => [2, 1, 3, 4],
+            };
+            revenue_order(row, order);
+            ahead
+        });
+        let prepared = player(&data, 0)?;
+        let fact = source(&prepared, "X-R")?;
+        assert_eq!(fact.citation.pointer("/groups/0/mean"), Some(&json!(1.0)));
+        assert_eq!(fact.citation.pointer("/groups/1/mean"), Some(&json!(-1.0)));
+        assert_eq!(fact.input.get("parts"), Some(&json!(parts)));
+        assert_eq!(fact.input.get("reason"), Some(&json!(eligibility)));
+        let (summary, details) = comparison_text(fact)?;
+        for line in expected {
+            assert!(summary.contains(line) && !details.contains(line));
+        }
+        assert_permission(&prepared, "X-R", !other_moves_more)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_proposal_names_the_exception_even_when_the_slice_is_small() -> Test {
+    let data = paired(4, 2, |event, game, row| {
+        row.map_master_id = if event == 0 { "east" } else { "west" }.into();
+        if row.member_id == "member-0" {
+            row.incidents.card_shop = if event == 0 { game } else { 2 * (1 - game) };
+        }
+        game == 0
+    });
+    let prepared = player(&data, 0)?;
+    let fact = source(&prepared, "X-S")?;
+    assert_permission(&prepared, "X-S", true)?;
+    let (pooled, east) = fact
+        .statement
+        .split_once("試合数の少ない東日本")
+        .ok_or("small exception")?;
+    assert!(pooled.contains("平均差も上位") && east.contains("平均差は下位"));
+    Ok(())
+}
+
+#[test]
+fn a_small_reversal_of_the_gap_is_not_a_reversal_of_the_subject() -> Test {
+    let data = paired(4, 2, |event, game, row| {
+        row.map_master_id = if event == 0 { "east" } else { "west" }.into();
+        row.incidents.card_shop = match (row.member_id.as_str(), event, game) {
+            ("member-0", _, 1) | ("member-1", 0, 0) => 1,
+            ("member-1", 1, 1) => 5,
+            ("member-1", 2 | 3, 1) => 4,
+            _ => 0,
+        };
+        game == 0
+    });
+    let prepared = player(&data, 0)?;
+    let fact = source(&prepared, "X-S")?;
+    assert_eq!(fact.input.get("reason"), Some(&json!("opponent")));
+    assert_eq!(fact.input.get("parts"), Some(&json!([-1.0, -3.0])));
+    assert_eq!(fact.input.pointer("/slices/0/4"), Some(&json!([-1.0, 1.0])));
+    assert_eq!(fact.citation.pointer("/groups/0/mean"), Some(&json!(-0.25)));
+    assert_eq!(fact.citation.pointer("/groups/1/mean"), Some(&json!(-2.25)));
+    let (summary, detail) = comparison_text(fact)?;
+    assert!(summary.contains("ゼロに近い") && !detail.contains("ゼロに近い"));
+    assert!(fact.statement.contains("本人は少なめ、相手は少なめ"));
+    assert!(!fact.statement.contains("逆"));
+    let (all, east) = detail
+        .split_once("試合数の少ない東日本")
+        .ok_or("small exception")?;
+    assert!(all.contains("平均差") && all.contains("全体では上位"));
+    assert!(east.starts_with("では下位"));
+    Ok(())
+}
+
+#[test]
+fn small_holds_keep_a_reversal_relative_to_the_actual_pooled_result() -> Test {
+    for reverse in [false, true] {
+        let data = paired(1, 4, |_, game, row| {
+            row.map_master_id = if game < 2 { "east" } else { "west" }.into();
+            let stops = match game {
+                1 => 1,
+                2 => 3,
+                _ => 0,
+            };
+            if row.member_id == "member-0" {
+                row.incidents.card_shop = if reverse { 3 - stops } else { stops };
+            }
+            game % 2 == 0
+        });
+        let prepared = player(&data, 0)?;
+        for id in ["X-S", "P-S"] {
+            let fact = source(&prepared, id)?;
+            let expected = if reverse { -1.0 } else { 1.0 };
+            assert_eq!(fact.input.get("reason"), Some(&json!("small")));
+            assert_eq!(fact.input.get("contrast"), Some(&json!(expected)));
+            assert!(!fact.statement.contains("逆"));
+            let (_, detail) = comparison_text(fact)?;
+            let (overall, local) = detail
+                .split_once("試合数の少ない東日本")
+                .ok_or("small reversal")?;
+            if id == "X-S" {
+                let (pooled, east) = if reverse {
+                    ("下位", "上位")
+                } else {
+                    ("上位", "下位")
+                };
+                assert!(overall.ends_with(&format!("全体では{pooled}の試合、")));
+                assert!(local.starts_with(&format!("では{east}の試合")));
+                // The other player's value is zero in every match.
+                // Swapping the sign must also swap support and counter.
+                for (kind, increasing) in [("support", !reverse), ("counter", reverse)] {
+                    let pair = fact
+                        .citation
+                        .get("examples")
+                        .and_then(Value::as_array)
+                        .ok_or("paired examples")?
+                        .iter()
+                        .filter(|e| e.get("kind").is_some_and(|k| k == kind))
+                        .filter_map(|e| e.get("value").and_then(Value::as_f64))
+                        .collect::<Vec<_>>();
+                    let [ahead, behind] = pair.as_slice() else {
+                        return Err("expected two examples".into());
+                    };
+                    assert!(if increasing {
+                        ahead > behind
+                    } else {
+                        ahead < behind
+                    });
+                }
+            } else {
+                let (pooled, east) = if reverse {
+                    ("少なめ", "多め")
+                } else {
+                    ("多め", "少なめ")
+                };
+                assert!(overall.contains("入賞") && overall.contains("下位"));
+                assert!(overall.ends_with(&format!("全体では{pooled}でしたが、")));
+                assert!(local.starts_with(&format!("では{east}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn held_revenue_comparisons_keep_both_players_separate_from_the_gap() -> Test {
+    // Only one in four behind games has a different revenue order.
+    // None of these supports a move. Test what the reader actually sees.
+    let baseline = [2, 3, 1, 4];
+    for (usual, exception, parts, reason, who, size) in [
+        (
+            baseline,
+            [3, 1, 2, 4],
+            [0.25, -0.5],
+            "opponent",
+            "本人は上、相手は下",
+            "相手の平均",
+        ),
+        (
+            baseline,
+            [3, 2, 1, 4],
+            [0.25, -0.25],
+            "opponent",
+            "本人は上、相手は下",
+            "二人とも同じ",
+        ),
+        (
+            baseline,
+            [3, 4, 1, 2],
+            [0.25, 0.25],
+            "tied",
+            "本人は上、相手は上",
+            "二人の差は変わりません",
+        ),
+        (
+            baseline,
+            [1, 4, 2, 3],
+            [-0.25, 0.25],
+            "reversed",
+            "本人は下、相手は上",
+            "二人とも同じ",
+        ),
+        (
+            [3, 4, 1, 2],
+            [2, 1, 3, 4],
+            [-0.25, -0.75],
+            "opponent",
+            "本人は下、相手は下",
+            "相手の平均",
+        ),
+    ] {
+        let data = paired(4, 8, |_, game, row| {
+            revenue_order(row, if game == 1 { exception } else { usual });
+            game % 2 == 0
+        });
+        let prepared = player(&data, 0)?;
+        let fact = source(&prepared, "X-R")?;
+        assert_eq!(fact.input.get("parts"), Some(&json!(parts)));
+        assert_eq!(fact.input.get("reason"), Some(&json!(reason)));
+        let reading = prepared
+            .validate(
+                prepared.binding(),
+                &json!({"ref":"X-R","presentation":"single"}),
+            )
+            .map_err(|error| format!("expected a hold for {parts:?}: {error:?}"))?;
+        let hold = reading
+            .answer
+            .get("hold")
+            .and_then(Value::as_str)
+            .ok_or("hold")?;
+        assert!(
+            hold.contains(who) && hold.contains(size),
+            "{parts:?}: {hold}"
+        );
+        assert!(hold.contains("物件収益の平均順位") && hold.contains("買い方"));
+        assert!(reading.answer.get("actions").is_none());
+        let comparison = fact
+            .citation
+            .get("comparison")
+            .and_then(Value::as_str)
+            .ok_or("citation")?;
+        let (summary, _) = comparison.split_once("\n\n").ok_or("summary")?;
+        assert!(summary.contains("最終順位") && summary.contains("上なら＋、下なら−"));
+        assert!(comparison.contains("カードの売却益") && !comparison.contains("集中力"));
+        assert!(!hold.contains("売却") && !hold.contains("勝因"));
+    }
+    Ok(())
+}
+
+#[test]
+fn game_order_reversal_does_not_infer_a_cause_from_the_position_in_an_event() -> Test {
+    let data = paired(6, 4, |event, game, row| {
+        row.map_master_id = "east".into();
+        let ahead = (event + game) % 2 == 0;
+        let higher = ahead != (game == 0);
+        row.revenue_man_yen = match (row.member_id.as_str(), higher) {
+            ("member-0", true) | ("member-2", false) => 400,
+            ("member-1", _) => 300,
+            ("member-3", _) => 100,
+            _ => 200,
+        };
+        row.incidents.card_shop = i32::from(row.member_id == "member-0" && higher);
+        ahead
+    });
+    let prepared = player(&data, 0)?;
+    for (id, upper, lower) in [
+        ("X-R", "本人は上", "本人は下"),
+        ("X-S", "本人は多め", "本人は少なめ"),
+    ] {
+        let fact = source(&prepared, id)?;
+        assert_eq!(fact.input.get("reason"), Some(&json!("slice")));
+        let (all, first) = fact
+            .statement
+            .split_once("開催内第1戦")
+            .ok_or("game order")?;
+        assert!(all.contains(upper) && first.contains(lower));
+        let comparison = fact
+            .citation
+            .get("comparison")
+            .and_then(Value::as_str)
+            .ok_or("citation")?;
+        assert_eq!(comparison.matches("集中力").count(), 1);
+        assert_eq!(comparison.contains("カードの売却益"), id == "X-R");
+        assert!(!fact.statement.contains("疲れ"));
+        assert_permission(&prepared, id, false)?;
     }
     Ok(())
 }
@@ -480,6 +808,12 @@ fn s9_scope_and_who_moves_more_are_independent_from_the_sign() -> Test {
         Some(&json!(["西日本", 4, 4, 3.0, [1.0, -2.0]]))
     );
     assert_eq!(pair.get("reason"), Some(&json!("attribution")));
+    let (pooled, west) = source(&by_map, "X-S")?
+        .statement
+        .split_once("西日本")
+        .ok_or("missing attribution split")?;
+    assert!(pooled.contains("本人の平均") && west.contains("相手の平均"));
+    assert!(west.contains("本人は多め、相手は少なめ"));
     assert_permission(&by_map, "X-S", false)?;
     Ok(())
 }
@@ -516,6 +850,7 @@ fn s10_a_peer_missing_from_the_condition_prevents_claiming_uniqueness() -> Test 
         assert!(!pooled.statement.contains("ほかの3人"));
         assert_permission(&before, "N-S", false)?;
         assert_permission(&after, "N-S", index == 2)?;
+        g7::s10_readings(&before, &after, index)?;
     }
     Ok(())
 }
@@ -536,12 +871,11 @@ fn three_shared_signs_stay_with_the_observed_people_and_reverse_signs_also_count
             .citation
             .get("comparison")
             .and_then(Value::as_str)
-            .is_some_and(
-                |s| s.contains("正の向きが共通するのは本人と「同方向」と記した2人です")
-                    && s.contains("乙 +1.00回（16戦／16戦・同方向）")
-                    && s.contains("丙 +1.00回（16戦／16戦・同方向）")
-                    && s.contains("丁 0回（16戦／16戦）")
-            )
+            .is_some_and(|s| s
+                .contains("平均の差がプラスになったのは本人と「同方向」と記した2人です")
+                && s.contains("乙 +1.00回（16戦／16戦・同方向）")
+                && s.contains("丙 +1.00回（16戦／16戦・同方向）")
+                && s.contains("丁 0回（16戦／16戦）"))
     );
     assert!(!partial.statement.contains("全員"));
     for row in &mut data.player_matches {
@@ -555,7 +889,7 @@ fn three_shared_signs_stay_with_the_observed_people_and_reverse_signs_also_count
             .citation
             .get("comparison")
             .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("負の向きが共通するのは4人全員です"))
+            .is_some_and(|s| s.contains("平均の差がマイナスになったのは4人全員です"))
     );
     assert_permission(&opposite, "P-S", false)?;
     Ok(())
@@ -836,10 +1170,7 @@ fn zero_comparable_events_are_not_a_tied_direction_vote() -> Test {
         assert_eq!(fact.input.get("within"), Some(&json!([0, 0, 0, 8])));
         assert_eq!(fact.input.get("omit"), Some(&json!([8, 0, 0, 0])));
         assert_eq!(fact.input.get("reason"), Some(&json!("no_event")));
-        assert!(
-            fact.statement
-                .contains("同じ開催内に両方の群がそろった例がなく")
-        );
+        assert!(fact.statement.contains("同じ開催内では比較できません"));
         assert_permission(&prepared, id, false)?;
     }
     Ok(())
@@ -857,5 +1188,27 @@ fn signed_labels_preserve_direction_and_the_practical_threshold() {
         (-0.5001, "-0.5001"),
     ] {
         assert_eq!(signed(value), text);
+    }
+}
+
+#[test]
+fn a_reversed_shop_contrast_keeps_the_actual_win_or_podium_split() {
+    use super::{Candidate, Decision, Metric, Peers};
+
+    // A player with 0, 4, 0 stops when first, second and third has a
+    // negative win contrast but a positive podium contrast. Check the
+    // wording even if standard selection would exclude that driver first.
+    for (id, positive, wrong) in [("H1", "優勝", "入賞"), ("N-S", "入賞", "優勝")] {
+        let candidate = Candidate {
+            id,
+            label: "売り場",
+            metric: Some(Metric::Shop),
+            opponent: None,
+            order: None,
+            published: None,
+        };
+        let statement = Decision::Reversed.statement(&candidate, &Peers::default(), None);
+        assert!(statement.contains(positive) && statement.contains("少なめ"));
+        assert!(!statement.contains(wrong));
     }
 }

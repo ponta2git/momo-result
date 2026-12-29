@@ -41,6 +41,13 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
         let answer = reading(&p, selected)?;
         assert_eq!(answer.get("evidence"), Some(&json!([id])));
         assert_eq!(answer.get("question"), guide.get("question"));
+        let body = answer
+            .get("observation")
+            .and_then(Value::as_str)
+            .ok_or("reason")?;
+        assert!(topics.len() > 1 && body.contains("ほかの指標も"));
+        assert!(body.len() <= 4096 && body.contains("手掛かり"));
+        assert!(!body.contains("最も重要"));
         let actions = answer
             .get("actions")
             .and_then(Value::as_array)
@@ -219,7 +226,7 @@ fn even_a_valid_selection_cannot_travel_between_players_or_editions() -> Test {
                 .validate(first.binding(), &selection)
                 .is_err_and(|r| r.code == "stale_source")
         );
-        first.request.version = "review-insight-v7";
+        first.request.version = "review-insight-v8";
         assert!(
             first
                 .validate(first.binding(), &selection)

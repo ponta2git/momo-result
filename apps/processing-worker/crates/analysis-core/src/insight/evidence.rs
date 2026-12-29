@@ -414,7 +414,8 @@ fn join(
             return Err(BAD);
         }
         let comparison = format!("{}\n\n{}", name(&citation, "comparison")?, fact.detail);
-        if comparison.len() > 4096 || fact.statement.len() > 4096 {
+        if comparison.len() > super::MAX_TEXT_BYTES || fact.statement.len() > super::MAX_TEXT_BYTES
+        {
             return Err(BAD);
         }
         *citation.get_mut("comparison").ok_or(BAD)? = json!(comparison);

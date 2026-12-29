@@ -32,6 +32,32 @@ fn finishes(id: &str, source: &Source) -> Option<&'static str> {
     }
 }
 
+fn observation(metric: Metric, id: &str, source: &Source, other_metrics: bool) -> String {
+    let mut observation = source.statement.clone();
+    if let Some(outcomes) = finishes(id, source) {
+        observation.push_str(outcomes);
+    }
+    let focus = match metric {
+        Metric::Revenue => "物件収益を伸ばすための資金の使い方",
+        Metric::Destination => "目的地への先着を狙うタイミング",
+        Metric::Shop => "カード売り場に立ち寄るタイミング",
+        Metric::Minus => "赤マスの出費を引き受けて近道をするかどうか",
+    };
+    let name = metric.label();
+    if other_metrics {
+        observation.push_str("別の比較ではほかの指標も候補ですが、今回は");
+        observation.push_str(name);
+        observation.push_str("を手掛かりに、");
+    } else {
+        observation.push_str("開催ごとの安定性も確かめた結果、提案に残った指標は");
+        observation.push_str(name);
+        observation.push_str("だけです。次戦では、");
+    }
+    observation.push_str(focus);
+    observation.push_str("を考えます。");
+    observation
+}
+
 pub(super) fn proposal(
     metric: Metric,
     guide: &Guide,
@@ -39,6 +65,7 @@ pub(super) fn proposal(
     source: &Source,
     hint: &str,
     check: &str,
+    other_metrics: bool,
 ) -> Value {
     let form = guide.form();
     let presentation = if form == "single" || hint == form {
@@ -51,14 +78,11 @@ pub(super) fn proposal(
         .iter()
         .map(|m| render(m, id))
         .collect::<Vec<_>>();
-    let mut observation = source.statement.clone();
-    if let Some(outcomes) = finishes(id, source) {
-        observation.push_str(outcomes);
-    }
+    let observation = observation(metric, id, source, other_metrics);
     let scope = if source.input.get("personal") == Some(&Value::Bool(true)) {
-        "ほかの3人と違う点なので、まず自分の選び方を確かめます。"
+        "まずは自分の選び方を振り返ってみましょう。"
     } else if source.input.get("commonSupported") == Some(&Value::Bool(true)) {
-        "自分にも表れた卓共通の傾向です。"
+        "卓に共通する傾向なので、自分だけの特徴とは限りません。"
     } else {
         ""
     };

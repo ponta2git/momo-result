@@ -4689,6 +4689,7 @@ export interface components {
             manualEnabled: boolean;
             dispatchEnabled: boolean;
             readingEnabled: boolean;
+            confirmUpgrade?: boolean;
         };
         /** SeriesInsightDecision */
         SeriesInsightDecision: {
@@ -4737,6 +4738,7 @@ export interface components {
             latestRequestStatus?: "waiting" | "ready" | "attached" | "reconfirm" | "failed" | "cancelled";
             latestBatch?: components["schemas"]["SeriesInsightBatch"];
             rebuildPending: boolean;
+            upgradeAvailable?: boolean;
         };
         /** SeriesInsightRequest */
         SeriesInsightRequest: {

@@ -220,6 +220,8 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         enabled <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
         _ <- useConfig("fixture-next")
         future <- overview
+        upgrade <-
+          configure(manual.copy(expectedVersion = enabled.version, confirmUpgrade = true), admin)
         denied <- request(fill(future), operator, "a" * 64)
         stopped <- configure(
           manual.copy(
@@ -234,6 +236,8 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         count <- requestCount
       yield
         assert(!future.supported)
+        assertEquals(future.upgradeAvailable, None)
+        assertEquals(upgrade.left.map(_.code), Left("CONFLICT"))
         assertEquals(future.controls, enabled)
         assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
         assertEquals(stopped, disabled.copy(version = stopped.version))
@@ -241,6 +245,37 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assert(!latest.supported)
         assertEquals(latest.controls, stopped)
         assertEquals(count, 0)
+    }
+
+  test("explicit upgrade keeps the chosen permissions but never carries old work forward"):
+    withLedger {
+      for
+        _ <- seedSeason
+        settings = manual.copy(ocrEnabled = true)
+        _ <- configure(settings, admin).map(assertRight)
+        initial <- overview
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId)
+        _ <- reserve
+        _ <- useConfig("review-insight-v2")
+        previous <- overview
+        upgrade = settings.copy(expectedVersion = previous.controls.version, confirmUpgrade = true)
+        forbidden <- configure(upgrade, operator)
+        saved <- configure(upgrade, admin).map(assertRight)
+        stale <- configure(upgrade, admin)
+        current <- overview
+        repeated <- configure(upgrade.copy(expectedVersion = saved.version), admin)
+      yield
+        assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertEquals(repeated.left.map(_.code), Left("CONFLICT"))
+        assertEquals(saved, previous.controls.copy(version = saved.version))
+        assert(current.supported)
+        assertEquals(current.upgradeAvailable, None)
+        assertEquals(current.pendingRequests, 0)
+        assertEquals(current.latestBatch.map(_.cancelled), Some(31))
+        assertEquals(current.budget.reservedMicros, 140000L)
+        assertEquals(current.budget.spentMicros, previous.budget.spentMicros)
     }
 
   List(
@@ -303,6 +338,8 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         fresh <- request(fill(current), operator, "c" * 64).map(assertRight)
       yield
         assert(!old.supported)
+        assertEquals(old.upgradeAvailable, Some(true))
+        assertEquals(paused.upgradeAvailable, None)
         assertEquals(blocked, ReservationEstimate.unavailable)
         assertEquals(denied.left.map(_.code), Left("FORBIDDEN"))
         assertEquals(early.left.map(_.code), Left("CONFLICT"))

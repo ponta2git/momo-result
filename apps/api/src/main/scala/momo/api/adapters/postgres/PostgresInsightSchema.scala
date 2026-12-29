@@ -15,12 +15,15 @@ private[postgres] object PostgresInsightSchema:
   private val PreviousKeys =
     Set("review-insight-v2", "review-insight-v3", "review-insight-v4", "review-insight-v5")
 
-  // Only a fully stopped, known predecessor may be activated under this release.
+  def upgradeAvailable(key: String, flags: Controls): Boolean =
+    PreviousKeys.contains(key) &&
+      (flags.ocrEnabled || flags.manualEnabled ||
+        flags.dispatchEnabled || flags.readingEnabled)
+
+  // Without explicit upgrade consent only a fully stopped predecessor can be activated.
   // Other versions (including a newer release during rollback) are stop-only.
   def configurable(key: String, flags: Controls): Boolean =
-    key == ConfigKey ||
-      (PreviousKeys.contains(key) && !flags.ocrEnabled && !flags.manualEnabled &&
-        !flags.dispatchEnabled && !flags.readingEnabled)
+    key == ConfigKey || (PreviousKeys.contains(key) && !upgradeAvailable(key, flags))
 
   // An admin form opened on the previous API must not activate a different generator.
   def versioned(flags: Controls): Controls =

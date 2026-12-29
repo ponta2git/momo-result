@@ -12,6 +12,7 @@ object SeriesInsight:
       manualEnabled: Boolean,
       dispatchEnabled: Boolean,
       readingEnabled: Boolean,
+      confirmUpgrade: Boolean = false,
   ):
     def enablesNewFeatures(current: Controls): Boolean = (ocrEnabled && !current.ocrEnabled) ||
       (manualEnabled && !current.manualEnabled) ||
@@ -80,6 +81,7 @@ object SeriesInsight:
       latestRequestStatus: Option[String],
       latestBatch: Option[Batch],
       rebuildPending: Boolean,
+      upgradeAvailable: Option[Boolean] = None,
   ):
     def validate(command: Request): Either[AppError, Unit] =
       val rebuilding = command.mode == "rebuild"

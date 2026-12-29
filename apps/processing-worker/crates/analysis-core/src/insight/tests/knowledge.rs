@@ -219,7 +219,7 @@ fn even_a_valid_selection_cannot_travel_between_players_or_editions() -> Test {
                 .validate(first.binding(), &selection)
                 .is_err_and(|r| r.code == "stale_source")
         );
-        first.request.version = "review-insight-v6";
+        first.request.version = "review-insight-v7";
         assert!(
             first
                 .validate(first.binding(), &selection)

@@ -66,19 +66,21 @@ export function generationBlock(
     return "送信結果が不明な分を精算するまで、新しい依頼は受け付けられません。";
   if (overview.rebuildPending)
     return "全件の作り直しを受け付けています。完了後に改めて確認してください。";
-  if (
-    mode === "rebuild" &&
-    (overview.pendingRequests > 0 ||
-      overview.latestBatch?.status === "running" ||
-      overview.latestBatch?.status === "preparing")
-  ) {
-    return "受付済みの生成が終わるまで、全件の作り直しはできません。";
-  }
   const estimate = overview[mode];
   if (!estimate.targets)
     return overview.inProgress > 0
       ? "不足分はすべて生成中です。新しい依頼は不要です。"
       : "すべて成功済みです。補う考察はありません。";
+  // A request already covers the estimate before its attempts appear in inProgress.
+  // While analysis updates, a running batch belongs to the previous publication.
+  const activeBatch =
+    overview.latestBatch?.status === "running" || overview.latestBatch?.status === "preparing";
+  if (
+    overview.pendingRequests > 0 ||
+    (activeBatch && (mode === "rebuild" || overview.analysisStatus === "current"))
+  ) {
+    return "受付済みの生成が終わるまで、新しい依頼はできません。「考察の状態を更新」で進み具合を確認できます。";
+  }
   if (estimate.shortfallMicros > 0) {
     return `残り予算${formatUsdMicros(overview.budget.availableMicros)}に対して${formatUsdMicros(estimate.shortfallMicros)}不足しています。予算に余裕ができてから依頼してください。`;
   }

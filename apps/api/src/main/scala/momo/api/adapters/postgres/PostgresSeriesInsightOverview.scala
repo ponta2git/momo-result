@@ -251,6 +251,7 @@ private[postgres] object PostgresSeriesInsightOverview:
           state.status,
           work.latest,
           last,
-          work.rebuilding
+          work.rebuilding,
+          Option.when(supported && PostgresInsightSchema.upgradeAvailable(key, flags))(true)
         )
       )

@@ -170,9 +170,6 @@ export function InsightGeneration({
                 通常分析の公開を待ってから生成します。確認した件数や上限額を超えた場合は再確認が必要です。
               </p>
             ) : null}
-            {overview.pendingRequests > 0 && !rebuild ? (
-              <p>受付済みの依頼と重複する分はまとめて生成します。</p>
-            ) : null}
             {overview.controls.dispatchEnabled ? null : (
               <p>現在はOpenAIへの送信を停止中です。送信を再開すると生成が始まります。</p>
             )}

@@ -26,6 +26,7 @@ final case class SeriesInsightControlsRequest(
     manualEnabled: Boolean,
     dispatchEnabled: Boolean,
     readingEnabled: Boolean,
+    confirmUpgrade: Option[Boolean],
 ) derives Codec.AsObject
 
 object SeriesInsightEndpoints:

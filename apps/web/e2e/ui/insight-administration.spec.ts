@@ -140,3 +140,53 @@ test("resolving an uncertain charge refreshes the shared balance without retryin
     },
   ]);
 });
+
+test("confirms unchanged permissions and blocks a second fill without a manual refresh", async ({
+  page,
+}) => {
+  const analysis = makeSeriesAnalysisAdminOverview();
+  if (!analysis.selectedTitle) throw new Error("missing selected title");
+  const { gameTitleId, gameTitleName } = analysis.selectedTitle;
+  const overview = makeSeriesInsightAdminOverview();
+  overview.supported = false;
+  overview.upgradeAvailable = true;
+  overview.controls.ocrEnabled = false;
+  const { version, ...flags } = overview.controls;
+  const changes: unknown[] = [];
+  const requests: SeriesInsightRequest[] = [];
+  await installUiAuth(page);
+  await page.route(/\/api\/admin\/series-analysis\/overview(?:\?.*)?$/u, (route) =>
+    route.fulfill({ json: analysis }),
+  );
+  await page.route(/\/api\/admin\/series-analysis\/insights(?:\?.*)?$/u, (route) =>
+    route.fulfill({ json: overview }),
+  );
+  await page.route("**/api/admin/series-analysis/insights/controls", async (route) => {
+    changes.push(route.request().postDataJSON());
+    overview.supported = true;
+    delete overview.upgradeAvailable;
+    overview.controls.version = "v2";
+    await route.fulfill({ json: overview.controls });
+  });
+  await page.route("**/api/admin/series-analysis/insights/requests", async (route) => {
+    requests.push(route.request().postDataJSON() as SeriesInsightRequest);
+    overview.pendingRequests = 1;
+    overview.latestRequestStatus = "ready";
+    await route.fulfill({ status: 202, json: { requestId: "accepted", status: "ready" } });
+  });
+  await page.goto(`/admin/analysis?gameTitleId=${gameTitleId}`);
+  const region = page.getByRole("region", { name: `次戦の考察（${gameTitleName}）` });
+  await region.getByRole("button", { name: "新版の設定を確認" }).click();
+  await page.getByRole("button", { name: "新版で有効にする" }).click();
+  const review = region.getByRole("button", { name: "2件の依頼内容を確認" });
+  await expect(review).toBeEnabled();
+  expect(changes).toEqual([
+    { gameTitleId, expectedVersion: version, ...flags, confirmUpgrade: true },
+  ]);
+  expect(requests).toHaveLength(0);
+  await review.click();
+  await page.getByRole("button", { name: "不足分2件を生成する" }).click();
+  await expect(region.getByText(/生成の開始を待っています/u)).toBeVisible();
+  await expect(review).toBeDisabled();
+  expect(requests).toHaveLength(1);
+});

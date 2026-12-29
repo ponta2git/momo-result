@@ -80,7 +80,8 @@ private[modules] object SeriesInsightModule:
                   body.ocrEnabled,
                   body.manualEnabled,
                   body.dispatchEnabled,
-                  body.readingEnabled
+                  body.readingEnabled,
+                  body.confirmUpgrade.contains(true)
                 )
               )
             )(command => insights.configure(command, account.accountId))(identity)

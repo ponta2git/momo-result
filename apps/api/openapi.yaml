@@ -27293,6 +27293,9 @@
           },
           "readingEnabled" : {
             "type" : "boolean"
+          },
+          "confirmUpgrade" : {
+            "type" : "boolean"
           }
         }
       },
@@ -27446,6 +27449,9 @@
             "$ref" : "#/components/schemas/SeriesInsightBatch"
           },
           "rebuildPending" : {
+            "type" : "boolean"
+          },
+          "upgradeAvailable" : {
             "type" : "boolean"
           }
         }

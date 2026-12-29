@@ -109,3 +109,31 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
           assertEquals(counts, (1L, 2L, 0L, 0L))
       }
     }
+
+  test("an administrator can confirm the previous settings unchanged in one request"):
+    withLedger {
+      httpAppResource("insight-upgrade").use { app =>
+        for
+          _ <- seedSeason
+          _ <- app.expectOk[Json](writePost(path / "controls", configure, admin.value, key))
+          _ <- useConfig("review-insight-v2")
+          old <- app.expectOk[Json](readGet(view, operator.value))
+          controls = jsonField[Json](old, "controls")
+          upgrade =
+            configure.mapObject(_.add("expectedVersion", jsonField[Json](controls, "version"))
+              .add("confirmUpgrade", Json.True))
+          submit = writePost(path / "controls", upgrade, admin.value, key)
+          saved <- app.expectOk[Json](submit)
+          replay <- app.expectOk[Json](submit)
+          current <- app.expectOk[Json](readGet(view, operator.value))
+          hint <- app.expectOk[Json](readGet(preview, user.value))
+        yield
+          assertEquals(jsonField[Boolean](old, "upgradeAvailable"), true)
+          assertEquals(jsonField[Boolean](old, "supported"), false)
+          assertEquals(replay, saved)
+          assertEquals(jsonField[Boolean](current, "supported"), true)
+          assertEquals(current.hcursor.downField("upgradeAvailable").focus, None)
+          assertEquals(jsonField[Boolean](hint, "available"), true)
+          assertEquals(jsonField[Boolean](saved, "dispatchEnabled"), false)
+      }
+    }

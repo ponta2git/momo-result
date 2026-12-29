@@ -100,7 +100,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       // may still be committing when the administrator asks us to stop it.
       _ <- EitherT.liftF(
         sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
-          .whenA(!command.dispatchEnabled)
+          .whenA(!command.dispatchEnabled || command.confirmUpgrade)
       )
       account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
@@ -113,15 +113,29 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       )
       enabling = command.enablesNewFeatures(flags)
       _ <- EitherT.cond[ConnectionIO](
-        !enabling || PostgresInsightSchema.configurable(key, flags),
+        if command.confirmUpgrade then
+          PostgresInsightSchema.upgradeAvailable(key, flags) && command.enablesNewFeatures(disabled)
+        else !enabling || PostgresInsightSchema.configurable(key, flags),
         (),
         AppError.Conflict("The active insight configuration is unsupported.")
       )
-      nextKey = if enabling then ConfigKey else key
+      // Perform the same shutdown and restart under one writer lock. Never transfer
+      // pending authorizations or unsent attempts to the new generator.
+      _ <- EitherT.liftF(
+        saveControls(
+          Configure(command.gameTitleId, flags.version, false, false, false, false),
+          title,
+          account,
+          key
+        )
+          .whenA(command.confirmUpgrade)
+      )
+      nextKey = if enabling || command.confirmUpgrade then ConfigKey else key
       saved <- EitherT.liftF(saveControls(command, title, account, nextKey))
       _ <- EitherT.liftF(cancelPreviousRequests(title, account).whenA(nextKey != key))
       _ <- EitherT.liftF(
-        cancelUnsent(title, account).whenA(flags.dispatchEnabled && !saved.dispatchEnabled)
+        cancelUnsent(title, account).whenA(flags.dispatchEnabled &&
+          (!saved.dispatchEnabled || command.confirmUpgrade))
       )
     yield saved).value
 

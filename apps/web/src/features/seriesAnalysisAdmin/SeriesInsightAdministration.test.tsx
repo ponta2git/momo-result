@@ -101,6 +101,7 @@ describe("AI insight administration", () => {
     await act(async () => response.resolve());
     expect(await screen.findByText(/生成の開始を待っています/u)).toBeVisible();
     expect(fill).toBeChecked();
+    expect(screen.getByRole("button", { name: generation })).toBeDisabled();
     expect(keys.size).toBe(1);
     const confirmed = {
       gameTitleId,
@@ -111,6 +112,54 @@ describe("AI insight administration", () => {
       confirmRebuild: true,
     } satisfies SeriesInsightRequest;
     expect(commands).toEqual([confirmed, confirmed]);
+  });
+
+  it("blocks another fill immediately after acceptance and until the batch finishes", async () => {
+    const data = readState();
+    const batch = data.latestBatch;
+    if (!batch) throw new Error("Missing previous batch");
+    let submissions = 0;
+    server.use(
+      http.post(`${path}/requests`, () => {
+        submissions++;
+        data.latestRequestStatus = "ready";
+        data.pendingRequests = 1;
+        return accepted();
+      }),
+    );
+    const user = renderAdmin("operator");
+    await user.click(await screen.findByRole("button", { name: generation }));
+    await user.click(screen.getByRole("button", { name: "不足分2件を生成する" }));
+    expect(await screen.findByText(/生成の開始を待っています/u)).toBeVisible();
+    const review = screen.getByRole("button", { name: generation });
+    expect(review).toBeDisabled();
+    await user.click(review);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(submissions).toBe(1);
+
+    const refresh = screen.getByRole("button", { name: "考察の状態を更新" });
+    data.pendingRequests = 0;
+    data.latestRequestStatus = "attached";
+    batch.status = "preparing";
+    await user.click(refresh);
+    expect(await screen.findByText(/準備中（全24件）/u)).toBeVisible();
+    expect(review).toBeDisabled();
+    batch.status = "running";
+    batch.inProgress = 1;
+    data.inProgress = 1;
+    batch.cancelled = 0;
+    data.fill = { ...data.fill, targets: 1, maxMicros: 140000 };
+    await user.click(refresh);
+    expect(await screen.findByText(/生成中（全24件）/u)).toBeVisible();
+    expect(review).toBeDisabled();
+    batch.status = "partial";
+    batch.inProgress = 0;
+    data.inProgress = 0;
+    batch.succeeded = 23;
+    data.reusable = 23;
+    await user.click(refresh);
+    expect(await screen.findByText("成功済み 23件")).toBeVisible();
+    expect(review).toBeEnabled();
   });
 
   it("shows the stopped batch separately from this month's estimate, and only allows a funded fill", async () => {
@@ -174,9 +223,21 @@ describe("AI insight administration", () => {
     data.rebuildPending = false;
     data.analysisStatus = "updating";
     data.reusable = 0;
+    if (!data.latestBatch) throw new Error("Missing previous batch");
+    data.latestBatch.status = "running";
     data.fill = { ...data.rebuild, quote: "new-fill" };
     await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
     expect(await screen.findByText(/通常分析の公開後に生成します/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: generation })).toBeEnabled();
+    data.latestRequestStatus = "waiting";
+    data.pendingRequests = 1;
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
+    expect(await screen.findByText(/通常分析の公開を待っています/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: generation })).toBeDisabled();
+    data.latestRequestStatus = "reconfirm";
+    data.pendingRequests = 0;
+    await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
+    expect(await screen.findByText(/新しい見積もりを確認/u)).toBeVisible();
     expect(screen.getByRole("button", { name: generation })).toBeEnabled();
   });
 
@@ -232,6 +293,77 @@ describe("AI insight administration", () => {
     });
   });
 
+  it.each(["unchanged", "edited", "stopped"] as const)(
+    "requires explicit confirmation for a previous configuration (%s)",
+    async (choice) => {
+      const data = readState();
+      data.supported = false;
+      data.upgradeAvailable = true;
+      data.controls.ocrEnabled = false;
+      const submissions: SeriesInsightControlsRequest[] = [];
+      server.use(
+        http.post(`${path}/controls`, async ({ request }) => {
+          const body = (await request.json()) as SeriesInsightControlsRequest;
+          submissions.push(body);
+          const { manualEnabled, ocrEnabled, dispatchEnabled, readingEnabled } = body;
+          data.controls = {
+            version: "v2",
+            manualEnabled,
+            ocrEnabled,
+            dispatchEnabled,
+            readingEnabled,
+          };
+          data.supported = true;
+          delete data.upgradeAvailable;
+          return HttpResponse.json(data.controls);
+        }),
+      );
+      const user = renderAdmin();
+      await user.click(await screen.findByRole("button", { name: "新版の設定を確認" }));
+      const dialog = within(screen.getByRole("alertdialog"));
+      expect(dialog.getByText(/未開始の依頼は取り消されます/u)).toBeVisible();
+      expect(dialog.getByRole("button", { name: "新版で有効にする" })).toBeEnabled();
+      if (choice === "edited") {
+        await user.click(dialog.getByRole("checkbox", { name: /OCR確定時/u }));
+      } else if (choice === "stopped") {
+        for (const checkbox of dialog.getAllByRole("checkbox", { checked: true })) {
+          await user.click(checkbox);
+        }
+        expect(dialog.getByText(/新版には切り替えず/u)).toBeVisible();
+      }
+      expect(submissions).toEqual([]);
+      const enabled = choice !== "stopped";
+      await user.click(
+        dialog.getByRole("button", { name: enabled ? "新版で有効にする" : "すべて停止する" }),
+      );
+      expect(await screen.findByText("考察の設定を保存しました。")).toBeVisible();
+      expect(submissions).toEqual([
+        {
+          gameTitleId,
+          expectedVersion: "v1",
+          ocrEnabled: choice === "edited",
+          manualEnabled: enabled,
+          dispatchEnabled: enabled,
+          readingEnabled: enabled,
+          ...(enabled ? { confirmUpgrade: true } : {}),
+        },
+      ]);
+      if (enabled) expect(await screen.findByRole("button", { name: generation })).toBeEnabled();
+      else expect(await screen.findByText(/管理画面での受付は停止中/u)).toBeVisible();
+    },
+  );
+
+  it("directs operators to an administrator while an upgrade is pending", async () => {
+    const data = readState();
+    data.supported = false;
+    data.upgradeAvailable = true;
+    renderAdmin("operator");
+    expect(await screen.findByText(/管理者に新版の設定を依頼/u)).toBeVisible();
+    expect(screen.queryByText(/この作品では現在、考察を利用できません/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: /設定/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: generation })).toBeNull();
+  });
+
   it("keeps a zero-target fill free and disallows a competing rebuild until the running batch ends", async () => {
     const data = readState();
     data.fill = { ...data.fill, targets: 0, maxMicros: 0 };
@@ -272,6 +404,7 @@ describe("AI insight administration", () => {
     data.supported = false;
     data.controls.ocrEnabled = false;
     await user.click(screen.getByRole("button", { name: "考察の状態を更新" }));
+    expect(await screen.findByText("設定の停止のみ可能です。")).toBeVisible();
     await user.click(await screen.findByRole("button", { name: "受付・送信・表示の設定" }));
     expect(screen.getByText(/すべてのチェックを外して保存/u)).toBeVisible();
     expect(screen.getByRole("checkbox", { name: /OCR確定時/u })).toBeDisabled();

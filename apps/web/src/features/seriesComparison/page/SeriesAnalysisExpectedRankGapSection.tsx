@@ -4,6 +4,7 @@ import {
   formatBackgroundValue,
   formatGapRank,
   gapAxis,
+  gapItemAnchor,
   gapItemLabel,
   gapLayerLabel,
   gapLevelLabel,
@@ -182,6 +183,7 @@ function ItemGapSubsection({
 }) {
   const subject = gap.players.find((player) => player.memberId === memberId);
   const overall = subject === undefined;
+  const subjectName = overall ? "場全体" : playerName(players, subject.memberId);
   const judged = gap.status === "ok";
   return (
     <AnalysisSubsection id="metric-expected-rank-gap-items" title="記録別の差">
@@ -201,11 +203,7 @@ function ItemGapSubsection({
         />
         <GapTable
           axis={axis}
-          caption={
-            overall
-              ? "記録別の見込みとの差（場全体）"
-              : `記録別の見込みとの差（${playerName(players, subject.memberId)}）`
-          }
+          caption={`記録別の見込みとの差（${subjectName}）`}
           countHeader={overall ? "件数" : "戦数"}
           labelHeader="回数"
         >
@@ -216,6 +214,7 @@ function ItemGapSubsection({
               judged={judged}
               key={item.item}
               memberId={subject?.memberId}
+              subjectName={subjectName}
             />
           ))}
         </GapTable>
@@ -230,19 +229,35 @@ function ItemRowGroup({
   item,
   judged,
   memberId,
+  subjectName,
 }: {
   axis: GapAxis;
   item: ExpectedRankGapItem;
   judged: boolean;
   memberId: string | undefined;
+  subjectName: string;
 }) {
   const reported = item.levels.some((level) => isReportedSignal(level.overall.signal));
   const overall = memberId === undefined;
+  const anchor =
+    !overall &&
+    (item.item === "minus_station" || item.item === "card_shop") &&
+    item.levels.some((level) =>
+      level.byPlayer.some((player) => player.memberId === memberId && player.count > 0),
+    )
+      ? gapItemAnchor(item.item, memberId)
+      : undefined;
   return (
     <GapRowGroup>
       <GapGroupRow heading>
-        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className={contentText.heading}>{gapItemLabel(item.item)}</span>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          {anchor ? (
+            <h4 className={contentText.heading} id={anchor} tabIndex={-1}>
+              {gapItemLabel(item.item)}（{subjectName}）
+            </h4>
+          ) : (
+            <span className={contentText.heading}>{gapItemLabel(item.item)}</span>
+          )}
           {item.conclusion && (overall || reported) ? (
             <span
               className={overall && reported ? contentText.compactPrimary : contentText.supporting}
@@ -250,7 +265,7 @@ function ItemRowGroup({
               {overall ? item.conclusion : `場全体: ${item.conclusion}`}
             </span>
           ) : null}
-        </span>
+        </div>
       </GapGroupRow>
       {item.levels.map((level) => {
         const summary = overall

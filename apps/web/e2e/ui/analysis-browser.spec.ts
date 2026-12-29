@@ -365,9 +365,61 @@ test("reveals conditional outcomes on mobile without carrying them to a differen
   expect(
     await ranks.evaluate((table) => table.getBoundingClientRect().right <= window.innerWidth),
   ).toBe(true);
+  const related = page.getByRole("navigation", { name: "選択範囲の全試合で確かめる" });
+  const link = related.getByRole("link", { name: "物件収益と最終順位" });
+  const origin = page.url();
+  await expect(related.getByRole("link")).toHaveCount(2);
+  await expect(related).toContainText("選択範囲の全試合で確かめる（12戦）");
+  await link.click();
+  await expect(page.getByRole("heading", { name: "物件収益と最終順位" })).toBeFocused();
+  const target = new URL(page.url());
+  expect(target.hash).toBe("#metric-revenue-outcome");
+  for (const key of ["gameTitleId", "seasonMasterId", "mapMasterId", "focusMatchId"])
+    expect(target.searchParams.get(key)).toBe(new URL(origin).searchParams.get(key));
+  await page.goBack();
+  await expect(page).toHaveURL(origin);
+  await expect(link).toBeFocused();
+  await expect(ranks).toBeVisible();
   await page
     .getByRole("tablist", { name: "対象プレーヤー" })
     .getByText("いーゆー", { exact: true })
     .click();
   await expect(ranks).toHaveCount(0);
+});
+
+test("moves from the reviewed player to their shop records and back from a different analysis tab", async ({
+  analysis,
+  page,
+}) => {
+  const reading = analysis.reviewFixture.players.find(
+    (entry) => entry.memberId === "member_ponta",
+  )?.current;
+  const citation = reading?.citations[0];
+  if (!citation || reading?.answer.status !== "proposal") throw new Error("Missing proposal");
+  reading.answer.evidence = ["N-S"];
+  for (const action of reading.answer.actions) action.refs = ["N-S"];
+  citation.id = "N-S";
+  citation.label = "目的地に着かなかった試合でのカード売り場停車回数";
+  citation.groups = [
+    { label: "入賞", count: 4, mean: 2 },
+    { label: "下位", count: 5, mean: 1 },
+  ];
+  delete citation.figure;
+  await page.setViewportSize({ height: 812, width: 360 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  const related = page.getByRole("navigation", { name: "選択範囲の全試合で確かめる" });
+  for (const [text, heading] of [
+    ["売り場の停車回数と見込みとの差", "カード売り場（ぽんた）"],
+    ["売り場への停車と目的地到着の有無", "カード売り場と目的地"],
+  ] as const) {
+    const link = related.getByRole("link", { name: text });
+    await link.click();
+    const section = page.getByRole("heading", { name: heading, exact: true });
+    await expect(section).toBeFocused();
+    await expect(section).toBeInViewport();
+    await page.goBack();
+    await expect(link).toBeFocused();
+    await expect(link).toBeInViewport();
+  }
 });

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "react-router";
 
+import { reviewPresentation } from "@/features/seriesComparison/model/reviewFigure";
 import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
@@ -9,7 +10,7 @@ import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysi
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import { ReviewFigure } from "@/features/seriesComparison/page/SeriesAnalysisReviewFigure";
 import {
-  HoldAnalysisLinks,
+  ReviewAnalysisLinks,
   purposePanelId,
   purposeTabId,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
@@ -209,7 +210,8 @@ function PlayerReview({
       {reading ? (
         <Reading
           key={identity}
-          isCurrent={!past}
+          memberId={memberId}
+          isCurrent={!past && status === "ready"}
           matchCount={past?.matchCount ?? matchCount}
           reading={reading}
           description={`${displayName}・${scope}・${stamp}`}
@@ -221,12 +223,14 @@ function PlayerReview({
 }
 
 function Reading({
+  memberId,
   reading,
   matchCount,
   description,
   identity,
   isCurrent,
 }: {
+  memberId: string;
   reading: ReviewReading;
   matchCount: number;
   description: string;
@@ -267,11 +271,14 @@ function Reading({
             refs={answer.holdRefs}
           />
         </div>
-        {isCurrent ? <HoldAnalysisLinks /> : null}
+        {isCurrent ? (
+          <ReviewAnalysisLinks identity={identity} memberId={memberId} matchCount={matchCount} />
+        ) : null}
         {check}
       </div>
     );
   }
+  const presentation = reviewPresentation(reading, matchCount);
   const alternativeId = `${identity}:alternative`;
   return (
     <article
@@ -296,7 +303,17 @@ function Reading({
           </div>
           <p>{answer.observation}</p>
           {previousMatchNote}
-          <ReviewFigure identity={identity} reading={reading} matchCount={matchCount} />
+          {presentation?.figure && (
+            <ReviewFigure identity={identity} summary={presentation.figure} />
+          )}
+          {isCurrent && presentation && (
+            <ReviewAnalysisLinks
+              identity={identity}
+              memberId={memberId}
+              topics={presentation.topics}
+              matchCount={matchCount}
+            />
+          )}
         </div>
         <div className="grid gap-1">
           <h4 className={contentText.heading}>考えられる理由</h4>

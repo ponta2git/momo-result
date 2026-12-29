@@ -196,6 +196,9 @@ describe("ReviewView", () => {
       reading.citations = [{ ...citation, ...patch }];
       update(structuredClone(review));
       expect(screen.queryByRole("figure")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "選択範囲の全試合で確かめる" }),
+      ).not.toBeInTheDocument();
       expect(screen.getByText(answer.observation)).toBeVisible();
     }
   });
@@ -557,6 +560,9 @@ describe("ReviewView", () => {
       await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
       expect(screen.getByRole("figure")).toHaveTextContent("優勝以外（8戦）");
+      expect(
+        screen.queryByRole("navigation", { name: "選択範囲の全試合で確かめる" }),
+      ).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       expect(await screen.findByRole("dialog")).toHaveAccessibleDescription(
         /おーたか.*前回分.*11戦/u,

@@ -148,6 +148,107 @@ describe("series analysis section navigation", () => {
     }
   });
 
+  it("opens both related statistics and restores the player, details and original link on Back", async () => {
+    const user = userEvent.setup();
+    const scope = initialUrl + "&expectedRankGapMemberId=member_eu";
+    const player = "#review-member-member_ponta";
+    const router = await setup({ url: scope + player });
+    await user.click(screen.getByRole("button", { name: /別の見方/u }));
+    for (const [label, hash] of [
+      ["目的地到着と順位", "#metric-destination-outcome"],
+      ["物件収益と最終順位", "#metric-revenue-outcome"],
+    ] as const) {
+      const nav = screen.getByRole("navigation", { name: "選択範囲の全試合で確かめる" });
+      const link = within(nav).getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", scope + "&view=drivers" + hash);
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("heading", { name: label })).toHaveFocus());
+      await act(async () => router.navigate(-1));
+      await waitFor(() => expect(screen.getByRole("link", { name: label })).toHaveFocus());
+      expect(router.state.location.hash).toBe(player);
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+    }
+  });
+
+  it.each([
+    ["X-M", "マイナス駅の有無と見込みとの差", "マイナス駅（ぽんた）", "minus_station"],
+    ["P-S", "売り場の停車回数と見込みとの差", "カード売り場（ぽんた）", "card_shop"],
+  ])(
+    "opens %s at the reviewed player even when a different subject is in the URL",
+    async (id, label, heading, item) => {
+      const user = userEvent.setup();
+      const response = structuredClone(review);
+      const reading = response.players.find((entry) => entry.memberId === "member_ponta")?.current;
+      const citation = reading?.citations[0];
+      if (!citation || reading?.answer.status !== "proposal") throw new Error("Missing proposal");
+      const shop = id === "P-S";
+      delete citation.figure;
+      citation.id = id;
+      citation.unit = shop ? "回" : "差（回）";
+      citation.groups = [
+        { label: shop ? "入賞" : "相手より上位", count: 6, mean: 2 },
+        { label: shop ? "下位" : "相手より下位", count: 6, mean: 1 },
+      ];
+      reading.answer.evidence = [id];
+      const router = await setup({
+        url: initialUrl + "&expectedRankGapMemberId=member_eu#review-member-member_ponta",
+        response,
+      });
+      const nav = screen.getByRole("navigation", { name: "選択範囲の全試合で確かめる" });
+      const link = within(nav).getByRole("link", { name: label });
+      const other = within(nav).getByRole("link", { name: shop ? /売り場への停車/u : /直接対決/u });
+      expect(other).toHaveAttribute(
+        "href",
+        initialUrl +
+          "&expectedRankGapMemberId=member_eu" +
+          (shop
+            ? "&view=context#metric-card-shop-destination"
+            : "&view=overview#metric-head-to-head"),
+      );
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("heading", { name: heading })).toHaveFocus());
+      expect(router.state.location.hash).toBe(
+        "#metric-expected-rank-gap-" + item + "-member_ponta",
+      );
+      expect(screen.getByRole("radio", { name: "ぽんた" })).toBeChecked();
+      await act(async () => router.navigate(-1));
+      expect(router.state.location.search).toContain("expectedRankGapMemberId=member_eu");
+      await waitFor(() => expect(screen.getByRole("link", { name: label })).toHaveFocus());
+    },
+  );
+
+  it("falls back to the gap section if the item fragment belongs to a different player", async () => {
+    await setup({
+      url:
+        initialUrl +
+        "&view=drivers&expectedRankGapMemberId=member_ponta#metric-expected-rank-gap-card_shop-member_eu",
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "見込みとの差" })).toHaveFocus(),
+    );
+  });
+
+  it("does not restore a link from a superseded reading with the same metric", async () => {
+    const user = userEvent.setup();
+    const response = structuredClone(review);
+    const reading = response.players.find((entry) => entry.memberId === "member_ponta")?.current;
+    if (!reading) throw new Error("Missing player");
+    const router = await setup({ url: initialUrl + "#review-member-member_ponta", response });
+    const link = screen.getByRole("link", { name: "目的地到着と順位" });
+    await user.click(link);
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "目的地到着と順位" })).toHaveFocus(),
+    );
+    reading.readingId = "new-publication";
+    await act(async () => router.navigate(-1));
+    const replacement = await screen.findByRole("link", { name: "目的地到着と順位" });
+    expect(replacement.id).not.toBe(link.id);
+    expect(replacement).not.toHaveFocus();
+  });
+
   it("opens the full-scope outcomes from a hold and restores the match, player and link on Back", async () => {
     const user = userEvent.setup();
     const scope =

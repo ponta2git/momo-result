@@ -5,15 +5,16 @@ import {
   MatrixRowHeader,
   SERIES_RANKS,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
-import { reviewFigure } from "@/features/seriesComparison/model/reviewFigure";
-import type { ReviewMetric } from "@/features/seriesComparison/model/reviewFigure";
+import type {
+  reviewPresentation,
+  ReviewMetric,
+} from "@/features/seriesComparison/model/reviewFigure";
 import {
   formatDecimal,
   formatInteger,
   formatPercent,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
-import type { ReviewReading } from "@/shared/api/seriesAnalysis";
 import { rankBackgroundColor } from "@/shared/matches/rankPresentation";
 import { cn } from "@/shared/ui/cn";
 import { DataTable } from "@/shared/ui/data/DataTable";
@@ -66,7 +67,7 @@ function PairGap({ row, pairs }: { row: ReviewMetric; pairs: number }) {
   );
 }
 
-type Summary = NonNullable<ReturnType<typeof reviewFigure>>;
+type Summary = NonNullable<NonNullable<ReturnType<typeof reviewPresentation>>["figure"]>;
 
 function rankRate(rate: number | null) {
   if (rate !== null && rate > 0 && rate < 0.001) return "0.1%未満";
@@ -132,17 +133,7 @@ function RankDistribution({ rows }: { rows: Summary["distribution"] }) {
   );
 }
 
-export function ReviewFigure({
-  reading,
-  matchCount,
-  identity,
-}: {
-  reading: ReviewReading;
-  matchCount: number;
-  identity: string;
-}) {
-  const summary = reviewFigure(reading, matchCount);
-  if (!summary) return null;
+export function ReviewFigure({ summary, identity }: { summary: Summary; identity: string }) {
   const { label, win, positive, negative, pairs, metrics, distribution, choice } = summary;
   return (
     <figure className="my-2 grid min-w-0 gap-2">

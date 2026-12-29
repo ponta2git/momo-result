@@ -118,6 +118,11 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(tradeoff.getByText("譲る機会・リスク")).toHaveCount(2);
   await expect(tradeoff.getByText("赤マスのある近道なら先着を狙える")).toHaveCount(1);
   await expect(tradeoff.getByText("手を見直す目安")).toHaveCount(2);
+  const comparison = review
+    .getByRole("figure")
+    .getByRole("table", { name: "目的地への到着回数の比較" });
+  await expect(comparison).toContainText("勝利（3戦）平均 2.33回");
+  await expect(comparison).toContainText("非勝利（9戦）平均 1回");
   const evidence = review.getByRole("button", { name: "根拠と反例" });
   await evidence.click();
   const summary = page.getByRole("dialog", { name: "根拠と反例" });
@@ -134,6 +139,10 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await page.keyboard.press("Escape");
   await expect(summary).toHaveCount(0);
   await expect(evidence).toBeFocused();
+  await expect(comparison).toBeVisible();
+  expect(
+    await comparison.evaluate((table) => table.getBoundingClientRect().right <= window.innerWidth),
+  ).toBe(true);
   await evidence.click();
   await expect(summary.getByText(/全12戦/u)).toBeVisible();
   await summary.getByRole("button", { name: "ダイアログを閉じる" }).click();
@@ -213,6 +222,7 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await past.click();
+  await expect(page.getByRole("figure").getByRole("table")).toContainText("非勝利（8戦）");
   await page.getByRole("button", { name: "根拠と反例" }).click();
   const dialog = page.getByRole("dialog", { name: "根拠と反例" });
   await expect(dialog).toHaveAccessibleDescription(/おーたか.*前回分.*11戦/u);
@@ -266,6 +276,9 @@ test("keeps a hold and its sources distinct from selectable actions", async ({
     .getByText("あかねまみ", { exact: true })
     .click();
   await expect(page.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
+  await expect(
+    page.getByRole("tabpanel", { name: "次戦に備える" }).getByRole("figure"),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "保留の根拠を見る" }).click();
   const dialog = page.getByRole("dialog", { name: "保留の根拠" });
   await expect(dialog).toContainText("勝利（0戦）");

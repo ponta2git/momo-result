@@ -80,7 +80,6 @@ describe("ReviewView", () => {
       answer.limitations,
       first.benefit,
       second.benefit,
-      "平均 2.33回",
     ]) {
       expect(screen.queryByText(text)).not.toBeInTheDocument();
     }
@@ -94,6 +93,11 @@ describe("ReviewView", () => {
       expect(screen.getByText(text)).toBeVisible();
     }
     expect(screen.queryByText(second.watch)).not.toBeInTheDocument();
+    const figure = within(screen.getByRole("figure"));
+    const table = figure.getByRole("table", { name: "目的地への到着回数の比較" });
+    expect(table).toHaveTextContent("勝利（3戦）平均 2.33回");
+    expect(table).toHaveTextContent("非勝利（9戦）平均 1回");
+    expect(figure.queryByText(/全12戦/u)).not.toBeInTheDocument();
     const trigger = screen.getByRole("button", { name: "根拠と反例" });
     await user.click(trigger);
     const dialog = within(await screen.findByRole("dialog"));
@@ -123,6 +127,103 @@ describe("ReviewView", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText(first.switch)).toBeVisible();
+  });
+
+  it.each([
+    [
+      "回",
+      0,
+      1,
+      "平均 0回",
+      "平均 1回",
+      "銀次の被害あり",
+      "この条件に該当する試合で、マイナス駅停車回数の平均を比べます。",
+    ],
+    [
+      "位",
+      1.5,
+      4,
+      "平均 1.5位",
+      "平均 4位",
+      "目的地への到着なし",
+      "この条件に該当する試合で、物件収益順位の平均を比べます。",
+    ],
+    [
+      "差（回）",
+      -0.75,
+      -1.25,
+      "平均差 -0.75回",
+      "平均差 -1.25回",
+      "相手との目的地到着回数の差",
+      "上位・下位は、相手と比べた本人の最終順位です。本人の目的地への到着が相手より多ければ＋、少なければ−です。",
+    ],
+    [
+      "差（位）",
+      1.002,
+      1.001,
+      "平均差 +1.002位",
+      "平均差 +1.001位",
+      "相手との物件収益順位の差",
+      "上位・下位は、相手と比べた本人の最終順位です。本人の物件収益順位が相手より上なら＋、下なら−です。",
+    ],
+  ] as const)(
+    "keeps the cited groups, explanation and precision for %s",
+    (unit, first, second, a, b, label, meaning) => {
+      const { review, reading } = sampleProposal();
+      const citation = reading.citations[0];
+      if (!citation) throw new Error("Missing citation");
+      citation.label = label;
+      const group = unit.startsWith("差") ? "上位" : "入賞";
+      citation.comparison = meaning + "\n個別の平均です。";
+      citation.unit = unit;
+      citation.groups = [
+        { label: group, mean: first, count: 3 },
+        { label: "下位", mean: second, count: 7 },
+      ];
+      renderReview(review);
+      const figure = screen.getByRole("figure");
+      expect(figure).toHaveTextContent(meaning);
+      expect(figure).not.toHaveTextContent("個別の平均");
+      expect(figure).toHaveTextContent(label);
+      expect(figure).toHaveTextContent(group + "（3戦）" + a);
+      expect(figure).toHaveTextContent("下位（7戦）" + b);
+    },
+  );
+
+  it("omits an ambiguous or unreadable figure without suppressing the proposal", () => {
+    const { review, reading, answer } = sampleProposal();
+    const citation = reading.citations[0];
+    const first = citation?.groups[0];
+    const second = citation?.groups[1];
+    if (!citation || !first || !second) throw new Error("Missing groups");
+    const { update } = renderReview(review);
+    expect(screen.getByRole("figure")).toBeVisible();
+    for (const patch of [
+      { id: "missing" },
+      { label: " " },
+      { comparison: "\n内訳だけ" },
+      { unit: "試合" },
+      { groups: [first] },
+      { groups: [first, second, first] },
+      ...[
+        { mean: null },
+        { mean: Infinity },
+        { mean: -1 },
+        { mean: second.mean },
+        { count: 0 },
+        { count: 1.5 },
+        { count: 4 },
+        { label: " " },
+        { label: second.label + " " },
+      ].map((change) => ({ groups: [{ ...first, ...change }, second] })),
+      { unit: "位", groups: [{ ...first, mean: 0 }, second] },
+      { unit: "差（位）", groups: [{ ...first, mean: -3.1 }, second] },
+    ]) {
+      reading.citations = [{ ...citation, ...patch }];
+      update(structuredClone(review));
+      expect(screen.queryByRole("figure")).not.toBeInTheDocument();
+      expect(screen.getByText(answer.observation)).toBeVisible();
+    }
   });
 
   it("shows the shared situation once and both risks before expanding tradeoffs", async () => {
@@ -233,6 +334,7 @@ describe("ReviewView", () => {
     reading.citations.push({ ...citation, id: "H6" });
     answer.evidence.push("H6");
     const { update } = renderReview(review);
+    expect(screen.queryByRole("figure")).not.toBeInTheDocument();
     expect(screen.getByRole("note")).toHaveTextContent(
       "ここでの「前戦」は、選んだ条件に当てはまる直前の試合です。",
     );
@@ -415,6 +517,7 @@ describe("ReviewView", () => {
         { label: "非優勝", count: 100_000, mean: other },
       ];
       renderReview(review);
+      expect(screen.queryByRole("figure")).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       const dialog = within(await screen.findByRole("dialog"));
       expect(dialog.getAllByText("平均 1回")).toHaveLength(2);
@@ -473,16 +576,20 @@ describe("ReviewView", () => {
       const user = userEvent.setup();
       const { review, player, previous } = samplePrevious();
       player.status = status;
+      review.scope.matchCount = 10;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
       expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
+      expect(screen.getByRole("figure")).toHaveTextContent("非勝利（8戦）");
       await user.click(screen.getByRole("button", { name: "根拠と反例" }));
       expect(await screen.findByRole("dialog")).toHaveAccessibleDescription(
         /おーたか.*前回分.*11戦/u,
       );
-      expect(screen.getByText(/全11戦を最終順位で分けて/u)).toBeVisible();
+      expect(
+        within(screen.getByRole("dialog")).getByText(/全11戦を最終順位で分けて/u),
+      ).toBeVisible();
       expect(screen.queryByRole("button", { name: /比較の内訳/u })).not.toBeInTheDocument();
       const next = structuredClone(review);
       next.players = next.players.map((entry) =>
@@ -509,6 +616,7 @@ describe("ReviewView", () => {
       expect(screen.queryByText(/前回の考察を表示中/u)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "前回の考察を見る" })).not.toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
+      expect(screen.queryByRole("figure")).not.toBeInTheDocument();
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
     },
   );

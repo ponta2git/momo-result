@@ -5,6 +5,7 @@ import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysis
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
+import { ReviewFigure } from "@/features/seriesComparison/page/SeriesAnalysisReviewComparison";
 import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
@@ -209,6 +210,7 @@ function PlayerReview({
         <Reading
           key={identity}
           isCurrent={!past}
+          matchCount={past?.matchCount ?? matchCount}
           reading={reading}
           description={`${displayName}・${scope}・${stamp}`}
           identity={identity}
@@ -220,11 +222,13 @@ function PlayerReview({
 
 function Reading({
   reading,
+  matchCount,
   description,
   identity,
   isCurrent,
 }: {
   reading: ReviewReading;
+  matchCount: number;
   description: string;
   identity: string;
   isCurrent: boolean;
@@ -292,6 +296,7 @@ function Reading({
           </div>
           <p>{answer.observation}</p>
           {previousMatchNote}
+          <ReviewFigure reading={reading} matchCount={matchCount} />
         </div>
         <div className="grid gap-1">
           <h4 className={contentText.heading}>考えられる理由</h4>

@@ -5,9 +5,9 @@ import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysis
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
-import { ReviewFigure } from "@/features/seriesComparison/page/SeriesAnalysisReviewComparison";
 import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
+import { ReviewFigure } from "@/features/seriesComparison/page/SeriesAnalysisReviewFigure";
 import {
   HoldAnalysisLinks,
   purposePanelId,
@@ -296,7 +296,7 @@ function Reading({
           </div>
           <p>{answer.observation}</p>
           {previousMatchNote}
-          <ReviewFigure reading={reading} matchCount={matchCount} />
+          <ReviewFigure identity={identity} reading={reading} matchCount={matchCount} />
         </div>
         <div className="grid gap-1">
           <h4 className={contentText.heading}>考えられる理由</h4>

@@ -91,6 +91,7 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
           submitKey = key
           submit = writePost(path / "requests", body, operator.value, submitKey)
           accepted <- app.expectResponse[Json](submit, Status.Accepted)
+          pending <- app.expectOk[Json](readGet(view, operator.value))
           replay <- app.expectResponse[Json](submit, Status.Accepted)
           different = body.mapObject(_.add("confirmRebuild", Json.True))
           _ <- app.expectStatus(
@@ -105,6 +106,7 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
           """.query[(Long, Long, Long, Long)].unique.transact(transactor)
         yield
           assertEquals(jsonField[String](accepted, "status"), "ready")
+          assertEquals(jsonField[Int](pending, "pendingRequests"), 1)
           assertEquals(accepted, replay)
           assertEquals(counts, (1L, 2L, 0L, 0L))
       }
@@ -116,7 +118,7 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
         for
           _ <- seedSeason
           _ <- app.expectOk[Json](writePost(path / "controls", configure, admin.value, key))
-          _ <- useConfig("review-insight-v2")
+          _ <- useConfig("review-insight-v6")
           old <- app.expectOk[Json](readGet(view, operator.value))
           controls = jsonField[Json](old, "controls")
           upgrade =
@@ -132,6 +134,7 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
           assertEquals(jsonField[Boolean](old, "supported"), false)
           assertEquals(replay, saved)
           assertEquals(jsonField[Boolean](current, "supported"), true)
+          assertEquals(jsonField[Int](current, "pendingRequests"), 0)
           assertEquals(current.hcursor.downField("upgradeAvailable").focus, None)
           assertEquals(jsonField[Boolean](hint, "available"), true)
           assertEquals(jsonField[Boolean](saved, "dispatchEnabled"), false)

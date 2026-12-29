@@ -19,6 +19,13 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
   protected val user = AccountId.unsafeFromString("account_eu")
   protected val operator = AccountId.unsafeFromString("account_insight_operator")
   protected val publication = UUID.randomUUID()
+  protected val previousConfigs = List(
+    "review-insight-v2",
+    "review-insight-v3",
+    "review-insight-v4",
+    "review-insight-v5",
+    "review-insight-v6"
+  )
 
   // Check the owner schema independently of the production availability probe.
   protected def ledgerInstalled: IO[Boolean] =

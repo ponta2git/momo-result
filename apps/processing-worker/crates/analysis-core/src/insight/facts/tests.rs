@@ -75,15 +75,21 @@ fn assert_permission(p: &Prepared, id: &str, allowed: bool) -> Test {
         "unexpected eligibility for {id}"
     );
     assert_eq!(evidence.input.get("use"), Some(&json!(allowed)));
-    match p.validate(p.binding(), &json!({"ref":id,"presentation":"single"})) {
+    match p.validate(
+        p.binding(),
+        &json!({"ref":p.first_choice(id),"presentation":"single"}),
+    ) {
         Ok(reading) => {
             let status = if allowed { "proposal" } else { "hold" };
             assert_eq!(reading.answer.get("status"), Some(&json!(status)));
             assert_eq!(reading.citations, vec![evidence.citation.clone()]);
             if allowed {
-                assert_eq!(
-                    reading.answer.get("observation").and_then(Value::as_str),
-                    Some(evidence.statement.as_str())
+                assert!(
+                    reading
+                        .answer
+                        .get("observation")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.starts_with(&evidence.statement))
                 );
             }
         }

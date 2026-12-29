@@ -49,7 +49,7 @@ function samplePrevious() {
 }
 
 describe("ReviewView", () => {
-  it("keeps the reasoning visible, separates alternative explanations and opens only the chosen action", async () => {
+  it("keeps the short hypothesis and choices visible while expanding the reasoning and actions independently", async () => {
     const user = userEvent.setup();
     const { review, answer, first, second } = sampleProposal();
     renderReview(review);
@@ -71,16 +71,11 @@ describe("ReviewView", () => {
         "false",
       );
     }
-    for (const text of [
-      answer.observation,
-      answer.mechanism,
-      answer.reasoning,
-      answer.question,
-      answer.check,
-    ]) {
+    for (const text of [answer.observation, answer.mechanism, answer.question, answer.check]) {
       expect(screen.getByText(text)).toBeVisible();
     }
     for (const text of [
+      answer.reasoning,
       answer.alternative,
       answer.limitations,
       first.benefit,
@@ -90,6 +85,7 @@ describe("ReviewView", () => {
       expect(screen.queryByText(text)).not.toBeInTheDocument();
     }
     await user.click(screen.getByRole("button", { name: "別の見方と判断の手掛かり" }));
+    expect(screen.getByText(answer.reasoning)).toBeVisible();
     expect(screen.getByText(answer.alternative)).toBeVisible();
     await user.click(
       branch.getByRole("button", { name: `利点・手番後の確認・根拠（${first.choose}）` }),
@@ -210,7 +206,8 @@ describe("ReviewView", () => {
     }
   });
 
-  it("keeps the decision and action visible when the single condition repeats the headline", () => {
+  it("keeps the decision visible without repeating its summary when opening the alternative", async () => {
+    const user = userEvent.setup();
     const { review, answer, first } = sampleProposal();
     answer.presentation = "single";
     answer.actions = [first];
@@ -219,6 +216,8 @@ describe("ReviewView", () => {
     first.when = answer.question;
     renderReview(review);
     expect(screen.getAllByText(answer.question)).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "別の見方と判断の手掛かり" }));
+    expect(screen.getByText(answer.alternative)).toBeVisible();
     expect(screen.getAllByText(answer.mechanism)).toHaveLength(1);
     const choice = within(screen.getByRole("region", { name: "試してみる手" }));
     expect(choice.getByRole("heading", { name: "試してみる手" })).toBeVisible();

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect, useState } from "react";
 import { createMemoryRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   changeSeriesAnalysisSelection,
@@ -120,6 +120,34 @@ async function setup({
 }
 
 describe("series analysis section navigation", () => {
+  it("keeps open details local to the reading while switching players without resetting their defaults", async () => {
+    const user = userEvent.setup();
+    await setup({ url: `${initialUrl}&view=review#review-member-member_ponta` });
+    await screen.findByRole("heading", { name: /ぽんたの次戦に向けて/u });
+    const errors = vi.spyOn(console, "error");
+    try {
+      const reason = screen.getByRole("button", { name: /別の見方/u });
+      const action = screen.getAllByRole("button", { name: /手番後の確認・根拠/u }).at(0);
+      if (!action) throw new Error("missing action");
+      await user.click(reason);
+      await user.click(action);
+      expect(reason).toHaveAttribute("aria-expanded", "true");
+      expect(action).toHaveAttribute("aria-expanded", "true");
+      await user.click(screen.getByRole("tab", { name: "いーゆー" }));
+      await screen.findByRole("heading", { name: /いーゆーの次戦に向けて/u });
+      expect(screen.getByRole("button", { name: /別の見方/u })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      for (const detail of screen.getAllByRole("button", { name: /手番後の確認・根拠/u })) {
+        expect(detail).toHaveAttribute("aria-expanded", "false");
+      }
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("opens the full-scope outcomes from a hold and restores the match, player and link on Back", async () => {
     const user = userEvent.setup();
     const scope =

@@ -38,6 +38,19 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
   private val chunk = DecodedSeriesAnalysisChunk(artifact, scope, payload, List("a", "b"), 0)
 
   private val proposal = PostgresSeriesReviewExamples.proposal
+  private val selected = json(
+    """{"metric":"R","decision":"selected","favorable":1,"tied":0,"unfavorable":0}"""
+  )
+  private val other = json(
+    """{"metric":"M","decision":"non_positive","favorable":0,"tied":1,"unfavorable":0}"""
+  )
+  private val metrics = Json.arr(selected, other)
+  private val tiedRank = json("""{"rank":1.5,"counts":[1,0,0,0]}""")
+
+  private def withFigure(figure: Json): Json =
+    proposal.hcursor.downField("citations").downArray
+      .withFocus(_.mapObject(_.add("figure", figure))).top.get
+
   private val hold = PostgresSeriesReviewExamples.hold
   private val current = Reading("new", artifact, scope, "a", 3, "rules", proposal)
   private val previous = Previous(
@@ -66,6 +79,48 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
       memberIds = Nil,
     )
     assert(PostgresSeriesAnalysisReviewProjection(missing, true, Map.empty).isLeft)
+
+  test("the current and previous readings preserve their own optional figure"):
+    val figure = Json.obj(
+      "metrics" -> metrics,
+      "revenueRanks" -> Json.arr(tiedRank, json("""{"rank":4,"counts":[0,0,0,1]}""")),
+    )
+    val body = withFigure(figure)
+    val active = render(pending.copy(current = Some(current.copy(body = body))))
+      .downField("players").downArray.downField("current")
+    val prior = previous.copy(reading = previous.reading.copy(body = body))
+    val past = render(pending.copy(previous = Some(prior)))
+      .downField("players").downArray.downField("previous").downField("reading")
+    List(active, past).foreach { reading =>
+      assertEquals(reading.downField("citations").downArray.downField("figure").focus, Some(figure))
+    }
+
+  test("the public figure has bounded metric pairs and four final ranks per revenue rank"):
+    def valid(figure: Json): Boolean = SeriesAnalysisPayloadValidator.validReading(
+      withFigure(figure).mapObject(_.add("readingId", Json.fromString("new"))),
+      current.matchCount,
+      pending.revisions
+    )
+    def chart(rows: Json, ranks: Json): Json =
+      Json.obj("metrics" -> rows, "revenueRanks" -> ranks)
+    def pairs(rows: Json*): Json = chart(Json.arr(rows*), Json.arr())
+    assert(valid(pairs(selected, other)))
+    List(
+      Json.Null,
+      pairs(selected),
+      pairs(selected, other, other, other),
+      pairs(selected, other.mapObject(_.add("metric", Json.fromString("X")))),
+      pairs(selected, other.mapObject(_.add("decision", Json.fromString("unknown")))),
+      pairs(selected, other.mapObject(_.add("tied", Json.fromInt(-1)))),
+      chart(metrics, Json.fromValues(List.fill(8)(tiedRank))),
+      chart(metrics, json("""[{"rank":1.25,"counts":[1,0,0,0]}]""")),
+      chart(metrics, json("""[{"rank":4.5,"counts":[1,0,0,0]}]""")),
+      chart(metrics, json("""[{"rank":2,"counts":[1,0,0]}]""")),
+      chart(metrics, json("""[{"rank":2,"counts":[1,0,0,0,0]}]""")),
+      chart(metrics, json("""[{"rank":2,"counts":[1,0,-1,0]}]""")),
+      chart(metrics, json("""[{"rank":2,"counts":[1,0,0,0.5]}]""")),
+      pairs(selected, other).mapObject(_.add("private", Json.True)),
+    ).foreach(figure => assert(!valid(figure), figure))
 
   test("only the selected player may read the eligible previous proposal, with its own sources"):
     List(Generating, Failed, BudgetShortfall).foreach { state =>

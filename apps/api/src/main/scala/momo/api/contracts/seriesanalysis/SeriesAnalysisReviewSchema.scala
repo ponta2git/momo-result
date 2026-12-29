@@ -17,6 +17,9 @@ private[api] object SeriesAnalysisReviewSchema:
   private def nullable(value: Json): Json =
     Json.obj("anyOf" -> Json.arr(value, Json.obj("type" -> Json.fromString("null"))))
 
+  private def boundedArray(items: Json, minimum: Int, maximum: Int): Json =
+    arrayOf(items, minimum).mapObject(_.add("maxItems", Json.fromInt(maximum)))
+
   private def vocabulary(values: String*): Json = Json.obj(
     "type" -> Json.fromString("string"),
     "enum" -> Json.fromValues(values.map(Json.fromString)),
@@ -71,10 +74,33 @@ private[api] object SeriesAnalysisReviewSchema:
     "count" -> count,
     "mean" -> nullable(number),
   ))
-  private val citation = objectSchema(textFields("id", "label", "comparison", "unit") ++ List(
-    "groups" -> arrayOf(group, 0).mapObject(_.add("maxItems", Json.fromInt(2))),
-    "examples" -> arrayOf(example, 0),
+  private val metricComparison = objectSchema(List(
+    "metric" -> vocabulary("R", "D", "M", "S"),
+    "decision" -> vocabulary("selected", "tie_break", "weaker", "non_positive", "below_threshold"),
+    "favorable" -> count,
+    "tied" -> count,
+    "unfavorable" -> count,
   ))
+  private val revenueRank = objectSchema(List(
+    "rank" -> Json.obj(
+      "type" -> Json.fromString("number"),
+      "minimum" -> Json.fromInt(1),
+      "maximum" -> Json.fromInt(4),
+      "multipleOf" -> Json.fromBigDecimal(BigDecimal("0.5")),
+    ),
+    "counts" -> boundedArray(count, 4, 4),
+  ))
+  private val figure = objectSchema(List(
+    "metrics" -> boundedArray(metricComparison, 2, 3),
+    "revenueRanks" -> boundedArray(revenueRank, 0, 7),
+  ))
+  private val citation = objectSchema(
+    textFields("id", "label", "comparison", "unit") ++ List(
+      "groups" -> boundedArray(group, 0, 2),
+      "examples" -> arrayOf(example, 0),
+    ),
+    optional = List("figure" -> figure),
+  )
   val reading: Json = objectSchema(List(
     "readingId" -> TextSchema,
     "answer" -> Json.obj("oneOf" -> Json.arr(proposal, hold)),

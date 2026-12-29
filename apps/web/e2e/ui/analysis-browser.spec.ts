@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { createDeferred } from "../../src/test/deferred";
+import { setRevenueComparison } from "../../src/test/msw/seriesAnalysisFixtures";
 import { installAnalysisResponses } from "./fixtures/analysis";
 import { confirmedContext } from "./fixtures/records";
 import { expect, installUiAuth, test as base } from "./support";
@@ -120,9 +121,9 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(tradeoff.getByText("手を見直す目安")).toHaveCount(2);
   const comparison = review
     .getByRole("figure")
-    .getByRole("table", { name: "目的地への到着回数の比較" });
-  await expect(comparison).toContainText("勝利（3戦）平均 2.33回");
-  await expect(comparison).toContainText("非勝利（9戦）平均 1回");
+    .getByRole("table", { name: "同じ条件で比べた指標" });
+  await expect(comparison).toContainText("目的地への到着が多い今回の着目点");
+  await expect(comparison).toContainText("21 / 3組+66.67");
   const evidence = review.getByRole("button", { name: "根拠と反例" });
   await evidence.click();
   const summary = page.getByRole("dialog", { name: "根拠と反例" });
@@ -222,7 +223,7 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await past.click();
-  await expect(page.getByRole("figure").getByRole("table")).toContainText("非勝利（8戦）");
+  await expect(page.getByRole("figure")).toContainText("優勝以外（8戦）");
   await page.getByRole("button", { name: "根拠と反例" }).click();
   const dialog = page.getByRole("dialog", { name: "根拠と反例" });
   await expect(dialog).toHaveAccessibleDescription(/おーたか.*前回分.*11戦/u);
@@ -344,3 +345,29 @@ async function openAnalysis(page: Page, context: AnalysisContext) {
   await page.goto(`/analytics/series?${params}`);
   await expect(page.getByRole("table", { name: "直近の試合順位" })).toBeVisible();
 }
+
+test("reveals conditional outcomes on mobile without carrying them to a different player", async ({
+  analysis,
+  page,
+}) => {
+  const reading = analysis.reviewFixture.players.find(
+    (p) => p.memberId === "member_ponta",
+  )?.current;
+  if (!reading) throw new Error("Missing player");
+  setRevenueComparison(reading);
+  await page.setViewportSize({ height: 812, width: 360 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  await page.getByRole("button", { name: "物件収益順位ごとの入賞率と最終順位" }).click();
+  const ranks = page.getByRole("table", { name: "物件収益順位別の最終順位と入賞率" });
+  await expect(ranks).toBeVisible();
+  await expect(ranks).toContainText("66.7%2/3戦");
+  expect(
+    await ranks.evaluate((table) => table.getBoundingClientRect().right <= window.innerWidth),
+  ).toBe(true);
+  await page
+    .getByRole("tablist", { name: "対象プレーヤー" })
+    .getByText("いーゆー", { exact: true })
+    .click();
+  await expect(ranks).toHaveCount(0);
+});

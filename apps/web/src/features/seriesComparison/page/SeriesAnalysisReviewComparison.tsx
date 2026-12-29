@@ -2,7 +2,7 @@ import {
   formatDecimal,
   formatInteger,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
-import type { ReviewCitation, ReviewReading } from "@/shared/api/seriesAnalysis";
+import type { ReviewCitation } from "@/shared/api/seriesAnalysis";
 import { cn } from "@/shared/ui/cn";
 import { DataTable } from "@/shared/ui/data/DataTable";
 import { contentText } from "@/shared/ui/typography";
@@ -62,59 +62,6 @@ function MeanMark({ scale: [min, max], value }: { scale: Scale; value: number })
   );
 }
 
-// A proposal compares the two groups from its single bound reference.
-// Never infer a metric (or a sign) by searching the generated Japanese prose.
-export function ReviewFigure({
-  reading,
-  matchCount,
-}: {
-  reading: ReviewReading;
-  matchCount: number;
-}) {
-  const { answer, citations } = reading;
-  const [citation] = citations;
-  if (
-    answer.status !== "proposal" ||
-    !answer.observation.trim() ||
-    !citation ||
-    citations.length !== 1 ||
-    answer.evidence.length !== 1 ||
-    !citation.id.trim() ||
-    answer.evidence[0] !== citation.id
-  )
-    return null;
-
-  // The first line names the measure and explains signed gaps. Detail lines
-  // (including individual means) belong in the evidence dialog.
-  const explanation = citation.comparison.split("\n", 1)[0]?.trim();
-  const { label, groups } = citation;
-  const [a, b] = groups;
-  if (
-    !label.trim() ||
-    !explanation ||
-    groups.length !== 2 ||
-    !a ||
-    !b ||
-    a.label.trim() === b.label.trim() ||
-    !groups.every(
-      (group) => group.label.trim() && Number.isSafeInteger(group.count) && group.count > 0,
-    ) ||
-    a.count + b.count > matchCount
-  )
-    return null;
-  const display = describeMeans(citation);
-  if (!display.scale || !display.distinct) return null;
-  return (
-    <figure className="my-2 grid min-w-0 gap-2">
-      <figcaption className="grid gap-1">
-        <span className={contentText.heading}>{label}</span>
-        <span className={contentText.supporting}>{explanation}</span>
-      </figcaption>
-      <MeanTable citation={citation} display={display} />
-    </figure>
-  );
-}
-
 function describeMeans({ groups, unit }: ReviewCitation) {
   const measure = individualUnit(unit);
   const isDifference = measure !== unit;
@@ -138,7 +85,7 @@ function describeMeans({ groups, unit }: ReviewCitation) {
     const sign = isDifference && mean > 0 ? "+" : "";
     return `${isDifference ? "平均差" : "平均"} ${sign}${format(mean === 0 ? 0 : mean)}${measure}`;
   };
-  return { measure, isDifference, scale, distinct, indistinct, formatMean };
+  return { measure, isDifference, scale, indistinct, formatMean };
 }
 
 export function GroupMeans({ citation }: { citation: ReviewCitation }) {

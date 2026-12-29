@@ -252,6 +252,7 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
 
   return {
     analysisScope,
+    reviewFixture,
     failCalculation: () => {
       statusPhase = "failed";
     },

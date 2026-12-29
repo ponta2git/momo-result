@@ -4458,6 +4458,21 @@ export interface components {
                             opponentRank: number | null;
                             opponentValue: number | null;
                         }[];
+                        figure?: {
+                            metrics: {
+                                /** @enum {string} */
+                                metric: "R" | "D" | "M" | "S";
+                                /** @enum {string} */
+                                decision: "selected" | "tie_break" | "weaker" | "non_positive" | "below_threshold";
+                                favorable: number;
+                                tied: number;
+                                unfavorable: number;
+                            }[];
+                            revenueRanks: {
+                                rank: number;
+                                counts: number[];
+                            }[];
+                        };
                     }[];
                 } | null;
                 previous: {
@@ -4527,6 +4542,21 @@ export interface components {
                                 opponentRank: number | null;
                                 opponentValue: number | null;
                             }[];
+                            figure?: {
+                                metrics: {
+                                    /** @enum {string} */
+                                    metric: "R" | "D" | "M" | "S";
+                                    /** @enum {string} */
+                                    decision: "selected" | "tie_break" | "weaker" | "non_positive" | "below_threshold";
+                                    favorable: number;
+                                    tied: number;
+                                    unfavorable: number;
+                                }[];
+                                revenueRanks: {
+                                    rank: number;
+                                    counts: number[];
+                                }[];
+                            };
                         }[];
                     };
                 } | null;

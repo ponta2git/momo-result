@@ -432,6 +432,94 @@ fn invalid_layout_cannot_drop_a_move_or_overwrite_its_condition() -> Test {
     Ok(())
 }
 
+#[test]
+fn figure_keeps_only_pairs_and_observed_ranks_in_the_cited_condition() -> Test {
+    let mut data = fixture(8, 4);
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            row.incidents.destination = i32::from(row.rank == 1);
+            row.incidents.minus_station = i32::from(row.rank == 3);
+            row.incidents.card_shop = i32::from(row.rank == 4);
+            row.revenue_man_yen = match row.rank {
+                2 => 400,
+                3 => 100,
+                _ => 0,
+            };
+        } else if row.member_id == "member-1" && row.rank == 3 {
+            // Tie the subject for first in revenue when the subject finishes second.
+            row.revenue_man_yen = 400;
+        }
+    }
+    let p = player(&data, 0)?;
+    let reading = render(&p, "H2", "single")?;
+    let citation = reading.citations.first().ok_or("citation")?;
+    assert_eq!(
+        citation.get("figure"),
+        Some(&json!({
+            "metrics":[
+                {"metric":"R","decision":"selected","favorable":128,"tied":0,"unfavorable":0},
+                {"metric":"M","decision":"weaker","favorable":64,"tied":64,"unfavorable":0},
+                {"metric":"S","decision":"non_positive","favorable":0,"tied":64,"unfavorable":64}
+            ],
+            "revenueRanks":[
+                {"rank":1.5,"counts":[0,8,0,0]},
+                {"rank":2.5,"counts":[0,0,8,0]},
+                {"rank":4.0,"counts":[0,0,0,8]}
+            ]
+        }))
+    );
+    let outbound = serde_json::to_string(p.request())?;
+    for key in ["figure", "revenueRanks", "favorable", "unfavorable"] {
+        assert!(!outbound.contains(&format!("\"{key}\"")));
+    }
+    for (id, source) in &p.sources {
+        if !id.starts_with('H') || source.usage != EvidenceUse::Action {
+            assert!(source.citation.get("figure").is_none(), "{id}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn figure_requires_full_sample_and_omits_ranks_for_other_metrics() -> Test {
+    for (first, last) in [(3, 4), (3, 5), (2, 6)] {
+        let mut data = fixture(6, 4);
+        for row in &mut data.player_matches {
+            if row.member_id == "member-0" {
+                let event = row
+                    .held_event_id
+                    .strip_prefix("event-")
+                    .ok_or("event")?
+                    .parse::<i32>()?;
+                let included = (row.rank == 2 && event < first) || (row.rank == 4 && event < last);
+                row.incidents.destination = i32::from(!included);
+                row.incidents.card_shop = i32::from(row.rank == 2);
+            }
+        }
+        let p = player(&data, 0)?;
+        let h2 = source(&p, "H2")?;
+        assert_eq!(h2.input.get("counts"), Some(&json!([first, last])));
+        assert_eq!(
+            h2.usage == EvidenceUse::Action,
+            first >= 3,
+            "{first} vs {last}"
+        );
+        if (first, last) == (3, 5) {
+            assert_eq!(
+                h2.citation.pointer("/figure/revenueRanks"),
+                Some(&json!([]))
+            );
+            assert_eq!(
+                h2.citation.pointer("/figure/metrics/2/favorable"),
+                Some(&json!(15))
+            );
+        } else {
+            assert!(h2.citation.get("figure").is_none());
+        }
+    }
+    Ok(())
+}
+
 // Second place vs third/fourth among the games in which the subject
 // never arrived. An arrival reward cannot explain either historical group.
 #[test]

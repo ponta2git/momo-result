@@ -26165,6 +26165,95 @@
                                   "type" : "object"
                                 },
                                 "minItems" : 0
+                              },
+                              "figure" : {
+                                "additionalProperties" : false,
+                                "properties" : {
+                                  "metrics" : {
+                                    "type" : "array",
+                                    "items" : {
+                                      "additionalProperties" : false,
+                                      "properties" : {
+                                        "metric" : {
+                                          "type" : "string",
+                                          "enum" : [
+                                            "R",
+                                            "D",
+                                            "M",
+                                            "S"
+                                          ]
+                                        },
+                                        "decision" : {
+                                          "type" : "string",
+                                          "enum" : [
+                                            "selected",
+                                            "tie_break",
+                                            "weaker",
+                                            "non_positive",
+                                            "below_threshold"
+                                          ]
+                                        },
+                                        "favorable" : {
+                                          "type" : "integer",
+                                          "minimum" : 0
+                                        },
+                                        "tied" : {
+                                          "type" : "integer",
+                                          "minimum" : 0
+                                        },
+                                        "unfavorable" : {
+                                          "type" : "integer",
+                                          "minimum" : 0
+                                        }
+                                      },
+                                      "required" : [
+                                        "metric",
+                                        "decision",
+                                        "favorable",
+                                        "tied",
+                                        "unfavorable"
+                                      ],
+                                      "type" : "object"
+                                    },
+                                    "minItems" : 2,
+                                    "maxItems" : 3
+                                  },
+                                  "revenueRanks" : {
+                                    "type" : "array",
+                                    "items" : {
+                                      "additionalProperties" : false,
+                                      "properties" : {
+                                        "rank" : {
+                                          "type" : "number",
+                                          "minimum" : 1,
+                                          "maximum" : 4,
+                                          "multipleOf" : 0.5
+                                        },
+                                        "counts" : {
+                                          "type" : "array",
+                                          "items" : {
+                                            "type" : "integer",
+                                            "minimum" : 0
+                                          },
+                                          "minItems" : 4,
+                                          "maxItems" : 4
+                                        }
+                                      },
+                                      "required" : [
+                                        "rank",
+                                        "counts"
+                                      ],
+                                      "type" : "object"
+                                    },
+                                    "minItems" : 0,
+                                    "maxItems" : 7
+                                  }
+                                },
+                                "required" : [
+                                  "metrics",
+                                  "revenueRanks"
+                                ],
+                                "type" : "object"
                               }
                             },
                             "required" : [
@@ -26630,6 +26719,95 @@
                                       "type" : "object"
                                     },
                                     "minItems" : 0
+                                  },
+                                  "figure" : {
+                                    "additionalProperties" : false,
+                                    "properties" : {
+                                      "metrics" : {
+                                        "type" : "array",
+                                        "items" : {
+                                          "additionalProperties" : false,
+                                          "properties" : {
+                                            "metric" : {
+                                              "type" : "string",
+                                              "enum" : [
+                                                "R",
+                                                "D",
+                                                "M",
+                                                "S"
+                                              ]
+                                            },
+                                            "decision" : {
+                                              "type" : "string",
+                                              "enum" : [
+                                                "selected",
+                                                "tie_break",
+                                                "weaker",
+                                                "non_positive",
+                                                "below_threshold"
+                                              ]
+                                            },
+                                            "favorable" : {
+                                              "type" : "integer",
+                                              "minimum" : 0
+                                            },
+                                            "tied" : {
+                                              "type" : "integer",
+                                              "minimum" : 0
+                                            },
+                                            "unfavorable" : {
+                                              "type" : "integer",
+                                              "minimum" : 0
+                                            }
+                                          },
+                                          "required" : [
+                                            "metric",
+                                            "decision",
+                                            "favorable",
+                                            "tied",
+                                            "unfavorable"
+                                          ],
+                                          "type" : "object"
+                                        },
+                                        "minItems" : 2,
+                                        "maxItems" : 3
+                                      },
+                                      "revenueRanks" : {
+                                        "type" : "array",
+                                        "items" : {
+                                          "additionalProperties" : false,
+                                          "properties" : {
+                                            "rank" : {
+                                              "type" : "number",
+                                              "minimum" : 1,
+                                              "maximum" : 4,
+                                              "multipleOf" : 0.5
+                                            },
+                                            "counts" : {
+                                              "type" : "array",
+                                              "items" : {
+                                                "type" : "integer",
+                                                "minimum" : 0
+                                              },
+                                              "minItems" : 4,
+                                              "maxItems" : 4
+                                            }
+                                          },
+                                          "required" : [
+                                            "rank",
+                                            "counts"
+                                          ],
+                                          "type" : "object"
+                                        },
+                                        "minItems" : 0,
+                                        "maxItems" : 7
+                                      }
+                                    },
+                                    "required" : [
+                                      "metrics",
+                                      "revenueRanks"
+                                    ],
+                                    "type" : "object"
                                   }
                                 },
                                 "required" : [

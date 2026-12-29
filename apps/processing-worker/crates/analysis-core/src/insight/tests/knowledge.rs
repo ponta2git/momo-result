@@ -203,3 +203,47 @@ fn action_count_and_common_conditions_belong_to_the_decision() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn even_a_valid_selection_cannot_travel_between_players_or_editions() -> Test {
+    for hold in [true, false] {
+        let mut sample = scenario(hold);
+        let mut first = sample.prepare()?;
+        let id = first.request.input.pointer("/choices/0").ok_or("choice")?;
+        let selection = json!({"ref":id,"presentation":"single"});
+        assert!(first.validate(first.binding(), &selection).is_ok());
+        sample.target.subject = "local-player-1".into();
+        let other = sample.prepare()?;
+        assert!(
+            other
+                .validate(first.binding(), &selection)
+                .is_err_and(|r| r.code == "stale_source")
+        );
+        first.request.version = "review-insight-v6";
+        assert!(
+            first
+                .validate(first.binding(), &selection)
+                .is_err_and(|r| r.code == "stale_source")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hold_cannot_gain_decisions_or_lose_its_original_context() -> Test {
+    for (field, changed) in [
+        ("hold", json!(false)),
+        ("choices", json!([])),
+        ("knowledge", json!({})),
+    ] {
+        let mut p = scenario(true).prepare()?;
+        let id = p.request.input.pointer("/choices/0").ok_or("hold")?;
+        let selection = json!({"ref":id,"presentation":"single"});
+        *p.request.input.get_mut(field).ok_or("material")? = changed;
+        assert!(
+            p.validate(p.binding(), &selection)
+                .is_err_and(|e| e.code == "inconsistent_decision")
+        );
+    }
+    Ok(())
+}

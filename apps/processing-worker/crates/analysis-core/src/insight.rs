@@ -213,7 +213,7 @@ impl Prepared {
     ///
     /// Returns the failed field and a stable code. Diagnostics never echo generated text.
     pub fn validate(&self, binding: &str, answer: &Value) -> Result<Reading, Rejection> {
-        if binding != self.binding {
+        if binding != self.binding || self.request.version != VERSION {
             return Err(Rejection {
                 field: "binding",
                 code: "stale_source",

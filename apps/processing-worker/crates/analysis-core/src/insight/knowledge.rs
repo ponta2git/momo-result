@@ -5,7 +5,7 @@ mod revenue;
 mod route;
 mod shop;
 
-use super::{EvidenceUse, Metric, PrepareError, Prepared, Rules, Source, VERSION};
+use super::{EvidenceUse, Metric, PrepareError, Prepared, Rules, Source};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -144,8 +144,7 @@ pub(super) fn selected(
     metric: Metric,
 ) -> Option<&'static Guide> {
     let book = project(Rules::Momotetsu2OneYear, &p.sources, &p.choices).ok()?;
-    if p.request.version != VERSION
-        || p.request.input.get("knowledge")? != &book.material
+    if p.request.input.get("knowledge")? != &book.material
         || p.request.input.get("choices")? != &json!(book.choices)
     {
         return None;
@@ -166,6 +165,42 @@ pub(super) const fn note(metric: Metric) -> &'static str {
 mod tests {
     use super::{BTreeMap, Metric, guides};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn the_shortcut_needs_an_affordable_payoff_in_the_relevant_race() {
+        for g in guides("H2", Metric::Minus) {
+            assert!(
+                matches!(g.moves(),[skip, take] if skip.when.contains("最終手番")
+                && take.when.contains("物件代") && take.when.contains("増収")
+                && !take.choose.contains("先着"))
+            );
+        }
+        for id in ["H1", "H7"] {
+            for g in guides(id, Metric::Minus) {
+                assert!(
+                    matches!(g.moves(),[skip, take] if skip.when.contains("最終手番")
+                    && skip.choose.contains("最遠") && take.when.contains("出費")
+                    && take.choose.contains("援助金"))
+                );
+                if id == "H1" {
+                    assert!(
+                        g.moves()
+                            .iter()
+                            .all(|m| !m.when.contains("下位") && m.goal.contains("優勝"))
+                    );
+                }
+            }
+        }
+        for id in ["H1", "H3", "H5", "H7", "H8", "X-D"] {
+            for g in guides(id, Metric::Destination) {
+                assert!(
+                    g.moves()
+                        .iter()
+                        .any(|m| m.choose.contains("最遠") || m.switch.contains("最遠"))
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_allowed_comparison_has_complete_and_unambiguous_decisions() {

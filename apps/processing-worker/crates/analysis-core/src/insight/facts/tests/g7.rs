@@ -211,7 +211,7 @@ fn reversal_and_disappearance_withdraw_the_move_for_different_reasons() -> Test 
                 Some(&json!(contrast))
             );
             hold(&after, id, why)?;
-            let response = json!({"ref":id,"presentation":"branch"});
+            let response = json!({"ref":initial.first_choice(id),"presentation":"branch"});
             assert!(
                 after
                     .validate(after.binding(), &response)
@@ -250,7 +250,7 @@ fn only_the_opponent_moves_and_the_paired_reason_no_longer_applies() -> Test {
     let changed = source(&after, "X-S")?;
     assert_eq!(changed.input.get("parts"), Some(&json!([delta, -2.0])));
     assert_eq!(changed.input.get("reason"), Some(&json!("opponent")));
-    let response = json!({"ref":"X-S","presentation":"branch"});
+    let response = json!({"ref":initial.first_choice("X-S"),"presentation":"branch"});
     assert!(
         after
             .validate(after.binding(), &response)
@@ -318,7 +318,7 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
     assert_eq!(prior.answer.get("status"), Some(&json!("proposal")));
     assert_eq!(prior.answer, stable.answer);
     assert_eq!(prior.citations, stable.citations);
-    let response = json!({"ref":"N-S","presentation":"branch"});
+    let response = json!({"ref":"N-S/reach-property","presentation":"branch"});
     assert!(
         before
             .validate(before.binding(), &response)
@@ -581,6 +581,34 @@ fn same_metric_can_lead_to_different_questions_without_changing_the_proof() -> T
         "H2/r-win/other",
     ] {
         assert!(play(mixed).is_err(), "{mixed}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_turn_to_watch_follows_the_condition_not_the_players_identity() -> Test {
+    for seat in [2, 3] {
+        let mut input = topical(false);
+        for (n, game) in (0..).zip(input.player_matches.as_chunks_mut::<4>().0.iter_mut()) {
+            // Only the third game in each event puts this player in the
+            // other seat. It always ends in first for this fixture.
+            let first = if n % 4 == 2 { 1 } else { seat };
+            for (i, row) in (0..4).zip(game) {
+                row.play_order = 1 + (first - 1 + i) % 4;
+            }
+        }
+        let p = player(&input, 0)?;
+        let reading = render(&p, "H4", "branch")?;
+        let turn = format!("{seat}番手");
+        assert!(prose(&reading.answer, "observation")?.contains(&turn));
+        assert!(
+            reading
+                .citations
+                .first()
+                .and_then(|c| c.get("label"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains(&turn))
+        );
     }
     Ok(())
 }

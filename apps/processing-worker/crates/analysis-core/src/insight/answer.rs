@@ -121,6 +121,10 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
     if !prepared.choices.iter().any(|key| key == id) {
         return Err(invalid("ref", "insufficient_evidence"));
     }
+    let hold = source.usage != EvidenceUse::Action;
+    if prepared.request.input.get("hold") != Some(&Value::Bool(hold)) {
+        return Err(invalid("ref", "inconsistent_decision"));
+    }
     // A layout-only error can fall back to a list of already checked actions.
     // A hold has no actions and must never masquerade as a proposal.
     let hint = match fields.get("presentation") {
@@ -135,7 +139,17 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         _ => return Err(invalid("presentation", "shape")),
     };
     let check = follow_up(id, source);
-    let answer = if source.usage == EvidenceUse::Action {
+    let answer = if hold {
+        if prepared.request.input.get("choices") != Some(&json!(prepared.choices))
+            || prepared.request.input.get("knowledge") != Some(&Value::Null)
+        {
+            return Err(invalid("ref", "inconsistent_decision"));
+        }
+        if hint != "single" || plan.is_some() {
+            return Err(invalid("presentation", "invalid_hold"));
+        }
+        json!({"status":"hold","hold":source.statement,"holdRefs":[id],"check":check})
+    } else {
         let metric = source
             .metric
             .ok_or_else(|| invalid("ref", "missing_metric"))?;
@@ -143,11 +157,6 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         let guide = knowledge::selected(prepared, id, key, metric)
             .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
         decision::proposal(metric, guide, id, source, hint, &check)
-    } else {
-        if hint != "single" || plan.is_some() {
-            return Err(invalid("presentation", "invalid_hold"));
-        }
-        json!({"status":"hold","hold":source.statement,"holdRefs":[id],"check":check})
     };
     Ok(Reading {
         answer,

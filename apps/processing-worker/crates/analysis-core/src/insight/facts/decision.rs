@@ -399,6 +399,10 @@ impl Decision {
             )
         } else if c.id == "H1" {
             format!("{topic}では、優勝したときのほうがそれ以外のときより{change}。")
+        } else if let ("H4", Some(turn)) = (c.id, c.order) {
+            format!(
+                "平均順位が最も悪かった{turn}番手では、入賞したときのほうが下位のときより{change}。"
+            )
         } else {
             format!("{topic}では、入賞したときのほうが下位のときより{change}。")
         };

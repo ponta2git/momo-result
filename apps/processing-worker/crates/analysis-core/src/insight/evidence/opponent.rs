@@ -76,6 +76,11 @@ fn averages(group: &Value) -> Result<Option<[f64; 2]>> {
 // players, between groups or between the sizes of their changes. This
 // affects presentation only; the decisions use the exact integer sums.
 fn precision([own, other]: [f64; 2], [own_below, other_below]: [f64; 2]) -> usize {
+    // Equal changes can differ by a few ulps after subtracting four
+    // rounded means (e.g. 4/3 and 10/3 against 7/3). Bound cancellation
+    // by the input magnitudes, never by a minimum size of a real trend.
+    let change_gap = (own - own_below).abs() - (other - other_below).abs();
+    let roundoff = 2.0 * f64::EPSILON * (own + other + own_below + other_below);
     let margins = [
         own,
         other,
@@ -85,7 +90,11 @@ fn precision([own, other]: [f64; 2], [own_below, other_below]: [f64; 2]) -> usiz
         own_below - other_below,
         own - own_below,
         other - other_below,
-        (own - own_below).abs() - (other - other_below).abs(),
+        if change_gap.abs() <= roundoff {
+            0.0
+        } else {
+            change_gap
+        },
     ];
     let mut step = 0.01;
     for digits in 2..9 {
@@ -267,6 +276,15 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn equal_changes_in_thirds_do_not_show_spurious_decimal_places() {
+        let upper = [4.0 / 3.0, 10.0 / 3.0];
+        let lower = [7.0 / 3.0; 2];
+        assert_eq!(precision(upper, lower), 2);
+        assert_eq!(precision(lower, upper), 2);
+        assert!(precision(upper, [lower[0], lower[1] + 1e-7]) >= 7);
     }
 
     #[test]

@@ -536,14 +536,15 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         .opponents()
         .map(|(alias, _, name)| (alias, name))
         .collect::<BTreeMap<_, _>>();
+    let book = super::knowledge::project(target.rule_set, &sources, &choices)?;
     let input = json!({
         "scope":{"game":"桃鉄2・1年勝負","period":period,
             "map":target.map.map_or_else(||json!("東西合計"),|m|json!(m)),
             "subject":target.names.get(&target.subject),"peers":peers,"matches":snapshot.contexts.len(), "outcomes":all.get("outcomes").ok_or(BAD)?},
         "shop":shop,
         "history":history(target,snapshot)?,
-        "evidence":evidence,"choices":choices,
-        "knowledge":super::knowledge::project(target.rule_set,&sources)?,
+        "evidence":evidence,"choices":book.choices,
+        "knowledge":book.material,
         "hold":!sources.values().any(|s| s.usage == EvidenceUse::Action),
     });
     if restricted(&input)

@@ -5,6 +5,7 @@ import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysis
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
+import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
   HoldAnalysisLinks,
@@ -21,7 +22,7 @@ import { orderFixedMembers } from "@/shared/domain/members";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
-import { Disclosure } from "@/shared/ui/data/Collapsible";
+import { FactList } from "@/shared/ui/data/FactList";
 import { Notice } from "@/shared/ui/feedback/Notice";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
 import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
@@ -228,7 +229,6 @@ function Reading({
   identity: string;
   isCurrent: boolean;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
   const { answer, citations } = reading;
   const previousMatchNote = citations.some(({ id }) => id === "H6") ? (
     <p className={contentText.supporting} role="note">
@@ -273,7 +273,7 @@ function Reading({
     <article
       className={cn(
         contentText.body,
-        "grid min-w-0 items-start gap-5 text-pretty wrap-anywhere lg:grid-cols-2 lg:grid-rows-[auto_1fr_auto] lg:gap-x-8 lg:gap-y-4",
+        "grid min-w-0 items-start gap-4 text-pretty wrap-anywhere lg:grid-cols-2 lg:gap-8",
       )}
     >
       <header className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
@@ -293,34 +293,37 @@ function Reading({
           <p>{answer.observation}</p>
           {previousMatchNote}
         </div>
+        <div className="grid gap-1">
+          <h4 className={contentText.heading}>考えられる理由</h4>
+          <p>{answer.mechanism}</p>
+        </div>
+        <ReviewDisclosure
+          summary="別の見方と判断の手掛かり"
+          detailId={alternativeId}
+          panelPadding="xs"
+        >
+          {answer.reasoning === answer.mechanism ? (
+            <p>{answer.alternative}</p>
+          ) : (
+            <FactList
+              ariaLabel="判断の背景"
+              items={[
+                { id: "reasoning", label: "判断の手掛かり", value: answer.reasoning },
+                { id: "alternative", label: "別の見方", value: answer.alternative },
+              ]}
+            />
+          )}
+        </ReviewDisclosure>
       </header>
-      <div
-        className={cn(
-          readableTextWidthClass,
-          "min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1",
-        )}
-      >
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
         <ReviewChoices
           proposal={answer}
           citations={citations}
           identity={identity}
           description={description}
         />
+        {check}
       </div>
-      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
-        <h4 className={contentText.heading}>考えられる理由</h4>
-        <p>{answer.mechanism}</p>
-        {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
-        <Disclosure
-          summary="別の見方と判断の手掛かり"
-          defaultOpen={navigation?.isReviewExpanded(alternativeId)}
-          onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
-          panelPadding="xs"
-        >
-          <p>{answer.alternative}</p>
-        </Disclosure>
-      </div>
-      <div className={cn(readableTextWidthClass, "min-w-0 lg:col-start-2")}>{check}</div>
     </article>
   );
 }

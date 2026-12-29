@@ -131,7 +131,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
     seedSeason *> configure *>
       request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
 
-  List("review-insight-v2", "review-insight-v4", "review-insight-v5").foreach { previous =>
+  previousConfigs.foreach { previous =>
     test(s"$previous successes keep their charge but cannot be reused or shown after upgrade"):
       previousReadings(previous)
   }
@@ -155,8 +155,15 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           _ <- rejectEstimate(rejected)
           old <- overview
           _ <- first(app, publication, "not_generated")
-          stopped <- change(Configure(title, old.controls.version, false, false, false, false))
-          _ <- change(Configure(title, stopped.version, false, true, false, true))
+          _ <- change(Configure(
+            title,
+            old.controls.version,
+            false,
+            true,
+            false,
+            true,
+            confirmUpgrade = true
+          ))
           current <- first(app, publication, "not_generated")
           view <- overview
           _ <- request(rebuild = false).flatMap(rejectEstimate)

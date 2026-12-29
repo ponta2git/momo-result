@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Shared version of the generation material and the validated reading.
-pub const VERSION: &str = "review-insight-v6";
+pub const VERSION: &str = "review-insight-v7";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -139,7 +139,10 @@ pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, Prep
     let request = Request {
         version: VERSION,
         instructions: INSTRUCTIONS,
-        schema: answer::schema(&choices, input.get("hold") == Some(&Value::Bool(true))),
+        schema: answer::schema(
+            input.get("choices").ok_or(PrepareError::Evidence)?,
+            input.get("hold") == Some(&Value::Bool(true)),
+        ),
         input,
     };
     // Commit to both the exported facts and their non-exported local identities.
@@ -173,6 +176,25 @@ pub struct Reading {
 }
 
 impl Prepared {
+    #[cfg(test)]
+    // Replay the first offered decision for a source without manufacturing
+    // alternative combinations of evidence and plans. Holds use the source directly.
+    fn first_choice<'a>(&'a self, id: &'a str) -> &'a str {
+        self.request()
+            .input
+            .get("choices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|choice| {
+                choice
+                    .split_once('/')
+                    .is_some_and(|(evidence, _)| evidence == id)
+            })
+            .unwrap_or(id)
+    }
+
     #[must_use]
     pub const fn request(&self) -> &Request {
         &self.request
@@ -191,7 +213,7 @@ impl Prepared {
     ///
     /// Returns the failed field and a stable code. Diagnostics never echo generated text.
     pub fn validate(&self, binding: &str, answer: &Value) -> Result<Reading, Rejection> {
-        if binding != self.binding {
+        if binding != self.binding || self.request.version != VERSION {
             return Err(Rejection {
                 field: "binding",
                 code: "stale_source",

@@ -13,8 +13,16 @@ use crate::insight::{
 
 fn trace(p: &Prepared, id: &str, panel: &Panel, target: &Target) -> Result<Value> {
     let source = p.sources.get(id).ok_or("unknown choice")?;
+    let hint = if source.usage == EvidenceUse::Action {
+        "branch"
+    } else {
+        "single"
+    };
     let reading = p
-        .validate(p.binding(), &json!({"ref":id,"presentation":"single"}))
+        .validate(
+            p.binding(),
+            &json!({"ref":p.first_choice(id),"presentation":hint}),
+        )
         .map_err(|error| format!("{}: {}", error.field, error.code))?;
     if reading.citations.as_slice() != std::slice::from_ref(&source.citation) {
         return Err("citation changed".into());

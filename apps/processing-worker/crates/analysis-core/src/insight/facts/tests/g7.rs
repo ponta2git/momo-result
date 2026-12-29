@@ -6,7 +6,8 @@ use super::{
 use crate::insight::{Metric, Reading};
 
 fn render(p: &Prepared, reference: &str, layout: &str) -> Test<Reading> {
-    let raw = json!({"ref":reference, "presentation":layout});
+    let selected = p.first_choice(reference);
+    let raw = json!({"ref":selected, "presentation":layout});
     let reading = p
         .validate(p.binding(), &raw)
         .map_err(|r| format!("valid {reference} reading failed: {r:?}"))?;
@@ -18,15 +19,25 @@ fn render(p: &Prepared, reference: &str, layout: &str) -> Test<Reading> {
     if layout == "branch" {
         // Each alternative must retain the playable condition offered
         // for this particular topic, even when another topic also fits.
-        let topic = evidence.metric.ok_or("missing metric")?.key();
-        let conditions =
-            ["0", "1"].map(|index| reading.answer.pointer(&format!("/actions/{index}/when")));
-        assert_eq!(
-            p.request
-                .input
-                .pointer(&format!("/knowledge/topics/{topic}/branches")),
-            Some(&json!(conditions))
-        );
+        let (_, key) = selected.split_once('/').ok_or("missing plan")?;
+        let options = p
+            .request
+            .input
+            .pointer(&format!("/knowledge/plans/{key}/options"))
+            .and_then(Value::as_array)
+            .ok_or("unoffered plan")?;
+        let moves = reading
+            .answer
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or("missing actions")?;
+        assert_eq!(moves.len(), options.len());
+        for (action, option) in moves.iter().zip(options) {
+            assert_eq!(
+                &json!([action.get("when"), action.get("goal"), action.get("choose")]),
+                option
+            );
+        }
     }
     Ok(reading)
 }
@@ -171,7 +182,19 @@ fn reversal_and_disappearance_withdraw_the_move_for_different_reasons() -> Test 
     assert!(prose(&supported, "observation")?.contains("選択範囲全体"));
     let restricted = proposal(&initial, "N-S")?;
     assert!(prose(&restricted, "observation")?.contains("目的地に着かなかった試合"));
-    assert_ne!(restricted.get("reasoning"), supported.get("reasoning"));
+    for key in [
+        "headline",
+        "question",
+        "mechanism",
+        "reasoning",
+        "alternative",
+    ] {
+        assert_ne!(restricted.get(key), supported.get(key));
+    }
+    assert_ne!(
+        restricted.pointer("/actions/0/choose"),
+        supported.pointer("/actions/0/choose")
+    );
     assert_ne!(restricted.get("check"), supported.get("check"));
     for (reverse, contrast, why) in [(true, -1.0, "少なめ"), (false, 0.0, "差がありません")]
     {
@@ -333,7 +356,7 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
 // apart, the fallback, the post-match comparison or the end of the game.
 // This checks what reaches the reader, not a second tactical simulator.
 #[test]
-fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Test {
+fn invalid_layout_cannot_drop_a_move_or_overwrite_its_condition() -> Test {
     for (shop, id) in [(true, "N-S"), (false, "X-R")] {
         let p = player(&topical(shop), 0)?;
         let branch = render(&p, id, "branch")?.answer;
@@ -344,25 +367,14 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
         let [first, second] = moves.as_slice() else {
             return Err("expected two alternatives".into());
         };
-        let topic = source(&p, id)?.metric.ok_or("metric")?.key();
-        let common = p
-            .request()
-            .input
-            .pointer(&format!("/knowledge/topics/{topic}/tradeoff"))
-            .ok_or("common")?;
         assert_ne!(first.get("goal"), second.get("goal"));
-        let mut expected = moves.clone();
-        for item in &mut expected {
-            *item.get_mut("when").ok_or("condition")? = common.clone();
-        }
         let tradeoff = render(&p, id, "tradeoff")?.answer;
-        assert_eq!(tradeoff.get("actions"), Some(&json!(expected)));
         let list = render(&p, id, "list")?.answer;
-        assert_eq!(list.get("actions"), branch.get("actions"));
-        assert_eq!(render(&p, id, "unexpected-layout")?.answer, list);
         let single = render(&p, id, "single")?.answer;
-        assert_eq!(single.pointer("/actions/0"), Some(first));
-        assert!(single.pointer("/actions/1").is_none());
+        for other in [&single, &list, &tradeoff] {
+            assert_eq!(other.get("presentation"), Some(&json!("list")));
+            assert_eq!(other.get("actions"), branch.get("actions"));
+        }
         for key in [
             "observation",
             "question",
@@ -380,17 +392,17 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
         let why = prose(&single, "reasoning")?;
         if shop {
             assert!(why.contains("直行") && why.contains("最後の手番"));
-            assert!(why.contains("手札を使い切る") && why.contains("移動手段"));
+            assert!(why.contains("先に買われ") && why.contains("物件"));
             assert!(why.contains("新しい目的地") && why.contains("全員の位置"));
-            assert!(prose(&single, "headline")?.contains("売り場に寄る前"));
-            assert!(prose(first, "when")?.contains("直行でも間に合わず"));
+            assert!(prose(&single, "headline")?.contains("物件駅"));
+            assert!(prose(first, "when")?.contains("物件代"));
             assert!(prose(first, "switch")?.contains("直行"));
-            assert!(prose(second, "switch")?.contains("3人とも離れ"));
+            assert!(prose(second, "switch")?.contains("次も動けて"));
             assert_ne!(first.get("switch"), second.get("switch"));
             assert!(!prose(second, "concession")?.contains("最後のカード"));
         } else {
             assert!(why.contains("最終手番") && why.contains("追加収益") && why.contains("決算後"));
-            assert!(why.contains("同じ物件") && why.contains("誰かが先着"));
+            assert!(why.contains("同じ物件") && why.contains("先着"));
             assert!(prose(first, "choose")?.contains("移動カードの予算"));
             assert!(prose(second, "choose")?.contains("購入資金を残し"));
             assert!(prose(first, "when")?.contains("独占を待つ利点がない"));
@@ -485,13 +497,8 @@ fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
         assert!(stop.contains(change), "missing stop condition: {change}");
     }
     let trade = render(&p, "H7", "tradeoff")?.answer;
-    let shared = trade
-        .pointer("/actions/0/when")
-        .and_then(Value::as_str)
-        .ok_or("situation")?;
-    assert_eq!(trade.pointer("/actions/1/when"), Some(&json!(shared)));
-    assert!(shared.contains("物件") && shared.contains("移動費"));
-    assert!(!shared.contains("援助金が必要"));
+    assert_eq!(trade.get("actions"), branch.get("actions"));
+    assert_eq!(trade.get("presentation"), Some(&json!("list")));
     // Available cash or a rival's position can change even at constant revenue.
     let switch = prose(avoid, "switch")?;
     assert!(switch.contains("移動費を残せて") && switch.contains("近道でしか"));
@@ -526,5 +533,54 @@ fn post_match_checks_keep_the_original_split_and_metric() -> Test {
     let minus = render(&p, "X-M", "branch")?.answer;
     let check = prose(&minus, "check")?;
     assert!(check.contains("同じ相手より上位") && check.contains("停車回数が少ない"));
+    Ok(())
+}
+
+#[test]
+fn same_metric_can_lead_to_different_questions_without_changing_the_proof() -> Test {
+    let mut data = fixture(8, 4);
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            row.incidents.destination = i32::from(row.rank == 1);
+            row.incidents.suri_no_ginji = i32::from(row.rank != 2);
+            row.revenue_man_yen = if row.rank <= 2 { 400 } else { 0 };
+        }
+    }
+    let p = player(&data, 0)?;
+    let play = |choice: &str| {
+        p.validate(p.binding(), &json!({"ref":choice,"presentation":"branch"}))
+            .map_err(|e| format!("{choice}: {e:?}"))
+    };
+    let win = play("H2/r-win")?;
+    let place = play("H2/r-place")?;
+    let rival = play("Y-R/r-rival")?;
+    assert_eq!(win.citations, place.citations);
+    assert_ne!(rival.citations, place.citations);
+    assert_eq!(win.answer.get("check"), place.answer.get("check"));
+    assert_ne!(rival.answer.get("check"), place.answer.get("check"));
+    assert!(prose(&win.answer, "question")?.contains("首位"));
+    assert!(prose(&place.answer, "observation")?.contains("すべて2位"));
+    for other in [&place, &rival] {
+        for field in ["question", "headline", "mechanism", "alternative"] {
+            assert_ne!(prose(&win.answer, field)?, prose(&other.answer, field)?);
+        }
+        assert_ne!(
+            win.answer.pointer("/actions/0/when"),
+            other.answer.pointer("/actions/0/when")
+        );
+        assert_ne!(
+            win.answer.pointer("/actions/0/choose"),
+            other.answer.pointer("/actions/0/choose")
+        );
+    }
+    for mixed in [
+        "H2",
+        "H2/r-rival",
+        "Y-R/r-place",
+        "Y-R/r-win",
+        "H2/r-win/other",
+    ] {
+        assert!(play(mixed).is_err(), "{mixed}");
+    }
     Ok(())
 }

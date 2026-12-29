@@ -22,17 +22,34 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
         .and_then(Value::as_object)
         .ok_or("topics")?;
     assert!(!topics.is_empty());
-    for id in &p.choices {
+    let choices = input
+        .get("choices")
+        .and_then(Value::as_array)
+        .ok_or("choices")?;
+    assert_eq!(
+        p.request.schema.pointer("/properties/ref/enum"),
+        input.get("choices")
+    );
+    for value in choices {
+        let selected = value.as_str().ok_or("choice")?;
+        let (id, key) = selected.split_once('/').ok_or("not a decision")?;
         let metric = p.sources.get(id).and_then(|s| s.metric).ok_or("metric")?;
-        let guide = topics.get(metric.key()).ok_or("guide")?;
-        let answer = reading(&p, id)?;
+        assert!(topics.contains_key(metric.key()));
+        let guide = input
+            .pointer(&format!("/knowledge/plans/{key}"))
+            .ok_or("guide")?;
+        let answer = reading(&p, selected)?;
+        assert_eq!(answer.get("evidence"), Some(&json!([id])));
         assert_eq!(answer.get("question"), guide.get("question"));
-        for i in 0..2 {
-            assert_eq!(
-                answer.pointer(&format!("/actions/{i}/when")),
-                guide.pointer(&format!("/branches/{i}"))
-            );
-        }
+        let actions = answer
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or("actions")?;
+        let options = actions
+            .iter()
+            .map(|a| json!([a.get("when"), a.get("goal"), a.get("choose")]))
+            .collect::<Vec<_>>();
+        assert_eq!(guide.get("options"), Some(&json!(options)));
     }
     for topic in topics.keys() {
         assert!(
@@ -64,17 +81,17 @@ fn changed_edition_scope_or_decision_does_not_publish() -> Test {
         ("/knowledge/rules", json!("特定の品が必ず並ぶ")),
         ("/knowledge/topics/S", Value::Null),
         (
-            "/knowledge/topics/S/branches/0",
+            "/knowledge/plans/detour/options/0/0",
             json!("次の年に使える場合"),
         ),
         (
-            "/knowledge/topics/S/limit",
+            "/knowledge/plans/detour/question",
             json!("売り場への停車で入手済み"),
         ),
     ] {
         let mut p = trial().prepare()?;
         *p.request.input.pointer_mut(path).ok_or("test material")? = change;
-        let raw = json!({"ref":"P-S","presentation":"list"});
+        let raw = json!({"ref":"P-S/detour","presentation":"list"});
         assert!(
             p.validate(p.binding(), &raw)
                 .is_err_and(|r| r.code == "missing_knowledge"),
@@ -87,12 +104,12 @@ fn changed_edition_scope_or_decision_does_not_publish() -> Test {
 #[test]
 fn g8_g10_no_generated_text_can_be_added_to_an_otherwise_valid_choice() -> Test {
     let p = trial().prepare()?;
-    let valid = reading(&p, "P-S")?;
+    let valid = reading(&p, "P-S/detour")?;
     let actions = valid
         .get("actions")
         .and_then(Value::as_array)
         .ok_or("actions")?;
-    let raw = json!({"ref":"P-S","presentation":"branch"});
+    let raw = json!({"ref":"P-S/detour","presentation":"branch"});
     for injected in [
         "ほかの社長全員を春まで眠らせて動けない隙に進みます。",
         "全員の手番を何か月も飛ばすあの札を切りましょう。",
@@ -121,12 +138,13 @@ fn g8_g10_no_generated_text_can_be_added_to_an_otherwise_valid_choice() -> Test 
             for field in action.as_object().ok_or("move")?.keys() {
                 let mut replaced = action.clone();
                 *replaced.get_mut(field).ok_or("field")? = json!(injected);
-                let candidate = json!({"ref":"P-S","presentation":"branch","actions":[replaced]});
+                let candidate =
+                    json!({"ref":"P-S/detour","presentation":"branch","actions":[replaced]});
                 assert!(p.validate(p.binding(), &candidate).is_err(), "{field}");
             }
         }
     }
-    let safe = reading(&p, "P-S")?;
+    let safe = reading(&p, "P-S/detour")?;
     assert_eq!(safe, valid);
     let alternative = safe
         .get("alternative")
@@ -136,5 +154,52 @@ fn g8_g10_no_generated_text_can_be_added_to_an_otherwise_valid_choice() -> Test 
     let check = safe.get("check").and_then(Value::as_str).ok_or("check")?;
     assert!(check.contains("到着") && check.contains("停車") && !check.contains("購入"));
     assert!(!safe.to_string().contains("冬眠"));
+    Ok(())
+}
+
+#[test]
+fn action_count_and_common_conditions_belong_to_the_decision() -> Test {
+    let p = trial().prepare()?;
+    for (choice, form, count) in [
+        ("P-S/shop-priority", "tradeoff", 2),
+        ("X-D/hold-card", "single", 1),
+        ("P-S/detour", "branch", 2),
+    ] {
+        let expected = reading(&p, choice)?;
+        for hint in ["single", "branch", "tradeoff", "list", "other"] {
+            let result = p
+                .validate(p.binding(), &json!({"ref":choice,"presentation":hint}))
+                .map_err(|e| format!("{choice}: {e:?}"))?
+                .answer;
+            assert_eq!(result.get("actions"), expected.get("actions"));
+            assert_eq!(
+                result.get("presentation"),
+                Some(&json!(if hint == form || count == 1 {
+                    form
+                } else {
+                    "list"
+                }))
+            );
+            let actions = result
+                .get("actions")
+                .and_then(Value::as_array)
+                .ok_or("moves")?;
+            assert_eq!(actions.len(), count);
+            if let [a, b] = actions.as_slice() {
+                assert_eq!(a.get("when") == b.get("when"), form == "tradeoff");
+                assert_ne!(a.get("goal"), b.get("goal"));
+            }
+        }
+    }
+    assert!(reading(&p, "N-S/detour").is_err());
+    assert!(reading(&p, "P-S/reach-property").is_err());
+    let held = scenario(true).prepare()?;
+    assert!(
+        held.validate(
+            held.binding(),
+            &json!({"ref":"H5/detour","presentation":"single"})
+        )
+        .is_err()
+    );
     Ok(())
 }

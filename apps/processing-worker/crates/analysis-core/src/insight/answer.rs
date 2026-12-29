@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 mod decision;
 
-pub(super) fn schema(choices: &[String], hold: bool) -> Value {
+pub(super) fn schema(choices: &Value, hold: bool) -> Value {
     let formats = if hold {
         json!(["single"])
     } else {
@@ -107,10 +107,13 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
     {
         return Err(invalid("answer", "shape"));
     }
-    let id = fields
+    let candidate = fields
         .get("ref")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("ref", "shape"))?;
+    let (id, plan) = candidate
+        .split_once('/')
+        .map_or((candidate, None), |(id, k)| (id, Some(k)));
     let source = prepared
         .sources
         .get(id)
@@ -136,11 +139,12 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         let metric = source
             .metric
             .ok_or_else(|| invalid("ref", "missing_metric"))?;
-        let guide = knowledge::selected(prepared, metric)
+        let key = plan.ok_or_else(|| invalid("ref", "missing_decision"))?;
+        let guide = knowledge::selected(prepared, id, key, metric)
             .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
         decision::proposal(metric, guide, id, source, hint, &check)
     } else {
-        if hint != "single" {
+        if hint != "single" || plan.is_some() {
             return Err(invalid("presentation", "invalid_hold"));
         }
         json!({"status":"hold","hold":source.statement,"holdRefs":[id],"check":check})

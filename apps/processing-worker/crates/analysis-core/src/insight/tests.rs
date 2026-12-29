@@ -187,7 +187,7 @@ fn wrong_scope_tampered_examples_and_stale_artifacts_are_rejected() -> Result<()
     assert_eq!(
         next.validate(
             original.binding(),
-            &json!({"ref":"X-D","presentation":"single"})
+            &json!({"ref":"X-D/race","presentation":"single"})
         )
         .err()
         .map(|e| e.code),
@@ -265,7 +265,7 @@ fn display_context_is_inert_but_a_source_revision_changes_the_binding() -> Resul
         revised
             .validate(
                 original.binding(),
-                &json!({"ref":"X-D","presentation":"single"})
+                &json!({"ref":"X-D/race","presentation":"single"})
             )
             .is_err()
     );
@@ -445,7 +445,7 @@ fn only_allowed_facts_cross_the_generation_boundary() -> Result<(), PrepareError
 #[test]
 fn s5_directed_comparison_is_bound_to_one_verified_decision() -> Result<(), PrepareError> {
     let p = trial().prepare()?;
-    let raw = json!({"ref":"X-D","presentation":"branch"});
+    let raw = json!({"ref":"X-D/race","presentation":"branch"});
     let reading = p
         .validate(p.binding(), &raw)
         .map_err(|_err| PrepareError::Evidence)?;
@@ -506,7 +506,7 @@ fn s6_unrecorded_purchases_order_and_circular_actions_are_never_published()
 -> Result<(), PrepareError> {
     let mut fixture = trial();
     let p = fixture.prepare()?;
-    let raw = json!({"ref":"P-S","presentation":"single"});
+    let raw = json!({"ref":"P-S/detour","presentation":"single"});
     let reading = p
         .validate(p.binding(), &raw)
         .map_err(|_err| PrepareError::Evidence)?;
@@ -580,13 +580,13 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
     let p = trial().prepare()?;
     for (hint, layout, n) in [
         ("branch", "branch", 2),
-        ("single", "single", 1),
-        ("tradeoff", "tradeoff", 2),
+        ("single", "list", 2),
+        ("tradeoff", "list", 2),
         ("list", "list", 2),
         ("other", "list", 2),
     ] {
         let result = p
-            .validate(p.binding(), &json!({"ref":"X-D","presentation":hint}))
+            .validate(p.binding(), &json!({"ref":"X-D/race","presentation":hint}))
             .map_err(|_err| PrepareError::Evidence)?;
         assert_eq!(result.answer.get("presentation"), Some(&json!(layout)));
         assert_eq!(
@@ -599,8 +599,11 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
         );
     }
     assert!(
-        p.validate(p.binding(), &json!({"ref":"X-D","presentation":"<tag>"}))
-            .is_err()
+        p.validate(
+            p.binding(),
+            &json!({"ref":"X-D/race","presentation":"<tag>"})
+        )
+        .is_err()
     );
     let held = scenario(true).prepare()?;
     assert_eq!(held.request().input.get("hold"), Some(&json!(true)));
@@ -684,7 +687,7 @@ fn no_standard_card_still_allows_a_verified_shop_comparison()
     let result = prepared
         .validate(
             prepared.binding(),
-            &json!({"ref":"N-S","presentation":"branch"}),
+            &json!({"ref":"N-S/reach-property","presentation":"branch"}),
         )
         .map_err(|error| format!("missing proposal: {error:?}"))?;
     assert_eq!(result.answer.get("status"), Some(&json!("proposal")));
@@ -736,7 +739,10 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
         let metric = if shop { "売り場" } else { "マイナス駅" };
         for layout in ["single", "branch", "tradeoff", "list"] {
             let answer = p
-                .validate(p.binding(), &json!({"ref":"H1","presentation":layout}))
+                .validate(
+                    p.binding(),
+                    &json!({"ref":p.first_choice("H1"),"presentation":layout}),
+                )
                 .map_err(|e| format!("{metric}: {e:?}"))?
                 .answer;
             let text = |path| {
@@ -749,7 +755,7 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             assert!(text("/check").contains(metric) && text("/check").contains("優勝を逃した"));
             assert!(text("/actions/0/goal").contains("優勝"));
             let when = text("/actions/0/when");
-            if shop || layout == "tradeoff" {
+            if shop {
                 assert!(when.contains("手番も残り"));
             } else {
                 // Avoiding a pointless expense can also be the last move.
@@ -757,13 +763,8 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
                 assert!(when.contains("最終手番で近づくだけ"));
                 assert!(text("/actions/0/switch").contains("次に先着を争え"));
             }
-            if layout != "single" {
-                assert!(text("/actions/1/goal").contains("下位"));
-                assert_eq!(
-                    text("/actions/0/when") == text("/actions/1/when"),
-                    layout == "tradeoff"
-                );
-            }
+            assert!(text("/actions/1/goal").contains(if shop { "首位" } else { "優勝" }));
+            assert_ne!(text("/actions/0/when"), text("/actions/1/when"));
         }
     }
     Ok(())

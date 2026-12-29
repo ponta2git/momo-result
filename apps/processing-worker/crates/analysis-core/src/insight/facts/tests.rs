@@ -720,6 +720,10 @@ fn s7_winning_more_and_finishing_in_the_bottom_more_can_both_be_true() -> Test {
 
 fn same_selection(a: &Prepared, b: &Prepared) -> Test {
     assert_eq!(a.choices, b.choices);
+    for field in ["priority", "choices"] {
+        assert_eq!(a.request().input.get(field), b.request().input.get(field));
+    }
+    assert_eq!(a.request().schema, b.request().schema);
     for (id, old) in &a.sources {
         let new = source(b, id)?;
         assert_eq!(old.input, new.input, "{id}");

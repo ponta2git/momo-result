@@ -39,7 +39,7 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
     let mut replacement = postgres::connect(context.database).await?;
     let (_, spent) = Context::funds(client).await?;
     for sent in [false, true] {
-        configure(client, context.title, "review-insight-v7").await?;
+        configure(client, context.title, "review-insight-v8").await?;
         let batch = context.reserve_pair(client, 0).await?;
         let lease = old_lease(client, batch).await?;
         let original = recovery::labels(client, &lease).await?;

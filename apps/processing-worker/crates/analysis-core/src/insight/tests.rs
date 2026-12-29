@@ -650,6 +650,17 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
             .map_err(|_err| PrepareError::Evidence)?;
         assert_eq!(result.answer.get("status"), Some(&json!("hold")));
         assert_eq!(result.answer.get("holdRefs"), Some(&json!([id])));
+        let detail = &held
+            .sources
+            .get(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement;
+        assert_eq!(
+            result.answer.get("hold"),
+            Some(&json!(format!(
+                "今回は提案の条件を満たす指標がありません。{detail}"
+            )))
+        );
         assert!(result.answer.get("actions").is_none());
         if id == "H5" {
             let check = result
@@ -841,6 +852,39 @@ fn priority_partitions_exactly_the_permitted_evidence_before_plan_expansion()
             .collect::<Vec<_>>();
         expanded.dedup();
         assert_eq!(expanded, ordered);
+    }
+    Ok(())
+}
+
+#[test]
+fn final_text_limit_includes_the_explanation_in_utf8_bytes() -> Result<(), PrepareError> {
+    for (hold, id) in [(false, "X-D"), (true, "H5")] {
+        let mut p = scenario(hold).prepare()?;
+        let raw = json!({"ref":p.first_choice(id),"presentation":"single"});
+        let field = if hold { "hold" } else { "observation" };
+        let read = |data: &Prepared| data.validate(data.binding(), &raw);
+        let result = read(&p).map_err(|_err| PrepareError::Evidence)?;
+        let size = result
+            .answer
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(PrepareError::Evidence)?
+            .len();
+        let pad = super::MAX_TEXT_BYTES
+            .checked_sub(size)
+            .ok_or(PrepareError::Evidence)?;
+        p.sources
+            .get_mut(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement
+            .push_str(&"x".repeat(pad));
+        assert!(read(&p).is_ok());
+        p.sources
+            .get_mut(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement
+            .push('差');
+        assert!(read(&p).is_err_and(|r| r.field == field && r.code == "length"));
     }
     Ok(())
 }

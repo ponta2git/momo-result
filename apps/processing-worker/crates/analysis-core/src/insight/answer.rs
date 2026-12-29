@@ -148,7 +148,11 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         if hint != "single" || plan.is_some() {
             return Err(invalid("presentation", "invalid_hold"));
         }
-        json!({"status":"hold","hold":source.statement,"holdRefs":[id],"check":check})
+        let message = format!(
+            "今回は提案の条件を満たす指標がありません。{}",
+            source.statement
+        );
+        json!({"status":"hold","hold":message,"holdRefs":[id],"check":check})
     } else {
         let metric = source
             .metric
@@ -156,8 +160,20 @@ pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Reje
         let key = plan.ok_or_else(|| invalid("ref", "missing_decision"))?;
         let guide = knowledge::selected(prepared, id, key, metric)
             .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
-        decision::proposal(metric, guide, id, source, hint, &check)
+        let other_metrics = prepared
+            .sources
+            .values()
+            .any(|s| s.usage == EvidenceUse::Action && s.metric != Some(metric));
+        decision::proposal(metric, guide, id, source, hint, &check, other_metrics)
     };
+    let body = if hold { "hold" } else { "observation" };
+    if answer
+        .get(body)
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.len() > super::MAX_TEXT_BYTES)
+    {
+        return Err(invalid(body, "length"));
+    }
     Ok(Reading {
         answer,
         citations: vec![source.citation.clone()],

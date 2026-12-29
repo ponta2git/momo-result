@@ -15,6 +15,7 @@ mod comparison;
 mod condition;
 mod decision;
 mod outcomes;
+mod selection;
 mod shop;
 #[cfg(test)]
 mod tests;
@@ -166,6 +167,9 @@ impl Candidate<'_> {
             } else {
                 detail.push(exception);
             }
+        }
+        if decision == Decision::Action {
+            selection::append(self, &mut statement)?;
         }
         detail.push(decision.explanation(self.metric).into());
         Ok(Fact {

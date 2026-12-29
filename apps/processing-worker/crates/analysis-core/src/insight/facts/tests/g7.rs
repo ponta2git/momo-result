@@ -90,6 +90,13 @@ fn topical_samples_have_support_and_counterexamples_for_every_allowed_choice() -
                 assert_eq!(f.input.get("parts"), Some(&json!([2.25, -0.75])));
             }
             let reading = render(&p, id, "branch")?;
+            let observation = prose(&reading.answer, "observation")?;
+            assert!(observation.contains("提案に残った指標は"));
+            assert!(observation.contains(if shop {
+                "平均停車回数の差が逆転しなかった"
+            } else {
+                "本人の平均が相手の平均より大きく変わった"
+            }));
             let examples = reading
                 .citations
                 .first()
@@ -316,7 +323,19 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
     let prior = render(before, "H5", "branch")?;
     let stable = render(after, "H5", "branch")?;
     assert_eq!(prior.answer.get("status"), Some(&json!("proposal")));
-    assert_eq!(prior.answer, stable.answer);
+    let mut expected = prior.answer;
+    if index == 2 {
+        // Only this player's final pool acquires a second metric.
+        let old = prose(&expected, "observation")?;
+        let intro = "開催ごとの安定性も確かめた結果、提案に残った指標はマイナス駅停車回数だけです。次戦では、";
+        assert!(old.contains(intro));
+        let revised = old.replace(
+            intro,
+            "別の比較ではほかの指標も候補ですが、今回はマイナス駅停車回数を手掛かりに、",
+        );
+        *expected.get_mut("observation").ok_or("observation")? = json!(revised);
+    }
+    assert_eq!(expected, stable.answer);
     assert_eq!(prior.citations, stable.citations);
     let response = json!({"ref":"N-S/reach-property","presentation":"branch"});
     assert!(
@@ -328,8 +347,8 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
         let reading = proposal(after, "N-S")?;
         assert!(prose(&reading, "observation")?.contains("目的地に着かなかった試合"));
         assert!(prose(&reading, "check")?.contains("目的地に着かなかった試合"));
-        assert_ne!(prior.answer.get("reasoning"), reading.get("reasoning"));
-        assert_ne!(prior.answer.get("actions"), reading.get("actions"));
+        assert_ne!(expected.get("reasoning"), reading.get("reasoning"));
+        assert_ne!(expected.get("actions"), reading.get("actions"));
         assert!(!prose(&reading, "observation")?.contains("ほかの3人"));
         assert!(!reading.to_string().contains("乙"));
     } else {
@@ -555,6 +574,10 @@ fn same_metric_can_lead_to_different_questions_without_changing_the_proof() -> T
     let place = play("H2/r-place")?;
     let rival = play("Y-R/r-rival")?;
     assert_eq!(win.citations, place.citations);
+    let body = prose(&win.answer, "observation")?;
+    assert_eq!(body, prose(&place.answer, "observation")?);
+    assert!(body.contains("物件収益順位を手掛かりに") || body.contains("物件収益順位だけです"));
+    assert!(body.contains("マイナス駅停車回数") && body.contains("カード売り場停車回数"));
     assert_ne!(rival.citations, place.citations);
     assert_eq!(win.answer.get("check"), place.answer.get("check"));
     assert_ne!(rival.answer.get("check"), place.answer.get("check"));

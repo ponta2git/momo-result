@@ -24,7 +24,8 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
     "review-insight-v3",
     "review-insight-v4",
     "review-insight-v5",
-    "review-insight-v6"
+    "review-insight-v6",
+    "review-insight-v7"
   )
 
   // Check the owner schema independently of the production availability probe.

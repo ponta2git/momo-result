@@ -39,7 +39,7 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
     let mut replacement = postgres::connect(context.database).await?;
     let (_, spent) = Context::funds(client).await?;
     for sent in [false, true] {
-        configure(client, context.title, "review-insight-v6").await?;
+        configure(client, context.title, "review-insight-v7").await?;
         let batch = context.reserve_pair(client, 0).await?;
         let lease = old_lease(client, batch).await?;
         let original = recovery::labels(client, &lease).await?;
@@ -70,17 +70,18 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
             (i64::from(sent) * ONE, spent)
         );
         if sent {
-            store::finish(
-                client,
-                &lease,
-                &original,
-                &Receipt::Rejected {
-                    charge: ACTUAL,
-                    code: "incomplete",
-                    field: None,
-                },
-            )
-            .await?;
+            // A successful old response may settle once, but must never replace the reading.
+            let receipt = Receipt::Accepted {
+                charge: ACTUAL,
+                reading: json!({"answer":{}, "citations":[]}),
+            };
+            store::finish(client, &lease, &original, &receipt).await?;
+            store::finish(client, &lease, &original, &receipt).await?;
+        } else {
+            assert!(
+                !store::begin(client, &lease, &original).await?,
+                "a retired lease cannot send"
+            );
         }
         assert_eq!(
             Context::funds(client).await?,
@@ -88,7 +89,12 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
         );
         let closed = client
             .query_one(
-                "SELECT status FROM series_insight_batches WHERE id=$1",
+                "SELECT b.status, count(*) FILTER (WHERE a.status='cancelled'),
+                        count(r.attempt_id)
+                 FROM series_insight_batches b
+                 JOIN series_insight_attempts a ON a.batch_id=b.id
+                 LEFT JOIN series_insight_readings r ON r.attempt_id=a.id
+                 WHERE b.id=$1 AND b.finished_at IS NOT NULL GROUP BY b.status",
                 &[&batch],
             )
             .await?;
@@ -96,6 +102,8 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
             closed.try_get::<_, String>(0)?,
             if sent { "failed" } else { "cancelled" }
         );
+        assert_eq!(closed.try_get::<_, i64>(1)?, 2 - i64::from(sent));
+        assert_eq!(closed.try_get::<_, i64>(2)?, 0);
     }
     Ok(())
 }

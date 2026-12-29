@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Shared version of the generation material and the validated reading.
-pub const VERSION: &str = "review-insight-v7";
+pub const VERSION: &str = "review-insight-v8";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -104,15 +104,18 @@ struct Source {
     usage: EvidenceUse,
 }
 
-/// A measured tie and an unavailable comparison can both justify a hold,
-/// but only the former contains evidence of an actual comparison.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EvidenceUse {
-    Uncompared,
-    Context,
-    /// Equal average gaps when the subject finishes ahead and behind.
-    Tied,
     Action,
+    Hold(HoldPriority),
+}
+
+/// A measured tie and an unavailable comparison are distinct even on a hold.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum HoldPriority {
+    Reversal,
+    Measured,
+    Unmeasured,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

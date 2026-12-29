@@ -43,7 +43,7 @@ pub(in crate::insight) fn fixture(events: i32, games: i32) -> AnalysisInput {
     }
 }
 
-use crate::insight::{EvidenceUse, Prepared, Source, audit::synthetic};
+use crate::insight::{EvidenceUse, HoldPriority, Prepared, Source, audit::synthetic};
 use serde_json::{Value, json};
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -231,6 +231,17 @@ fn s2_removing_any_event_preserves_the_pooled_gap_but_each_map_reverses() -> Tes
                 assert!(!fact.statement.contains("逆"));
             } else {
                 assert_eq!(fact.input.get("reason"), Some(&json!("slice")));
+                assert_eq!(fact.usage, EvidenceUse::Hold(HoldPriority::Reversal));
+                let first = selected
+                    .request()
+                    .input
+                    .pointer("/priority/0")
+                    .and_then(Value::as_array)
+                    .ok_or("missing priorities")?;
+                assert!(
+                    first.contains(&json!(id)),
+                    "reversal must be in the first hold group"
+                );
                 let (all, east) = fact.statement.split_once("東日本").ok_or("missing area")?;
                 assert!(all.contains("本人は多め") && east.contains("本人は少なめ"));
                 assert!(all.contains("相手は同じ") && east.contains("相手は同じ"));
@@ -267,6 +278,12 @@ fn s3_opponent_change_missing_group_reference_and_tie_are_different() -> Test {
         let selection = player(&data, 0)?;
         let arrival = source(&selection, "X-D")?;
         assert_eq!(arrival.input.get("reason"), Some(&json!(reason)));
+        let rank = if upper == 0 {
+            HoldPriority::Unmeasured
+        } else {
+            HoldPriority::Measured
+        };
+        assert_eq!(arrival.usage, EvidenceUse::Hold(rank));
         assert_permission(&selection, "X-D", false)?;
         let (summary, detail) = comparison_text(arrival)?;
         assert_eq!(summary.contains("平均差を比較できません"), upper == 0);
@@ -633,7 +650,16 @@ fn s4_ties_use_distinct_rank_conventions_and_invalid_assets_do_not_change_result
         Some(&json!({"total":4,"excluded":1,
         "lead":[3,-200.0,-300.0,0.0],"podium":[3,-100.0,-200.0,200.0]}))
     );
-    let shop = &source(&p, "P-S")?.input;
+    let shop = &p.request().input;
+    for id in ["N-S", "P-S"] {
+        let facts = shop
+            .pointer(&format!("/evidence/{id}/facts"))
+            .ok_or("missing shop facts")?;
+        assert!(
+            facts.get("shop").is_none(),
+            "send the shared table only once"
+        );
+    }
     // The average ranks used by H1 are 1.5 and 2. Both revenue ties
     // belong to the top layer (2 + 3 + 1 + 1 records after merging).
     assert_eq!(
@@ -707,11 +733,11 @@ fn s7_winning_more_and_finishing_in_the_bottom_more_can_both_be_true() -> Test {
                     .contains("売り場に停車した試合は、しなかった試合より優勝率も下位率も高く"))
         );
         assert_eq!(
-            shop.input.pointer("/shop/cells/2/0"),
+            p.request().input.pointer("/shop/cells/2/0"),
             fact.input.get("outcomes")
         );
         assert_eq!(
-            shop.input.pointer("/shop/cells/3/0"),
+            p.request().input.pointer("/shop/cells/3/0"),
             fact.input.get("outside")
         );
     }
@@ -720,6 +746,10 @@ fn s7_winning_more_and_finishing_in_the_bottom_more_can_both_be_true() -> Test {
 
 fn same_selection(a: &Prepared, b: &Prepared) -> Test {
     assert_eq!(a.choices, b.choices);
+    for field in ["priority", "choices"] {
+        assert_eq!(a.request().input.get(field), b.request().input.get(field));
+    }
+    assert_eq!(a.request().schema, b.request().schema);
     for (id, old) in &a.sources {
         let new = source(b, id)?;
         assert_eq!(old.input, new.input, "{id}");

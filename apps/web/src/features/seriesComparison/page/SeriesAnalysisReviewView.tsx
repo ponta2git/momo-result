@@ -22,6 +22,7 @@ import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { Disclosure } from "@/shared/ui/data/Collapsible";
+import { FactList } from "@/shared/ui/data/FactList";
 import { Notice } from "@/shared/ui/feedback/Notice";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
 import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
@@ -273,7 +274,7 @@ function Reading({
     <article
       className={cn(
         contentText.body,
-        "grid min-w-0 items-start gap-5 text-pretty wrap-anywhere lg:grid-cols-2 lg:grid-rows-[auto_1fr_auto] lg:gap-x-8 lg:gap-y-4",
+        "grid min-w-0 items-start gap-4 text-pretty wrap-anywhere lg:grid-cols-2 lg:gap-8",
       )}
     >
       <header className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
@@ -293,34 +294,38 @@ function Reading({
           <p>{answer.observation}</p>
           {previousMatchNote}
         </div>
-      </header>
-      <div
-        className={cn(
-          readableTextWidthClass,
-          "min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1",
-        )}
-      >
-        <ReviewChoices
-          proposal={answer}
-          citations={citations}
-          identity={identity}
-          description={description}
-        />
-      </div>
-      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
-        <h4 className={contentText.heading}>考えられる理由</h4>
-        <p>{answer.mechanism}</p>
-        {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
+        <div className="grid gap-1">
+          <h4 className={contentText.heading}>考えられる理由</h4>
+          <p>{answer.mechanism}</p>
+        </div>
         <Disclosure
           summary="別の見方と判断の手掛かり"
           defaultOpen={navigation?.isReviewExpanded(alternativeId)}
           onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
           panelPadding="xs"
         >
-          <p>{answer.alternative}</p>
+          {answer.reasoning === answer.mechanism ? (
+            <p>{answer.alternative}</p>
+          ) : (
+            <FactList
+              ariaLabel="判断の背景"
+              items={[
+                { id: "reasoning", label: "判断の手掛かり", value: answer.reasoning },
+                { id: "alternative", label: "別の見方", value: answer.alternative },
+              ]}
+            />
+          )}
         </Disclosure>
+      </header>
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+        <ReviewChoices
+          proposal={answer}
+          citations={citations}
+          identity={identity}
+          description={description}
+        />
+        {check}
       </div>
-      <div className={cn(readableTextWidthClass, "min-w-0 lg:col-start-2")}>{check}</div>
     </article>
   );
 }

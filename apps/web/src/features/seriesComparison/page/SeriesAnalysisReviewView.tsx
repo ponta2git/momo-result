@@ -5,6 +5,7 @@ import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysis
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
+import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
   HoldAnalysisLinks,
@@ -21,7 +22,6 @@ import { orderFixedMembers } from "@/shared/domain/members";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
-import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { FactList } from "@/shared/ui/data/FactList";
 import { Notice } from "@/shared/ui/feedback/Notice";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
@@ -229,7 +229,6 @@ function Reading({
   identity: string;
   isCurrent: boolean;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
   const { answer, citations } = reading;
   const previousMatchNote = citations.some(({ id }) => id === "H6") ? (
     <p className={contentText.supporting} role="note">
@@ -298,10 +297,9 @@ function Reading({
           <h4 className={contentText.heading}>考えられる理由</h4>
           <p>{answer.mechanism}</p>
         </div>
-        <Disclosure
+        <ReviewDisclosure
           summary="別の見方と判断の手掛かり"
-          defaultOpen={navigation?.isReviewExpanded(alternativeId)}
-          onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
+          detailId={alternativeId}
           panelPadding="xs"
         >
           {answer.reasoning === answer.mechanism ? (
@@ -315,7 +313,7 @@ function Reading({
               ]}
             />
           )}
-        </Disclosure>
+        </ReviewDisclosure>
       </header>
       <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
         <ReviewChoices

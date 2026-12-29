@@ -1,10 +1,9 @@
 import { ArrowRight, Columns2, GitFork, List, MoveRight } from "lucide-react";
 
-import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
+import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import type { ReviewCitation, ReviewProposal } from "@/shared/api/seriesAnalysis";
 import { cn } from "@/shared/ui/cn";
-import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { FactList } from "@/shared/ui/data/FactList";
 import { contentText } from "@/shared/ui/typography";
 
@@ -42,7 +41,6 @@ export function ReviewChoices({
   identity: string;
   description: string;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
   const { actions, presentation, question } = proposal;
   const compare = presentation === "tradeoff";
   const branch = presentation === "branch";
@@ -125,9 +123,8 @@ export function ReviewChoices({
               <p className={contentText.compactPrimary}>{action.choose}</p>
               <ActionFact label="譲る機会・リスク" value={action.concession} />
               {sharedSwitch ? null : <ActionFact label="手を見直す目安" value={action.switch} />}
-              <Disclosure
-                defaultOpen={navigation?.isReviewExpanded(actionKey)}
-                onOpenChange={(open) => navigation?.rememberReviewExpanded(actionKey, open)}
+              <ReviewDisclosure
+                detailId={actionKey}
                 panelPadding="sm"
                 summary={details}
                 ariaLabel={`${details}（${compare ? action.goal : action.choose}）`}
@@ -152,7 +149,7 @@ export function ReviewChoices({
                     limitations={proposal.limitations}
                   />
                 </div>
-              </Disclosure>
+              </ReviewDisclosure>
             </li>
           );
         })}

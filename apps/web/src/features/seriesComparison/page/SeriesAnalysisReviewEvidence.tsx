@@ -8,11 +8,11 @@ import {
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
+import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import type { ReviewCitation } from "@/shared/api/seriesAnalysis";
 import { formatSeriesMatchIndex } from "@/shared/domain/matchLabels";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
-import { Disclosure } from "@/shared/ui/data/Collapsible";
 import { DataTable } from "@/shared/ui/data/DataTable";
 import { Dialog } from "@/shared/ui/feedback/Dialog";
 import { contentText } from "@/shared/ui/typography";
@@ -168,7 +168,6 @@ function Comparison({
   identity: string;
   initialFocus: Ref<HTMLAnchorElement>;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
   const detailId = `${identity}:comparison:${citation.id}`;
   // Rust owns the wording, signs and denominators. A blank line separates
   // the optional breakdown from the conclusions that must remain visible.
@@ -191,11 +190,10 @@ function Comparison({
         />
       ))}
       {lines.length > 0 ? (
-        <Disclosure
+        <ReviewDisclosure
           summary="比較の内訳"
           ariaLabel={`比較の内訳（${citation.label}）`}
-          defaultOpen={navigation?.isReviewExpanded(detailId)}
-          onOpenChange={(open) => navigation?.rememberReviewExpanded(detailId, open)}
+          detailId={detailId}
           panelPadding="sm"
           presentation="framed"
         >
@@ -204,7 +202,7 @@ function Comparison({
               <p key={line.index}>{line[0]}</p>
             ))}
           </div>
-        </Disclosure>
+        </ReviewDisclosure>
       ) : null}
     </section>
   );

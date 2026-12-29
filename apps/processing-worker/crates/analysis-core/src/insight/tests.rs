@@ -748,7 +748,15 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             assert!(text("/observation").contains(metric));
             assert!(text("/check").contains(metric) && text("/check").contains("優勝を逃した"));
             assert!(text("/actions/0/goal").contains("優勝"));
-            assert!(text("/actions/0/when").contains("手番も残り"));
+            let when = text("/actions/0/when");
+            if shop || layout == "tradeoff" {
+                assert!(when.contains("手番も残り"));
+            } else {
+                // Avoiding a pointless expense can also be the last move.
+                // A shortcut only pays off if we still get a chance to arrive.
+                assert!(when.contains("最終手番で近づくだけ"));
+                assert!(text("/actions/0/switch").contains("次に先着を争え"));
+            }
             if layout != "single" {
                 assert!(text("/actions/1/goal").contains("下位"));
                 assert_eq!(

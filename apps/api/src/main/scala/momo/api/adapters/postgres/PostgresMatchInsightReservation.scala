@@ -17,9 +17,11 @@ private[postgres] object PostgresMatchInsightReservation:
 
   // A ready request already belongs to an earlier publication. A manual quote may
   // require reconfirmation if this game adds a scope, so only promise OCR coverage.
-  def pending(title: Fragment): Fragment = fr"""EXISTS (
-    SELECT 1 FROM series_insight_requests i
+  def pending(title: Fragment): Fragment =
+    fr"""EXISTS (
+    SELECT 1 FROM series_insight_requests i JOIN series_insight_controls active USING (game_title_id)
     WHERE i.game_title_id = $title AND i.operation = 'ocr' AND i.status = 'waiting'
+      AND active.config_key = ${PostgresInsightSchema.ConfigKey}
   )"""
 
   // Recheck under the title lock acquired by enqueueMatchRequests. A preview can become

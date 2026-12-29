@@ -87,6 +87,12 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       body.noSpaces.replace("cited", "insight-match-1")
     ).transact(transactor)
 
+  private def rejectEstimate(id: String): IO[Unit] =
+    sql"""
+      UPDATE series_insight_requests SET status='failed', reason_code='estimate_unavailable',
+        updated_at=clock_timestamp() WHERE id=$id::uuid
+    """.update.run.transact(transactor).void
+
   private def addGame: IO[UUID] =
     (sql"""
       INSERT INTO matches(
@@ -124,6 +130,52 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
   private def setup: IO[Unit] =
     seedSeason *> configure *>
       request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
+
+  List("review-insight-v2", "review-insight-v4", "review-insight-v5").foreach { previous =>
+    test(s"$previous successes keep their charge but cannot be reused or shown after upgrade"):
+      previousReadings(previous)
+  }
+
+  private def previousReadings(previous: String): IO[Unit] =
+    withLedger {
+      httpAppResource("insight-upgrade").use { app =>
+        def overview =
+          PostgresSeriesInsightAdminOps.overview(title).transact(transactor).map(assertRight)
+        def change(command: Configure) =
+          PostgresSeriesInsightAdminOps.configure(
+            command,
+            admin
+          ).transact(transactor).map(assertRight)
+        for
+          _ <- seedSeason *> configure
+          id <- request(rebuild = false)
+          rejected <- request(rebuild = false)
+          _ <- useConfig(previous)
+          _ <- succeed(id, PostgresSeriesReviewExamples.proposal)
+          _ <- rejectEstimate(rejected)
+          old <- overview
+          _ <- first(app, publication, "not_generated")
+          stopped <- change(Configure(title, old.controls.version, false, false, false, false))
+          _ <- change(Configure(title, stopped.version, false, true, false, true))
+          current <- first(app, publication, "not_generated")
+          view <- overview
+          _ <- request(rebuild = false).flatMap(rejectEstimate)
+          _ <- first(app, publication, "failed")
+          newer <- addGame
+          _ <- request(rebuild = false)
+          pending <- first(app, newer, "generating")
+        yield
+          assertEquals(old.reusable, 0)
+          assertEquals(old.budget.spentMicros, 12000L)
+          assertEquals(view.budget, old.budget)
+          assertEquals(view.reusable, 0)
+          assertEquals(view.fill.targets, 32)
+          assertEquals(view.fill.maxMicros, 4480000L)
+          assert(!view.controls.dispatchEnabled)
+          assertEquals(current.hcursor.downField("current").focus, Some(Json.Null))
+          assertEquals(pending.hcursor.downField("previous").focus, Some(Json.Null))
+      }
+    }
 
   test("same-generation rebuild preserves success and a new hold supersedes the previous proposal"):
     withLedger {
@@ -245,11 +297,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         for
           _ <- setup
           newer <- addGame
-          id <- request(rebuild = false).map(UUID.fromString)
-          _ <- sql"""
-            UPDATE series_insight_requests SET status='failed', reason_code='estimate_unavailable',
-              updated_at=clock_timestamp() WHERE id=$id
-          """.update.run.transact(transactor)
+          _ <- request(rebuild = false).flatMap(rejectEstimate)
           failed <- first(app, newer, "failed")
           _ = assertEquals(failed.hcursor.downField("previous").get[Int]("matchCount"), Right(4))
           _ <- request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))

@@ -155,10 +155,12 @@ private[postgres] object PostgresSeriesInsightReadings:
           AND q.status = 'waiting'),
         EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
           AND q.status = 'ready' AND q.artifact_id = s.current_artifact_id),
-        -- Pricing or material validation can fail before a batch exists. An old
-        -- failure must not override a newer batch or an active generation.
+        -- Pre-batch failures have no configuration key. Ignore failures before
+        -- the last generator change, without discarding them on ordinary pauses.
         EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
           AND q.artifact_id = s.current_artifact_id AND q.status IN ('failed','reconfirm')
+          AND NOT EXISTS (SELECT 1 FROM series_insight_events e WHERE e.game_title_id = q.game_title_id
+            AND e.code = 'configuration_changed' AND e.request_id IS NULL AND e.occurred_at >= q.updated_at)
           AND (b.id IS NULL OR (b.finished_at IS NOT NULL AND q.updated_at > b.finished_at))),
         b.status, a.status, now_read.attempt, now_read.payload, old_read.attempt, old_read.payload
       FROM series_analysis_artifact_identities i

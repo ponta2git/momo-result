@@ -22,7 +22,10 @@ pub(super) async fn candidate(tx: &Transaction<'_>, ceiling: i64) -> Result<Next
     let row = tx
         .query_opt(
             "SELECT r.id, r.game_title_id, r.artifact_id, r.operation = 'rebuild',
-           EXISTS (SELECT 1 FROM series_insight_readings p WHERE p.artifact_id=r.artifact_id)
+           EXISTS (SELECT 1 FROM series_insight_readings p
+                   JOIN series_insight_attempts t ON t.id=p.attempt_id
+                   JOIN series_insight_batches b ON b.id=t.batch_id
+                   WHERE p.artifact_id=r.artifact_id AND t.status='succeeded' AND b.config_key=$1)
          FROM series_insight_requests r
          JOIN series_analysis_title_states s USING (game_title_id)
          JOIN series_insight_controls c USING (game_title_id)

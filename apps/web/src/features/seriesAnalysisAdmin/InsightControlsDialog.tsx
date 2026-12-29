@@ -55,7 +55,11 @@ export function InsightControlsDialog({
   return (
     <AlertDialog
       title={`考察の設定（${gameTitleName}）`}
-      description="受付を停止しても、受付済みの依頼は残ります。通常分析と試合の確定には影響しません。"
+      description={
+        supported
+          ? "受付を止めても、受付済みの依頼は残ります。ただし、生成設定の版が変わると、旧版で受け付けた未開始の依頼は取り消されます。必要な分は改めて依頼してください。"
+          : "現在は停止のみ可能です。すべてのチェックを外して保存し、設定を再開できる場合は必要な項目を選んでもう一度保存してください。"
+      }
       open={Boolean(draft)}
       onOpenChange={(open) => setDraft(open ? controls : undefined)}
       confirmDisabled={disabled || !changed || stale}

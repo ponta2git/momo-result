@@ -7,6 +7,7 @@ import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigat
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
 import {
+  HoldAnalysisLinks,
   purposePanelId,
   purposeTabId,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
@@ -192,9 +193,11 @@ function PlayerReview({
                   {past ? "最新の状態に戻る" : "前回の考察を見る"}
                 </Button>
               ) : null}
-              <Button variant="quiet" size="sm" onClick={onOverview}>
-                今の差を見る
-              </Button>
+              {past ? null : (
+                <Button variant="quiet" size="sm" onClick={onOverview}>
+                  今の差を見る
+                </Button>
+              )}
             </div>
           }
         >
@@ -204,6 +207,7 @@ function PlayerReview({
       {reading ? (
         <Reading
           key={identity}
+          isCurrent={!past}
           reading={reading}
           description={`${displayName}・${scope}・${stamp}`}
           identity={identity}
@@ -217,10 +221,12 @@ function Reading({
   reading,
   description,
   identity,
+  isCurrent,
 }: {
   reading: ReviewReading;
   description: string;
   identity: string;
+  isCurrent: boolean;
 }) {
   const navigation = useSeriesAnalysisNavigation();
   const { answer, citations } = reading;
@@ -238,9 +244,14 @@ function Reading({
   if (answer.status === "hold") {
     return (
       <div
-        className={cn(contentText.body, readableTextWidthClass, "grid min-w-0 gap-3 text-pretty")}
+        className={cn(
+          contentText.body,
+          readableTextWidthClass,
+          "grid min-w-0 gap-3 text-pretty wrap-anywhere",
+        )}
       >
         <h3 className={cn(contentText.primary, "text-balance")}>今回は判断を保留</h3>
+        <p>{answer.hold}</p>
         {previousMatchNote}
         <div>
           <ReviewEvidence
@@ -252,6 +263,7 @@ function Reading({
             refs={answer.holdRefs}
           />
         </div>
+        {isCurrent ? <HoldAnalysisLinks /> : null}
         {check}
       </div>
     );
@@ -261,48 +273,54 @@ function Reading({
     <article
       className={cn(
         contentText.body,
-        "grid min-w-0 items-start gap-6 text-pretty lg:grid-cols-2 lg:gap-8",
+        "grid min-w-0 items-start gap-5 text-pretty wrap-anywhere lg:grid-cols-2 lg:grid-rows-[auto_1fr_auto] lg:gap-x-8 lg:gap-y-4",
       )}
     >
-      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+      <header className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
         <h3 className={cn(contentText.primary, "text-balance")}>{answer.headline}</h3>
         <div className="grid gap-1">
-          <h4 className={contentText.heading}>戦績に見られる傾向</h4>
+          <div className="flex flex-wrap items-center gap-x-3">
+            <h4 className={contentText.heading}>戦績に見られる傾向</h4>
+            <ReviewEvidence
+              identity={identity}
+              title="根拠と反例"
+              description={description}
+              citations={citations}
+              limitations={answer.limitations}
+              refs={answer.evidence}
+            />
+          </div>
           <p>{answer.observation}</p>
           {previousMatchNote}
         </div>
-        <div className="grid gap-2">
-          <h4 className={contentText.heading}>考えられる理由</h4>
-          <p>{answer.mechanism}</p>
-          {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
-        </div>
-        <div className="grid justify-items-start gap-1">
-          <ReviewEvidence
-            identity={identity}
-            title="根拠と反例"
-            description={description}
-            citations={citations}
-            limitations={answer.limitations}
-            refs={answer.evidence}
-          />
-          <Disclosure
-            summary="別の見方"
-            defaultOpen={navigation?.isReviewExpanded(alternativeId)}
-            onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
-          >
-            <p>{answer.alternative}</p>
-          </Disclosure>
-        </div>
-      </div>
-      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-4")}>
+      </header>
+      <div
+        className={cn(
+          readableTextWidthClass,
+          "min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1",
+        )}
+      >
         <ReviewChoices
           proposal={answer}
           citations={citations}
           identity={identity}
           description={description}
         />
-        {check}
       </div>
+      <div className={cn(readableTextWidthClass, "grid min-w-0 gap-2")}>
+        <h4 className={contentText.heading}>考えられる理由</h4>
+        <p>{answer.mechanism}</p>
+        {answer.reasoning === answer.mechanism ? null : <p>{answer.reasoning}</p>}
+        <Disclosure
+          summary="別の見方と判断の手掛かり"
+          defaultOpen={navigation?.isReviewExpanded(alternativeId)}
+          onOpenChange={(open) => navigation?.rememberReviewExpanded(alternativeId, open)}
+          panelPadding="xs"
+        >
+          <p>{answer.alternative}</p>
+        </Disclosure>
+      </div>
+      <div className={cn(readableTextWidthClass, "min-w-0 lg:col-start-2")}>{check}</div>
     </article>
   );
 }

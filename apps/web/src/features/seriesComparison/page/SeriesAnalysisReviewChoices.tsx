@@ -57,7 +57,7 @@ export function ReviewChoices({
   const showQuestion = question !== proposal.headline && question !== title;
   const sharedSwitch =
     actions.length > 1 && actions.every((action) => action.switch === first?.switch);
-  const details = compare ? "利点と手番直後の判断" : "得失と手番直後の判断";
+  const details = "利点・手番後の確認・根拠";
   return (
     <section aria-label={title} className="@container/choices grid min-w-0 gap-3">
       <h3 className={cn(contentText.primary, "text-balance")}>{showQuestion ? question : title}</h3>
@@ -74,11 +74,12 @@ export function ReviewChoices({
       {list && !sharedWhen && !sharedGoal ? (
         <p>複数の条件が同時に当てはまるときは、何を優先するかで手を選びます。</p>
       ) : null}
+      {sharedSwitch && first ? <ActionFact label="手を見直す目安" value={first.switch} /> : null}
       <ul
         className={cn(
           "grid min-w-0 gap-y-2",
           compare
-            ? "gap-x-5 border-y border-border @sm/choices:grid-cols-2"
+            ? "gap-x-5 border-t border-border @sm/choices:grid-cols-2"
             : branch
               ? "ml-2 gap-y-0"
               : "divide-y divide-border",
@@ -98,7 +99,7 @@ export function ReviewChoices({
               className={cn(
                 "relative grid min-w-0 content-start gap-2 pt-2",
                 compare &&
-                  "grid-rows-subgrid border-t border-border py-3 first:border-0 @sm/choices:border-0",
+                  "grid-rows-subgrid border-t border-border pt-3 first:border-0 @sm/choices:border-0",
                 compare && (sharedSwitch ? "row-span-4" : "row-span-5"),
                 branch && "pl-5",
               )}
@@ -122,8 +123,8 @@ export function ReviewChoices({
                 <ActionFact label="場面" value={action.when} />
               ) : null}
               <p className={contentText.compactPrimary}>{action.choose}</p>
-              {compare ? <ActionFact label="引き受けるリスク" value={action.concession} /> : null}
-              {sharedSwitch ? null : <ActionFact label="手を変える目安" value={action.switch} />}
+              <ActionFact label="譲る機会・リスク" value={action.concession} />
+              {sharedSwitch ? null : <ActionFact label="手を見直す目安" value={action.switch} />}
               <Disclosure
                 defaultOpen={navigation?.isReviewExpanded(actionKey)}
                 onOpenChange={(open) => navigation?.rememberReviewExpanded(actionKey, open)}
@@ -131,33 +132,31 @@ export function ReviewChoices({
                 summary={details}
                 ariaLabel={`${details}（${compare ? action.goal : action.choose}）`}
               >
-                <FactList
-                  ariaLabel={`${action.choose}の詳しい判断`}
-                  items={[
-                    ...(compare || list || action.goal === action.choose
-                      ? []
-                      : [{ id: "goal", label: "狙い", value: action.goal }]),
-                    { id: "benefit", label: "利点", value: action.benefit },
-                    ...(compare
-                      ? []
-                      : [{ id: "risk", label: "引き受けるリスク", value: action.concession }]),
-                    { id: "watch", label: "手番直後の判断", value: action.watch },
-                  ]}
-                />
-                <ReviewEvidence
-                  title="この手の根拠"
-                  identity={actionKey}
-                  description={`${description}・${action.choose}`}
-                  refs={action.refs}
-                  citations={citations}
-                  limitations={proposal.limitations}
-                />
+                <div className="grid min-w-0 justify-items-start gap-3">
+                  <FactList
+                    ariaLabel={`${action.choose}の詳しい判断`}
+                    items={[
+                      ...(compare || list || action.goal === action.choose
+                        ? []
+                        : [{ id: "goal", label: "狙い", value: action.goal }]),
+                      { id: "benefit", label: "利点", value: action.benefit },
+                      { id: "watch", label: "手番直後に確かめること", value: action.watch },
+                    ]}
+                  />
+                  <ReviewEvidence
+                    title="この手の根拠"
+                    identity={actionKey}
+                    description={`${description}・${action.choose}`}
+                    refs={action.refs}
+                    citations={citations}
+                    limitations={proposal.limitations}
+                  />
+                </div>
               </Disclosure>
             </li>
           );
         })}
       </ul>
-      {sharedSwitch && first ? <ActionFact label="手を変える目安" value={first.switch} /> : null}
     </section>
   );
 }

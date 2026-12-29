@@ -50,7 +50,10 @@ private[postgres] object PostgresSeriesInsightOverview:
       SELECT extract(epoch FROM changed_at)::text, ocr_enabled, manual_enabled,
              enabled, reading_enabled, config_key
       FROM series_insight_controls WHERE game_title_id = $title
-    """.query[(Controls, String)].option.map(_.getOrElse((disabled, ConfigKey)))
+    """.query[(Controls, String)].option.map {
+      case Some((flags, key)) => (PostgresInsightSchema.versioned(flags), key)
+      case None => (disabled, ConfigKey)
+    }
 
   private def budget: ConnectionIO[Budget] =
     sql"""
@@ -139,7 +142,7 @@ private[postgres] object PostgresSeriesInsightOverview:
   private def activity(
       title: UUID,
       artifact: Option[UUID],
-      config: String
+      config: Option[String]
   ): ConnectionIO[Activity] =
     // A rebuild can change the prompt without changing the public format. Keep the
     // old reading visible after a failure, but quote the new input for that target.
@@ -208,7 +211,7 @@ private[postgres] object PostgresSeriesInsightOverview:
       settings <- controls(title)
       (flags, key) = settings
       state <- source(title, supported)
-      work <- activity(title, state.artifact, key)
+      work <- activity(title, state.artifact, Option.when(key == ConfigKey)(key))
       last <- batch(title)
       funds <- budget
     yield
@@ -235,7 +238,7 @@ private[postgres] object PostgresSeriesInsightOverview:
         state.artifact,
         Overview(
           flags,
-          supported && key == ConfigKey,
+          supported && PostgresInsightSchema.configurable(key, flags),
           state.targets,
           reusable,
           inProgress,

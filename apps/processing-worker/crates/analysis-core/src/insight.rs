@@ -5,12 +5,15 @@
 //! input and schema. Match identifiers and dates are added to citations locally.
 
 mod answer;
+#[cfg(test)]
+mod audit;
 mod context;
 mod evidence;
+mod facts;
+mod knowledge;
 mod names;
-mod schema;
 
-pub use context::MatchContext;
+pub use context::{MatchContext, Supplement};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -23,7 +26,7 @@ use crate::{
 };
 
 /// Shared version of the generation material and the validated reading.
-pub const VERSION: &str = "review-insight-v2";
+pub const VERSION: &str = "review-insight-v6";
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -90,20 +93,20 @@ pub struct Prepared {
     binding: String,
     request: Request,
     sources: BTreeMap<String, Source>,
-    primary: Option<String>,
-    names: names::DisplayNames,
+    choices: Vec<String>,
 }
 
 struct Source {
     citation: Value,
-    opponent: Option<String>,
+    input: Value,
+    statement: String,
     metric: Option<Metric>,
     usage: EvidenceUse,
 }
 
 /// A measured tie and an unavailable comparison can both justify a hold,
 /// but only the former contains evidence of an actual comparison.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EvidenceUse {
     Uncompared,
     Context,
@@ -127,16 +130,16 @@ enum Metric {
 /// Fails closed on an inconsistent snapshot, a scope mismatch, a missing reference
 /// or restricted text. A missing metric group is valid evidence for withholding advice.
 pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, PrepareError> {
-    let names = names::DisplayNames::new(target)?;
+    names::check(target)?;
     let evidence::Material {
         input,
         sources,
-        primary,
+        choices,
     } = evidence::build(target, snapshot)?;
     let request = Request {
         version: VERSION,
         instructions: INSTRUCTIONS,
-        schema: schema::answer(),
+        schema: answer::schema(&choices, input.get("hold") == Some(&Value::Bool(true))),
         input,
     };
     // Commit to both the exported facts and their non-exported local identities.
@@ -153,8 +156,7 @@ pub fn prepare(target: &Target, snapshot: Snapshot<'_>) -> Result<Prepared, Prep
         binding,
         request,
         sources,
-        primary,
-        names,
+        choices,
     })
 }
 

@@ -3,7 +3,10 @@ import { Link, useLocation } from "react-router";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { isSeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
+import { buildSeriesAnalysisSearchParams } from "@/features/seriesComparison/navigation/seriesAnalysisUrl";
+import { useSeriesAnalysisLocationRequest } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
+import { contentText } from "@/shared/ui/typography";
 
 type AnalysisViewId = Exclude<SeriesAnalysisViewId, "review" | "outlook">;
 
@@ -14,6 +17,10 @@ type AnalysisViewDefinition = {
 };
 
 type PurposeId = "analysis" | "review" | "outlook";
+
+const revenueOutcomeId = "metric-revenue-outcome";
+const destinationOutcome = { id: "metric-destination-outcome", label: "目的地と順位" };
+const holdSections = [{ id: revenueOutcomeId, label: "物件収益と最終順位" }, destinationOutcome];
 
 const analysisViews = [
   {
@@ -32,8 +39,8 @@ const analysisViews = [
     label: "勝因候補",
     sections: [
       { id: "metric-money", label: "資産の残し方" },
-      { id: "metric-revenue-outcome", label: "物件収益と勝ち" },
-      { id: "metric-destination-outcome", label: "目的地と順位" },
+      { id: revenueOutcomeId, label: "物件収益と勝ち" },
+      destinationOutcome,
       { id: "metric-strategy-scatter", label: "試合ごとの資産と収益" },
       { id: "metric-expected-rank-gap", label: "見込みとの差" },
     ],
@@ -170,36 +177,64 @@ export function AnalysisTabs({
 }
 
 export function AnalysisTableOfContents({ view }: { view: AnalysisViewId }) {
-  const location = useLocation();
-  const navigation = useSeriesAnalysisNavigation();
   const definition = analysisViews.find((item) => item.id === view);
   if (!definition) return null;
   return (
     <nav aria-label={`${definition.label}の目次`} className="min-w-0 py-1 text-sm">
       <ol className="flex min-w-0 flex-1 [scrollbar-width:thin] gap-x-2 overflow-x-auto">
-        {definition.sections.map((section) => (
-          <li className="shrink-0" key={section.id}>
-            <Link
-              id={`analysis-toc-${section.id}`}
-              className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
-              to={{ pathname: location.pathname, search: location.search, hash: `#${section.id}` }}
-              onClick={(event) => {
-                if (
-                  !event.defaultPrevented &&
-                  event.button === 0 &&
-                  !event.metaKey &&
-                  !event.ctrlKey &&
-                  !event.shiftKey &&
-                  !event.altKey
-                )
-                  navigation?.rememberOrigin(event.currentTarget.id);
-              }}
-            >
-              {section.label}
-            </Link>
-          </li>
-        ))}
+        <SectionLinks sections={definition.sections} />
       </ol>
     </nav>
   );
+}
+
+export function HoldAnalysisLinks() {
+  const { selection } = useSeriesAnalysisLocationRequest();
+  const search = buildSeriesAnalysisSearchParams({ ...selection, view: "drivers" });
+  const label = "選択範囲の全試合を分析";
+  return (
+    <nav aria-label={label}>
+      <h4 className={contentText.heading}>{label}</h4>
+      <ul className="flex flex-wrap gap-x-4">
+        <SectionLinks sections={holdSections} search={`?${search}`} />
+      </ul>
+    </nav>
+  );
+}
+
+function SectionLinks({
+  sections,
+  search,
+}: {
+  sections: AnalysisViewDefinition["sections"];
+  search?: string;
+}) {
+  const location = useLocation();
+  const navigation = useSeriesAnalysisNavigation();
+  return sections.map((section) => (
+    <li className="shrink-0" key={section.id}>
+      <Link
+        id={`analysis-toc-${section.id}`}
+        className="inline-flex min-h-11 shrink-0 items-center whitespace-nowrap text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        to={{
+          pathname: location.pathname,
+          search: search ?? location.search,
+          hash: `#${section.id}`,
+        }}
+        onClick={(event) => {
+          if (
+            !event.defaultPrevented &&
+            event.button === 0 &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey
+          )
+            navigation?.rememberOrigin(event.currentTarget.id);
+        }}
+      >
+        {section.label}
+      </Link>
+    </li>
+  ));
 }

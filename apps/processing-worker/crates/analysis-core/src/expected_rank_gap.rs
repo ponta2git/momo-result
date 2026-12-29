@@ -24,6 +24,8 @@ mod presentation;
 mod tests;
 
 pub(crate) use background::Variable;
+#[cfg(test)]
+pub(crate) use judgement::Permutations as EventShuffle;
 pub(crate) use levels::CountLevels;
 
 use background::{Background, Target};

@@ -1,14 +1,14 @@
 //! Shared selection for standard and head-to-head evidence.
 
 #[derive(Clone, Copy)]
-pub(super) struct Observation<T> {
-    pub(super) row: T,
-    pub(super) index: usize,
-    pub(super) score: f64,
-    pub(super) distance: f64,
+pub(crate) struct Observation<T> {
+    pub(crate) row: T,
+    pub(crate) index: usize,
+    pub(crate) score: f64,
+    pub(crate) distance: f64,
 }
 
-pub(super) fn sort_by_score<T>(items: &mut [Observation<T>]) -> Option<()> {
+pub(crate) fn sort_by_score<T>(items: &mut [Observation<T>]) -> Option<()> {
     items.sort_unstable_by(|left, right| left.score.total_cmp(&right.score));
     let median = f64::midpoint(
         items.get(items.len().checked_sub(1)? / 2)?.score,
@@ -22,7 +22,7 @@ pub(super) fn sort_by_score<T>(items: &mut [Observation<T>]) -> Option<()> {
 
 /// Sweep the two sorted groups once. For each higher value, only the closest eligible
 /// lower value can improve the pair. Equal scores are evidence for neither direction.
-pub(super) fn closest_pair<T: Copy>(
+pub(crate) fn closest_pair<T: Copy>(
     higher: &[Observation<T>],
     lower: &[Observation<T>],
 ) -> Option<(Observation<T>, Observation<T>)> {

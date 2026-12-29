@@ -656,25 +656,37 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
       evidence: refs,
       actions: [
         {
-          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "カードを使えば先着を狙える",
+          when: tradeoff
+            ? "赤マスのある近道なら先着を狙える"
+            : "移動カードなら届きそうで、次の手番までに相手も先着を狙えるとき",
           goal: "優勝を狙う",
-          choose: tradeoff ? "近道で目的地を狙う" : "移動カードで目的地へ向かう",
+          choose: tradeoff
+            ? "近道で目的地を狙う"
+            : "売り場を見送り、移動カードで目的地へ向かいます。",
           benefit: "援助金を自分の物件購入に使えます。",
           concession: tradeoff
             ? "赤マスに止まると買い物の資金が減ります。"
             : "外すと次の移動手段が減ります。",
           watch: "相手の次の手番で先着されそうかを見ます。",
-          switch: "先着されたら、新しい目的地までの距離を見直します。",
+          switch: tradeoff
+            ? "先着されたら、新しい目的地までの距離を見直します。"
+            : "一人が離れても競う相手が残れば直行を続け、全員が離れたらカードを残します。",
           refs,
         },
         {
-          when: tradeoff ? "赤マスのある近道なら先着を狙える" : "使っても先着は難しい",
+          when: tradeoff
+            ? "赤マスのある近道なら先着を狙える"
+            : "次の手番も残り、すぐに届きそうな相手がいないとき",
           goal: "下位を避ける",
-          choose: tradeoff ? "青マスに止まれる道を選ぶ" : "カードを残して赤マスを避ける",
+          choose: tradeoff
+            ? "青マスに止まれる道を選ぶ"
+            : "カードを残し、通常のサイコロで目的地に近づきます。",
           benefit: "次の目的地を追う準備ができます。",
           concession: "相手に援助金を譲るかもしれません。",
           watch: "目的地に近い人と自分の位置を比べます。",
-          switch: "相手が遠回りしたら、先着できるか考え直します。",
+          switch: tradeoff
+            ? "相手が遠回りしたら、先着できるか考え直します。"
+            : "先着されそうで手持ちで届くなら、次の手番で移動カードを使います。",
           refs,
         },
       ],
@@ -683,7 +695,13 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
       {
         id: "arrival",
         label: "目的地への到着回数",
-        comparison: "最終順位で分けた試合ごとの平均です。",
+        comparison: [
+          "勝利した試合のほうが、目的地への平均到着回数が多くなっています。",
+          "",
+          "全12戦（3開催）のうち、優勝は3戦（25%）、2位は3戦（25%）、3・4位は6戦（50%）でした。",
+          "同じ開催内で両群の試合を組み合わせました。優勝側が優位な組が多いのは2開催、逆は0開催、同数は1開催でした。",
+          "開催を一つずつ除いても、平均到着回数の差の向きは変わりませんでした。",
+        ].join("\n"),
         unit: "回",
         groups: [
           { label: "勝利", count: 3, mean: 7 / 3 },
@@ -767,6 +785,7 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
             ...reading,
             citations: reading.citations.map((c) => ({
               ...c,
+              comparison: "全11戦を最終順位で分けて、目的地への平均到着回数を比べました。",
               groups: [
                 { label: "勝利", count: 3, mean: 7 / 3 },
                 { label: "非勝利", count: 8, mean: 1 },

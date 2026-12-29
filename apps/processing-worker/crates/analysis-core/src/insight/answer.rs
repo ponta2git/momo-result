@@ -1,221 +1,152 @@
-//! Validate the shape, then bind every reviewed condition, observation,
-//! proposal and abstention independently to this publication's evidence.
-use std::collections::BTreeSet;
-
+//! A response selects a complete, locally bound decision. It cannot introduce
+//! independent prose, numbers, evidence links, subjects or action rationales.
+use super::{EvidenceUse, Metric, Prepared, Reading, Rejection, Source, knowledge};
 use serde_json::{Value, json};
 
-use super::{
-    EvidenceUse, Metric, Prepared, Reading, Rejection, Source,
-    names::{DisplayNames, fold},
-    schema,
-};
+mod decision;
 
-mod claims;
-mod prose;
-
-type Result<T> = std::result::Result<T, Rejection>;
+pub(super) fn schema(choices: &[String], hold: bool) -> Value {
+    let formats = if hold {
+        json!(["single"])
+    } else {
+        json!(["single", "branch", "tradeoff", "list"])
+    };
+    json!({"type":"object","additionalProperties":false,"required":["ref","presentation"],
+        "properties":{"ref":{"type":"string","enum":choices},
+        "presentation":{"type":"string","enum":formats}}})
+}
 
 const fn invalid(field: &'static str, code: &'static str) -> Rejection {
     Rejection { field, code }
 }
 
-fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or_default()
-}
-fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
-    v.get(k)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+fn paired(id: &str) -> bool {
+    id.starts_with(['X', 'Y', 'Z'])
 }
 
-fn contains(text: &str, cues: &[&str]) -> bool {
-    cues.iter().any(|cue| text.contains(cue))
-}
-
-fn references<'a>(
-    prepared: &Prepared,
-    items: &'a [Value],
-    field: &'static str,
-    actionable: bool,
-) -> Result<Vec<&'a str>> {
-    if items.is_empty() {
-        return Err(invalid(field, "missing_reference"));
-    }
-    let mut seen = BTreeSet::new();
-    items
-        .iter()
-        .map(|item| {
-            let id = item.as_str().ok_or_else(|| invalid(field, "shape"))?;
-            let source = prepared
-                .sources
-                .get(id)
-                .ok_or_else(|| invalid(field, "unknown_reference"))?;
-            if !seen.insert(id) {
-                return Err(invalid(field, "duplicate_reference"));
+// Keep the follow-up test on the exact same population and split. In
+// particular, finishing ahead of one opponent is not the podium split.
+fn follow_up(id: &str, source: &Source) -> String {
+    let games = match id {
+        "H1" => "物件収益が上位だった試合",
+        "H2" | "N-S" => "目的地に着かなかった試合",
+        "H3" => "本人の総資産が低かった試合",
+        "H4" => "同じ番手の試合",
+        "H5" => "銀次の被害があった試合",
+        "H6" => "下位で終えた次の試合",
+        "H7" => "目的地に着いた試合",
+        "H8" => "銀次の被害かマイナス駅への停車があった試合",
+        _ => "選択範囲の全試合",
+    };
+    let groups = if id == "H1" {
+        "優勝したときと優勝を逃したとき"
+    } else {
+        "入賞したときと下位のとき"
+    };
+    let reason = source.input.get("reason").and_then(Value::as_str);
+    let Some(metric) = source.metric else {
+        return match reason {
+            Some("undefined") => {
+                "次の開催後は、番手別の平均順位から、最も苦戦した番手を一つに絞れるか確かめます。"
+                    .into()
             }
-            if actionable && source.usage != EvidenceUse::Action {
-                return Err(invalid(field, "insufficient_evidence"));
+            Some("excluded") => {
+                let outcome = if id == "H1" {
+                    "優勝率"
+                } else {
+                    "平均順位"
+                };
+                format!(
+                    "次の開催後は、{games}と選択範囲全体で本人の{outcome}を比べます。{groups}で違いの出る指標があるかも見直します。"
+                )
             }
-            Ok(id)
-        })
-        .collect()
-}
-
-fn reviews(prepared: &Prepared, items: &[Value]) -> Result<()> {
-    if !(1..=2).contains(&items.len()) {
-        return Err(invalid("reviews", "count"));
-    }
-    let mut reviewed = BTreeSet::new();
-    for (index, item) in items.iter().enumerate() {
-        prose::validate(item, "reviews", &prepared.names)?;
-        let condition = text(item, "condition");
-        let ids = references(
-            prepared,
-            list(item, "refs"),
-            "reviews",
-            text(item, "verdict") != "保留",
-        )?;
-        if ids != [condition]
-            || !condition.starts_with('H')
-            || !reviewed.insert(condition)
-            || (index == 0
-                && prepared
-                    .primary
-                    .as_deref()
-                    .is_some_and(|id| id != condition))
-        {
-            return Err(invalid("reviews", "condition_mismatch"));
+            _ => format!("次の開催後は、{games}のうち、{groups}がそれぞれ何戦あるか数えます。"),
+        };
+    };
+    let measure = metric.label();
+    let paired = paired(id);
+    let review = match reason {
+        Some("slice") => "同じ内訳でも比べ、全体と結果が食い違う間は判断を保留します。",
+        Some("within" | "no_event") => "両方の試合がある開催に絞っても、同じ結果が続くかを見ます。",
+        Some("omit") => "開催を一つずつ外しても、同じ結果になるか確かめます。",
+        Some("attribution") if paired => {
+            "同じ内訳でも、本人と相手のどちらの平均が大きく変わるか見ます。"
         }
-        claims::check(prepared, &ids, text(item, "judgment"), "reviews")?;
-    }
-    Ok(())
-}
-
-// Unify superficial differences before testing whether two choices really
-// have distinct conditions. Leave semantic paraphrases to the instructed model.
-fn label(action: &Value, field: &str) -> String {
-    let value = fold(text(action, field));
-    let label = value.trim_end_matches(['。', '!', '?']);
-    if field == "when" {
-        return ["とき", "場合"]
-            .iter()
-            .find_map(|suffix| label.strip_suffix(suffix))
-            .unwrap_or(label)
-            .to_owned();
-    }
-    label.to_owned()
-}
-
-fn layout(answer: &Value) -> &'static str {
-    match (text(answer, "presentation"), list(answer, "actions")) {
-        (_, [_]) => "single",
-        ("branch", [a, b]) if label(a, "when") != label(b, "when") => "branch",
-        ("tradeoff", [a, b])
-            if label(a, "when") == label(b, "when") && label(a, "goal") != label(b, "goal") =>
-        {
-            "tradeoff"
+        Some("opponent") if paired => {
+            "本人の平均の違いが相手と同じか、それより小さい間は判断を保留します。"
         }
-        _ => "list",
+        Some("action") if paired => "本人の平均のほうが大きく変わるかも確かめます。",
+        Some("small" | "missing") => "まず両方の試合が増えたかを見ます。",
+        _ => "",
+    };
+    let mut check = if paired {
+        format!(
+            "次の開催後も、同じ相手より最終順位が上の試合と下の試合に分け、{measure}の平均を本人と相手で別々に比べます。"
+        )
+    } else {
+        format!("次の開催後は、{games}を対象に、{groups}で{measure}の平均を比べます。")
+    };
+    check.push_str(review);
+    if matches!(metric, Metric::Shop | Metric::Minus) && source.usage == EvidenceUse::Action {
+        check.push_str(match id {
+            "H2" | "N-S" => "到着した試合でも同じように停車回数を比べます。",
+            "H7" => "到着しなかった試合でも同じように停車回数を比べます。",
+            _ if paired && metric == Metric::Minus => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が少ないかを見ます。",
+            _ if paired => "本人の到着の有無で分けても、同じ相手より上位のときに本人の停車回数が多いかを見ます。",
+            _ => "到着の有無でさらに分け、それぞれで同じように停車回数を比べます。",
+        });
     }
+    check
 }
 
-fn proposal<'a>(prepared: &Prepared, answer: &'a Value) -> Result<Vec<&'a str>> {
-    let evidence = references(prepared, list(answer, "evidence"), "evidence", true)?;
-    claims::check(
-        prepared,
-        &evidence,
-        text(answer, "observation"),
-        "observation",
-    )?;
-    let actions = list(answer, "actions");
-    if actions.is_empty() {
-        return Err(invalid("actions", "count"));
-    }
-    let mut distinct = BTreeSet::new();
-    for action in actions {
-        prose::validate(action, "actions", &prepared.names)?;
-        let refs = references(prepared, list(action, "refs"), "actions", true)?;
-        if !refs.iter().all(|id| evidence.contains(id)) {
-            return Err(invalid("actions", "unrelated_reference"));
-        }
-        claims::check(prepared, &refs, text(action, "basis"), "basis")?;
-        if !distinct.insert(label(action, "choose")) {
-            return Err(invalid("actions", "duplicate_action"));
-        }
-    }
-    Ok(evidence)
-}
-
-pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading> {
-    let mut candidate = raw.clone();
-    // A bad layout hint does not justify discarding a useful text. Never
-    // accept an object, markup or instructions as a replacement for a tag.
-    if let Some(answer) = candidate
-        .get_mut("answer")
-        .filter(|a| text(a, "status") == "proposal")
+pub(super) fn validate(prepared: &Prepared, raw: &Value) -> Result<Reading, Rejection> {
+    let fields = raw.as_object().ok_or_else(|| invalid("answer", "shape"))?;
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "ref" | "presentation"))
     {
-        if answer.get("presentation").is_some_and(|v| {
-            !v.is_null()
-                && v.as_str().is_none_or(|s| {
-                    s.len() > 32
-                        || !s
-                            .bytes()
-                            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
-                })
-        }) {
-            return Err(invalid("presentation", "shape"));
-        }
-        let display = layout(answer);
-        answer
-            .as_object_mut()
-            .ok_or_else(|| invalid("answer", "shape"))?
-            .insert("presentation".into(), json!(display));
-    }
-    if !schema::matches(&prepared.request.schema, &candidate) {
         return Err(invalid("answer", "shape"));
     }
-    reviews(prepared, list(&candidate, "reviews"))?;
-    let mut answer = candidate
-        .get_mut("answer")
-        .map(Value::take)
-        .ok_or_else(|| invalid("answer", "shape"))?;
-    prose::validate(&answer, "answer", &prepared.names)?;
-    let ids = if text(&answer, "status") == "proposal" {
-        proposal(prepared, &answer)?
-    } else {
-        let refs = references(prepared, list(&answer, "holdRefs"), "holdRefs", false)?;
-        claims::check(prepared, &refs, text(&answer, "hold"), "hold")?;
-        refs
-    };
-    let citations = ids
-        .iter()
-        .map(|id| {
-            prepared
-                .sources
-                .get(*id)
-                .map(|s| s.citation.clone())
-                .ok_or_else(|| invalid("answer", "unknown_reference"))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(actions) = answer.get_mut("actions").and_then(Value::as_array_mut) {
-        for action in actions {
-            action
-                .as_object_mut()
-                .ok_or_else(|| invalid("actions", "shape"))?
-                .retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "when"
-                            | "goal"
-                            | "choose"
-                            | "benefit"
-                            | "concession"
-                            | "watch"
-                            | "switch"
-                            | "refs"
-                    )
-                });
-        }
+    let id = fields
+        .get("ref")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("ref", "shape"))?;
+    let source = prepared
+        .sources
+        .get(id)
+        .ok_or_else(|| invalid("ref", "unknown_reference"))?;
+    if !prepared.choices.iter().any(|key| key == id) {
+        return Err(invalid("ref", "insufficient_evidence"));
     }
-    Ok(Reading { answer, citations })
+    // A layout-only error can fall back to a list of already checked actions.
+    // A hold has no actions and must never masquerade as a proposal.
+    let hint = match fields.get("presentation") {
+        None | Some(Value::Null) => "list",
+        Some(Value::String(s))
+            if s.len() <= 32
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
+        {
+            s.as_str()
+        }
+        _ => return Err(invalid("presentation", "shape")),
+    };
+    let check = follow_up(id, source);
+    let answer = if source.usage == EvidenceUse::Action {
+        let metric = source
+            .metric
+            .ok_or_else(|| invalid("ref", "missing_metric"))?;
+        let guide = knowledge::selected(prepared, metric)
+            .ok_or_else(|| invalid("ref", "missing_knowledge"))?;
+        decision::proposal(metric, guide, id, source, hint, &check)
+    } else {
+        if hint != "single" {
+            return Err(invalid("presentation", "invalid_hold"));
+        }
+        json!({"status":"hold","hold":source.statement,"holdRefs":[id],"check":check})
+    };
+    Ok(Reading {
+        answer,
+        citations: vec![source.citation.clone()],
+    })
 }

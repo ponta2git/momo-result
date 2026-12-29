@@ -277,7 +277,7 @@ fn event_support(candidate: &Candidate) -> &'static str {
     }
 }
 
-pub(super) const fn conditional_quality_status(target_count: usize) -> &'static str {
+pub(crate) const fn conditional_quality_status(target_count: usize) -> &'static str {
     if target_count == 0 {
         "no_target"
     } else if target_count < PRIMARY_CONDITIONAL_COUNT {

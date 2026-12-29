@@ -211,7 +211,7 @@ fn margins(
 pub(super) struct Baseline<'a> {
     all: Vec<Record<'a>>,
     summary: Outcomes,
-    shop: Value,
+    pub(super) shop: Value,
     shop_text: String,
 }
 
@@ -278,7 +278,6 @@ impl<'a> Baseline<'a> {
             fields.insert("outcomes".into(), self.summary.input());
         }
         if matches!(id, "P-S" | "N-S") {
-            fields.insert("shop".into(), self.shop.clone());
             detail.push(self.shop_text.clone());
         }
         Ok(())

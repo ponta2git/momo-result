@@ -111,7 +111,7 @@ impl Split {
     }
 
     pub(super) const fn small(self) -> bool {
-        self.upper.count < 3 || self.lower.count < 3
+        self.upper.count < super::MIN_GROUP || self.lower.count < super::MIN_GROUP
     }
 
     pub(super) fn delta(self) -> Option<Delta> {

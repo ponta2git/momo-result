@@ -1,7 +1,6 @@
 //! The only export path is a whitelist projection. Never walk a display/API
 //! payload to sanitize it: a newly added note flag or name field must be inert.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
@@ -18,6 +17,7 @@ use crate::{
 
 pub(super) mod condition;
 mod opponent;
+mod priority;
 
 type Result<T> = std::result::Result<T, PrepareError>;
 const BAD: PrepareError = PrepareError::Evidence;
@@ -399,83 +399,6 @@ fn restricted(value: &Value) -> bool {
     }
 }
 
-// Group by meaning before expanding a source into its possible plans.
-// The source map provides a stable ID order within a tie, never a tie-break.
-#[derive(Eq, PartialEq, Ord, PartialOrd)]
-enum Priority {
-    Standard(usize),
-    NoArrivalShop,
-    OverallShop,
-    Opponent(Reverse<usize>, Reverse<u64>),
-    Other(Reverse<u64>),
-    Reversal,
-    Measured,
-    Unmeasured,
-}
-
-fn hold_priority(source: &Source) -> Result<Priority> {
-    let reason = name(&source.input, "reason")?;
-    match number(&source.input, "contrast")? {
-        Some(_) if reason == "slice" => Ok(Priority::Reversal),
-        Some(_) => Ok(Priority::Measured),
-        None if reason == "slice" => Err(BAD),
-        None => Ok(Priority::Unmeasured),
-    }
-}
-
-fn proposal_priority(
-    id: &str,
-    source: &Source,
-    preferred: &[&str],
-    topics: &BTreeMap<&str, usize>,
-) -> Result<Priority> {
-    let [a, b] = rows(&source.input, "counts")? else {
-        return Err(BAD);
-    };
-    let smaller = a.as_u64().ok_or(BAD)?.min(b.as_u64().ok_or(BAD)?);
-    if smaller < 3 {
-        return Err(BAD);
-    }
-    if let Some(position) = preferred.iter().position(|key| *key == id) {
-        return Ok(Priority::Standard(position));
-    }
-    Ok(match id {
-        "N-S" => Priority::NoArrivalShop,
-        "P-S" => Priority::OverallShop,
-        key if key.starts_with(['X', 'Y', 'Z']) => {
-            let metric = source.metric.ok_or(BAD)?.key();
-            Priority::Opponent(Reverse(*topics.get(metric).ok_or(BAD)?), Reverse(smaller))
-        }
-        _ => Priority::Other(Reverse(smaller)),
-    })
-}
-
-fn priority<'a>(
-    sources: &'a BTreeMap<String, Source>,
-    preferred: &[&str],
-    hold: bool,
-) -> Result<Vec<Vec<&'a str>>> {
-    let mut topics = BTreeMap::new();
-    // One source per opponent and metric. Breadth only orders the review.
-    for (id, source) in sources {
-        if source.usage == EvidenceUse::Action && id.starts_with(['X', 'Y', 'Z']) {
-            *topics.entry(source.metric.ok_or(BAD)?.key()).or_default() += 1;
-        }
-    }
-    let mut groups = BTreeMap::<_, Vec<&str>>::new();
-    for (id, source) in sources {
-        let key = if hold {
-            hold_priority(source)?
-        } else if source.usage == EvidenceUse::Action {
-            proposal_priority(id, source, preferred, &topics)?
-        } else {
-            continue;
-        };
-        groups.entry(key).or_default().push(id);
-    }
-    Ok(groups.into_values().collect())
-}
-
 fn join(
     mut bases: BTreeMap<String, Base>,
     facts: BTreeMap<String, super::facts::Fact>,
@@ -526,12 +449,9 @@ fn exported(source: &Source) -> Result<Value> {
             ]))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut facts = source.input.clone();
-    // Both shop references share the same full-scope control table.
-    facts.as_object_mut().ok_or(BAD)?.remove("shop");
     Ok(json!({"condition":name(&source.citation,"label")?,
         "groups":rows(&source.citation,"groups")?,
-        "facts":facts,"examples":examples}))
+        "facts":source.input,"examples":examples}))
 }
 
 pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material> {
@@ -539,9 +459,10 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
     let mut bases = BTreeMap::new();
     let standard = condition::build(target, snapshot, &mut bases)?;
     opponent::build(target, snapshot, &mut bases)?;
-    let sources = join(bases, super::facts::build(target, snapshot)?)?;
+    let facts = super::facts::build(target, snapshot)?;
+    let sources = join(bases, facts.comparisons)?;
     let hold = !sources.values().any(|s| s.usage == EvidenceUse::Action);
-    let priority = priority(&sources, &standard, hold)?;
+    let priority = priority::groups(&sources, &standard, hold)?;
     let choices = priority
         .iter()
         .flatten()
@@ -559,8 +480,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
     let shop = choices
         .iter()
         .any(|id| matches!(id.as_str(), "N-S" | "P-S"))
-        .then(|| all.get("shop").ok_or(BAD))
-        .transpose()?;
+        .then_some(facts.shop);
     let peers = target
         .opponents()
         .map(|(alias, _, name)| (alias, name))
@@ -587,86 +507,4 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
         sources,
         choices,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BAD, BTreeMap, EvidenceUse, Metric, Source, Value, json, priority};
-
-    fn source(metric: Metric, input: Value) -> Source {
-        Source {
-            citation: Value::Null,
-            input,
-            statement: String::new(),
-            metric: Some(metric),
-            usage: EvidenceUse::Action,
-        }
-    }
-
-    #[test]
-    fn priority_preserves_the_published_order_and_groups_only_true_ties() {
-        let sources = [
-            ("H1", Metric::Shop, [10, 10]),
-            ("H6", Metric::Revenue, [4, 10]),
-            ("H2", Metric::Shop, [10, 6]),
-            ("P-S", Metric::Shop, [12, 12]),
-            ("N-S", Metric::Shop, [10, 6]),
-            ("X-D", Metric::Destination, [3, 21]),
-            ("Y-D", Metric::Destination, [6, 18]),
-            ("Z-D", Metric::Destination, [18, 6]),
-            ("X-R", Metric::Revenue, [12, 12]),
-        ]
-        .map(|(id, metric, counts)| (id.to_owned(), source(metric, json!({"counts":counts}))))
-        .into_iter()
-        .collect();
-        assert_eq!(
-            priority(&sources, &["H6", "H1", "H6", "H2"], false),
-            Ok(vec![
-                vec!["H6"],
-                vec!["H1"],
-                vec!["H2"],
-                vec!["N-S"],
-                vec!["P-S"],
-                vec!["Y-D", "Z-D"],
-                vec!["X-D"],
-                vec!["X-R"]
-            ])
-        );
-    }
-
-    #[test]
-    fn an_inconsistent_proposal_cannot_get_a_default_sample_size() {
-        for counts in [json!([5]), json!([null, 5]), json!([5, 2])] {
-            let s = source(Metric::Destination, json!({"counts":counts}));
-            assert_eq!(
-                priority(&BTreeMap::from([("X-D".into(), s)]), &[], false),
-                Err(BAD)
-            );
-        }
-    }
-
-    #[test]
-    fn holds_prioritize_real_reversals_then_measurements_including_zero() {
-        let sources = [
-            ("H1", "missing", None),
-            ("P-S", "tied", Some(0.0)),
-            ("N-S", "small", Some(-1.0)),
-            ("X-D", "attribution", Some(1.0)),
-            ("Y-D", "slice", Some(1.0)),
-        ]
-        .map(|(id, reason, contrast)| {
-            let mut s = source(
-                Metric::Destination,
-                json!({"reason":reason,"contrast":contrast}),
-            );
-            s.usage = EvidenceUse::Context;
-            (id.to_owned(), s)
-        })
-        .into_iter()
-        .collect();
-        assert_eq!(
-            priority(&sources, &["H1"], true),
-            Ok(vec![vec!["Y-D"], vec!["N-S", "P-S", "X-D"], vec!["H1"]])
-        );
-    }
 }

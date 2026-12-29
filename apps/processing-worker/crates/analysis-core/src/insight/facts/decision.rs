@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 
 use super::{
-    Candidate, Comparison, Condition, Delta, EvidenceUse, Metric, Record, Result, Snapshot, Target,
+    Candidate, Comparison, Condition, Delta, Metric, Record, Result, Snapshot, Target,
     comparison::{Axis, Split, signed},
 };
 use crate::stats::cliffs_delta;
@@ -104,7 +104,7 @@ impl Decision {
         if a == 0 || b == 0 {
             return Self::Missing;
         }
-        if a.min(b) < 3 {
+        if a.min(b) < super::MIN_GROUP {
             return Self::Small;
         }
         let Some(measured) = comparison else {
@@ -171,24 +171,6 @@ impl Decision {
             Self::Slice(_) => "slice",
             Self::Attribution(_) => "attribution",
             Self::Action => "action",
-        }
-    }
-
-    pub(super) const fn usage(self) -> EvidenceUse {
-        match self {
-            Self::Undefined | Self::Missing => EvidenceUse::Uncompared,
-            Self::Tied => EvidenceUse::Tied,
-            Self::Action => EvidenceUse::Action,
-            Self::Small
-            | Self::Excluded
-            | Self::Reversed
-            | Self::Weak
-            | Self::Opponent
-            | Self::NoEvent
-            | Self::Within
-            | Self::Omit
-            | Self::Slice(_)
-            | Self::Attribution(_) => EvidenceUse::Context,
         }
     }
 

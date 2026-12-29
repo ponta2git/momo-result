@@ -47,6 +47,7 @@ pub(super) struct Fact {
     pub(super) usage: EvidenceUse,
     pub(super) metric: Option<Metric>,
     pub(super) citation: Option<Value>,
+    pub(super) figure: Option<Value>,
 }
 
 // A candidate is either a previously ranked standard condition, one of the
@@ -168,9 +169,11 @@ impl Candidate<'_> {
                 detail.push(exception);
             }
         }
-        if decision == Decision::Action {
-            selection::append(self, &mut statement)?;
-        }
+        let figure = if decision == Decision::Action {
+            selection::append(self, &mut statement, &records, counts.ok_or(BAD)?)?
+        } else {
+            None
+        };
         detail.push(decision.explanation(self.metric).into());
         Ok(Fact {
             input,
@@ -179,6 +182,7 @@ impl Candidate<'_> {
             usage,
             metric: self.metric,
             citation,
+            figure,
         })
     }
 }

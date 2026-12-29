@@ -2,23 +2,89 @@
 //! selection is not a ranking of effect sizes across different populations.
 use std::fmt::Write;
 
-use super::{BAD, Candidate, Metric, Result, Value, rows};
+use serde::Deserialize;
+use serde_json::json;
 
-pub(super) fn append(candidate: &Candidate<'_>, statement: &mut String) -> Result<()> {
+use super::{BAD, Candidate, Metric, Record, Result, Value, rows};
+use crate::{compute::conditional_quality_status, stats::PairCounts};
+
+pub(super) fn append(
+    candidate: &Candidate<'_>,
+    statement: &mut String,
+    records: &[Record<'_>],
+    counts: [u32; 2],
+) -> Result<Option<Value>> {
     if candidate.opponent.is_some() {
         // Action requires strict dominance in absolute, unrounded units.
         statement.push_str("この指標に注目したのは、上位と下位で本人の平均が相手の平均より大きく変わったからです。");
     } else if let Some(row) = candidate.published {
-        standard(
-            rows(row, "metrics")?,
-            candidate.metric.ok_or(BAD)?,
-            statement,
-        )?;
+        let metrics = rows(row, "metrics")?;
+        let selected = candidate.metric.ok_or(BAD)?;
+        standard(metrics, selected, statement)?;
+        // Decision::Action already requires MIN_GROUP on each side.
+        if conditional_quality_status(records.len()) == "ok" {
+            let [positive, negative] = counts;
+            let pairs = u64::from(positive) * u64::from(negative);
+            let comparisons = metrics
+                .iter()
+                .map(|m| comparison(m, pairs))
+                .collect::<Result<Vec<_>>>()?;
+            let ranks = if selected == Metric::Revenue {
+                revenue_ranks(records)?
+            } else {
+                Vec::new()
+            };
+            return Ok(Some(json!({"metrics": comparisons, "revenueRanks": ranks})));
+        }
     } else {
         // Omission can leave a tie. Do not claim the difference persists.
         statement.push_str("売り場への停車に注目したのは、開催を一つずつ外しても、入賞と下位で平均停車回数の差が逆転しなかったからです。");
     }
-    Ok(())
+    Ok(None)
+}
+
+// Only the metrics and decisions checked by standard() are eligible.
+// Use the published pair counts, never a second cross-product of games.
+fn comparison(row: &Value, expected: u64) -> Result<Value> {
+    let pairs = PairCounts::deserialize(row.get("pairs").ok_or(BAD)?).map_err(|_err| BAD)?;
+    let total = pairs
+        .favorable
+        .checked_add(pairs.tied)
+        .and_then(|n| n.checked_add(pairs.unfavorable));
+    if pairs.total != expected || total != Some(expected) {
+        return Err(BAD);
+    }
+    Ok(json!({
+        "metric": Metric::parse(row)?.key(),
+        "decision": row.get("decision").and_then(Value::as_str).ok_or(BAD)?,
+        "favorable": pairs.favorable,
+        "tied": pairs.tied,
+        "unfavorable": pairs.unfavorable,
+    }))
+}
+
+// Use the same filtered games as the claim. Retain half-ranks for tied
+// revenues so these rows also reproduce the means shown in the citation.
+fn revenue_ranks(records: &[Record<'_>]) -> Result<Vec<Value>> {
+    const RANKS: [f64; 7] = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+    let mut table = [[0_u32; 4]; RANKS.len()];
+    for record in records {
+        let row = RANKS
+            .iter()
+            .position(|r| r.total_cmp(&record.own.revenue_rank).is_eq())
+            .ok_or(BAD)?;
+        let column = usize::from(record.own.rank.checked_sub(1).ok_or(BAD)?);
+        *table
+            .get_mut(row)
+            .and_then(|counts| counts.get_mut(column))
+            .ok_or(BAD)? += 1;
+    }
+    Ok(RANKS
+        .into_iter()
+        .zip(table)
+        .filter(|(_, counts)| *counts != [0; 4])
+        .map(|(rank, counts)| json!({"rank": rank, "counts": counts}))
+        .collect())
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -97,11 +163,30 @@ fn standard(metrics: &[Value], selected: Metric, statement: &mut String) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{BAD, Metric, Value, standard};
+    use super::{BAD, Metric, Value, comparison, standard};
     use serde_json::json;
 
     fn row(id: &str, decision: &str) -> Value {
         json!({"metricId": id, "decision": decision})
+    }
+
+    #[test]
+    fn figure_requires_the_complete_cross_group_product() {
+        let published = |total, tied| {
+            json!({
+                "metricId": "destination", "decision": "tie_break",
+                "pairs": {"total": total, "favorable": 10, "tied": tied, "unfavorable": 2}
+            })
+        };
+        assert_eq!(
+            comparison(&published(15, 3), 15),
+            Ok(json!({
+                "metric": "D", "decision": "tie_break", "favorable": 10, "tied": 3, "unfavorable": 2
+            }))
+        );
+        for invalid in [published(14, 2), published(15, 2), published(15, u64::MAX)] {
+            assert_eq!(comparison(&invalid, 15), Err(BAD));
+        }
     }
 
     #[test]

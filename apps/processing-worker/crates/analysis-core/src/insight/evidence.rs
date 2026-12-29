@@ -419,6 +419,12 @@ fn join(
             return Err(BAD);
         }
         *citation.get_mut("comparison").ok_or(BAD)? = json!(comparison);
+        if let Some(figure) = fact.figure {
+            citation
+                .as_object_mut()
+                .ok_or(BAD)?
+                .insert("figure".into(), figure);
+        }
         sources.insert(
             id,
             Source {

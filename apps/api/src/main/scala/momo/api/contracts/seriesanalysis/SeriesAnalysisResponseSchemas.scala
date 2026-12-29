@@ -491,9 +491,15 @@ private[api] object SeriesAnalysisResponseSchemas:
     )
   )
 
-  private[seriesanalysis] def objectSchema(fields: List[(String, Json)]): Json = Json.obj(
+  private[seriesanalysis] def objectSchema(fields: List[(String, Json)]): Json =
+    objectSchema(fields, Nil)
+
+  private[seriesanalysis] def objectSchema(
+      fields: List[(String, Json)],
+      optional: List[(String, Json)],
+  ): Json = Json.obj(
     "additionalProperties" -> Json.False,
-    "properties" -> Json.obj(fields*),
+    "properties" -> Json.obj((fields ++ optional)*),
     "required" -> Json.fromValues(fields.map((name, _) => Json.fromString(name))),
     "type" -> Json.fromString("object"),
   )

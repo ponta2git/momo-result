@@ -380,6 +380,7 @@ fn layouts_retain_the_same_decision_and_deadline_even_for_a_single_move() -> Tes
         let why = prose(&single, "reasoning")?;
         if shop {
             assert!(why.contains("直行") && why.contains("最後の手番"));
+            assert!(why.contains("手札を使い切る") && why.contains("移動手段"));
             assert!(why.contains("新しい目的地") && why.contains("全員の位置"));
             assert!(prose(&single, "headline")?.contains("売り場に寄る前"));
             assert!(prose(first, "when")?.contains("直行でも間に合わず"));
@@ -426,6 +427,29 @@ fn revenue_without_arriving_cannot_be_explained_by_a_first_arrival_reward() -> T
 }
 
 #[test]
+fn another_player_in_range_neither_guarantees_a_race_nor_sets_our_deadline() -> Test {
+    let mut data = topical(false);
+    for row in &mut data.player_matches {
+        row.incidents.destination = i32::from(row.revenue_man_yen == 400);
+        row.revenue_man_yen = 200;
+    }
+    let p = player(&data, 0)?;
+    let branch = render(&p, "X-D", "branch")?.answer;
+    let spend = branch.pointer("/actions/0").ok_or("spend")?;
+    let save = branch.pointer("/actions/1").ok_or("save")?;
+    let why = prose(&branch, "reasoning")?;
+    assert!(why.contains("手札でも間に合わない") && why.contains("最終手番"));
+    let race = prose(spend, "switch")?;
+    assert!(race.contains("自分も") && race.contains("間に合わない"));
+    let deadline = prose(save, "switch")?;
+    assert!(deadline.contains("最終手番") && deadline.contains("先を越されそう"));
+    let single = render(&p, "X-D", "single")?.answer;
+    assert_eq!(single.pointer("/actions/0"), Some(spend));
+    assert_eq!(prose(&single, "reasoning")?, why);
+    Ok(())
+}
+
+#[test]
 fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
     let mut data = fixture(8, 4);
     for row in &mut data.player_matches {
@@ -441,6 +465,7 @@ fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
     let avoid = branch.pointer("/actions/0").ok_or("avoid")?;
     let rush = branch.pointer("/actions/1").ok_or("rush")?;
     assert!(prose(avoid, "when")?.contains("最終手番"));
+    assert!(prose(avoid, "when")?.contains("近道でも先着できそうにない"));
     assert!(prose(avoid, "choose")?.contains("近道を見送り"));
     assert!(prose(avoid, "switch")?.contains("援助金が必要"));
     let condition = prose(rush, "when")?;
@@ -467,7 +492,13 @@ fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
     assert_eq!(trade.pointer("/actions/1/when"), Some(&json!(shared)));
     assert!(shared.contains("物件") && shared.contains("移動費"));
     assert!(!shared.contains("援助金が必要"));
-    assert!(prose(avoid, "switch")?.contains("見込んだ収益が減って"));
+    // Available cash or a rival's position can change even at constant revenue.
+    let switch = prose(avoid, "switch")?;
+    assert!(switch.contains("移動費を残せて") && switch.contains("近道でしか"));
+    assert!(!switch.contains("収益が減って"));
+    let single = render(&p, "H7", "single")?.answer;
+    assert_eq!(single.pointer("/actions/0"), Some(avoid));
+    assert!(prose(&single, "reasoning")?.contains("下位"));
     assert!(prose(&branch, "check")?.contains("到着しなかった試合"));
     assert!(prose(&branch, "reasoning")?.contains("旧目的地は追いません"));
     Ok(())

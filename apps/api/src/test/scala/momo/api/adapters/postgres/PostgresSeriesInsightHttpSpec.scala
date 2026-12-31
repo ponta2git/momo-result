@@ -118,7 +118,7 @@ final class PostgresSeriesInsightHttpSpec extends PostgresSeriesInsightAdminFixt
         for
           _ <- seedSeason
           _ <- app.expectOk[Json](writePost(path / "controls", configure, admin.value, key))
-          _ <- useConfig("review-insight-v10")
+          _ <- useConfig("review-insight-v11")
           old <- app.expectOk[Json](readGet(view, operator.value))
           controls = jsonField[Json](old, "controls")
           upgrade =

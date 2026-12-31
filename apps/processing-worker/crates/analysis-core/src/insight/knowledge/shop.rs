@@ -1,7 +1,7 @@
 //! Card-shop stops. The log does not say which cards, if any, changed hands.
-use super::{Guide, Move, Moves};
+use super::{Guide, Move, Moves, rules};
 
-pub(super) const NOTE: &str = "売り場への経路と品ぞろえを確かめ、次に動くまでとその直後の3人の手番を見ます。相手の先着時に自分だけが最遠だと、通常は貧乏神がつきます。最後の手番は補充せず、今届く目的地の援助金と買える物件の増収を比べます。";
+pub(super) const NOTE: &str = "次に動くまでとその直後の3人の手番を見ます。相手の先着時に自分だけが最遠だと、通常は貧乏神がつきます。最後の手番は補充せず、今届く目的地の援助金と買える物件の増収を比べます。";
 
 pub(super) fn guides(id: &str) -> &'static [Guide] {
     match id {
@@ -35,6 +35,7 @@ const DIRECT: Move = Move {
 };
 const RACE: Guide = Guide {
     key: "detour",
+    rules: &[rules::SHOP, rules::LAND, rules::RACE],
     headline: "売り場に寄る一手を、買ったカードで取り戻せるか見ます",
     question: "直行と補充のどちらが先に目的地に届きますか？",
     mechanism: "補充に一手使っても、先着を争えるほど移動が早まったのかもしれません。",
@@ -63,6 +64,7 @@ const SKIP_FOR_PROPERTY: Move = Move {
 };
 const PROPERTY: Guide = Guide {
     key: "reach-property",
+    rules: &[rules::SHOP, rules::INCOME, rules::RACE],
     headline: "先着が遠いときは、補充で届く物件駅の収益を見ます",
     question: "カード代を引いても、手持ちで行ける駅より増収になりますか？",
     mechanism: "目的地に着けなくても、補充で収益の増える駅に届いたのかもしれません。",
@@ -72,6 +74,7 @@ const PROPERTY: Guide = Guide {
 };
 const FINISH: Guide = Guide {
     key: "protect-lead",
+    rules: &[rules::INCOME, rules::SHOP, rules::LAND, rules::RACE],
     headline: "収益で先行したら、相手の援助金で首位が入れ替わるか見ます",
     question: "売り場に寄っても、決算で首位を守れそうですか？",
     mechanism: "先着を急がずに済む間に、補充でさらに収益を伸ばせたのかもしれません。",
@@ -96,6 +99,7 @@ const FINISH: Guide = Guide {
 };
 const ORDER: Guide = Guide {
     key: "shop-order",
+    rules: &[rules::SHOP, rules::LAND, rules::RACE],
     headline: "苦戦した番手では、補充後に誰が先に動くか数えます",
     question: "買ったカードを使えるのは、相手の先着より前ですか？",
     mechanism: "同じ距離でも、手番の順で補充に使える余裕が変わったのかもしれません。",
@@ -111,6 +115,7 @@ const ORDER: Guide = Guide {
 };
 const BUDGET: Guide = Guide {
     key: "shop-funds",
+    rules: &[rules::SHOP, rules::INCOME, rules::RACE],
     headline: "下位の次戦は、援助金からカード代を引いて物件の増収と比べます",
     question: "物件代を移動に回せば、先着で追い上げられそうですか？",
     mechanism: "物件代を移動に回す場面を選び、先着で入賞に近づけたのかもしれません。",
@@ -133,6 +138,7 @@ const BUDGET: Guide = Guide {
 };
 const PEERS: Guide = Guide {
     key: "shop-contest",
+    rules: &[rules::SHOP, rules::INCOME, rules::RACE],
     headline: "売り場に寄る間に、誰が同じ物件を買えるか見ます",
     question: "補充で届く物件を、ほかの3人より先に買えそうですか？",
     mechanism: "手札を補っても相手に先を越されにくい駅を選べたのかもしれません。",
@@ -153,6 +159,7 @@ const PEERS: Guide = Guide {
 const FLEX_WHEN: &str = "3人とも遠く、今なら先着を狙える場面。補充後の次の手番に買える物件が先に買われにくく、手持ちで届く駅との収益差がカード代を上回るとき";
 const FLEX: Guide = Guide {
     key: "shop-priority",
+    rules: &[rules::INCOME, rules::SHOP, rules::LAND, rules::RACE],
     headline: "今の援助金と、補充して買う物件の増収を比べます",
     question: "決算の収入を増やしますか、それとも今の先着を優先しますか？",
     mechanism: "先着を急がず、手持ちだけでは届かない物件を狙う余裕があったのかもしれません。",

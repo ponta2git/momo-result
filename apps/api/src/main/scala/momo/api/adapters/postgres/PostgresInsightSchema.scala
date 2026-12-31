@@ -11,7 +11,7 @@ import momo.api.util.Sha256
  * against a partially installed ledger, even when the original storage tables already exist.
  */
 private[postgres] object PostgresInsightSchema:
-  val ConfigKey = "review-insight-v11"
+  val ConfigKey = "review-insight-v12"
   private val PreviousKeys = Set(
     "review-insight-v2",
     "review-insight-v3",
@@ -21,7 +21,8 @@ private[postgres] object PostgresInsightSchema:
     "review-insight-v7",
     "review-insight-v8",
     "review-insight-v9",
-    "review-insight-v10"
+    "review-insight-v10",
+    "review-insight-v11"
   )
 
   def upgradeAvailable(key: String, flags: Controls): Boolean =

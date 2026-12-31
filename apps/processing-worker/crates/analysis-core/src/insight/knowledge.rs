@@ -3,6 +3,7 @@
 //! even when several opponents support it.
 mod revenue;
 mod route;
+mod rules;
 mod shop;
 
 use super::{EvidenceUse, Metric, PrepareError, Prepared, Rules, Source};
@@ -32,6 +33,7 @@ enum Moves {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Guide {
     key: &'static str,
+    rules: &'static [rules::Rule],
     pub(super) question: &'static str,
     pub(super) headline: &'static str,
     pub(super) mechanism: &'static str,
@@ -57,26 +59,33 @@ impl Guide {
         }
     }
 
-    fn material(&self, metric: Metric) -> Value {
+    pub(super) fn explain(&self, scope: &str, metric: Metric) -> String {
+        let mut text = format!("{scope}{}", self.reasoning);
+        for rule in self.rules {
+            text.push_str(rule.fact);
+            text.push_str(rule.check);
+        }
+        text.push_str(note(metric));
+        text
+    }
+
+    fn material(&self) -> Value {
         let options = self
             .moves()
             .iter()
             .map(|m| [m.when, m.goal, m.choose])
             .collect::<Vec<_>>();
-        json!({"metric":metric.key(),"question":self.question,"options":options,"form":self.form()})
+        let uses = self.rules.iter().map(|rule| rule.key).collect::<Vec<_>>();
+        json!({"uses":uses,"question":self.question,"options":options,"form":self.form()})
     }
 }
 
-const fn rules(metric: Metric) -> &'static str {
+const fn limits(metric: Metric) -> &'static str {
     match metric {
-        Metric::Revenue => {
-            "通常は現金と物件評価額が総資産。3月末に収益を受け取り、独占で収益が変わる。決算後に再加算しない。"
-        }
-        Metric::Destination => "移動カードは進路の選択肢。手札や先着の可否は盤面で確かめる。",
-        Metric::Shop => {
-            "売り場はカード駅とは別。停車しても売買や使用の有無は不明。品ぞろえ・予算・空き枠は盤面で確認。"
-        }
-        Metric::Minus => "通常、赤マスは支出。停車回数から金額や他の経路は分からない。",
+        Metric::Revenue => "収益順位と総資産順位を区別。決算後の再加算禁止。",
+        Metric::Destination => "手札と進路は盤面で確認。",
+        Metric::Shop => "停車から売買や使用は不明。",
+        Metric::Minus => "回数から金額・経路・季節は不明。",
     }
 }
 
@@ -106,8 +115,9 @@ pub(super) fn project(
             material: Value::Null,
         });
     }
+    let mut facts = BTreeMap::new();
     let mut topics = BTreeMap::new();
-    let mut plans = BTreeMap::new();
+    let mut decisions = BTreeMap::new();
     let mut choices = Vec::new();
     for id in references {
         let source = sources.get(id).ok_or(PrepareError::Evidence)?;
@@ -116,21 +126,36 @@ pub(super) fn project(
         if source.usage != EvidenceUse::Action || offered.is_empty() {
             return Err(PrepareError::Evidence);
         }
-        topics.insert(metric.key(), rules(metric));
+        topics.insert(metric.key(), limits(metric));
         for guide in offered {
-            let plan = guide.material(metric);
-            if plans.get(guide.key).is_some_and(|saved| saved != &plan) {
+            // The evidence already carries the metric. Keep one plan even
+            // when the same decision is available against several peers.
+            if decisions
+                .insert(guide.key, (metric, guide))
+                .is_some_and(|old| old != (metric, guide))
+            {
                 return Err(PrepareError::Evidence);
             }
-            plans.insert(guide.key, plan);
             choices.push(format!("{id}/{}", guide.key));
         }
     }
+    let mut plans = BTreeMap::new();
+    for (key, (_, guide)) in decisions {
+        for rule in guide.rules {
+            if facts
+                .insert(rule.key, rule.fact)
+                .is_some_and(|old| old != rule.fact)
+            {
+                return Err(PrepareError::Evidence);
+            }
+        }
+        plans.insert(key, guide.material());
+    }
     let material = json!({
-        "edition":"2026-12-29.2",
-        "table":"桃鉄2・いつもの桃鉄1年・東西共通。3月末の決算後に終了。月数でなく実際に動ける手番で判断。",
-        "rules":"総資産で勝敗が決まる。先着者は援助金を得て目的地が替わる。通常は最遠者に貧乏神。同距離や例外は未確定。",
-        "topics":topics, "plans":plans
+        "edition":"2026-12-31.1",
+        "table":"東西共通。3月末決算で終了。月数と残り手番を区別。",
+        "rules":"総資産で勝敗決定。先着時は通常、最遠者に貧乏神。同距離・例外は未確定。",
+        "facts":facts,"topics":topics, "plans":plans
     });
     Ok(Book { choices, material })
 }
@@ -152,7 +177,7 @@ pub(super) fn selected(
     guides(id, metric).iter().find(|g| g.key == key)
 }
 
-pub(super) const fn note(metric: Metric) -> &'static str {
+const fn note(metric: Metric) -> &'static str {
     match metric {
         Metric::Revenue => revenue::NOTE,
         Metric::Shop => shop::NOTE,
@@ -205,6 +230,7 @@ mod tests {
     #[test]
     fn every_allowed_comparison_has_complete_and_unambiguous_decisions() {
         let mut material = BTreeMap::new();
+        let mut rules = BTreeMap::new();
         let metrics = [
             Metric::Revenue,
             Metric::Destination,
@@ -253,6 +279,16 @@ mod tests {
                         .iter()
                         .all(|s| !s.is_empty())
                     );
+                    let mut keys = BTreeSet::new();
+                    assert!(!g.rules.is_empty());
+                    for rule in g.rules {
+                        assert!(keys.insert(rule.key), "duplicate rule in {}", g.key);
+                        assert!(!rule.fact.is_empty() && !rule.check.is_empty());
+                        assert_eq!(*rules.entry(rule.key).or_insert(*rule), *rule);
+                    }
+                    let why = g.explain("", metric);
+                    assert!(why.len() <= crate::insight::MAX_TEXT_BYTES);
+                    assert!(!why.contains("2倍") && !why.contains("２倍"));
                     assert_ne!(g.form(), "list", "invalid relation in {}", g.key);
                     for m in g.moves() {
                         assert!(

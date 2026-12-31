@@ -505,11 +505,12 @@ fn figure_requires_full_sample_and_omits_ranks_for_other_metrics() -> Test {
             first >= 3,
             "{first} vs {last}"
         );
-        assert_eq!(h2.input.get("related").is_some(), (first, last) == (3, 5));
+        assert_eq!(h2.related.is_some(), (first, last) == (3, 5));
         if (first, last) == (3, 5) {
-            assert_eq!(
-                h2.input.get("related"),
-                Some(&json!(["カード駅に停車", 3, 8]))
+            let answer = render(&p, "H2", "single")?.answer;
+            assert!(
+                prose(&answer, "observation")?
+                    .contains("カード駅に停車したのは入賞した3戦中3戦、下位の5戦中0戦")
             );
             assert_eq!(
                 h2.citation.pointer("/figure/revenueRanks"),
@@ -734,7 +735,7 @@ fn the_turn_to_watch_follows_the_condition_not_the_players_identity() -> Test {
 fn only_the_selected_split_is_rendered_and_only_totals_are_sent() -> Test {
     let mut input = topical(true);
     let baseline = player(&input, 0)?;
-    assert!(source(&baseline, "N-S")?.input.get("related").is_none());
+    assert!(source(&baseline, "N-S")?.related.is_none());
     for row in &mut input.player_matches {
         // Repeat stops in one game, and give every peer stops in every game.
         row.incidents.card_station = if row.member_id != "member-0" || row.match_no_in_event == 1 {
@@ -747,8 +748,14 @@ fn only_the_selected_split_is_rendered_and_only_totals_are_sent() -> Test {
     for key in ["choices", "priority"] {
         assert_eq!(baseline.request.input.get(key), p.request.input.get(key));
     }
+    assert!(
+        p.request
+            .input
+            .pointer("/evidence/N-S/facts/related")
+            .is_none()
+    );
     assert_eq!(
-        p.request.input.pointer("/evidence/N-S/facts/related"),
+        p.request.input.pointer("/evidence/P-S/facts/related"),
         Some(&json!(["カード駅に停車", 8, 32]))
     );
     let answer = proposal(&p, "N-S")?;
@@ -766,7 +773,7 @@ fn only_the_selected_split_is_rendered_and_only_totals_are_sent() -> Test {
     }
     let constant = player(&input, 0)?;
     assert_eq!(proposal(&constant, "N-S")?, proposal(&baseline, "N-S")?);
-    assert!(source(&constant, "N-S")?.input.get("related").is_none());
+    assert!(source(&constant, "N-S")?.related.is_none());
     Ok(())
 }
 
@@ -783,9 +790,11 @@ fn equal_related_frequencies_are_not_an_extra_vote_for_a_paired_claim() -> Test 
         prose(&answer, "observation")?
             .contains("カード売り場に停車したのは相手より上位の16戦中8戦、相手より下位の16戦中8戦")
     );
-    assert_eq!(
-        p.request.input.pointer("/evidence/X-R/facts/related"),
-        Some(&json!(["カード売り場に停車", 16, 32]))
+    assert!(
+        p.request
+            .input
+            .pointer("/evidence/X-R/facts/related")
+            .is_none()
     );
     Ok(())
 }

@@ -58,14 +58,14 @@ impl Related {
             ),
             Metric::Shop => (
                 Activity::CardStation,
-                "次はカード駅での補充を待てますか。それとも売り場で今ほしいカードを選びますか？",
+                "カード駅に止まった後なら、売り場に寄らずに今の手札で狙う駅に届きますか？",
             ),
             Metric::Minus if matches!(condition, Condition::NoDestination | Condition::Arrival) => {
                 return None;
             }
             Metric::Minus => (
                 Activity::Arrival,
-                "赤マスを通る近道なら、目的地に先着できる見込みはありますか？",
+                "赤マスに止まる近道なら、目的地に先着できる見込みはありますか？",
             ),
         };
         let mut games = [0_u32; 2];
@@ -100,7 +100,11 @@ impl Related {
     pub(in crate::insight) fn input(&self) -> Value {
         let [a, b] = self.games;
         let [n, m] = self.counts;
-        json!([self.activity.label(), a + b, n + m])
+        json!([
+            self.activity.label(),
+            u64::from(a) + u64::from(b),
+            u64::from(n) + u64::from(m)
+        ])
     }
 
     pub(in crate::insight) fn append(&self, observation: &mut String) {
@@ -108,7 +112,7 @@ impl Related {
         let [n, m] = self.counts;
         let [first, second] = self.labels;
         let note = format!(
-            "このうち、自分が{}したのは{first}{n}戦中{a}戦、{second}{m}戦中{b}戦です。{}",
+            "同じ条件で、自分が{}したのは{first}{n}戦中{a}戦、{second}{m}戦中{b}戦です。{}",
             self.activity.label(),
             self.question
         );
@@ -127,7 +131,7 @@ mod tests {
     fn append_the_whole_note_or_none_at_the_byte_limit() {
         let related = Related {
             activity: Activity::CardStation,
-            question: "次はカード駅での補充を待てますか。それとも売り場で今ほしいカードを選びますか？",
+            question: "カード駅に止まった後なら、売り場に寄らずに今の手札で狙う駅に届きますか？",
             labels: ["相手より上位の", "相手より下位の"],
             counts: [u32::MAX; 2],
             games: [u32::MAX - 1; 2],

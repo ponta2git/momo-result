@@ -182,9 +182,6 @@ impl Candidate<'_> {
                 &records,
                 counts,
             );
-            if let Some(context) = &related {
-                fields.insert("related".into(), context.input());
-            }
             (figure, related)
         } else {
             (None, None)

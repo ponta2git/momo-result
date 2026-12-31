@@ -430,6 +430,7 @@ fn join(
             Source {
                 citation,
                 statement: fact.statement,
+                related: fact.related,
                 usage: fact.usage,
                 metric: fact.metric,
                 input: fact.input,

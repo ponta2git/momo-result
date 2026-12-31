@@ -15,7 +15,9 @@ mod comparison;
 mod condition;
 mod decision;
 mod outcomes;
+mod related;
 mod selection;
+pub(super) use related::Related;
 mod shop;
 #[cfg(test)]
 mod tests;
@@ -47,6 +49,7 @@ pub(super) struct Fact {
     pub(super) usage: EvidenceUse,
     pub(super) metric: Option<Metric>,
     pub(super) citation: Option<Value>,
+    pub(super) related: Option<Related>,
     pub(super) figure: Option<Value>,
 }
 
@@ -169,10 +172,22 @@ impl Candidate<'_> {
                 detail.push(exception);
             }
         }
-        let figure = if decision == Decision::Action {
-            selection::append(self, &mut statement, &records, counts.ok_or(BAD)?)?
+        let (figure, related) = if decision == Decision::Action {
+            let counts = counts.ok_or(BAD)?;
+            let figure = selection::append(self, &mut statement, &records, counts)?;
+            let related = Related::measure(
+                self.metric.ok_or(BAD)?,
+                condition,
+                self.opponent.is_some(),
+                &records,
+                counts,
+            );
+            if let Some(context) = &related {
+                fields.insert("related".into(), context.input());
+            }
+            (figure, related)
         } else {
-            None
+            (None, None)
         };
         detail.push(decision.explanation(self.metric).into());
         Ok(Fact {
@@ -182,6 +197,7 @@ impl Candidate<'_> {
             usage,
             metric: self.metric,
             citation,
+            related,
             figure,
         })
     }

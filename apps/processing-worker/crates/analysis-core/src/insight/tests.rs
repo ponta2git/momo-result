@@ -764,6 +764,7 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
                 row.revenue_man_yen = if row.rank % 2 == 1 { 200 } else { 0 };
                 row.incidents.card_shop = i32::from(shop && row.rank == 1);
                 row.incidents.minus_station = i32::from(!shop && row.rank != 1);
+                row.incidents.destination = i32::from(!shop && row.rank == 3);
             }
         }
         let p = super::audit::synthetic(&input, "member-0", ["甲", "乙", "丙", "丁"])?;
@@ -789,6 +790,10 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             if shop {
                 assert!(when.contains("手番も残り"));
             } else {
+                assert!(
+                    text("/observation")
+                        .contains("目的地に到着したのは優勝した8戦中0戦、優勝以外の8戦中8戦")
+                );
                 // Avoiding a pointless expense can also be the last move.
                 // A shortcut only pays off if we still get a chance to arrive.
                 assert!(when.contains("最終手番で近づくだけ"));
@@ -863,6 +868,28 @@ fn final_text_limit_includes_the_explanation_in_utf8_bytes() -> Result<(), Prepa
         let raw = json!({"ref":p.first_choice(id),"presentation":"single"});
         let field = if hold { "hold" } else { "observation" };
         let read = |data: &Prepared| data.validate(data.binding(), &raw);
+        if !hold {
+            let result = read(&p).map_err(|_err| PrepareError::Evidence)?;
+            let full = result
+                .answer
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or(PrepareError::Evidence)?;
+            assert!(full.contains("カード売り場に停車したのは"));
+            let source = p.sources.get_mut(id).ok_or(PrepareError::Evidence)?;
+            let pad = super::MAX_TEXT_BYTES
+                .checked_sub(full.len())
+                .ok_or(PrepareError::Evidence)?;
+            source.statement.push_str(&"a".repeat(pad + 1));
+            let short = read(&p).map_err(|_err| PrepareError::Evidence)?;
+            assert!(
+                short
+                    .answer
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.contains("カード売り場に停車したのは"))
+            );
+        }
         let result = read(&p).map_err(|_err| PrepareError::Evidence)?;
         let size = result
             .answer

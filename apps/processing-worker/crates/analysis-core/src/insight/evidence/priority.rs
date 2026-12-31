@@ -77,6 +77,7 @@ mod tests {
             citation: Value::Null,
             input,
             statement: String::new(),
+            related: None,
             metric: Some(metric),
             usage: EvidenceUse::Action,
         }

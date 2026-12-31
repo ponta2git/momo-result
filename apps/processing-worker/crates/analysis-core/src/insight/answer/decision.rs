@@ -55,6 +55,9 @@ fn observation(metric: Metric, id: &str, source: &Source, other_metrics: bool) -
     }
     observation.push_str(focus);
     observation.push_str("を考えます。");
+    if let Some(related) = &source.related {
+        related.append(&mut observation);
+    }
     observation
 }
 

@@ -343,7 +343,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(paused.pendingRequests, 2)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
-        assertEquals(after, "review-insight-v11")
+        assertEquals(after, "review-insight-v12")
         assertEquals(current.controls, enabled)
         assertEquals(current.pendingRequests, 0)
         assertEquals(current.latestRequestStatus, Some("cancelled"))

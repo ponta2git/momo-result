@@ -1,7 +1,7 @@
 //! The presentation is chosen after the moves. It can never remove a
 //! condition, turn two different opportunities into one, or invent a move.
 use super::{Metric, Source, Value, json};
-use crate::insight::knowledge::{self, Guide, Move};
+use crate::insight::knowledge::{Guide, Move};
 use std::cmp::Ordering;
 
 fn render(action: &Move, id: &str) -> Value {
@@ -9,8 +9,6 @@ fn render(action: &Move, id: &str) -> Value {
         "benefit":action.benefit,"concession":action.concession,
         "watch":action.watch,"switch":action.switch,"refs":[id]})
 }
-
-const RACE: &str = "誰かが実際に先着したら、旧目的地は追いません。自分の手番が残るときだけ、新しい目的地と全員の位置を見直します。";
 
 // These are descriptions of the same cited subset. Neither the count nor
 // the order of these two results determines the player's objective.
@@ -89,11 +87,7 @@ pub(super) fn proposal(
     } else {
         ""
     };
-    let reasoning = format!(
-        "{scope}{}{}{RACE}",
-        guide.reasoning,
-        knowledge::note(metric)
-    );
+    let reasoning = guide.explain(scope, metric);
     json!({"status":"proposal","presentation":presentation,"headline":guide.headline,
         "observation":observation,"mechanism":guide.mechanism,"reasoning":reasoning,
         "alternative":guide.alternative,"question":guide.question,"check":check,

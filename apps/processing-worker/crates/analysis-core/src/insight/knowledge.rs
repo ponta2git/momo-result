@@ -80,7 +80,7 @@ const fn rules(metric: Metric) -> &'static str {
     }
 }
 
-fn guides(id: &str, metric: Metric) -> &'static [Guide] {
+pub(super) fn guides(id: &str, metric: Metric) -> &'static [Guide] {
     match metric {
         Metric::Revenue => revenue::guides(id),
         Metric::Shop => shop::guides(id),

@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Shared version of the generation material and the validated reading.
-pub const VERSION: &str = "review-insight-v10";
+pub const VERSION: &str = "review-insight-v11";
 const MAX_TEXT_BYTES: usize = 4096;
 const INSTRUCTIONS: &str = include_str!("insight/instructions.txt");
 
@@ -101,6 +101,7 @@ struct Source {
     citation: Value,
     input: Value,
     statement: String,
+    related: Option<facts::Related>,
     metric: Option<Metric>,
     usage: EvidenceUse,
 }

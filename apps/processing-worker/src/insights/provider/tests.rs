@@ -156,6 +156,7 @@ fn does_not_count_or_price_old_or_unknown_versions() {
         "review-insight-v7",
         "review-insight-v8",
         "review-insight-v9",
+        "review-insight-v10",
         "unrecognized",
     ] {
         request.version = version;

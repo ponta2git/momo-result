@@ -425,14 +425,26 @@ fn join(
                 .ok_or(BAD)?
                 .insert("figure".into(), figure);
         }
+        let mut input = fact.input;
+        // A single plan leaves the selector no decision within this reference.
+        // Keep the observation local in that case.
+        if let Some(related) = &fact.related
+            && super::knowledge::guides(&id, fact.metric.ok_or(BAD)?).len() > 1
+        {
+            input
+                .as_object_mut()
+                .ok_or(BAD)?
+                .insert("related".into(), related.input());
+        }
         sources.insert(
             id,
             Source {
                 citation,
                 statement: fact.statement,
+                related: fact.related,
                 usage: fact.usage,
                 metric: fact.metric,
-                input: fact.input,
+                input,
             },
         );
     }

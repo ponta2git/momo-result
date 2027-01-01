@@ -128,7 +128,8 @@ export function useSeriesAnalysisReads({
     matchContextQuery.data.kind === "unavailable" &&
     matchContextQuery.data.error.status === 404 &&
     matchContextQuery.data.error.code === "NOT_FOUND";
-  const contextWithdrawal = activeView === "review" && reviewWithdrawal(matchContext.error);
+  const reviewing = activeView === "review";
+  const contextWithdrawal = reviewing && reviewWithdrawal(matchContext.error);
   // Detach on definitive refusal. Keep observing through network errors so a correction
   // or deletion can still reset the live review before its next successful read.
   const reviewParams =
@@ -188,21 +189,21 @@ export function useSeriesAnalysisReads({
     return result.isSuccess ? result.data.currentArtifact?.artifactId : undefined;
   }, [refetchStatus]);
 
-  useAnalysisArtifactRecovery({
+  const recoveringScope = useAnalysisArtifactRecovery({
     artifactId: scopeQueryParams?.artifactId,
     error: scopeQuery.error,
     resourceId: JSON.stringify(["scope-status", scopeQueryParams]),
     refreshResource: refreshScopeResource,
     refreshPublication,
   });
-  useAnalysisArtifactRecovery({
+  const recoveringActive = useAnalysisArtifactRecovery({
     artifactId: activeQueryParams?.artifactId,
     error: activeError,
     resourceId: JSON.stringify([activeResourceKind, activeQueryParams]),
     refreshResource: refreshActive,
     refreshPublication,
   });
-  useAnalysisArtifactRecovery({
+  const recoveringContext = useAnalysisArtifactRecovery({
     artifactId: matchContextParams?.artifactId,
     error: matchContext.error,
     resourceId: JSON.stringify(["match-context", matchContextParams]),
@@ -268,8 +269,11 @@ export function useSeriesAnalysisReads({
     selection,
   ]);
 
+  // A 410 withdraws the reading immediately, but navigation must wait for the automatic
+  // publication check before abandoning the cited match. Other failures still cancel it.
+  const recoveringReview = reviewing && (recoveringScope || recoveringActive || recoveringContext);
   const resourceFailed = useRetryNotice(
-    activeFailed,
+    activeFailed && !(reviewing && recoveringActive),
     activeQuery.isFetching,
     `${activeView}:${seriesAnalysisScopeSignature(selection)}:${publishedArtifactId ?? ""}`,
   );
@@ -286,7 +290,7 @@ export function useSeriesAnalysisReads({
       failed: activeFailed,
       fetching: activeQuery.isFetching,
       hasData: activeQuery.data !== undefined,
-      loading: isInitialQueryLoading(activeQuery),
+      loading: isInitialQueryLoading(activeQuery) || recoveringReview,
     },
     aggregate: aggregateQuery.data,
     review: reviewQuery.data && "players" in reviewQuery.data ? reviewQuery.data : undefined,
@@ -317,8 +321,8 @@ export function useSeriesAnalysisReads({
     canRefresh: activeQueryParams !== undefined || scopeQueryParams !== undefined,
     hasError:
       resourceFailed ||
-      shouldShowQueryError(scopeQuery) ||
-      Boolean(contextWithdrawal && !matchContextQuery.isFetching),
+      (shouldShowQueryError(scopeQuery) && !(reviewing && recoveringScope)) ||
+      Boolean(contextWithdrawal && !recoveringContext && !matchContextQuery.isFetching),
     status: {
       data: statusData,
       hasError: statusFailed,

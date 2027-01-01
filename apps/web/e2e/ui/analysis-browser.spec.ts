@@ -301,6 +301,44 @@ test("shows the last AI reading without a new generation and replaces it on publ
   await expect(page.getByRole("figure")).toHaveCount(0);
 });
 
+test("restores the cited match after an expired analysis resolves to the same reading", async ({
+  analysis,
+  page,
+}) => {
+  const player = analysis.reviewFixture.players.find((entry) => entry.previous);
+  if (!player?.previous) throw new Error("Missing previous reading");
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  await page.getByRole("tab", { name: player.displayName }).click();
+  await page.getByRole("button", { name: "前回の考察を見る" }).click();
+  await page.getByRole("button", { name: "根拠と反例" }).click();
+  const dialog = page.getByRole("dialog", { name: "根拠と反例" });
+  const link = dialog.getByRole("link", { name: "第1戦の試合結果を開く" });
+  await link.click();
+  await checkRecordedResult(page, player.displayName, 3, 3);
+
+  // A new analysis is published between the cached status and the live reading.
+  const originalId = analysis.reviewFixture.artifact.artifactId;
+  await page.route(/\/v3\/review(?:\?.*)?$/u, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("artifactId") !== originalId)
+      return route.fallback();
+    analysis.publishNextAnalysis();
+    await route.fulfill({
+      status: 410,
+      json: {
+        code: "ANALYSIS_ARTIFACT_EXPIRED",
+        status: 410,
+        title: "Artifact expired",
+        detail: "The requested artifact is no longer retained.",
+        type: "about:blank",
+      },
+    });
+  });
+  await page.goBack();
+  await expect(page.getByText(/追加の2戦は/u)).toBeAttached();
+  await expect(link).toBeFocused();
+});
+
 test("keeps previous evidence explicit on mobile and leaves it when returning to the latest status", async ({
   analysis,
   page,

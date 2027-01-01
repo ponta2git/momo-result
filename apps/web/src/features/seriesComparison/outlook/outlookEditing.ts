@@ -33,7 +33,7 @@ export type OutlookEdit =
   | { kind: "mean-draft"; role: OutlookRole; text: string }
   | { kind: "cancel-mean" | "commit-mean" | "begin-gesture"; role: OutlookRole }
   | { kind: "mean"; role: OutlookRole; hundredths: number }
-  | { kind: "finish-gesture"; cancel: boolean }
+  | { kind: "finish-gesture"; role: OutlookRole; cancel: boolean }
   | { kind: "goal-horizon"; text: string }
   | { kind: "dismiss-notice" }
   | {
@@ -66,9 +66,11 @@ function setMean(current: OutlookWorkspaceState, role: OutlookRole, hundredths: 
       });
 }
 
-function commitMean(current: OutlookWorkspaceState, role: OutlookRole) {
-  const edited = current.entries[role];
-  if (edited.meanDraft === undefined) return current;
+function commitMean(state: OutlookWorkspaceState, role: OutlookRole) {
+  const edited = state.entries[role];
+  if (edited.meanDraft === undefined) return state;
+  // Committing a second assumption settles the pair it was validated against.
+  const current = finishOutlookGesture(state);
   const mean = distributionMean(edited.distribution);
   const input = meanInput(edited.meanDraft, mean);
   if (edited.meanDraft === formatRational(mean, 4) || input.kind === "unchanged")
@@ -102,11 +104,14 @@ export function editOutlook(
     case "commit-mean":
       return commitMean(current, edit.role);
     case "mean":
+      if (current.gesture && current.gesture.role !== edit.role) return current;
       return setMean(current, edit.role, edit.hundredths);
     case "begin-gesture":
       return beginOutlookGesture(current, edit.role);
     case "finish-gesture":
-      return finishOutlookGesture(current, edit.cancel);
+      return current.gesture?.role === edit.role
+        ? finishOutlookGesture(current, edit.cancel)
+        : current;
     case "goal-horizon":
       return {
         ...current,

@@ -70,6 +70,7 @@ describe("SeriesAnalysisStatusFeedback", () => {
       const notice = screen.getByRole("status");
       expect(notice).toHaveTextContent(title);
       expect(notice).toHaveTextContent("2026/08/09 10:02更新のデータ");
+      expect(notice).not.toHaveTextContent(/表示して|表示しま/u);
     },
   );
 
@@ -95,6 +96,16 @@ describe("SeriesAnalysisStatusFeedback", () => {
       expect(screen.getByRole("button", { name: "状態を再確認" })).toBeEnabled();
     },
   );
+
+  it("identifies which data remains visible after a failed status update", () => {
+    renderFeedback(makeSeriesAnalysisStatus(), {
+      hasError: true,
+      displayedPublishedAt: "2026-08-08T01:02:00.000Z",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "2026/08/08 10:02更新のデータを表示しています",
+    );
+  });
 
   it.each([true, false])(
     "offers retry after a status read fails with a cached publication: %s",

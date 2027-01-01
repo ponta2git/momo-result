@@ -8,6 +8,7 @@ import {
   requiredMean,
 } from "@/features/seriesComparison/outlook/calculation";
 import {
+  outlookBestRecord,
   outlookDetailRows,
   outlookGoalAnswer,
   outlookGoalExampleList,
@@ -15,7 +16,9 @@ import {
   outlookTrendAnswer,
 } from "@/features/seriesComparison/outlook/outlookAnswers";
 import {
+  outlookMonthRange,
   outlookSourceLabel,
+  outlookStanding,
   signedOutlookGap,
 } from "@/features/seriesComparison/outlook/outlookPresentation";
 import { orderOutlookExamples } from "@/features/seriesComparison/outlook/useOutlookPatterns";
@@ -114,6 +117,34 @@ describe("goal answer", () => {
     });
   });
 
+  it("distinguishes the exact recent mean from the 0.01 input grid at a close goal", () => {
+    const focus = distributionFromCounts([1, 1, 0, 1]);
+    const rival = distributionFromCounts([30, 27, 23, 20]);
+    const answer = (goalHorizon: number) =>
+      outlookGoalAnswer({
+        cumulative: { games: 3, focusRankSum: 7, rivalRankSum: 8 },
+        pair: [focus, rival],
+        recent: [focus, distributionFromCounts([0, 1, 2, 0])],
+        focusSource: { ...source, matchCount: 3 },
+        goalHorizon,
+        names,
+        recentGames: 3,
+      });
+    // 7/3 beats 2.335, even though it is above the best input grid point of 2.33.
+    expect(answer(200)).toMatchObject({
+      reaches: true,
+      answer: "今の平均 約2.3333位で先行を保てます",
+      margin: "0.01刻みで入力するなら2.33位以下",
+      apply: null,
+    });
+    // At 500 games the boundary drops to 2.332. The improvement is exactly 1/300.
+    expect(answer(500)).toMatchObject({
+      reaches: false,
+      margin: "直近3戦から0.01未満の改善",
+      apply: { hundredths: 233 },
+    });
+  });
+
   it("separates an unreachable goal from one limited by the 0.01 input", () => {
     const fast = distributionFromCounts([20, 0, 0, 0]);
     expect(
@@ -125,8 +156,12 @@ describe("goal answer", () => {
         goalHorizon: 50,
         names,
         recentGames: 20,
-      }).answer,
-    ).toBe("ぽんたがこの平均なら届きません");
+      }),
+    ).toMatchObject({
+      answer: "ぽんたがこの平均なら届きません",
+      short: "届かない条件",
+      apply: null,
+    });
     // The rival's 1.499 needs below 1.503; the compatible minimum is 1.501, so no 0.01 value fits.
     const rival = distributionFromCounts([501, 499, 0, 0]);
     expect(
@@ -138,8 +173,12 @@ describe("goal answer", () => {
         goalHorizon: 1000,
         names,
         recentGames: 20,
-      }).answer,
-    ).toBe("入力できる細かさでは指定できません");
+      }),
+    ).toMatchObject({
+      answer: "0.01刻みでは指定できません",
+      short: "0.01刻みでは指定不可",
+      apply: null,
+    });
   });
 
   it("names the concrete review only for a tried example, lower finishes first", () => {
@@ -170,11 +209,39 @@ describe("goal answer", () => {
 });
 
 describe("exact presentation", () => {
+  it("distinguishes a tiny lead, a whole hundredth, and a genuine tie in the current standings", () => {
+    expect(outlookStanding({ games: 400, focusRankSum: 999, rivalRankSum: 1000 }, names)).toEqual({
+      averages: ["2.4975", "2.50"],
+      standing: "いーゆーが0.01位未満の差で先行",
+    });
+    expect(outlookStanding({ ...behind, focusRankSum: 251 }, names).standing).toBe(
+      "ぽんたが0.01位の差で先行",
+    );
+    expect(outlookStanding({ ...behind, focusRankSum: 250 }, names).standing).toBe("同率");
+  });
+
+  it("rounds a same-length record from its exact rank sum even at a half step", () => {
+    const historical = {
+      status: "available",
+      window: { rankSum: 201, windowSize: 200, averageRank: 1.005, period },
+    } as const;
+    expect(outlookBestRecord(200, historical, false)).toContain("自己ベスト 1.01位");
+  });
+
   it("signs a difference from its exact value, so a tiny lead is not shown as a tie", () => {
     expect(signedOutlookGap(rational(1n, 1000n))).toBe("+0.00");
     expect(signedOutlookGap(rational(-1n, 1000n))).toBe("−0.00");
     expect(signedOutlookGap(rational(0n, 1n))).toBe("±0.00");
     expect(signedOutlookGap(rational(-27n, 100n))).toBe("−0.27");
+  });
+
+  it("uses the Japanese calendar months shown on the selected example", () => {
+    expect(
+      outlookMonthRange({ startedAt: "2025-12-31T15:00:00Z", endedAt: "2026-01-31T14:59:59Z" }),
+    ).toBe("2026/01");
+    expect(
+      outlookMonthRange({ startedAt: "2025-12-31T14:59:59Z", endedAt: "2025-12-31T15:00:00Z" }),
+    ).toBe("2025/12〜2026/01");
   });
 
   it("keeps an earlier artifact's origin in the source label", () => {
@@ -192,10 +259,10 @@ describe("exact presentation", () => {
       cumulative: behind,
       pair: [mean230, mean250],
       goalHorizon: 300,
-      exampleGapsAt: () => [rational(1n, 10n)],
+      exampleGapsAt: (h) => [h === 0 ? rational(-1n, 10n) : rational(1n, 10n)],
     });
     expect(rows.map((row) => row.h)).toEqual([0, 10, 20, 50, 100, 300]);
-    expect(rows[0]).toMatchObject({ required: null, exampleGaps: [] });
+    expect(rows[0]).toMatchObject({ required: null, exampleGaps: [rows[0]?.gap] });
     expect(rows.at(-1)).toMatchObject({ goal: true, exampleGaps: [rational(1n, 10n)] });
     expect(rows.at(-1)?.required?.maximumHundredths).toBe(246);
   });

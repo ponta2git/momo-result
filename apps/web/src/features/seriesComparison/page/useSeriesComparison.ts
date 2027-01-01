@@ -1,7 +1,6 @@
 import { useIsFetching } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
-import { seriesAnalysisFocusExclusionNotice } from "@/features/seriesComparison/model/seriesAnalysisDisplayBundle";
 import { useOutlookComparisonLifecycle } from "@/features/seriesComparison/outlook/OutlookWorkspaceProvider";
 import { useSeriesAnalysisDisplay } from "@/features/seriesComparison/page/useSeriesAnalysisDisplay";
 import { useSeriesComparisonSelection } from "@/features/seriesComparison/page/useSeriesComparisonSelection";
@@ -9,13 +8,9 @@ import { achievementKeys } from "@/shared/api/achievementQueryOptions";
 
 /** Composes selection controls and the accepted comparison into the display-ready page contract. */
 export function useSeriesComparison() {
-  const [focusNotice, setFocusNotice] = useState<string | undefined>();
   const selectionControls = useSeriesComparisonSelection();
-  const {
-    clearFocusedMatch,
-    clearScope,
-    focusMatch: focusMatchInLocation,
-  } = selectionControls.actions;
+  const { clearFocusedMatch, clearScope, excludeFocusedMatch, focusMatch } =
+    selectionControls.actions;
   const selectionResolution = selectionControls.resolution;
   const deferOutlookAdoption = useOutlookComparisonLifecycle(selectionResolution);
   const display = useSeriesAnalysisDisplay({
@@ -40,26 +35,11 @@ export function useSeriesComparison() {
       exact: true,
     }) > 0;
 
-  const excludedFocusNotice =
-    display.resolution.kind === "excluded" &&
-    selectionControls.selection.focusMatchId &&
-    display.candidateArtifactId
-      ? seriesAnalysisFocusExclusionNotice(display.resolution.status)
-      : undefined;
-  if (excludedFocusNotice !== undefined && focusNotice !== excludedFocusNotice) {
-    setFocusNotice(excludedFocusNotice);
-  }
+  const { focusMatchId } = selectionControls.selection;
+  const { exclusion } = display.focus;
   useEffect(() => {
-    if (excludedFocusNotice !== undefined) clearFocusedMatch();
-  }, [clearFocusedMatch, excludedFocusNotice]);
-
-  const focusMatch = useCallback(
-    (focusMatchId: string) => {
-      setFocusNotice(undefined);
-      focusMatchInLocation(focusMatchId);
-    },
-    [focusMatchInLocation],
-  );
+    if (exclusion && focusMatchId) excludeFocusedMatch(focusMatchId, exclusion);
+  }, [excludeFocusedMatch, exclusion, focusMatchId]);
   const refreshSelection = selectionControls.refresh;
   const refresh = useCallback(() => {
     refreshSelection();
@@ -77,7 +57,7 @@ export function useSeriesComparison() {
     filters: selectionControls.filters,
     focus: {
       ...display.focus,
-      notice: focusNotice,
+      notice: selectionControls.focusNotice,
     },
     options: selectionControls.options,
     resource: display.resource,

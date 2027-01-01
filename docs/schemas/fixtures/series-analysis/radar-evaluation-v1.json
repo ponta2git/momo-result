@@ -28,7 +28,7 @@
         },
         {
           "axisId": "totalAssetsP10",
-          "rawValue": 29.000000000000004,
+          "rawValue": 29.0,
           "sampleQuality": "standard",
           "score": 2,
           "scoreUnavailableReasons": []

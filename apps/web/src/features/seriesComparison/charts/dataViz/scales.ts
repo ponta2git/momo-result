@@ -35,3 +35,10 @@ export function indexTicks(maximum: number, targetCount: number): number[] {
   if (ticks.at(-1) !== maximum) ticks.push(maximum);
   return ticks;
 }
+
+/** Unlike an auto-ranging plot, a fixed axis cannot draw ticks outside its bounds. */
+export function axisTicks(minimum: number, maximum: number, minimumStep: number): number[] {
+  return numberTicks(minimum, maximum, 5, minimumStep).filter(
+    (tick) => tick >= minimum && tick <= maximum,
+  );
+}

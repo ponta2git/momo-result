@@ -173,6 +173,73 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         assert(recovered.isRight, recovered.toString)
     }
 
+  test("radar previews distinguish an oversized map label from an invalid scope"):
+    def preview(id: String) = SeriesPlayerRadarPreviewRequest(
+      title,
+      previewId,
+      SeriesAnalysisScope.Map(MapMasterId.unsafeFromString(id))
+    )
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> seedReady
+      repository <- repo
+      _ <- sql"UPDATE map_masters SET name = repeat('x', 4096) WHERE id='east'".update.run.transact(
+        transactor
+      )
+      oversized <- repository.radarPreview(preview("east"))
+      absent <- repository.radarPreview(preview("absent"))
+    yield
+      assertEquals(oversized.left.toOption.map(_.code), Some("PAYLOAD_TOO_LARGE"))
+      assertEquals(absent.left.toOption, Some(AppError.AnalysisScopeNotFound()))
+
+  test("an empty season-map pair cannot borrow a saved radar preview with the same key"):
+    def target(season: String, map: String) = SeriesPlayerRadarPreviewRequest(
+      title,
+      previewId,
+      SeriesAnalysisScope.SeasonMap(
+        SeasonMasterId.unsafeFromString(season),
+        MapMasterId.unsafeFromString(map)
+      )
+    )
+    val observed = target("winter:west", "east")
+    val absent = target("winter", "west:east")
+    val key = observed.scope.key
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> seedReady
+      _ <-
+      (sql"INSERT INTO season_masters(id, game_title_id, name, display_order) VALUES ('winter:west', $title, '冬後半', 2)".update.run *>
+        sql"INSERT INTO map_masters(id, game_title_id, name, display_order) VALUES ('west:east', $title, '東西', 2)".update.run *>
+        sql"UPDATE series_radar_previews SET scope_keys = array_append(scope_keys, $key) WHERE id = $previewId".update.run *>
+        sql"""INSERT INTO series_radar_preview_scopes(preview_id, scope_key, payload)
+          SELECT $previewId, $key, jsonb_build_object(
+            'before', scores, 'after', scores, 'beforeAchievements', points, 'afterAchievements', points)
+          FROM (
+            SELECT jsonb_set(payload->'after', '{sample,mapCounts}', '[{"mapMasterId":"east","matchCount":40}]') scores,
+              jsonb_set(payload->'afterAchievements', '{summary,mapMasterId}', '"east"') points
+            FROM series_radar_preview_scopes WHERE preview_id = $previewId AND scope_key = 'overall'
+          ) sample""".update.run).transact(transactor)
+      repository <- repo
+      actual <- repository.radarPreview(observed).map(radarDocument)
+      empty <- repository.radarPreview(absent).map(radarDocument)
+      _ <-
+        sql"""UPDATE series_radar_preview_scopes
+        SET payload = jsonb_set(payload, '{after,sample,mapCounts,0,mapMasterId}', '"winter:west:east"')
+        WHERE preview_id = $previewId AND scope_key = $key""".update.run.transact(transactor)
+      malformed <- repository.radarPreview(absent)
+      _ <-
+        sql"DELETE FROM series_radar_preview_scopes WHERE preview_id = $previewId AND scope_key = $key"
+          .update.run.transact(transactor)
+      missing <- repository.radarPreview(observed)
+    yield
+      assertEquals(absent.scope.key, key)
+      assertEquals(actual.hcursor.downField("scope").get[String]("state"), Right("available"))
+      assertEquals(empty.hcursor.downField("scope").get[String]("state"), Right("empty"))
+      List("before", "after", "beforeAchievements", "afterAchievements").foreach { field =>
+        assert(actual.hcursor.downField(field).focus.exists(!_.isNull))
+        assertEquals(empty.hcursor.downField(field).focus, Some(Json.Null))
+      }
+      assertEquals(malformed.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
+      assertEquals(missing.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
+
   test("the radar deadline includes materialization after the snapshot and returns the permit"):
     val config =
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 2.seconds)
@@ -340,15 +407,14 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     "a stale comparison cannot be applied and a missing nonempty preview is not reported as empty"
   ):
     for
-      _ <- seedTitle *> seedReady
+      _ <- seedTitle *> seedMatchPrerequisites *> seedReady
       repository <- repo
       initial <- repository.radarPreview(SeriesPlayerRadarPreviewRequest(
         title,
         previewId,
         SeriesAnalysisScope.Overall
       ))
-      _ <- sql"UPDATE series_radar_previews SET status = 'stale' WHERE id = $previewId"
-        .update.run.transact(transactor)
+      _ <- confirm(matchRecord)
       refused <- RequestSeriesPlayerRadarOperation[IO](repository).run(
         Command.Apply(title, candidateId, previewId, None),
         account,
@@ -370,6 +436,67 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(refused.left.toOption.map(_.code), Some("CONFLICT"))
       assertEquals(missing.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
       assertEquals(unchanged, (None, None, 0L, None))
+
+  test("a new match carries the accepted basis into analysis but deleting a source still stops it"):
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> confirm(matchRecord) *> seedReady
+      repository <- repo
+      accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
+        Command.Apply(title, candidateId, previewId, None),
+        account,
+        "apply-before-confirmation"
+      ).map(assertRight)
+      _ <- confirm(nextMatch)
+      active <- repository.radarOperation(title, accepted.operationId).map(assertRight)
+      retained <- titleState
+      queued <- queuedRadar
+      preview <-
+        sql"""
+        SELECT p.status, p.evaluation_snapshot IS NOT NULL, j.input_revision - p.input_revision
+        FROM series_radar_previews p JOIN series_analysis_jobs j ON j.game_title_id = p.game_title_id
+        WHERE p.id = $previewId AND j.status = 'queued' AND j.work_kind = 'analysis'
+      """.query[(String, Boolean, Long)].unique.transact(transactor)
+      deleted <- new PostgresMatchesRepository[IO](transactor).delete(matchRecord.id)
+      stopped <- repository.radarOperation(title, accepted.operationId).map(assertRight)
+      rebound <- queuedRadar
+    yield
+      assertEquals(active.status, "pending")
+      assertEquals(retained, (Some(basisId), None, 1L, Some(accepted.operationId)))
+      assertEquals(queued, (Some(basisId), 1L))
+      assertEquals(preview, ("stale", true, 1L))
+      assert(deleted)
+      assertEquals(stopped.status -> stopped.safeFailureCode, "failed" -> Some("source_changed"))
+      assertEquals(rebound, (None, 2L))
+
+  test("a different title joining the event still invalidates the accepted comparison"):
+    val other = GameTitleId.unsafeFromString("other-title")
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> confirm(matchRecord) *> seedReady
+      _ <- new PostgresGameTitlesRepository[IO](transactor)
+        .createWithNextDisplayOrder(GameTitle(other, "別作品", "momotetsu_2", 2, now)).map(assertRight)
+      _ <-
+      (sql"INSERT INTO map_masters(id, game_title_id, name) VALUES ('west', $other, '西')".update.run *>
+        sql"INSERT INTO season_masters(id, game_title_id, name) VALUES ('spring', $other, '春')".update.run)
+        .transact(transactor)
+      repository <- repo
+      accepted <- RequestSeriesPlayerRadarOperation[IO](repository).run(
+        Command.Apply(title, candidateId, previewId, None),
+        account,
+        "apply-before-event-change"
+      ).map(assertRight)
+      _ <- confirm(nextMatch.copy(
+        gameTitleId = other,
+        mapMasterId = MapMasterId.unsafeFromString("west"),
+        seasonMasterId = SeasonMasterId.unsafeFromString("spring")
+      ))
+      stopped <- repository.radarOperation(title, accepted.operationId).map(assertRight)
+      rebound <- queuedRadar
+    yield
+      assertEquals(
+        stopped.status -> stopped.safeFailureCode,
+        "failed" -> Some("evaluation_changed")
+      )
+      assertEquals(rebound, (None, 2L))
 
   test(
     "owner-only edits keep the comparison usable but a source result edit stops an accepted application"
@@ -480,7 +607,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         sql"""
         INSERT INTO series_analysis_jobs(id, game_title_id, input_revision, algorithm_version,
           artifact_schema_version, validation_contract_id, status, trigger, work_kind, radar_operation_id)
-        VALUES ('radar-prepare-job', $title, 0, 'series-analysis-v23', 16,
+        VALUES ('radar-prepare-job', $title, 0, 'series-analysis-v24', 16,
           'series-analysis-artifact-v16-full-validation-v1', 'queued', 'manual', 'radar_prepare', $operationId)
       """.update.run.transact(transactor)
       analysis <- readers.map(_.analysis)
@@ -516,7 +643,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
           artifact_schema_version, source_input_checksum, root_checksum, status,
           aggregate_chunk_count, review_chunk_count, drilldown_chunk_count, match_context_chunk_count,
           encoded_bytes, decoded_bytes, scope_keys)
-        SELECT 'artifact-scope-proof', $title, input_revision, 'series-analysis-v23', 16,
+        SELECT 'artifact-scope-proof', $title, input_revision, 'series-analysis-v24', 16,
           'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
           'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
           'staging', 2, 0, 0, 1, 2, 2, ARRAY['overall', ${scope.key}]
@@ -746,6 +873,8 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         account,
         "manual-restore-apply"
       ).map(assertRight)
+      _ <- confirm(nextMatch)
+      carried <- repository.radarOperation(title, accepted.operationId).map(assertRight)
       _ <- new PostgresMatchesRepository[IO](transactor).update(
         matchRecord.id,
         MatchFixtures.update(matchRecord.copy(playedAt = now.plusSeconds(1))),
@@ -768,6 +897,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         sql"SELECT safe_failure_code FROM series_radar_candidates WHERE id='manual-restore'"
           .query[Option[String]].unique.transact(transactor)
     yield
+      assertEquals(carried.status, "pending")
       assertEquals(candidate, "ready")
       assertEquals(
         operation.safeFailureCode,
@@ -1141,3 +1271,9 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
     createdAt = now,
     memberValues = MatchFixtures.DbMemberValues,
   ).copy(layoutFamily = "momotetsu_2", createdByAccountId = account)
+
+  private def nextMatch: MatchRecord = matchRecord.copy(
+    id = MatchId.unsafeFromString("match-extra"),
+    matchNoInEvent = MatchNoInEvent.unsafeFromInt(2),
+    playedAt = now.plusSeconds(60)
+  )

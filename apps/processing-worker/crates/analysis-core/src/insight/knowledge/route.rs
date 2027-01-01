@@ -1,8 +1,8 @@
 //! A nearby rival is a reason to reconsider a move, not proof they will arrive.
-use super::{Guide, Move, Moves};
+use super::{Guide, Move, Moves, rules};
 
 pub(super) const DESTINATION_NOTE: &str = "次の自分の手番までに3人の誰が届きそうかを見ます。手札でも間に合わないなら、先着狙いはやめます。相手の先着が迫り、自分だけが最遠なら、貧乏神を避けるために距離を詰められるかも見ます。最終手番は温存しても次に使えません。";
-pub(super) const MINUS_NOTE: &str = "赤マスの支出は停車回数から分かりません。盤面で見込む出費と、決算までに増える収入を比べます。自分だけが最遠になるときは、援助金とは別に、貧乏神を避けるために縮めたい距離と出費を比べます。";
+pub(super) const MINUS_NOTE: &str = "停車回数だけでは出費は分かりません。自分だけが最遠になるときは、援助金とは別に、貧乏神を避けるために縮めたい距離と出費を比べます。";
 
 pub(super) fn destination(id: &str) -> &'static [Guide] {
     match id {
@@ -36,8 +36,8 @@ const SPEND: Move = Move {
 };
 const SAVE: Move = Move {
     when: "3人とも遠く普通の移動で間に合うときや、カードで先着の見込みが上がらないとき。最終手番は後者だけです",
-    goal: "次の進路を確保する",
-    choose: "普通のサイコロで間に合うなら手札を残します。間に合わなければ、カードで最遠を脱する手と物件駅での増収を比べます。",
+    goal: "手番に合わせて進路を選ぶ",
+    choose: "次も動けて普通の移動で間に合うなら手札を残します。最終手番は今届く物件の増収と先着の見込みを比べます。間に合わなければ、増収とカードで最遠を脱する手を比べます。",
     benefit: "手番が残れば、次の目的地へ向かう手段を残せます。",
     concession: "出目次第で、相手が先に動ける時間を渡します。",
     watch: "自分の出目で残った距離と、相手が動くたびに変わる先着の見込みを見ます。",
@@ -45,6 +45,7 @@ const SAVE: Move = Move {
 };
 const DESTINATION: Guide = Guide {
     key: "race",
+    rules: &[rules::LAND, rules::RACE],
     question: "手札を使うと、普通のサイコロより早く先着を狙えますか？",
     headline: "先を越される前に、手持ちの移動カードを使うか決めます",
     mechanism: "通常の移動では届きにくい距離を手札で埋め、先着の援助金を得る機会が増えたのかもしれません。",
@@ -54,6 +55,7 @@ const DESTINATION: Guide = Guide {
 };
 const LEAD: Guide = Guide {
     key: "deny",
+    rules: &[rules::LAND, rules::RACE],
     headline: "収益で先行したら、相手の先着を防げるか見ます",
     question: "次に動く人が援助金を得ると、首位を譲りそうですか？",
     mechanism: "物件収益で上位でも優勝を逃したのは、相手の先着で総資産を上回られたためかもしれません。",
@@ -77,6 +79,7 @@ const LEAD: Guide = Guide {
 };
 const AGAIN: Guide = Guide {
     key: "again",
+    rules: &[rules::LAND, rules::RACE],
     headline: "到着後は、残る手札で次の先着を争うか決めます",
     question: "新しい目的地へ、残りの手番で先回りできますか？",
     mechanism: "到着した試合の中でも、次の目的地に向かう手段が残っていると、もう一度援助金を狙えたかもしれません。",
@@ -86,11 +89,12 @@ const AGAIN: Guide = Guide {
 };
 const RECOVER: Guide = Guide {
     key: "recover",
+    rules: &[rules::LAND, rules::RACE],
     headline: "現金が乏しいときは、手持ちで援助金に届くかを先に見ます",
     question: "追加の買い物をせずに、先着で下位を脱せそうですか？",
     mechanism: "資金に余裕がない展開でも、手元のカードで先着できれば物件に回す現金を取り戻せるかもしれません。",
     reasoning: "現金が足りない場面を想定します。先着のための支出を増やさずに済むかが分かれ目です。",
-    alternative: "手札を使う前から近かっただけかもしれません。通常の移動でも間に合うなら、次に難所を抜ける手札を残せます。",
+    alternative: "手札を使う前から近かっただけかもしれません。次も動けて通常の移動で間に合うなら、次に難所を抜ける手札を残せます。",
     moves: Moves::Branch(&[
         Move {
             when: "入賞に援助金が必要で、通常の移動では厳しいか、相手が迫るか、最終手番のとき。手札で先着の見込みが上がる場合に限ります",
@@ -99,7 +103,7 @@ const RECOVER: Guide = Guide {
         },
         Move {
             when: "次も動けて3人とも遠く普通の移動で間に合うか、手札で先着しやすくならないか、入賞に援助金が要らないとき",
-            choose: "普通のサイコロで届くなら手札を残して近づきます。間に合わなければ、物件駅での増収とカードで最遠を避ける手を比べます。",
+            choose: "次も動けて普通の移動で届くなら手札を残します。最終手番は今届く物件の増収も比べます。間に合わなければ、物件駅での増収とカードで最遠を避ける手を比べます。",
             goal: "買い足さずに入賞圏を保つか、下位から追い上げる",
             benefit: "追加のカード代をかけずに今ある手で追い上げられます。",
             watch: "買える物件の収益と、ほかの人が先着したときに誰が最遠になるかを確かめます。",
@@ -110,6 +114,7 @@ const RECOVER: Guide = Guide {
 };
 const RESERVE: Guide = Guide {
     key: "hold-card",
+    rules: &[rules::LAND, rules::RACE],
     headline: "先着を急がずに済むなら、次の難所用に一枚残します",
     question: "次の難所で使いたい一枚を、今の先着に使わずに済みますか？",
     mechanism: "今の目的地に近いときに手札を残せれば、目的地が替わっても次の到着を狙いやすくなるかもしれません。",
@@ -145,6 +150,7 @@ const RUSH: Move = Move {
 };
 const MINUS: Guide = Guide {
     key: "shortcut",
+    rules: &[rules::RED, rules::LAND, rules::RACE],
     question: "赤マスの出費を引き受けてでも、次の手番で援助金を狙いますか？",
     headline: "赤マスの近道で、先着を争える手番が変わるかを見ます",
     mechanism: "赤マスの出費を避けた分、到着までの移動手段や物件に現金を回せたのかもしれません。",
@@ -154,6 +160,7 @@ const MINUS: Guide = Guide {
 };
 const CASH: Guide = Guide {
     key: "keep-cash",
+    rules: &[rules::RED, rules::INCOME],
     headline: "先着が遠ければ、赤マスの先で買える物件を比べます",
     question: "近道でしか間に合わない物件は、出費を引いても得ですか？",
     mechanism: "赤マスで現金を減らさなければ、援助金がなくても物件を選ぶ余裕があったのかもしれません。",
@@ -180,6 +187,7 @@ const CASH: Guide = Guide {
 };
 const PROTECT: Guide = Guide {
     key: "protect",
+    rules: &[rules::RED, rules::LAND, rules::RACE],
     headline: "物件収益で押し切れそうなら、赤マスの近道を見送ります",
     question: "相手が先着しても、決算の収益で首位を守れそうですか？",
     mechanism: "収益で先行した試合では、近道の出費を減らせた分が最後の差になったかもしれません。",
@@ -201,7 +209,8 @@ const PROTECT: Guide = Guide {
 };
 const TIMING: Guide = Guide {
     key: "timing",
-    headline: "赤マスを通ると、相手が動く前に届くようになるかを比べます",
+    rules: &[rules::RED, rules::LAND, rules::RACE],
+    headline: "赤マスに止まる近道で、相手より先に着けるかを比べます",
     question: "迂回しても、同じ手番に先着を争えますか？",
     mechanism: "同じ手番に着けるなら、距離よりも出費の少ない経路を選べたことが決算で効いたかもしれません。",
     reasoning: "一人が離れても、もう一人が次に届くなら急ぐ理由は残ります。今月の後続と来月の自分より先の人を順に見ます。",
@@ -209,6 +218,7 @@ const TIMING: Guide = Guide {
 };
 const RESTART: Guide = Guide {
     key: "restart",
+    rules: &[rules::RED, rules::LAND, rules::RACE],
     headline: "下位の次も、近道の出費は今回の収支で決めます",
     question: "赤マスを踏んででも援助金を取る必要がありますか？",
     mechanism: "前の試合の順位によらず、今の残金で次の一手まで選べたことが入賞につながったのかもしれません。",

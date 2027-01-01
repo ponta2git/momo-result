@@ -46,12 +46,27 @@ private[postgres] object PostgresSeriesPlayerRadarMutationOps:
   """.query[MatchInputIdentity].option
 
   /**
-   * Invalidate each affected evaluation once. Only edits/deletions of an existing six-axis source
-   * invalidate its generated candidate here; Rust owns comparison of generated achievement points.
+   * A new match makes the preview stale for future requests. An accepted application on that
+   * title can continue unless a declaration changed. Publication rechecks automatic achievements
+   * against the saved preview. Other titles in the event may lose event-based achievements.
    */
+  def confirmed(
+      title: GameTitleId,
+      titlesInEvent: List[GameTitleId],
+      declarationsChanged: Boolean,
+  )(using PostgresIdentities): ConnectionIO[Unit] =
+    invalidate(titlesInEvent :+ title, None, Option.unless(declarationsChanged)(title))
+
   def changed(
       titles: List[GameTitleId],
       sourceMatch: Option[ChangedSourceMatch],
+  )(using PostgresIdentities): ConnectionIO[Unit] =
+    invalidate(titles, sourceMatch, None)
+
+  private def invalidate(
+      titles: List[GameTitleId],
+      sourceMatch: Option[ChangedSourceMatch],
+      ordinaryAddition: Option[GameTitleId],
   )(using identities: PostgresIdentities): ConnectionIO[Unit] =
     val affected = (titles ++ sourceMatch.toList.flatMap(_.titles)).distinct
     affected.traverse(title =>
@@ -60,14 +75,20 @@ private[postgres] object PostgresSeriesPlayerRadarMutationOps:
     ).flatMap { normalized =>
       val byInput = normalized.toMap
       val sourceTitles = sourceMatch.toList.flatMap(_.titles).map(byInput).toSet
+      val addedTitle = ordinaryAddition.map(byInput)
       normalized.map(_._2).distinct.sortBy(_.value).traverse_(title =>
-        changedTitle(title, sourceMatch.filter(_ => sourceTitles.contains(title)).map(_.id))
+        changedTitle(
+          title,
+          sourceMatch.filter(_ => sourceTitles.contains(title)).map(_.id),
+          preserveApplication = addedTitle.contains(title)
+        )
       )
     }
 
   private def changedTitle(
       title: GameTitleId,
       sourceMatch: Option[MatchId],
+      preserveApplication: Boolean,
   )(using identities: PostgresIdentities): ConnectionIO[Unit] =
     for
       _ <- sql"""
@@ -117,7 +138,8 @@ private[postgres] object PostgresSeriesPlayerRadarMutationOps:
           AND status IN ('pending', 'running')
         RETURNING ${identities.wireId("o")}
       """.query[String].to[List]
-      stoppedApplications <-
+      stoppedApplications <- if preserveApplication then List.empty[String].pure[ConnectionIO]
+      else
         sql"""
         UPDATE series_radar_operations o
         SET status = 'failed', safe_failure_code = 'evaluation_changed', finished_at = now(), updated_at = now()

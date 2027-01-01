@@ -1,7 +1,7 @@
 import { DataVizLineChart } from "@/features/seriesComparison/charts/dataViz/LineChart";
 import {
   formatDateTime,
-  formatDecimal,
+  formatRank,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import {
@@ -40,7 +40,7 @@ export function RankHistoryDrilldown({
           {
             id: "current",
             label: "現在",
-            value: `${formatDecimal(payload.summary.currentAverageRank)}位`,
+            value: formatRank(payload.summary.currentAverageRank),
           },
           {
             id: "latest-event",
@@ -68,7 +68,7 @@ export function RankHistoryDrilldown({
         ariaLabel={`${playerName}の累積平均順位の推移`}
         domain={[1, 4]}
         formatIndex={formatSeriesMatchIndex}
-        formatValue={(value) => `${formatDecimal(value)}位`}
+        formatValue={formatRank}
         lowValueAtTop
         minimumYStep={0.5}
         series={[
@@ -93,6 +93,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "開催日時",
             key: "event-date",
+            width: "7rem",
             renderCell: (row) => formatDateTime(row.firstPlayedAt),
             rowHeader: true,
           },
@@ -107,7 +108,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "開催平均",
             key: "event-average",
-            renderCell: (row) => `${formatDecimal(row.eventAverageRank)}位`,
+            renderCell: (row) => formatRank(row.eventAverageRank),
           },
           {
             header: "開催内変化",
@@ -123,24 +124,28 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "通算平均の変化",
             key: "cumulative-change",
-            renderCell: (row) => (
-              <span className="inline-flex flex-wrap items-center gap-2">
-                <span className="tabular-nums">
-                  {formatDecimal(row.cumulativeAverageBefore)}位 →{" "}
-                  {formatDecimal(row.cumulativeAverageAfter)}位
+            renderCell: (row) =>
+              row.cumulativeAverageBefore === null ? (
+                <span>初回 {formatRank(row.cumulativeAverageAfter)}</span>
+              ) : (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="tabular-nums">
+                    {formatRank(row.cumulativeAverageBefore)} →{" "}
+                    {formatRank(row.cumulativeAverageAfter)}
+                  </span>
+                  <ChangeBadge
+                    direction={row.changeDirection}
+                    magnitude={row.cumulativeAverageDelta}
+                  />
                 </span>
-                <ChangeBadge
-                  direction={deltaDirection(row.cumulativeAverageDelta)}
-                  magnitude={row.cumulativeAverageDelta}
-                />
-              </span>
-            ),
+              ),
           },
         ]}
         density="compact"
         getRowKey={(row) => row.heldEventId}
         minWidth="48rem"
         rows={payload.eventRows}
+        stickyRowHeader
       />
       <DataTable
         caption={{ content: `${playerName}の試合別平均順位推移` }}
@@ -149,6 +154,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "試合",
             key: "match",
+            width: "6rem",
             renderCell: (row) => (
               <SeriesAnalysisMatchLink
                 ariaLabel={`${formatSeriesMatchIndex(row.matchIndex)}の試合結果を見る`}
@@ -182,7 +188,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "通算平均",
             key: "cumulative-average",
-            renderCell: (row) => `${formatDecimal(row.cumulativeAverageRank)}位`,
+            renderCell: (row) => formatRank(row.cumulativeAverageRank),
           },
           {
             header: "変化",
@@ -202,6 +208,7 @@ export function RankHistoryDrilldown({
         getRowKey={(row) => row.itemId}
         minWidth="54rem"
         rows={payload.matchRows}
+        stickyRowHeader
       />
     </div>
   );

@@ -5,7 +5,7 @@ use crate::{
     series_analysis::control::{PublicationResult, integration_tests as analysis},
 };
 use tempfile::TempDir;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 pub(crate) use analysis::cleanup_database as cleanup;
@@ -13,6 +13,39 @@ pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send 
 
 pub(crate) async fn publish(client: &mut Client, database_url: &str) -> TestResult<(Uuid, Uuid)> {
     publish_fixture(client, database_url, true).await
+}
+
+/// Append a new, unedited game in the original scope and advance the title once.
+pub(in crate::insights) async fn append_match(
+    tx: &Transaction<'_>,
+    title: Uuid,
+    id: &str,
+    number: i32,
+) -> TestResult<i64> {
+    tx.execute(
+        "WITH added AS (
+           INSERT INTO matches (id,legacy_id,held_event_id,legacy_held_event_id,match_no_in_event,
+              game_title_id,layout_family,season_master_id,owner_member_id,map_master_id,played_at,
+              created_by_account_id,created_by_member_id)
+           SELECT pg_temp.fixture_uuid('matches',$2),$2,held_event_id,legacy_held_event_id,$3,
+              game_title_id,layout_family,season_master_id,owner_member_id,map_master_id,
+              played_at + ($3::int - 1) * interval '1 day',created_by_account_id,created_by_member_id
+           FROM matches WHERE game_title_id=$1 AND match_no_in_event=1 RETURNING id
+         )
+         INSERT INTO match_players (match_id,member_id,play_order,rank,total_assets_man_yen,revenue_man_yen)
+         SELECT added.id,p.member_id,p.play_order,p.rank,p.total_assets_man_yen,p.revenue_man_yen
+         FROM added CROSS JOIN matches m JOIN match_players p ON p.match_id=m.id
+         WHERE m.game_title_id=$1 AND m.match_no_in_event=1",
+        &[&title, &id, &number],
+    ).await?;
+    Ok(tx
+        .query_one(
+            "UPDATE series_analysis_title_states SET input_revision = input_revision + 1
+         WHERE game_title_id = $1 RETURNING input_revision",
+            &[&title],
+        )
+        .await?
+        .try_get(0)?)
 }
 
 pub(super) async fn publish_fixture(

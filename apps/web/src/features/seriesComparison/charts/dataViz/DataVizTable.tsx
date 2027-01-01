@@ -66,8 +66,10 @@ function PaginatedValues<Row>({
         density="compact"
         emptyState={<p>対象の数値はありません。</p>}
         getRowKey={getRowKey}
+        layout="fixed"
         minWidth={minWidth}
         rows={rows.slice((page - 1) * pageSize, page * pageSize)}
+        stickyRowHeader
       />
     </div>
   );

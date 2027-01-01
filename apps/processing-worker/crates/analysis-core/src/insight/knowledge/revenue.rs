@@ -1,8 +1,8 @@
 //! Property decisions for the remaining turns of a one-year game.
 //! A result selects a dilemma, never a reconstruction of the route taken.
-use super::{Guide, Move, Moves};
+use super::{Guide, Move, Moves, rules};
 
-pub(super) const NOTE: &str = "通常価格で同額の物件に替わるなら、今期の追加収益を比べ、決算後に足し直しません。次に自分が動く前に、ほかの3人の誰が同じ物件を買えるかを見ます。カード代を残すのは売り場で買った後に使える場合だけです。今か次が最終手番なら、移動費は残しません。";
+pub(super) const NOTE: &str = "次の手番までに同じ物件を買える人を3人とも確認します。最終手番は次の移動費を残す必要がありません。";
 
 const KEEP_FARE: Move = Move {
     when: "空き枠があり、必要なカードを買って初めて届く駅で先に買われにくいとき。使う手番と物件代が残り、増収がカード代と見送る増収の合計を超える場合に限ります",
@@ -44,16 +44,18 @@ const NOW: Move = Move {
 
 const NO_ARRIVAL: Guide = Guide {
     key: "r-reach",
-    headline: "先着が遠いときは、手元の現金だけで物件を選びます",
+    rules: &[rules::INCOME, rules::SHOP],
+    headline: "カードを買い足す前に、別の駅で増やせる収益を比べます",
     mechanism: "手札で次の移動をまかなえれば、目的地に着けなくても物件にお金を回せたのかもしれません。",
     question: "先着が遠い今、カードを買い足して別の物件駅を狙う価値はありますか？",
-    reasoning: "先着の見込みが薄ければ、カードを買い足さずに届く物件駅を探します。先に買われそうな駅のためには出費を増やしません。",
+    reasoning: "買い足して初めて届く駅の増収からカード代を引き、今買える物件の増収と比べます。先に買われそうなら、その増収は当てにしません。",
     alternative: "先に物件がそろっていた可能性もあります。手札だけで届く駅で十分に増収できるなら、カード代を物件に回します。",
     moves: Moves::Branch(&[SPEND, KEEP_FARE]),
 };
 
 const WIN: Guide = Guide {
     key: "r-win",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "先着が遠くても、独占で首位に届くなら資金を残します",
     mechanism: "目的地に着かずに優勝を狙うときは、今の増収だけでは埋められない差を独占で補えるかもしれません。",
     question: "首位を狙うには、今の物件購入を抑えて次の独占に回す必要がありますか？",
@@ -76,6 +78,7 @@ const WIN: Guide = Guide {
 
 const PLACE: Guide = Guide {
     key: "r-place",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "先着が難しいときは、入賞に必要な増収を先に押さえます",
     mechanism: "目的地に着けない展開で、独占を待つ間に目の前の物件を逃すと、入賞に必要な収益も失いかねません。",
     question: "今買って入賞を狙えますか。それとも次の独占が必要ですか？",
@@ -98,6 +101,7 @@ const PLACE: Guide = Guide {
 
 const ASSETS: Guide = Guide {
     key: "r-assets",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "総資産が伸び悩むときは、同じ予算で増える収益を比べます",
     mechanism: "買える範囲で収益を積み上げられたかが、入賞と下位を分けたのかもしれません。",
     question: "残りの予算で、物件を組み合わせたほうが今期の収益は増えますか？",
@@ -127,6 +131,7 @@ const ASSETS: Guide = Guide {
 
 const ORDER: Guide = Guide {
     key: "r-order",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "苦戦した番手なら、先に取られそうな物件を押さえます",
     mechanism: "ほかの人に先を越される前に購入できたかで収益が変わったのかもしれません。",
     question: "次の自分の手番までに、独占に必要な物件を買える人はいますか？",
@@ -143,6 +148,7 @@ const ORDER: Guide = Guide {
 
 const GINJI: Guide = Guide {
     key: "r-ginji",
+    rules: &[rules::INCOME, rules::SHOP],
     headline: "銀次の被害後は、次の移動に足りない分だけ取り分けます",
     mechanism: "手札を生かして移動の出費を抑えた分、被害後も収益を増やせた可能性があります。",
     question: "被害後の残金で、移動カードを買っても次の駅で増収を狙えますか？",
@@ -159,6 +165,7 @@ const GINJI: Guide = Guide {
 
 const RESTART: Guide = Guide {
     key: "r-restart",
+    rules: &[rules::INCOME, rules::SHOP],
     headline: "下位の次の試合は、最初の買い物で次の進路を残します",
     mechanism: "序盤の買い物の後も物件駅を回れる手段があれば、決算までに収益を積み上げやすくなるかもしれません。",
     question: "最初の駅で買うより、補充して次の物件駅を狙うほうが稼げますか？",
@@ -175,6 +182,7 @@ const RESTART: Guide = Guide {
 
 const ARRIVED: Guide = Guide {
     key: "r-arrived",
+    rules: &[rules::INCOME, rules::SHOP, rules::LAND, rules::RACE],
     headline: "到着後、援助金から次の先着に必要な分を取り分けます",
     mechanism: "先着できても、次の目的地へ急いで援助金を使い切ると、決算で差がつく物件を逃すかもしれません。",
     question: "次の先着を争うには、移動カードの買い足しが必要ですか？",
@@ -200,6 +208,7 @@ const ARRIVED: Guide = Guide {
 
 const FUND: Guide = Guide {
     key: "r-fund",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "援助金で独占を狙うなら、先に取られにくい駅に絞ります",
     mechanism: "援助金で独占に手が届き、決算の収益を上乗せできたかどうかで差が出たのかもしれません。",
     question: "次に物件を買えるまで、独占に必要な物件は残りそうですか？",
@@ -210,6 +219,7 @@ const FUND: Guide = Guide {
 
 const LOSS: Guide = Guide {
     key: "r-loss",
+    rules: &[rules::INCOME, rules::SHOP],
     headline: "現金が減ったら、カードを買い足す前に手札を見直します",
     mechanism: "銀次や赤マスで現金が減っても、手札があれば物件に回せるお金を残せたのかもしれません。",
     question: "買い足せば、今の手札では届かない駅で物件を買えますか？",
@@ -229,6 +239,7 @@ const LOSS: Guide = Guide {
 
 const LAST: Guide = Guide {
     key: "r-last",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "残金が少なければ、独占とほかの買い方で増収を比べます",
     mechanism: "現金が減っても、独占に足りない物件を買うだけで、すでに持っている物件の収益も増えた可能性があります。",
     question: "残金を使うなら、今ここで独占するのが一番収益を増やせますか？",
@@ -258,6 +269,7 @@ const LAST: Guide = Guide {
 
 const RIVAL: Guide = Guide {
     key: "r-rival",
+    rules: &[rules::INCOME, rules::OWN],
     headline: "先を越されそうな物件と、次に狙える独占を比べます",
     mechanism: "収益順位は相手より自分のほうが大きく変わりました。物件を先に押さえられたかが一因かもしれません。",
     question: "狙った物件を先に買われても、次の独占で取り戻せますか？",

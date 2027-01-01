@@ -174,7 +174,7 @@ describe("SeriesAnalysisContent", () => {
       ),
     );
     renderContent(analysisBundle(makeSeriesAnalysisAggregate(), "overview"));
-    await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
+    await user.click(await screen.findByRole("button", { name: "ぽんたの順位推移を見る" }));
     const dialog = await screen.findByRole("dialog", { name: "平均順位の推移" });
     const history = within(dialog);
     expect(await history.findByText("詳細を読み込めません")).toBeVisible();
@@ -212,7 +212,7 @@ describe("SeriesAnalysisContent", () => {
       analysisBundle(seasonMap, "overview"),
       analysisBundle(seasonMap, "drivers"),
     ]) {
-      await user.click(await screen.findByRole("button", { name: "順位推移を見る" }));
+      await user.click(await screen.findByRole("button", { name: "ぽんたの順位推移を見る" }));
       expect(screen.getByRole("dialog", { name: "平均順位の推移" })).toHaveAccessibleDescription(
         "比較に使った試合を確認します。",
       );

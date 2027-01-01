@@ -21,7 +21,7 @@ import matchContextFixture from "../../../../../docs/schemas/fixtures/series-ana
 const reviewFixture = makeFourPlayerSeriesAnalysisReview();
 
 const artifact = {
-  algorithmVersion: "series-analysis-v23",
+  algorithmVersion: "series-analysis-v24",
   artifactId: "artifact-1",
   artifactSchemaVersion: 16,
   gameTitleId: "title-1",

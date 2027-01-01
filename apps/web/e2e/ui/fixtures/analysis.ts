@@ -97,13 +97,13 @@ function makeReviewWithMatch(context: typeof confirmedContext) {
 export async function installAnalysisResponses(page: Page, context: typeof confirmedContext) {
   const { gameTitleId, gameTitleName, mapMasterId, matchId, seasonMasterId } = context;
   const masterIdSuffix = gameTitleId;
-  const artifact = {
+  const { game, reviewFixture, matchContextFixture } = makeReviewWithMatch(context);
+  const artifact: typeof reviewFixture.artifact = {
     ...analysisArtifact,
     artifactId: `artifact-e2e-${masterIdSuffix}`,
     gameTitleId,
     inputRevision: "1",
   };
-  const { game, reviewFixture, matchContextFixture } = makeReviewWithMatch(context);
   const analysisScope = {
     displayName: "E2Eシーズン / E2Eマップ",
     kind: "season_map" as const,
@@ -163,7 +163,7 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   if (!firstEvidence) throw new Error("expected rank gap fixture requires evidence");
   Object.assign(firstEvidence, { matchId, matchIndex: 1, matchNoInEvent: 1 });
 
-  let statusPhase: "failed" | "running" = "running";
+  let statusPhase: "failed" | "running" | "published" = "running";
   const statusPattern = /\/api\/analytics\/series-comparison\/v2\/status(?:\?.*)?$/u;
   await page.route(/\/api\/analytics\/series-comparison\/v2\/options(?:\?.*)?$/u, async (route) => {
     readQuery(route, {});
@@ -171,6 +171,12 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
   });
   await page.route(statusPattern, async (route) => {
     readQuery(route, { gameTitleId });
+    if (statusPhase === "published") {
+      const status = makeSeriesAnalysisStatus({ gameTitleId, currentArtifact: artifact });
+      status.desired.inputRevision = artifact.inputRevision;
+      if (status.calculation) status.calculation.finishedAt = artifact.publishedAt;
+      return route.fulfill({ json: status });
+    }
     const calculation =
       statusPhase === "running"
         ? {
@@ -252,6 +258,17 @@ export async function installAnalysisResponses(page: Page, context: typeof confi
 
   return {
     analysisScope,
+    reviewFixture,
+    publishNextAnalysis() {
+      statusPhase = "published";
+      artifact.artifactId += "-next";
+      scopedQuery.artifactId = artifact.artifactId;
+      artifact.inputRevision = "2";
+      artifact.publishedAt = "2026-08-09T01:06:00.000Z";
+      analysisScope.matchCount++;
+      for (const title of optionsFixture.titles)
+        title.confirmedMatchCount = analysisScope.matchCount;
+    },
     failCalculation: () => {
       statusPhase = "failed";
     },

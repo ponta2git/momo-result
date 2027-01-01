@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{
-    EvidenceUse, Map, MatchContext, Metric, PrepareError, Snapshot, Target,
+    EvidenceUse, HoldPriority, Map, MatchContext, Metric, PrepareError, Snapshot, Target,
     context::Player,
     evidence::{condition::condition, rows},
 };
@@ -15,6 +15,9 @@ mod comparison;
 mod condition;
 mod decision;
 mod outcomes;
+mod related;
+mod selection;
+pub(super) use related::Related;
 mod shop;
 #[cfg(test)]
 mod tests;
@@ -32,6 +35,13 @@ pub(super) use tests::fixture;
 type Result<T> = std::result::Result<T, PrepareError>;
 const BAD: PrepareError = PrepareError::Evidence;
 
+pub(super) const MIN_GROUP: u32 = 3;
+
+pub(super) struct Facts {
+    pub(super) comparisons: BTreeMap<String, Fact>,
+    pub(super) shop: Value,
+}
+
 pub(super) struct Fact {
     pub(super) input: Value,
     pub(super) statement: String,
@@ -39,6 +49,8 @@ pub(super) struct Fact {
     pub(super) usage: EvidenceUse,
     pub(super) metric: Option<Metric>,
     pub(super) citation: Option<Value>,
+    pub(super) related: Option<Related>,
+    pub(super) figure: Option<Value>,
 }
 
 // A candidate is either a previously ranked standard condition, one of the
@@ -113,11 +125,18 @@ impl Candidate<'_> {
         let delta = comparison.and_then(|c| c.all.delta());
         self.reconcile(counts, comparison)?;
         let decision = Decision::decide(self, comparison, &records, counts);
+        let usage = match (decision, delta) {
+            (Decision::Action | Decision::Slice(_), None) => return Err(BAD),
+            (Decision::Action, Some(_)) => EvidenceUse::Action,
+            (Decision::Slice(_), Some(_)) => EvidenceUse::Hold(HoldPriority::Reversal),
+            (_, Some(_)) => EvidenceUse::Hold(HoldPriority::Measured),
+            (_, None) => EvidenceUse::Hold(HoldPriority::Unmeasured),
+        };
         let peers = Peers::assess(self, target, snapshot, comparison, decision)?;
         let mut input = json!({
             "metric":self.metric.map(Metric::key),"counts":counts,
             "contrast":delta.map(Delta::value),"reason":decision.code(),
-            "use":decision.usage()==EvidenceUse::Action,"personal":peers.personal,
+            "use":usage==EvidenceUse::Action,"personal":peers.personal,
         });
         let fields = input.as_object_mut().ok_or(BAD)?;
         let mut detail = baseline.describe(condition, &records, fields);
@@ -153,19 +172,35 @@ impl Candidate<'_> {
                 detail.push(exception);
             }
         }
+        let (figure, related) = if decision == Decision::Action {
+            let counts = counts.ok_or(BAD)?;
+            let figure = selection::append(self, &mut statement, &records, counts)?;
+            let related = Related::measure(
+                self.metric.ok_or(BAD)?,
+                condition,
+                self.opponent.is_some(),
+                &records,
+                counts,
+            );
+            (figure, related)
+        } else {
+            (None, None)
+        };
         detail.push(decision.explanation(self.metric).into());
         Ok(Fact {
             input,
             statement,
             detail: detail.join("\n"),
-            usage: decision.usage(),
+            usage,
             metric: self.metric,
             citation,
+            related,
+            figure,
         })
     }
 }
 
-pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<BTreeMap<String, Fact>> {
+pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Facts> {
     let baseline = Baseline::new(target, snapshot)?;
     let mut facts = BTreeMap::new();
     let mut add = |candidate: Candidate<'_>| -> Result<()> {
@@ -242,7 +277,10 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<BTreeMap<
             published: None,
         })?;
     }
-    Ok(facts)
+    Ok(Facts {
+        comparisons: facts,
+        shop: baseline.shop,
+    })
 }
 
 /// Re-evaluate a previously selected comparison without re-fitting its condition.

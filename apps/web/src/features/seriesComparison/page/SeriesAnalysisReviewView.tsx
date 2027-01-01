@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useLocation } from "react-router";
 
+import { reviewPresentation } from "@/features/seriesComparison/model/reviewFigure";
 import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesAnalysisViewId } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigation/SeriesAnalysisNavigation";
 import { ReviewChoices } from "@/features/seriesComparison/page/SeriesAnalysisReviewChoices";
 import { ReviewDisclosure } from "@/features/seriesComparison/page/SeriesAnalysisReviewDisclosure";
 import { ReviewEvidence } from "@/features/seriesComparison/page/SeriesAnalysisReviewEvidence";
+import { ReviewFigure } from "@/features/seriesComparison/page/SeriesAnalysisReviewFigure";
 import {
-  HoldAnalysisLinks,
+  ReviewAnalysisLinks,
   purposePanelId,
   purposeTabId,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
@@ -29,9 +32,9 @@ import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
 const messages = {
-  not_generated: "このプレーヤーと条件の組み合わせでは、まだ考察を生成していません。",
+  not_generated: "今回の分析で表示できる考察はありません。",
   unsupported: "この作品では、まだ考察を利用できません。",
-  reserved: "考察の生成は予約済みです。次の通常分析の公開を待っています。",
+  reserved: "次の分析での考察を予約済みです。画面を閉じてもかまいません。",
   generating:
     "考察の生成を受け付けました。画面を閉じてもかまいません。あとで「表示を更新」で確認できます。",
   failed: "今回の考察を生成できませんでした。運用担当が再度依頼できます。",
@@ -39,20 +42,73 @@ const messages = {
     "予算が足りず、考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
 } satisfies Record<Exclude<ReviewPlayer["status"], "ready">, string>;
 
+function useReviewReading(
+  player: ReviewPlayer | undefined,
+  review: SeriesComparisonReviewV3 | undefined,
+  scopeIdentity: string,
+) {
+  const navigation = useSeriesAnalysisNavigation();
+  const candidate = player?.previous;
+  const previous =
+    candidate &&
+    review &&
+    !player.current &&
+    player.status !== "unsupported" &&
+    player.status !== "ready" &&
+    candidate.artifact.gameTitleId === review.artifact.gameTitleId &&
+    candidate.artifact.artifactId !== review.artifact.artifactId &&
+    candidate.matchCount > 0 &&
+    candidate.matchCount <= review.scope.matchCount
+      ? candidate
+      : null;
+  // Bind disclosure and focus to the answer's source. The surrounding analysis can be
+  // republished several times while this same verified answer remains available.
+  const reading = player?.current ?? previous?.reading;
+  const identity = JSON.stringify([
+    scopeIdentity,
+    player?.memberId,
+    previous?.artifact.artifactId ?? review?.artifact.artifactId,
+    reading?.readingId,
+  ]);
+  const automatic = player?.status === "not_generated" || player?.status === "reserved";
+  // A new request must not interrupt reading. Keep an explicit close distinct
+  // from an undecided visit, including on return from a cited match.
+  const initialChoice = () => ({
+    identity,
+    open: player?.current
+      ? true
+      : (navigation?.readingChoice(identity) ?? (automatic ? true : undefined)),
+  });
+  const [choice, setChoice] = useState(initialChoice);
+  if (choice.identity !== identity || (automatic && choice.open === undefined)) {
+    setChoice(initialChoice());
+  }
+  useEffect(() => {
+    if (reading) navigation?.rememberReading(choice.identity, choice.open);
+  }, [choice, navigation, reading]);
+  const past = choice.identity === identity && choice.open ? previous : null;
+  function toggle() {
+    setChoice({ identity, open: !past });
+  }
+  return { identity, previous, past, toggle };
+}
+
 export function ReviewView({
-  contentIdentity,
+  scopeIdentity,
   defaultMemberId,
   loading,
   onMemberChange,
   onViewChange,
   response,
+  selectedMatch,
 }: {
-  contentIdentity: string;
+  scopeIdentity: string;
   defaultMemberId?: string | null | undefined;
   loading: boolean;
   onMemberChange: ((memberId: string) => void) | undefined;
   onViewChange: (view: SeriesAnalysisViewId) => void;
   response: SeriesComparisonReviewV3 | undefined;
+  selectedMatch?: ReactNode;
 }) {
   const { hash } = useLocation();
   const players = orderFixedMembers(response?.players ?? []);
@@ -60,6 +116,7 @@ export function ReviewView({
     players.find(({ memberId }) => hash === `#review-member-${encodeURIComponent(memberId)}`) ??
     players.find(({ memberId }) => memberId === defaultMemberId) ??
     players[0];
+  const history = useReviewReading(selected, response, scopeIdentity);
   return (
     <section
       aria-labelledby={purposeTabId("review")}
@@ -100,12 +157,8 @@ export function ReviewView({
             role="tabpanel"
           >
             <PlayerReview
-              key={JSON.stringify([
-                selected.memberId,
-                selected.current?.readingId,
-                selected.previous?.reading.readingId,
-              ])}
-              contentIdentity={contentIdentity}
+              history={history}
+              selectedMatch={selectedMatch}
               player={selected}
               scope={response.scope.displayName}
               matchCount={response.scope.matchCount}
@@ -123,46 +176,28 @@ export function ReviewView({
 }
 
 function PlayerReview({
-  contentIdentity,
+  history,
+  selectedMatch,
   player,
   scope,
   matchCount,
   onOverview,
 }: {
-  contentIdentity: string;
+  history: ReturnType<typeof useReviewReading>;
+  selectedMatch?: ReactNode;
   player: ReviewPlayer;
   scope: string;
   matchCount: number;
   onOverview: () => void;
 }) {
-  const navigation = useSeriesAnalysisNavigation();
   const { memberId, displayName, current, status } = player;
-  const previous =
-    !current && (status === "generating" || status === "failed" || status === "budget_shortfall")
-      ? player.previous
-      : null;
-  const previousKey = JSON.stringify([
-    contentIdentity,
-    memberId,
-    previous?.artifact.artifactId,
-    previous?.reading.readingId,
-    "previous",
-  ]);
-  const [showPrevious, setShowPrevious] = useState(
-    () => navigation?.isReviewExpanded(previousKey) ?? false,
-  );
-  const past = previous && showPrevious ? previous : null;
+  const { identity, previous, past, toggle } = history;
+  const added = previous ? matchCount - previous.matchCount : 0;
   const reading = current ?? past?.reading;
   const previousStamp = previous
-    ? `${formatDateTime(previous.artifact.publishedAt)}公開・${previous.matchCount}戦`
+    ? `${formatDateTime(previous.artifact.publishedAt)}公開の分析・${previous.matchCount}戦`
     : undefined;
   const stamp = past ? `前回分・${previousStamp}` : `${matchCount}戦`;
-  const identity = JSON.stringify([
-    contentIdentity,
-    memberId,
-    past?.artifact.artifactId,
-    reading?.readingId,
-  ]);
 
   return (
     <>
@@ -170,7 +205,9 @@ function PlayerReview({
         <h2 className={cn(contentText.heading, "min-w-0 text-balance")} tabIndex={-1}>
           <MemberSequenceLabel memberId={memberId}>{displayName}の次戦に向けて</MemberSequenceLabel>
         </h2>
-        {reading ? <span className={contentText.supporting}>戦績をもとにAIが生成</span> : null}
+        {current || previous ? (
+          <span className={contentText.supporting}>考察は戦績をもとにAIが生成</span>
+        ) : null}
       </header>
       {!current && status !== "ready" ? (
         <Notice
@@ -179,18 +216,11 @@ function PlayerReview({
               ? `${past ? "前回の考察を表示中" : "前回の考察があります"}（${scope}・${previousStamp}）`
               : undefined
           }
-          tone={past ? "warning" : "info"}
+          tone={status === "failed" || status === "budget_shortfall" ? "warning" : "info"}
           action={
             <div className="flex flex-wrap gap-2">
               {previous ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    navigation?.rememberReviewExpanded(previousKey, !showPrevious);
-                    setShowPrevious(!showPrevious);
-                  }}
-                >
+                <Button variant="secondary" size="sm" onClick={toggle}>
                   {past ? "最新の状態に戻る" : "前回の考察を見る"}
                 </Button>
               ) : null}
@@ -202,13 +232,23 @@ function PlayerReview({
             </div>
           }
         >
-          {messages[status]}
+          {previous && (past || status !== "not_generated") && (
+            <p>
+              {added > 0
+                ? `今回の分析は${matchCount}戦です。追加の${added}戦は、前回の考察に含まれていません。`
+                : `今回の分析も、対象は同じ${matchCount}戦です。`}
+            </p>
+          )}
+          {past && status === "not_generated" ? null : <p>{messages[status]}</p>}
         </Notice>
       ) : null}
+      {!past && selectedMatch}
       {reading ? (
         <Reading
           key={identity}
-          isCurrent={!past}
+          memberId={memberId}
+          isCurrent={!past && status === "ready"}
+          matchCount={past?.matchCount ?? matchCount}
           reading={reading}
           description={`${displayName}・${scope}・${stamp}`}
           identity={identity}
@@ -219,12 +259,16 @@ function PlayerReview({
 }
 
 function Reading({
+  memberId,
   reading,
+  matchCount,
   description,
   identity,
   isCurrent,
 }: {
+  memberId: string;
   reading: ReviewReading;
+  matchCount: number;
   description: string;
   identity: string;
   isCurrent: boolean;
@@ -250,7 +294,9 @@ function Reading({
           "grid min-w-0 gap-3 text-pretty wrap-anywhere",
         )}
       >
-        <h3 className={cn(contentText.primary, "text-balance")}>今回は判断を保留</h3>
+        <h3 className={cn(contentText.primary, "text-balance")}>
+          {isCurrent ? "今回は判断を保留" : "前回は判断を保留"}
+        </h3>
         <p>{answer.hold}</p>
         {previousMatchNote}
         <div>
@@ -263,11 +309,14 @@ function Reading({
             refs={answer.holdRefs}
           />
         </div>
-        {isCurrent ? <HoldAnalysisLinks /> : null}
+        {isCurrent ? (
+          <ReviewAnalysisLinks identity={identity} memberId={memberId} matchCount={matchCount} />
+        ) : null}
         {check}
       </div>
     );
   }
+  const presentation = reviewPresentation(reading, matchCount);
   const alternativeId = `${identity}:alternative`;
   return (
     <article
@@ -292,6 +341,17 @@ function Reading({
           </div>
           <p>{answer.observation}</p>
           {previousMatchNote}
+          {presentation?.figure && (
+            <ReviewFigure identity={identity} summary={presentation.figure} />
+          )}
+          {isCurrent && presentation && (
+            <ReviewAnalysisLinks
+              identity={identity}
+              memberId={memberId}
+              topics={presentation.topics}
+              matchCount={matchCount}
+            />
+          )}
         </div>
         <div className="grid gap-1">
           <h4 className={contentText.heading}>考えられる理由</h4>

@@ -42,7 +42,7 @@
 
 - **単一の意味バリデータ**: Worker 内の Rust validator をペイロードの意味整合・正規化エンコーディング（canonical bytes）・リソース集合・相互参照の唯一の検証主体とし、完全検証を通過した不変成果物のみをバージョン付きで公開する（最適化時も canonical bytes の一致を確認し、結果が変わる変更は `algorithm version` を進める）。API 側は意味検証を再実装せず、公開証明（attestation）・生成スキーマ・読み取り上限・ポインタ整合を検証する。
 - **通常公開とレーダー基準準備の分離**: レーダー基準候補の準備も同じキュー・共有実行枠・親子プロセス境界を使うが、通常の分析公開や要求充足とは明確に分離する。計算内容は入力・アルゴリズム・採点基準に対して決定論的とし、適用日時や競合世代はチェックサムから分離する。
-- **リリース昇格と履歴整理**: リリース制御は API・Worker の capability registry を検査中ロックで凍結し、互換確認から `release singleton` および全作品の目標世代更新までを一体で確定する（ロック順は [DB 利用規約](database.md#利用側の実装契約)）。終端ジョブ履歴と未参照成果物の定期 cleanup は API から独立して Worker が所有し、`current / previous` と通知用入力基準が参照する成果物を保護する（[分析バッチ要求](../requirements/series-analysis-batch.md#5-成果物契約と履歴保持)）。
+- **リリース昇格と履歴整理**: リリース制御は API・Worker の capability registry を検査中ロックで凍結し、互換確認から `release singleton` および全作品の目標世代更新までを一体で確定する（ロック順は [DB 利用規約](database.md#利用側の実装契約)）。終端ジョブ履歴と未参照成果物の定期 cleanup は API から独立して Worker が所有し、`current / previous`・[前回の考察](../requirements/series-analysis-batch.md#前回の考察の参照条件)・通知用入力基準が参照する成果物を保護する（[分析バッチ要求](../requirements/series-analysis-batch.md#5-成果物契約と履歴保持)）。
 
 ## OCR 実行と送出調停
 

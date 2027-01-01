@@ -6,7 +6,7 @@ import { RankTransitionMatrix } from "@/features/seriesComparison/charts/SeriesA
 import {
   formatHistogramManYenBin,
   formatManYen,
-  formatPercent,
+  formatRatioPercent,
   playerName,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { SeriesComparisonAggregate } from "@/shared/api/seriesAnalysis";
@@ -113,7 +113,7 @@ export function StrategyScatter({
     <DataVizScatterPlot
       ariaLabel="物件収益比率と総資産の散布図"
       focusItemIds={focusedItemIds}
-      formatX={formatPercent}
+      formatX={formatRatioPercent}
       formatY={formatManYen}
       points={points.flatMap((point) =>
         point.revenueAssetRate === null

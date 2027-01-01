@@ -17,6 +17,7 @@ use crate::{
 
 pub(super) mod condition;
 mod opponent;
+mod priority;
 
 type Result<T> = std::result::Result<T, PrepareError>;
 const BAD: PrepareError = PrepareError::Evidence;
@@ -398,61 +399,6 @@ fn restricted(value: &Value) -> bool {
     }
 }
 
-// Use the standard order, then same-condition shop findings. Among head-to-head
-// topics only, preserve the existing preference for a metric shared by more
-// opponents. Never give a finding stronger support on the number of opponents.
-fn choices(sources: &BTreeMap<String, Source>, preferred: &[&str]) -> Vec<String> {
-    let actionable = sources.values().any(|s| s.usage == EvidenceUse::Action);
-    let mut candidates = sources
-        .iter()
-        .filter(|(_, s)| !actionable || s.usage == EvidenceUse::Action)
-        .collect::<Vec<_>>();
-    let mut topics = BTreeMap::new();
-    if actionable {
-        for (id, source) in &candidates {
-            if id.starts_with(['X', 'Y', 'Z']) {
-                *topics
-                    .entry(source.metric.map(Metric::key))
-                    .or_insert(0_usize) += 1;
-            }
-        }
-    }
-    candidates.sort_by_key(|(id, source)| {
-        let data = match source.usage {
-            EvidenceUse::Action | EvidenceUse::Tied => 0,
-            EvidenceUse::Context if source.metric.is_some() => 0,
-            EvidenceUse::Context => 1,
-            EvidenceUse::Uncompared => 2,
-        };
-        let (kind, order) = preferred
-            .iter()
-            .position(|k| *k == id.as_str())
-            .map_or_else(
-                || match id.as_str() {
-                    "N-S" => (1, 0),
-                    "P-S" => (1, 1),
-                    key if key.starts_with(['X', 'Y', 'Z']) => {
-                        let n = topics
-                            .get(&source.metric.map(Metric::key))
-                            .copied()
-                            .unwrap_or(0);
-                        (2, 3_usize.saturating_sub(n))
-                    }
-                    _ => (3, 0),
-                },
-                |i| (0, i),
-            );
-        let smaller_group = source
-            .input
-            .get("counts")
-            .and_then(Value::as_array)
-            .and_then(|pair| pair.iter().filter_map(Value::as_u64).min())
-            .unwrap_or(0);
-        (data, kind, order, std::cmp::Reverse(smaller_group))
-    });
-    candidates.into_iter().map(|(id, _)| id.clone()).collect()
-}
-
 fn join(
     mut bases: BTreeMap<String, Base>,
     facts: BTreeMap<String, super::facts::Fact>,
@@ -468,18 +414,37 @@ fn join(
             return Err(BAD);
         }
         let comparison = format!("{}\n\n{}", name(&citation, "comparison")?, fact.detail);
-        if comparison.len() > 4096 || fact.statement.len() > 4096 {
+        if comparison.len() > super::MAX_TEXT_BYTES || fact.statement.len() > super::MAX_TEXT_BYTES
+        {
             return Err(BAD);
         }
         *citation.get_mut("comparison").ok_or(BAD)? = json!(comparison);
+        if let Some(figure) = fact.figure {
+            citation
+                .as_object_mut()
+                .ok_or(BAD)?
+                .insert("figure".into(), figure);
+        }
+        let mut input = fact.input;
+        // A single plan leaves the selector no decision within this reference.
+        // Keep the observation local in that case.
+        if let Some(related) = &fact.related
+            && super::knowledge::guides(&id, fact.metric.ok_or(BAD)?).len() > 1
+        {
+            input
+                .as_object_mut()
+                .ok_or(BAD)?
+                .insert("related".into(), related.input());
+        }
         sources.insert(
             id,
             Source {
                 citation,
                 statement: fact.statement,
+                related: fact.related,
                 usage: fact.usage,
                 metric: fact.metric,
-                input: fact.input,
+                input,
             },
         );
     }
@@ -503,12 +468,9 @@ fn exported(source: &Source) -> Result<Value> {
             ]))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut facts = source.input.clone();
-    // Both shop references share the same full-scope control table.
-    facts.as_object_mut().ok_or(BAD)?.remove("shop");
     Ok(json!({"condition":name(&source.citation,"label")?,
         "groups":rows(&source.citation,"groups")?,
-        "facts":facts,"examples":examples}))
+        "facts":source.input,"examples":examples}))
 }
 
 pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material> {
@@ -516,8 +478,15 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
     let mut bases = BTreeMap::new();
     let standard = condition::build(target, snapshot, &mut bases)?;
     opponent::build(target, snapshot, &mut bases)?;
-    let sources = join(bases, super::facts::build(target, snapshot)?)?;
-    let choices = choices(&sources, &standard);
+    let facts = super::facts::build(target, snapshot)?;
+    let sources = join(bases, facts.comparisons)?;
+    let hold = !sources.values().any(|s| s.usage == EvidenceUse::Action);
+    let priority = priority::groups(&sources, &standard, hold)?;
+    let choices = priority
+        .iter()
+        .flatten()
+        .map(|id| (*id).to_owned())
+        .collect::<Vec<_>>();
     let period = match target.scope {
         ScopeRef::Overall | ScopeRef::Map { .. } => "通算",
         ScopeRef::Season { .. } | ScopeRef::SeasonMap { .. } => "指定シーズン",
@@ -530,8 +499,7 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
     let shop = choices
         .iter()
         .any(|id| matches!(id.as_str(), "N-S" | "P-S"))
-        .then(|| all.get("shop").ok_or(BAD))
-        .transpose()?;
+        .then_some(facts.shop);
     let peers = target
         .opponents()
         .map(|(alias, _, name)| (alias, name))
@@ -543,9 +511,9 @@ pub(super) fn build(target: &Target, snapshot: Snapshot<'_>) -> Result<Material>
             "subject":target.names.get(&target.subject),"peers":peers,"matches":snapshot.contexts.len(), "outcomes":all.get("outcomes").ok_or(BAD)?},
         "shop":shop,
         "history":history(target,snapshot)?,
-        "evidence":evidence,"choices":book.choices,
+        "evidence":evidence,"priority":priority,"choices":book.choices,
         "knowledge":book.material,
-        "hold":!sources.values().any(|s| s.usage == EvidenceUse::Action),
+        "hold":hold,
     });
     if restricted(&input)
         || target.names.values().any(|label| restricted(&json!(label)))

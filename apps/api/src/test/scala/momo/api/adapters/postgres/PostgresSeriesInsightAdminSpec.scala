@@ -9,7 +9,7 @@ import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.domain.SeriesInsight.*
 import momo.api.domain.ids.{AccountId, MapMasterId, SeasonMasterId}
-import momo.api.domain.{MapMaster, SeriesAnalysisScope}
+import momo.api.domain.{MapMaster, SeriesAnalysisScope, SeriesInsightSettlement}
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.TestTags
@@ -343,7 +343,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(paused.pendingRequests, 2)
         assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(forbidden.left.map(_.code), Left("FORBIDDEN"))
-        assertEquals(after, "review-insight-v7")
+        assertEquals(after, "review-insight-v12")
         assertEquals(current.controls, enabled)
         assertEquals(current.pendingRequests, 0)
         assertEquals(current.latestRequestStatus, Some("cancelled"))
@@ -407,7 +407,16 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         accepted <- request(fill(view), operator, "e" * 64).map(assertRight)
         _ <- startFullBatch(accepted.requestId)
         estimate <- preview("east")
-      yield assertEquals(estimate, ReservationEstimate(true, 32, 4480000L, false, true))
+        _ <- expireSendingAttempt
+        interrupted <- preview("east")
+        // A second call already sent by an older dispatcher still incurs its own charge.
+        _ <- sql"UPDATE series_insight_attempts SET status='sending' WHERE status='leased'"
+          .update.run.transact(transactor)
+        inFlight <- preview("east")
+      yield
+        assertEquals(estimate, ReservationEstimate(true, 32, 4480000L, false, true))
+        assertEquals(interrupted, estimate.copy(generating = false))
+        assertEquals(inFlight, estimate)
     }
 
   test("OCR estimates count a new season and map pair once, without persisting a request"):
@@ -429,6 +438,31 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(extra, ReservationEstimate(true, 36, 5040000L, false, false))
         assertEquals(invalid, closed)
         assertEquals(unsupported, closed)
+        assertEquals(count, 0)
+    }
+
+  test("an oversized legacy name cannot authorize generation even when it trims to a valid region"):
+    withLedger {
+      def rename(padding: Int) =
+        sql"""UPDATE map_masters SET name = repeat('　', $padding) || '東日本'
+          WHERE legacy_id = 'east'""".update.run.transact(transactor)
+      for
+        _ <- seedSeason
+        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <- rename(253)
+        valid <- preview("east")
+        quote <- overview
+        _ <- rename(254)
+        blocked <- preview("east")
+        denied <- overview
+        stale <- request(fill(quote), operator, "q" * 64)
+        count <- requestCount
+      yield
+        assert(valid.available)
+        assertEquals(quote.analysisStatus, "current")
+        assert(!blocked.available)
+        assertEquals(denied.analysisStatus, "unavailable")
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
         assertEquals(count, 0)
     }
 
@@ -475,7 +509,9 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
-  test("a changed region retires only that map's readings including a concurrent publication"):
+  test(
+    "a changed region retires every reading that used the map, including a concurrent publication"
+  ):
     withLedger {
       def accept =
         overview.flatMap(view =>
@@ -486,9 +522,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       for
         _ <- ready
         map <- west
-        _ <- publish("season_map:spring:east:west")
+        _ <- publish("overall") *> publish("season:spring:east") *>
+          publish("season_map:spring:east:west")
         _ <- republish
         _ <- publish("overall") *> publish("map:east") *> publish("map:west")
+        _ <- publish("season:spring:east") *> publish("season:summer") *>
+          publish("season_map:summer:east")
         _ <- maps.update(map.copy(name = "\u00a0西日本編　")).map(assertRight)
         alias <- overview
         inFlight <- accept
@@ -504,12 +543,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
           sql"SELECT input_revision FROM series_analysis_title_states WHERE previous_artifact_id = $publication"
             .query[Long].unique.transact(transactor)
       yield
-        assertEquals(alias.reusable, 3)
+        assertEquals(alias.reusable, 6)
         assertEquals(assertRight(result._2), ())
-        assertEquals(untouched, List("map:east", "overall"))
-        assertEquals(latest.reusable, 2)
-        assertEquals(latest.fill.targets, 30)
-        assertEquals(latest.budget.spentMicros, 60000L)
+        assertEquals(untouched, List("map:east", "season:summer", "season_map:summer:east"))
+        assertEquals(latest.reusable, 3)
+        assertEquals(latest.fill.targets, 29)
+        assertEquals(latest.budget.spentMicros, 120000L)
         assertEquals(revision, 1L)
         assertEquals(latest.analysisStatus, "current")
     }
@@ -600,6 +639,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(changed.inProgress, 0)
         assertEquals(changed.fill.targets, 32)
         assertEquals(next.inProgress, 0)
+        assertEquals(next.latestBatch.map(_.status), Some("running"))
         assertEquals(next.fill.targets, 32)
         assertEquals(next.fill.shortfallMicros, 4480000L)
     }
@@ -714,6 +754,107 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       """.update.run.transact(transactor) *> republish
     }
 
+  test("a replacement rebuild retires a disabled sponsor only after validating the new quote"):
+    withLedger {
+      def login(enabled: Boolean) =
+        sql"""UPDATE momo_login_accounts SET login_enabled=$enabled
+          WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+      for
+        _ <- ready
+        _ <- sql"""UPDATE series_analysis_title_states SET pending_work=true
+          WHERE current_artifact_id=$publication""".update.run.transact(transactor)
+        initial <- overview
+        old <- request(rebuild(initial), operator, "a" * 64).map(assertRight)
+        _ <- login(false)
+        available <- overview
+        command = rebuild(available)
+        rejected <- request(command.copy(confirmedTargets = 0), admin, "b" * 64)
+        unchanged <- sql"""SELECT status FROM series_insight_requests
+          WHERE id=${old.requestId}::uuid""".query[String].unique.transact(transactor)
+        replacement <- request(command, admin, "c" * 64).map(assertRight)
+        _ <- login(true)
+        replay <- request(rebuild(initial), operator, "a" * 64).map(assertRight)
+        restored <- overview
+        history <- sql"""SELECT r.status, e.code FROM series_insight_requests r
+          JOIN series_insight_events e ON e.request_id=r.id AND e.code=r.reason_code
+          WHERE r.id=${old.requestId}::uuid""".query[(String, String)].to[List].transact(transactor)
+      yield
+        assertEquals(available.pendingRequests, 0)
+        assert(!available.rebuildPending)
+        assertEquals(available.latestRequestStatus, None)
+        assertEquals(rejected.left.map(_.code), Left("CONFLICT"))
+        assertEquals(unchanged, "waiting")
+        assertEquals(replacement.status, "waiting")
+        assertEquals(replay, old)
+        assertEquals(restored.pendingRequests, 1)
+        assert(restored.rebuildPending)
+        assertEquals(history, List(("cancelled", "permission_revoked")))
+    }
+
+  test("a concurrent restoration of a ready fill sponsor blocks a conflicting rebuild"):
+    withLedger {
+      for
+        initial <- ready
+        _ <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- sql"""UPDATE momo_login_accounts SET role='user'
+          WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+        available <- overview
+        result <- commitWhileBlocked(
+          xa => sql"""UPDATE momo_login_accounts SET role='operator'
+            WHERE legacy_id=${operator.value}""".update.run.transact(xa),
+          request(rebuild(available), admin, "b" * 64)
+        )
+        restored <- overview
+        requests <- sql"SELECT operation,status FROM series_insight_requests"
+          .query[(String, String)].to[List].transact(transactor)
+      yield
+        assertEquals(available.pendingRequests, 0)
+        assertEquals(available.latestRequestStatus, None)
+        assertEquals(result._2.left.map(_.code), Left("CONFLICT"))
+        assertEquals(restored.pendingRequests, 1)
+        assertEquals(restored.latestRequestStatus, Some("ready"))
+        assertEquals(requests, List(("fill", "ready")))
+    }
+
+  List("fill", "rebuild").foreach { mode =>
+    test(s"a ready $mode blocks competing work only until its publication is replaced"):
+      withLedger {
+        val rebuilding = mode == "rebuild"
+        for
+          initial <- ready
+          command = if rebuilding then rebuild(initial) else fill(initial)
+          original <- request(command, operator, "a" * 64).map(assertRight)
+          _ <-
+            sql"""
+            UPDATE series_analysis_title_states SET pending_work = true, input_revision = input_revision + 1
+            WHERE current_artifact_id = $publication
+          """.update.run.transact(transactor)
+          updating <- overview
+          blocked <- request(rebuild(updating), admin, "b" * 64)
+          // Publication has moved on, but the insight worker has not retired the old request yet.
+          _ <- republish
+          current <- overview
+          accepted <-
+            request(if rebuilding then fill(current) else rebuild(current), admin, "c" * 64)
+          replay <- request(command, operator, "a" * 64).map(assertRight)
+          latest <- overview
+        yield
+          assertEquals(updating.analysisStatus, "updating")
+          assertEquals(updating.pendingRequests, 1)
+          assertEquals(updating.rebuildPending, rebuilding)
+          assertEquals(updating.latestRequestStatus, Some("ready"))
+          assertEquals(blocked.left.map(_.code), Left("CONFLICT"))
+          assertEquals(current.analysisStatus, "current")
+          assertEquals(current.pendingRequests, 0)
+          assert(!current.rebuildPending)
+          assertEquals(current.latestRequestStatus, None)
+          assertEquals(assertRight(accepted).status, "ready")
+          assertEquals(replay, original)
+          assertEquals(latest.pendingRequests, 1)
+          assertEquals(latest.rebuildPending, !rebuilding)
+      }
+  }
+
   test("a rebuild waiting for normal analysis never binds to the previous success"):
     withLedger {
       for
@@ -759,6 +900,60 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(exact.fill.shortfallMicros, 0L)
         assertEquals(accepted.status, "ready")
         assertEquals(count, 1)
+    }
+
+  test("a fill accepted after settlement must not look like an earlier unresolved request"):
+    withLedger {
+      for
+        initial <- ready
+        original <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- recordAttempt(original.requestId, "overall", Some("delivery_unknown"))
+        blocked <- overview
+        _ = assertEquals(blocked.blockingUnknown, 1)
+        _ = assertEquals(blocked.fill.quote, initial.fill.quote)
+        page <- PostgresSeriesInsightSettlements.read(
+          SeriesInsightSettlement.Query(Some(title), "unknown", None),
+          admin
+        ).transact(transactor).map(assertRight)
+        ref = page.items.headOption.map(_.attemptRef).getOrElse(fail("missing unresolved charge"))
+        decision =
+          SeriesInsightSettlement.Command(
+            ref,
+            "resolve",
+            "no_delivery",
+            0L,
+            "provider_not_received"
+          )
+        // Settlement and manual intake serialize on this administrator's idempotency lock.
+        // Start intake first, then settle before it can revalidate the unchanged fill quote.
+        result <- commitWhileBlocked(
+          xa =>
+            sql"""SELECT pg_advisory_xact_lock(hashtext(id::text), 5)
+            FROM momo_login_accounts WHERE legacy_id=${admin.value}""".query[Unit].unique.transact(
+              xa
+            ),
+          request(fill(initial), admin, "b" * 64),
+          finishFirst = xa =>
+            xa.rawTrans.apply(
+              PostgresSeriesInsightSettlements.decide(decision, admin, "c" * 64)
+            ).map(assertRight).void
+        )
+        accepted = assertRight(result._2)
+        after <- overview
+        // Worker retirement stops every request created at or before the settlement.
+        ordering <-
+          sql"""
+          SELECT r.created_at > a.finished_at, r.updated_at = r.created_at, e.occurred_at = r.created_at
+          FROM series_insight_requests r
+          JOIN series_insight_events e ON e.request_id = r.id AND e.code = 'manual_ready'
+          JOIN series_insight_attempts a ON a.artifact_id = r.artifact_id AND a.status = 'settled'
+          WHERE r.id = ${accepted.requestId}::uuid
+        """.query[(Boolean, Boolean, Boolean)].unique.transact(transactor)
+      yield
+        assertEquals(accepted.status, "ready")
+        assertEquals(after.blockingUnknown, 0)
+        assertEquals(after.fill.quote, initial.fill.quote)
+        assertEquals(ordering, (true, true, true))
     }
 
   test("an unknown charge stays reserved but only blocks work on the same publication"):
@@ -922,4 +1117,37 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(busy.reusable, 1)
         assertEquals(busy.inProgress, 1)
         assertEquals(busy.fill.targets, 30)
+    }
+
+  test("an interrupted fill cannot cover unsent targets before or after settlement"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId) *> expireSendingAttempt
+        unknown <- overview
+        _ <-
+          sql"""
+          INSERT INTO series_insight_settlements(attempt_id, action, basis, amount_micros, decided_by, reason_code)
+          SELECT t.id, 'resolve', 'no_delivery', 0, a.id, 'provider_not_received'
+          FROM series_insight_attempts t JOIN momo_login_accounts a ON a.legacy_id = ${admin.value}
+          WHERE t.status = 'unknown'
+        """.update.run.transact(transactor)
+        settled <- overview
+        retry <- request(fill(settled), admin, "b" * 64).map(assertRight)
+        quote <- sql"""
+          SELECT max_targets, max_micros FROM series_insight_requests WHERE id = ${retry.requestId}::uuid
+        """.query[(Int, Long)].unique.transact(transactor)
+      yield
+        assertEquals(unknown.blockingUnknown, 1)
+        assertEquals(settled.blockingUnknown, 0)
+        assertEquals(unknown.budget.reservedMicros, 4480000L)
+        assertEquals(settled.budget.reservedMicros, 4340000L)
+        assertEquals(quote, (32, 4480000L))
+        List(unknown, settled).foreach { view =>
+          assertEquals(view.latestBatch.map(_.status), Some("running"))
+          assertEquals(view.inProgress, 0)
+          assertEquals(view.fill.targets, 32)
+          assertEquals(view.fill.maxMicros, 4480000L)
+        }
     }

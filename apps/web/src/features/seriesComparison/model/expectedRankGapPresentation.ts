@@ -26,6 +26,10 @@ export function gapItemLabel(item: ExpectedRankGapItem["item"]): string {
   return itemLabels[item];
 }
 
+export function gapItemAnchor(item: "minus_station" | "card_shop", memberId: string): string {
+  return `metric-expected-rank-gap-${item}-${memberId}`;
+}
+
 export function gapVariableLabel(variable: ExpectedRankGapBackground["variables"][number]): string {
   return variableLabels[variable];
 }

@@ -409,6 +409,29 @@ fn only_allowed_facts_cross_the_generation_boundary() -> Result<(), PrepareError
         p.request().input.pointer("/scope/peers"),
         Some(&json!({"X":"ハル","Y":"カエデ","Z":"ソラ"}))
     );
+    // The first two games share an event. Revenue is tied for first;
+    // the destination and shop columns surround the zero minus count.
+    let input = &p.request().input;
+    assert_eq!(
+        input.pointer("/history/recent/0"),
+        Some(&json!([1, 1, 1, 1.5, 1, 0, 1]))
+    );
+    assert_eq!(
+        input.pointer("/history/recent/1"),
+        Some(&json!([1, 1, 4, 3.5, 0, 0, 0]))
+    );
+    assert_eq!(
+        input.pointer("/history/byOrder/0"),
+        Some(&json!([8, 2.5, 0.5]))
+    );
+    assert_eq!(
+        input.pointer("/history/byOrder/1"),
+        Some(&json!([0, null, null]))
+    );
+    assert_eq!(
+        input.pointer("/scope/outcomes"),
+        Some(&json!([8, 4, [4, 0.5], [0, 0.0], [4, 0.5]]))
+    );
     let h1 = p.sources.get("H1").ok_or(PrepareError::Evidence)?;
     assert_eq!(h1.input.get("quality"), Some(&json!("reference")));
     assert!(
@@ -607,10 +630,7 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
     );
     let held = scenario(true).prepare()?;
     assert_eq!(held.request().input.get("hold"), Some(&json!(true)));
-    assert!(matches!(
-        held.choices.first().map(String::as_str),
-        Some("P-S" | "N-S")
-    ));
+    assert_eq!(held.choices.len(), 22);
     assert!(
         held.validate(
             held.binding(),
@@ -630,6 +650,17 @@ fn fixed_shapes_and_hold_are_distinct_from_invalid_output() -> Result<(), Prepar
             .map_err(|_err| PrepareError::Evidence)?;
         assert_eq!(result.answer.get("status"), Some(&json!("hold")));
         assert_eq!(result.answer.get("holdRefs"), Some(&json!([id])));
+        let detail = &held
+            .sources
+            .get(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement;
+        assert_eq!(
+            result.answer.get("hold"),
+            Some(&json!(format!(
+                "今回は提案の条件を満たす指標がありません。{detail}"
+            )))
+        );
         assert!(result.answer.get("actions").is_none());
         if id == "H5" {
             let check = result
@@ -733,6 +764,7 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
                 row.revenue_man_yen = if row.rank % 2 == 1 { 200 } else { 0 };
                 row.incidents.card_shop = i32::from(shop && row.rank == 1);
                 row.incidents.minus_station = i32::from(!shop && row.rank != 1);
+                row.incidents.destination = i32::from(!shop && row.rank == 3);
             }
         }
         let p = super::audit::synthetic(&input, "member-0", ["甲", "乙", "丙", "丁"])?;
@@ -758,6 +790,10 @@ fn win_split_keeps_the_supporting_move_and_follow_up_aligned()
             if shop {
                 assert!(when.contains("手番も残り"));
             } else {
+                assert!(
+                    text("/observation")
+                        .contains("目的地に到着したのは優勝した8戦中0戦、優勝以外の8戦中8戦")
+                );
                 // Avoiding a pointless expense can also be the last move.
                 // A shortcut only pays off if we still get a chance to arrive.
                 assert!(when.contains("最終手番で近づくだけ"));
@@ -787,5 +823,95 @@ fn matching_negative_slices_are_not_reversals() -> Result<(), Box<dyn std::error
     assert!(!detail.contains("逆転") && !detail.contains("全体と逆"));
     assert!(detail.contains("負8") && detail.contains("-1.00回"));
     assert!(fact.statement.contains("少なめ") && fact.statement.contains("見送ります"));
+    Ok(())
+}
+
+#[test]
+fn priority_partitions_exactly_the_permitted_evidence_before_plan_expansion()
+-> Result<(), Box<dyn std::error::Error>> {
+    for hold in [false, true] {
+        let p = scenario(hold).prepare()?;
+        let request = p.request();
+        let input = &request.input;
+        let groups: Vec<Vec<String>> =
+            serde_json::from_value(input.get("priority").ok_or("missing priorities")?.clone())?;
+        assert!(groups.iter().all(|g| !g.is_empty()));
+        let ordered = groups.into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(ordered, p.choices);
+        let evidence = input
+            .get("evidence")
+            .and_then(Value::as_object)
+            .ok_or("missing evidence")?;
+        let mut keys = ordered.clone();
+        keys.sort();
+        assert!(keys.iter().eq(evidence.keys()));
+        let refs: Vec<String> =
+            serde_json::from_value(input.get("choices").ok_or("missing choices")?.clone())?;
+        assert_eq!(
+            input.get("choices"),
+            request.schema.pointer("/properties/ref/enum")
+        );
+        let mut expanded = refs
+            .iter()
+            .map(|key| key.split_once('/').map_or(key.as_str(), |(id, _)| id))
+            .collect::<Vec<_>>();
+        expanded.dedup();
+        assert_eq!(expanded, ordered);
+    }
+    Ok(())
+}
+
+#[test]
+fn final_text_limit_includes_the_explanation_in_utf8_bytes() -> Result<(), PrepareError> {
+    for (hold, id) in [(false, "X-D"), (true, "H5")] {
+        let mut p = scenario(hold).prepare()?;
+        let raw = json!({"ref":p.first_choice(id),"presentation":"single"});
+        let field = if hold { "hold" } else { "observation" };
+        let read = |data: &Prepared| data.validate(data.binding(), &raw);
+        if !hold {
+            let result = read(&p).map_err(|_err| PrepareError::Evidence)?;
+            let full = result
+                .answer
+                .get(field)
+                .and_then(Value::as_str)
+                .ok_or(PrepareError::Evidence)?;
+            assert!(full.contains("カード売り場に停車したのは"));
+            let source = p.sources.get_mut(id).ok_or(PrepareError::Evidence)?;
+            let pad = super::MAX_TEXT_BYTES
+                .checked_sub(full.len())
+                .ok_or(PrepareError::Evidence)?;
+            source.statement.push_str(&"a".repeat(pad + 1));
+            let short = read(&p).map_err(|_err| PrepareError::Evidence)?;
+            assert!(
+                short
+                    .answer
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.contains("カード売り場に停車したのは"))
+            );
+        }
+        let result = read(&p).map_err(|_err| PrepareError::Evidence)?;
+        let size = result
+            .answer
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(PrepareError::Evidence)?
+            .len();
+        let pad = super::MAX_TEXT_BYTES
+            .checked_sub(size)
+            .ok_or(PrepareError::Evidence)?;
+        p.sources
+            .get_mut(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement
+            .push_str(&"x".repeat(pad));
+        assert!(read(&p).is_ok());
+        p.sources
+            .get_mut(id)
+            .ok_or(PrepareError::Evidence)?
+            .statement
+            .push('差');
+        assert!(read(&p).is_err_and(|r| r.field == field && r.code == "length"));
+    }
     Ok(())
 }

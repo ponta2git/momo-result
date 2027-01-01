@@ -169,6 +169,24 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
   private def change(record: MatchRecord): MatchUpdate = MatchFixtures.update(record)
     .copy(updatedByAccountId = Some(account))
 
+  test("achievement labels distinguish oversized live maps from missing evidence maps"):
+    val exact = "🚀" * PostgresReadBudget.NameCodePoints
+    val missing = fresh
+    for
+      world <- seed
+      map = UUID.fromString(world.map.value)
+      refs = PostgresAchievementDisplayOps.References(Nil, List(world.map.value, missing), Nil, Nil)
+      read = PostgresAchievementDisplayOps.read(world.title, refs).transact(transactor)
+      _ <- sql"UPDATE map_masters SET name = $exact WHERE id = $map".update.run.transact(transactor)
+      accepted <- read
+      _ <- sql"UPDATE map_masters SET name = name || 'x' WHERE id = $map".update.run.transact(
+        transactor
+      )
+      rejected <- read.attempt
+    yield
+      assertEquals(accepted.maps, List(world.map.value -> exact, missing -> "削除済みマップ"))
+      assertAppException(rejected, "PAYLOAD_TOO_LARGE", "oversized stored text")
+
   test("saved order includes retired items, appends additions and rejects concurrent stale orders"):
     for
       world <- seed
@@ -299,6 +317,45 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         Left(AppError.Conflict("The achievement catalog has reached its supported size."))
       )
       assertEquals(stored, (4096L, 1L))
+
+  test(
+    "a new match with a declaration stops a running radar application unlike an ordinary addition"
+  ):
+    val operation = UUID.randomUUID()
+    def application = sql"""
+      SELECT o.status, o.safe_failure_code, s.active_operation_id
+      FROM series_radar_operations o JOIN series_radar_title_states s USING (game_title_id)
+      WHERE o.id = $operation
+    """.query[(String, Option[String], Option[UUID])].unique.transact(transactor)
+    for
+      world <- seed
+      repo <- repository
+      item <- repo.create(definition(world), context).map(right)
+      title = UUID.fromString(world.title.value)
+      _ <-
+      (sql"""INSERT INTO series_radar_operations
+          (id, legacy_id, game_title_id, legacy_game_title_id, kind, status, requested_by,
+           legacy_requested_by, requested_by_display_name, idempotency_key_hash, request_fingerprint)
+        SELECT $operation, ${operation.toString}, $title, ${world.title.value}, 'apply', 'running',
+          a.id, a.legacy_id, a.display_name, 'accepted', 'accepted'
+        FROM momo_login_accounts a WHERE a.legacy_id = ${account.value}
+      """.update.run *>
+        sql"""INSERT INTO series_radar_title_states(game_title_id, active_operation_id)
+          VALUES ($title, $operation)
+          ON CONFLICT (game_title_id) DO UPDATE SET active_operation_id = $operation
+        """.update.run).transact(transactor)
+      _ <- confirmations.confirm(record(world, 1), None, now).map(right)
+      retained <- application
+      _ <- confirmations.confirm(
+        record(world, 2),
+        None,
+        now,
+        List(AddMatchAchievement(item.id, member, item.version, None))
+      ).map(right)
+      stopped <- application
+    yield
+      assertEquals(retained, ("running", None, Some(operation)))
+      assertEquals(stopped, ("failed", Some("evaluation_changed"), None))
 
   test("unchanged claim corrections preserve history and comparison but still reject stale inputs"):
     for
@@ -1027,7 +1084,7 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
         (id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
          source_input_checksum, root_checksum, status, aggregate_chunk_count, review_chunk_count,
          drilldown_chunk_count, match_context_chunk_count, achievement_chunk_count, encoded_bytes, decoded_bytes, scope_keys)
-        VALUES (${artifact.toString}, ${world.title.value}, $input, 'series-analysis-v23', 16,
+        VALUES (${artifact.toString}, ${world.title.value}, $input, 'series-analysis-v24', 16,
           $checksum, $checksum, 'staging', 1, 0, 0, 0, 1, $size, $size, ARRAY[]::text[])""".update.run *>
         sql"""INSERT INTO series_analysis_achievement_artifacts
           (artifact_id, scope_key, scope_kind, payload, encoded_bytes, decoded_bytes, item_count, nesting_depth, checksum)

@@ -72,6 +72,15 @@ struct Publication {
     maps: BTreeMap<String, Map>,
 }
 
+impl Publication {
+    // Resolve typed IDs against one snapshot, including every match in a combined scope.
+    fn region(&self, row: &Row) -> Result<Option<Map>, MaterialError> {
+        row.try_get::<_, Option<&str>>("map_master_id")?
+            .map(|id| self.maps.get(id).copied().ok_or(MaterialError::Invalid))
+            .transpose()
+    }
+}
+
 /// The mutable labels used in one prepared input never travel to the ledger. Compare
 /// them again under the publication lock before either outward call and on receipt.
 pub(super) struct Labels {
@@ -95,11 +104,7 @@ impl Labels {
         let rows = tx
             .query_typed(
                 include_str!("material/labels.sql"),
-                &[
-                    (&self.publication.artifact, Type::TEXT),
-                    (&key, Type::TEXT),
-                    (&self.publication.title, Type::TEXT),
-                ],
+                &[(&self.publication.artifact, Type::TEXT), (&key, Type::TEXT)],
             )
             .await?;
         if rows.len() != self.publication.members.len() {
@@ -115,7 +120,7 @@ impl Labels {
             };
             if row.try_get::<_, Uuid>("id")? != *id
                 || row.try_get::<_, &str>("display_name")? != name
-                || scope::region(&row)? != self.region
+                || self.publication.region(&row)? != self.region
             {
                 return Ok(false);
             }
@@ -129,22 +134,27 @@ async fn map_labels(
     tx: &Transaction<'_>,
     artifact: &str,
 ) -> Result<BTreeMap<String, Map>, MaterialError> {
+    // Apply the catalog's code-point limit before Unicode trimming. Oversized or
+    // missing names must invalidate the whole estimate, not disappear from the join.
+    const MAP_NAME_CODE_POINTS: i32 = 256;
     let mut maps = BTreeMap::new();
     for row in tx
         .query_typed(
-            "SELECT s.map_master_id, m.name AS map_name
+            "SELECT s.map_master_id, CASE WHEN char_length(m.name) <= $2 THEN m.name END AS map_name
          FROM series_analysis_scope_aggregate_artifacts s
          JOIN series_analysis_artifact_identities a ON a.legacy_id=s.artifact_id
-         JOIN map_masters m ON m.game_title_id=a.game_title_id AND m.legacy_id=s.map_master_id
+         LEFT JOIN map_masters m ON m.game_title_id=a.game_title_id AND m.legacy_id=s.map_master_id
          WHERE s.artifact_id=$1 AND s.map_master_id IS NOT NULL AND s.season_master_id IS NULL",
-            &[(&artifact, Type::TEXT)],
+            &[(&artifact, Type::TEXT), (&MAP_NAME_CODE_POINTS, Type::INT4)],
         )
         .await?
     {
-        maps.insert(
-            row.try_get("map_master_id")?,
-            scope::region(&row)?.ok_or(MaterialError::Invalid)?,
-        );
+        let region = match row.try_get::<_, Option<&str>>("map_name")?.map(str::trim) {
+            Some("東日本" | "東日本編") => Map::East,
+            Some("西日本" | "西日本編") => Map::West,
+            _ => return Err(MaterialError::Invalid),
+        };
+        maps.insert(row.try_get("map_master_id")?, region);
     }
     Ok(maps)
 }

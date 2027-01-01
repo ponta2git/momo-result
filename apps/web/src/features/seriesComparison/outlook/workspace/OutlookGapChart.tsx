@@ -2,7 +2,7 @@ import { useId } from "react";
 
 import { numberTicks } from "@/features/seriesComparison/charts/dataViz/scales";
 import { useChartWidth } from "@/features/seriesComparison/charts/dataViz/useChartWidth";
-import { rationalToNumber } from "@/features/seriesComparison/outlook/calculation";
+import { formatRational, rationalToNumber } from "@/features/seriesComparison/outlook/calculation";
 import type { Rational } from "@/features/seriesComparison/outlook/calculation";
 import { signedOutlookGap } from "@/features/seriesComparison/outlook/outlookPresentation";
 import type { OutlookTrajectory } from "@/features/seriesComparison/outlook/useOutlookPatterns";
@@ -11,7 +11,11 @@ import {
   ChartYAxis,
 } from "@/features/seriesComparison/outlook/workspace/chart/ChartAxes";
 import { useChartInspection } from "@/features/seriesComparison/outlook/workspace/chart/ChartInspection";
-import { layoutEndLabels } from "@/features/seriesComparison/outlook/workspace/chart/chartLabels";
+import {
+  chartGameLabel,
+  layoutEndLabels,
+  outlookChartFrame,
+} from "@/features/seriesComparison/outlook/workspace/chart/chartLabels";
 import {
   ChartReadout,
   ChartScrubber,
@@ -63,12 +67,7 @@ export function OutlookGapChart({
   const min = ticks[0] ?? low - padding;
   const max = ticks.at(-1) ?? high + padding;
 
-  const labelWidth = width < 420 ? 108 : 120;
-  const height = width < 420 ? 210 : 230;
-  const left = 46;
-  const right = Math.max(left + 1, width - labelWidth);
-  const top = 22;
-  const bottom = height - 40;
+  const { height, left, right, top, bottom } = outlookChartFrame(width);
   const x = (h: number) => left + (h / range) * (right - left);
   const y = (gap: number) => top + ((max - gap) / (max - min)) * (bottom - top);
   const path = (line: OutlookTrajectory) =>
@@ -96,13 +95,11 @@ export function OutlookGapChart({
   const markerY = marker && average ? y(rationalToNumber(average.gapAt(marker.h))) : zero;
 
   const readoutAt = (h: number) => {
-    const [focusAverage, rivalAverage] = averagesAt(h);
+    const averages = averagesAt(h).map((value, i) => `${names[i]} ${formatRational(value, 2)}`);
     return trajectories.map((line) => ({
       line,
-      text:
-        line.kind === "average"
-          ? `${line.label} ${signedOutlookGap(line.gapAt(h))}（${names[0]} ${rationalToNumber(focusAverage).toFixed(2)}・${names[1]} ${rationalToNumber(rivalAverage).toFixed(2)}）`
-          : `${line.label} ${signedOutlookGap(line.gapAt(h))}`,
+      text: `${line.label} ${signedOutlookGap(line.gapAt(h))}`,
+      averages: line.kind === "average" ? averages : null,
     }));
   };
 
@@ -113,8 +110,10 @@ export function OutlookGapChart({
         plot={{ left, right }}
         label={`${ariaLabel} 矢印キーで戦数を選ぶと、その時点の差を読めます。`}
         valueText={(h) =>
-          `${h}戦後。${readoutAt(h)
-            .map((item) => item.text)
+          `${chartGameLabel(h)}。${readoutAt(h)
+            .map((item) =>
+              item.averages ? `${item.text}（${item.averages.join("・")}）` : item.text,
+            )
             .join("、")}`
         }
       >
@@ -253,7 +252,7 @@ export function OutlookGapChart({
               </text>
             </g>
           ))}
-          {inspect !== null ? (
+          {inspect === null ? null : (
             <g>
               <line
                 x1={x(inspect)}
@@ -279,21 +278,26 @@ export function OutlookGapChart({
                 />
               ))}
             </g>
-          ) : null}
+          )}
         </svg>
-        {inspect !== null ? (
+        {inspect === null ? null : (
           <ChartReadout x={x(inspect)} width={width}>
-            <span className={contentText.heading}>{inspect}戦後</span>
+            <span className={contentText.heading}>{chartGameLabel(inspect)}</span>
             {readoutAt(inspect).map((item) => (
               <span
                 key={item.line.id}
                 className={item.line.kind === "average" ? "text-text-primary" : undefined}
               >
                 {item.text}
+                {item.averages?.map((personAverage) => (
+                  <span key={personAverage} className="block">
+                    {personAverage}
+                  </span>
+                ))}
               </span>
             ))}
           </ChartReadout>
-        ) : null}
+        )}
       </ChartScrubber>
     </div>
   );

@@ -92,26 +92,31 @@ async fn round_trip(reply: String) -> Result<Outcome> {
         )
         .await?;
         let generated = exchange(&listener, "", &reply).await?;
-        for (key, value) in counted.as_object().ok_or("missing count body")? {
-            if generated.get(key) != Some(value) {
-                return Err("the counted request differs from the sent one".into());
-            }
-        }
-        let valid = generated.get("model") == Some(&json!("gpt-6.2-sol"))
-            && generated.get("store") == Some(&json!(false))
-            && generated.get("tools") == Some(&json!([]))
-            && generated.get("tool_choice") == Some(&json!("none"))
-            && generated.get("service_tier") == Some(&json!("default"))
-            && generated.get("max_output_tokens") == Some(&json!(8000))
-            && generated.pointer("/reasoning/effort") == Some(&json!("medium"))
-            && generated.pointer("/text/format/strict") == Some(&json!(true))
-            && generated.pointer("/text/format/schema") == Some(&material().schema)
-            && generated.get("version").is_none()
-            && generated.get("binding").is_none()
-            && counted.get("max_output_tokens").is_none();
-        if !valid {
-            return Err("unsafe generation settings".into());
-        }
+        let request = material();
+        assert_eq!(
+            counted,
+            json!({
+                "model": "gpt-6.2-sol",
+                "instructions": request.instructions,
+                "input": format!("今回の資料\n{}", request.input),
+                "text": {"format": {"type": "json_schema", "name": "series_review",
+                    "strict": true, "schema": request.schema}},
+                "reasoning": {"effort": "medium"},
+                "tools": [],
+                "tool_choice": "none",
+                "truncation": "disabled"
+            })
+        );
+        let mut expected = counted;
+        expected
+            .as_object_mut()
+            .ok_or("missing count body")?
+            .extend([
+                ("service_tier".into(), json!("default")),
+                ("max_output_tokens".into(), json!(8000)),
+                ("store".into(), json!(false)),
+            ]);
+        assert_eq!(generated, expected);
         Result::Ok(())
     };
     let client = async {
@@ -142,12 +147,17 @@ fn only_explicit_known_rates_and_isolated_test_endpoints_are_accepted() -> Resul
 }
 
 #[test]
-fn does_not_count_or_price_unknown_or_oversized_inputs() {
+fn does_not_count_or_price_old_or_unknown_versions() {
     let mut request = material();
     for version in [
         "review-insight-v4",
         "review-insight-v5",
         "review-insight-v6",
+        "review-insight-v7",
+        "review-insight-v8",
+        "review-insight-v9",
+        "review-insight-v10",
+        "review-insight-v11",
         "unrecognized",
     ] {
         request.version = version;
@@ -156,9 +166,23 @@ fn does_not_count_or_price_unknown_or_oversized_inputs() {
             "{version} must not be sent"
         );
     }
-    let mut large = material();
-    large.input = json!({"data": "x".repeat(super::REQUEST_BYTES)});
-    assert!(super::bodies(&large).is_none(), "oversized request");
+}
+
+#[test]
+fn generation_wire_size_includes_the_fields_added_after_counting() -> Result {
+    let mut request = material();
+    request.input = json!({"data": ""});
+    let (_, empty) = super::bodies(&request).ok_or("missing fixture body")?;
+    let capacity = super::REQUEST_BYTES - empty.len();
+    for size in [capacity - 1, capacity] {
+        request.input = json!({"data": "x".repeat(size)});
+        let (count, generation) = super::bodies(&request).ok_or("valid body rejected")?;
+        assert_eq!(generation.len(), empty.len() + size);
+        assert!(count.len() < generation.len(), "count omits send settings");
+    }
+    request.input = json!({"data": "x".repeat(capacity + 1)});
+    assert!(super::bodies(&request).is_none(), "one byte over the limit");
+    Ok(())
 }
 
 #[rstest]
@@ -192,11 +216,34 @@ async fn reconciles_disjoint_cache_rates_and_charges_reasoning_once() -> Result 
     Ok(())
 }
 
+#[test]
+fn reasoning_breakdown_never_adds_a_second_charge() -> Result {
+    let mut response = completed();
+    response
+        .get_mut("usage")
+        .and_then(Value::as_object_mut)
+        .ok_or("usage")?
+        .remove("output_tokens_details");
+    assert_eq!(billing::charge(&response, 12_000), Some(109_902));
+    for count in [None, Some(0), Some(8_000)] {
+        let usage = response
+            .get_mut("usage")
+            .and_then(Value::as_object_mut)
+            .ok_or("usage")?;
+        usage.insert(
+            "output_tokens_details".to_owned(),
+            json!({"reasoning_tokens": count}),
+        );
+        assert_eq!(billing::charge(&response, 12_000), Some(109_902));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_stalled_generation_expires_without_releasing_its_reservation() -> Result {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let provider = Provider::for_test(listener.local_addr()?).ok_or("fixture client")?;
-    let reply = http(r#"{"input_tokens":12000}"#);
+    let reply = http(r#"{"input_tokens":11999}"#);
     let request = material();
     let (count, served) = tokio::join!(
         provider.count_request(&request),
@@ -235,6 +282,9 @@ async fn a_stalled_generation_expires_without_releasing_its_reservation() -> Res
 #[case::different_model("/model", json!("replacement"), "usage_unknown")]
 #[case::inconsistent_count("/usage/input_tokens", json!(11_999), "usage_unknown")]
 #[case::over_output("/usage/output_tokens", json!(8_001), "usage_unknown")]
+#[case::reasoning_over_output("/usage/output_tokens_details/reasoning_tokens", json!(8_001), "usage_unknown")]
+#[case::invalid_reasoning("/usage/output_tokens_details/reasoning_tokens", json!(-1), "usage_unknown")]
+#[case::fractional_reasoning("/usage/output_tokens_details/reasoning_tokens", json!(9.5), "usage_unknown")]
 #[case::no_usage("/usage", Value::Null, "usage_unknown")]
 #[case::unpriced_write(
     "/usage/input_tokens_details/cache_write_tokens_details",

@@ -27,12 +27,8 @@ export const FlowView = memo(function FlowView({
   for (const matches of [response.strategyScatter.points, response.matchDigest.recent]) {
     for (const match of matches) matchIndexes.set(match.matchId, match.matchIndex);
   }
-  const recentWindowSize = response.recentRanks[0]?.windowSize;
-  const recentWindowTitle = recentWindowSize ? `直近${recentWindowSize}戦` : "直近順位";
-  const matchDigestTitle =
-    response.matchDigest.shownCount > 0
-      ? `直近${response.matchDigest.shownCount}戦と荒れ方`
-      : "直近の試合と荒れ方";
+  const recentCount = response.recentRanks[0]?.targetCount;
+  const recentWindowTitle = recentCount ? `直近${recentCount}戦` : "直近順位";
   return (
     <div
       aria-labelledby={analysisTabId("flow")}
@@ -41,7 +37,10 @@ export const FlowView = memo(function FlowView({
       role="tabpanel"
     >
       <AnalysisTableOfContents view="flow" />
-      <AnalysisSection id="metric-match-digest" title={matchDigestTitle}>
+      <AnalysisSection
+        id="metric-match-digest"
+        title={`全${response.matchDigest.totalCount}戦の荒れ方`}
+      >
         <MatchDigestStrip
           focusedItemIds={focusedItemIds}
           players={response.players}
@@ -76,7 +75,7 @@ export const FlowView = memo(function FlowView({
       <AnalysisSection id="metric-momentum-switch" title="順位の切り替わり">
         <MomentumMatrices focusedItemIds={focusedItemIds} entries={response.momentumSwitch} />
       </AnalysisSection>
-      <AnalysisSection id="metric-match-no" title="開催内の第n試合傾向">
+      <AnalysisSection id="metric-match-no" title="開催内の試合順と成績">
         <MatchNoInEventMatrix
           entries={response.matchNoInEvent.entries}
           players={response.players}

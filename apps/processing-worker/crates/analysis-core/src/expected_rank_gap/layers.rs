@@ -11,11 +11,19 @@ pub(super) struct Layer {
     pub(super) destination_levels: Vec<u8>,
     pub(super) count: usize,
     pub(super) expected_rank: f64,
+    rank_sum: i64,
 }
 
 impl Layer {
     pub(super) const fn merged(&self) -> bool {
         self.destination_levels.len() > 1
+    }
+
+    /// Subtract before dividing so equal gaps from different layers round identically.
+    fn gap(&self, rank: i32) -> Option<f64> {
+        let actual_sum = i64::from(rank).checked_mul(i64::try_from(self.count).ok()?)?;
+        let numerator = self.rank_sum.checked_sub(actual_sum)?;
+        Some(exact_i64_as_f64(numerator)? / count_as_f64(self.count)?)
     }
 }
 
@@ -63,18 +71,19 @@ pub(super) fn assign(matches: &mut [Match<'_>]) -> Option<Vec<Layer>> {
                 destination_levels: group,
                 count,
                 expected_rank,
+                rank_sum,
             });
         }
     }
 
     for cells in matches.iter_mut() {
         for cell in cells {
-            let layer = (*layer_of
+            cell.layer = (*layer_of
                 .get(usize::from(cell.revenue_rank.checked_sub(1)?))?
                 .get(usize::from(cell.destination_level))?)?;
-            cell.layer = layer;
-            cell.expected = layers.get(layer)?.expected_rank;
-            cell.gap = cell.expected - f64::from(cell.row.rank);
+            let layer = layers.get(cell.layer)?;
+            cell.expected = layer.expected_rank;
+            cell.gap = layer.gap(cell.row.rank)?;
         }
     }
     Some(layers)

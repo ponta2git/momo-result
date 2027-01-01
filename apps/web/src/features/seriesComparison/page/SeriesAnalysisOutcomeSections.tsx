@@ -2,6 +2,7 @@ import { RevenueConversionMatrices } from "@/features/seriesComparison/charts/Se
 import {
   formatDecimal,
   formatPercent,
+  formatRankAdvantage,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { AnalysisViewProps } from "@/features/seriesComparison/model/seriesAnalysisViewTypes";
 import { AnalysisSection } from "@/features/seriesComparison/page/SeriesAnalysisViewPrimitives";
@@ -17,6 +18,7 @@ import { contentText } from "@/shared/ui/typography";
 
 type Response = AnalysisViewProps["response"];
 type Outcome = Response["metricsByPlayer"][number]["revenueOutcome"]["top"];
+type PlayerMetrics = Response["metricsByPlayer"][number];
 
 export function RevenueOutcomeSection({
   focusedItemIds,
@@ -25,6 +27,9 @@ export function RevenueOutcomeSection({
   return (
     <AnalysisSection id="metric-revenue-outcome" title="物件収益と最終順位">
       <div className="grid gap-4">
+        <p className={contentText.body}>
+          収益トップには同額で首位の人を全員含めます。同額のときは平均順位を使い、表の行を決めるときだけ四捨五入します。
+        </p>
         <RevenueConversionMatrices
           focusedItemIds={focusedItemIds}
           entries={response.revenueRankConversion}
@@ -41,51 +46,55 @@ export function RevenueOutcomeSection({
                 <FactList
                   ariaLabel={`${metric.displayName}の物件収益と順位`}
                   items={[
-                    {
-                      id: "top-win-rate",
-                      label: "収益上位時の勝率",
-                      value: formatPercent(metric.revenueOutcome.top.winRate),
-                    },
-                    {
-                      id: "top-podium-rate",
-                      label: "収益上位時の入賞率",
-                      value: formatPercent(metric.revenueOutcome.top.podiumRate),
-                    },
+                    conditionalOutcomeFact(
+                      "top",
+                      "収益トップ" +
+                        tieNote(response, metric.memberId, "revenueOutcome.topWinRate"),
+                      metric.revenueOutcome.top,
+                    ),
                     {
                       id: "high-revenue-no-win",
-                      label: "収益上位でも未勝利",
-                      value: `${metric.nonRevenue.highRevenueNoWinCount}戦`,
+                      label: "収益トップでも未勝利",
+                      value:
+                        metric.nonRevenue.highRevenueTopCount === 0
+                          ? "対象なし"
+                          : `${metric.nonRevenue.highRevenueNoWinCount}/${metric.nonRevenue.highRevenueTopCount}戦（${formatPercent(metric.nonRevenue.highRevenueNoWinRate)}）`,
                     },
-                    {
-                      id: "low-revenue-podium-rate",
-                      label: "低収益時の入賞率",
-                      value: formatPercent(metric.revenueOutcome.lowRevenue.podiumRate),
-                    },
+                    conditionalOutcomeFact(
+                      "low",
+                      "収益順位が2.5位より下",
+                      metric.revenueOutcome.lowRevenue,
+                    ),
                   ]}
-                  layout="inline"
+                  layout="plain"
                 />
               </div>
-              <Disclosure panelPadding="sm" summary="収益と順位の詳細">
+              <Disclosure
+                ariaLabel={`収益と順位の詳細（${metric.displayName}）`}
+                panelPadding="sm"
+                summary="収益と順位の詳細"
+              >
                 <FactList
                   ariaLabel={`${metric.displayName}の収益と順位の詳細`}
                   items={[
                     {
                       id: "rank-delta",
-                      label: "収益順位だけでは説明しない順位差",
+                      label:
+                        "収益順位と最終順位の差" +
+                        tieNote(response, metric.memberId, "revenue.average"),
                       value: formatRankDifference(metric.nonRevenue.rankDelta),
                     },
                     {
-                      id: "high-revenue-no-win-rate",
-                      label: "収益上位でも未勝利の割合",
-                      value: formatPercent(metric.nonRevenue.highRevenueNoWinRate),
-                    },
-                    {
                       id: "non-top-win",
-                      label: "収益1位以外からの勝利",
-                      value: `${metric.revenueOutcome.nonTopWinCount}戦`,
+                      label: "収益トップ以外での勝利",
+                      value: nonTopWins(metric),
                     },
-                    outcomeDetailsFact("top", "収益上位時", metric.revenueOutcome.top),
-                    outcomeDetailsFact("low", "低収益時", metric.revenueOutcome.lowRevenue),
+                    outcomeDetailsFact("top", "収益トップ", metric.revenueOutcome.top),
+                    outcomeDetailsFact(
+                      "low",
+                      "収益順位が2.5位より下",
+                      metric.revenueOutcome.lowRevenue,
+                    ),
                   ]}
                   layout="plain"
                 />
@@ -101,6 +110,9 @@ export function RevenueOutcomeSection({
 export function DestinationOutcomeSection({ response }: { response: Response }) {
   return (
     <AnalysisSection id="metric-destination-outcome" title="目的地到着と順位">
+      <p className={contentText.body}>
+        到着回数が同じときは平均順位を使います。2.5位より上を上位、下を下位とし、2.5位はどちらにも含めません。
+      </p>
       <div className="grid gap-x-6 gap-y-4 md:grid-cols-2 xl:grid-cols-4">
         {response.metricsByPlayer.map((metric) => (
           <article className="grid min-w-0 content-start gap-4" key={metric.memberId}>
@@ -115,12 +127,12 @@ export function DestinationOutcomeSection({ response }: { response: Response }) 
                 items={[
                   conditionalOutcomeFact(
                     "top",
-                    "目的地到着が多い試合",
+                    "到着回数が最多（1回以上、同数含む）",
                     metric.destinationOutcome.top,
                   ),
                   conditionalOutcomeFact(
                     "low",
-                    "目的地到着が少ない試合",
+                    "到着順位が下位",
                     metric.destinationOutcome.lowDestination,
                   ),
                   conditionalOutcomeFact(
@@ -132,32 +144,37 @@ export function DestinationOutcomeSection({ response }: { response: Response }) 
                 layout="plain"
               />
             </div>
-            <Disclosure panelPadding="sm" summary="目的地と順位の詳細">
+            <Disclosure
+              ariaLabel={`目的地と順位の詳細（${metric.displayName}）`}
+              panelPadding="sm"
+              summary="目的地と順位の詳細"
+            >
               <FactList
                 ariaLabel={`${metric.displayName}の目的地と順位の詳細`}
                 items={[
                   {
                     id: "conversion-delta",
-                    label: "目的地順位と最終順位の差",
+                    label:
+                      "目的地順位と最終順位の差" +
+                      tieNote(response, metric.memberId, "destination.conversionDelta"),
                     value: formatRankDifference(metric.destination.conversionDelta),
                   },
                   {
                     id: "dependence",
-                    label: "目的地への依存度",
-                    value: formatDependence(metric.destination.dependenceScore),
+                    label: "目的地への依存度（到着上位と下位の平均順位差）",
+                    value: formatDependence(metric.destination),
                   },
                   {
-                    id: "upper-target",
-                    label: "到着上位の対象",
-                    value: `${metric.destination.upperTargetCount}戦`,
+                    id: "dependence-target",
+                    label: "依存度の対象",
+                    value: dependenceTargets(metric),
                   },
-                  {
-                    id: "lower-target",
-                    label: "到着下位の対象",
-                    value: `${metric.destination.lowerTargetCount}戦`,
-                  },
-                  outcomeDetailsFact("top", "到着上位", metric.destinationOutcome.top),
-                  outcomeDetailsFact("low", "到着下位", metric.destinationOutcome.lowDestination),
+                  outcomeDetailsFact("top", "到着回数が最多", metric.destinationOutcome.top),
+                  outcomeDetailsFact(
+                    "low",
+                    "到着順位が下位",
+                    metric.destinationOutcome.lowDestination,
+                  ),
                   outcomeDetailsFact("zero", "到着0回", metric.destinationOutcome.zeroDestination),
                 ]}
                 layout="plain"
@@ -170,50 +187,83 @@ export function DestinationOutcomeSection({ response }: { response: Response }) 
   );
 }
 
-/** Rank-scale differences, never percentages; a missing value reads as a dash alone. */
-function formatRankDifference(value: number | null): string {
-  return value === null ? "—" : `${formatDecimal(value)}位`;
+// Tie flags describe these specific populations only. A tie somewhere in the
+// player's history does not establish a tie within a conditional subset.
+function tieNote(response: Response, memberId: string, metricId: string): string {
+  return response.dataQuality.items.some(
+    (item) => item.memberId === memberId && item.metricId === metricId && item.hasTies,
+  )
+    ? "（同率あり）"
+    : "";
 }
 
-/** Average rank of matches with more arrivals against those with fewer, with its direction. */
-function formatDependence(value: number | null): string {
+function nonTopWins({ denominator, revenueOutcome }: PlayerMetrics): string {
+  const other = denominator - revenueOutcome.top.targetCount;
+  return other === 0 ? "対象なし" : `${revenueOutcome.nonTopWinCount}/${other}戦`;
+}
+
+function formatRankDifference(value: number | null): string {
   if (value === null) return "—";
-  return `到着上位の試合が${formatDecimal(Math.abs(value))}位${value < 0 ? "下" : "上"}`;
+  if (value === 0) return "0位";
+  const magnitude = formatDecimal(Math.abs(value));
+  if (magnitude === "0") return `差は0.01位未満（最終順位が${value > 0 ? "上" : "下"}）`;
+  return `${value > 0 ? "+" : "−"}${magnitude}位`;
+}
+
+function dependenceTargets({ denominator, destination }: PlayerMetrics): string {
+  const { upperTargetCount: upper, lowerTargetCount: lower } = destination;
+  const neutral = denominator - upper - lower;
+  return `到着上位 ${upper}戦・下位 ${lower}戦${neutral > 0 ? `（2.5位の${neutral}戦を除外）` : ""}`;
+}
+
+function formatDependence({
+  dependenceScore: value,
+  upperTargetCount,
+  lowerTargetCount,
+}: PlayerMetrics["destination"]): string {
+  if (upperTargetCount === 0 || lowerTargetCount === 0) return "上位と下位の両方に試合が必要です。";
+  if (value === null) return "—";
+  if (value === 0) return "平均順位は同じ";
+  return `到着上位の試合が${formatRankAdvantage(value)}`;
 }
 
 function outcomeDetailsFact(id: string, label: string, outcome: Outcome): FactListItem {
   const qualityAdvisory = qualityAdvisoryLabel(outcome.qualityStatus);
   return {
     id: `${id}-details`,
-    label: `${label}の内訳`,
-    value: (
-      <span className="grid gap-1">
-        <span>
-          勝利 {outcome.winCount}戦・入賞 {outcome.podiumCount}戦・下位 {outcome.lowerHalfCount}戦（
-          {formatPercent(outcome.lowerHalfRate)}）
-        </span>
-        <span>
-          順位分布{" "}
-          {outcome.rankDistribution.map((cell) => `${cell.rank}位 ${cell.count}戦`).join("・")}
-        </span>
-        {qualityAdvisory ? (
+    label: `${label}の内訳（${outcome.targetCount}戦）`,
+    value:
+      outcome.qualityStatus === "no_target" ? (
+        qualityAdvisory
+      ) : (
+        <span className="grid gap-1">
           <span>
-            <SeriesAnalysisQualityAdvisory status={outcome.qualityStatus} />
+            勝利 {outcome.winCount}戦・入賞 {outcome.podiumCount}戦・下位 {outcome.lowerHalfCount}
+            戦（
+            {formatPercent(outcome.lowerHalfRate)}）
           </span>
-        ) : null}
-      </span>
-    ),
+          <span>
+            順位分布{" "}
+            {outcome.rankDistribution.map((cell) => `${cell.rank}位 ${cell.count}戦`).join("・")}
+          </span>
+          {qualityAdvisory ? (
+            <span>
+              <SeriesAnalysisQualityAdvisory status={outcome.qualityStatus} />
+            </span>
+          ) : null}
+        </span>
+      ),
   };
 }
 
-function conditionalOutcomeFact(
-  id: string,
-  label: string,
-  outcome: { podiumRate: number | null; targetCount: number; winRate: number | null },
-): FactListItem {
+function conditionalOutcomeFact(id: string, label: string, outcome: Outcome): FactListItem {
+  const quality = qualityAdvisoryLabel(outcome.qualityStatus);
   return {
     id,
     label,
-    value: `${outcome.targetCount}戦・勝率 ${formatPercent(outcome.winRate)}・入賞率 ${formatPercent(outcome.podiumRate)}`,
+    value:
+      outcome.qualityStatus === "no_target"
+        ? `0戦・${quality}`
+        : `${outcome.targetCount}戦・勝率 ${formatPercent(outcome.winRate)}・入賞率 ${formatPercent(outcome.podiumRate)}${quality ? `（${quality}）` : ""}`,
   };
 }

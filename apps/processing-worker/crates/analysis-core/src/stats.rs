@@ -45,24 +45,25 @@ pub(super) fn median_f64(values: &[f64]) -> Option<f64> {
     percentile_f64(values, 0.5)
 }
 
+/// Linear interpolation for whole percentiles. Keep the rank and weighted sum exact
+/// so an integer boundary can be scored inclusively without a tolerance.
 #[must_use]
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "series-analysis checksums bind the existing interpolation operation order"
-)]
-pub(super) fn percentile_i32(values: &[i32], probability: f64) -> Option<f64> {
-    let mut sorted = values.to_vec();
-    sorted.sort_unstable();
-    if sorted.is_empty() {
+pub(super) fn percentile_i32(values: &[i32], percentile: u8) -> Option<f64> {
+    if percentile > 100 {
         return None;
     }
-    let rank = probability.clamp(0.0, 1.0) * count_as_f64(sorted.len().checked_sub(1)?)?;
-    let lower = floor_usize(rank)?;
-    let upper = ceil_usize(rank)?;
-    let lower_value = f64::from(*sorted.get(lower)?);
-    let upper_value = f64::from(*sorted.get(upper)?);
-    let weight = rank - count_as_f64(lower)?;
-    Some(lower_value + (upper_value - lower_value) * weight)
+    let rank = values
+        .len()
+        .checked_sub(1)?
+        .checked_mul(usize::from(percentile))?;
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let lower = i64::from(*sorted.get(rank / 100)?);
+    let upper = i64::from(*sorted.get(rank.div_ceil(100))?);
+    let weight = i64::try_from(rank % 100).ok()?;
+    // Even the extreme i32 values weighted by 100 fit exactly in a binary64.
+    let numerator = lower * (100 - weight) + upper * weight;
+    Some(exact_i64_as_f64(numerator)? / 100.0)
 }
 
 #[must_use]
@@ -325,7 +326,17 @@ mod tests {
 
     #[test]
     fn percentile_uses_linear_interpolation() {
-        assert_eq!(percentile_i32(&[0, 10, 20, 30], 0.25), Some(7.5));
+        assert_eq!(percentile_i32(&[0, 10, 20, 30], 25), Some(7.5));
+        let extremes = [i32::MAX, i32::MIN];
+        assert_eq!(percentile_i32(&extremes, 0), Some(f64::from(i32::MIN)));
+        assert_eq!(percentile_i32(&extremes, 50), Some(-0.5));
+        assert_eq!(percentile_i32(&extremes, 100), Some(f64::from(i32::MAX)));
+        assert_eq!(percentile_i32(&extremes, 101), None);
+        assert_eq!(percentile_i32(&[], 90), None);
+        assert_eq!(
+            percentile_i32(&[-110, -10, -10, -10, -10, -10, -10, -10], 10),
+            Some(-40.0)
+        );
         assert_eq!(median_i32(&[4, 1, 3, 2]), Some(2.5));
     }
 

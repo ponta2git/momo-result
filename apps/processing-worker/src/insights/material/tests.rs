@@ -183,25 +183,7 @@ async fn verify_dispatch(
 // but only if the outstanding changes are demonstrably new matches.
 async fn verify_additions(client: &mut Client, title: Uuid, artifact: Uuid) -> TestResult {
     let tx = client.transaction().await?;
-    tx.execute(
-        "UPDATE series_analysis_title_states SET input_revision = input_revision + 1 WHERE game_title_id = $1",
-        &[&title],
-    ).await?;
-    tx.execute(
-        "WITH added AS (
-           INSERT INTO matches (id,legacy_id,held_event_id,legacy_held_event_id,match_no_in_event,
-              game_title_id,layout_family,season_master_id,owner_member_id,map_master_id,played_at,
-              created_by_account_id,created_by_member_id)
-           SELECT pg_temp.fixture_uuid('matches','insight-added'),'insight-added',
-              held_event_id,legacy_held_event_id,match_no_in_event+1,game_title_id,layout_family,
-              season_master_id,owner_member_id,map_master_id,played_at,created_by_account_id,created_by_member_id
-           FROM matches WHERE game_title_id=$1 RETURNING id
-         )
-         INSERT INTO match_players (match_id,member_id,play_order,rank,total_assets_man_yen,revenue_man_yen)
-         SELECT added.id,p.member_id,p.play_order,p.rank,p.total_assets_man_yen,p.revenue_man_yen
-         FROM added CROSS JOIN matches m JOIN match_players p ON p.match_id=m.id WHERE m.game_title_id=$1",
-        &[&title],
-    ).await?;
+    fixture::append_match(&tx, title, "insight-added", 2).await?;
     assert!(!dispatchable(&tx, artifact).await?, "missing history");
     tx.execute(
         "INSERT INTO series_analysis_job_requests
@@ -236,6 +218,37 @@ async fn verify_additions(client: &mut Client, title: Uuid, artifact: Uuid) -> T
     Ok(())
 }
 
+async fn verify_map_name_limit(
+    client: &mut Client,
+    title: Uuid,
+    artifact: Uuid,
+    labels: &Labels,
+) -> TestResult {
+    // The catalog and the comparison reader accept 256 code points before trimming.
+    let tx = client.transaction().await?;
+    tx.execute(
+        "UPDATE map_masters SET name=repeat('　',253)||'東日本' WHERE game_title_id=$1",
+        &[&title],
+    )
+    .await?;
+    assert!(labels.matches(&tx, "overall").await?);
+    tx.execute(
+        "UPDATE map_masters SET name=repeat('　',254)||'東日本' WHERE game_title_id=$1",
+        &[&title],
+    )
+    .await?;
+    assert!(matches!(
+        publication(&tx, artifact, Phase::Admission).await,
+        Err(MaterialError::Invalid)
+    ));
+    assert!(matches!(
+        labels.matches(&tx, "overall").await,
+        Err(MaterialError::Invalid) | Ok(false)
+    ));
+    tx.rollback().await?;
+    Ok(())
+}
+
 async fn verify_map(
     client: &mut Client,
     title: Uuid,
@@ -260,6 +273,7 @@ async fn verify_map(
     let combined = Pending::default()
         .take(client, title, artifact, "overall", *member, &[])
         .await?;
+    verify_map_name_limit(client, title, artifact, &combined.labels).await?;
     client
         .execute(
             "UPDATE map_masters SET name = '西日本編' WHERE game_title_id = $1",

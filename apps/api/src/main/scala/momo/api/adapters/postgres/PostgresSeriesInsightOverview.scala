@@ -69,8 +69,15 @@ private[postgres] object PostgresSeriesInsightOverview:
     sql"""
       SELECT ${countTargets(title, fr"UNION ALL SELECT s.id, m.id")},
         ${PostgresMatchInsightReservation.pending(fr"c.game_title_id")},
+        -- A stopped batch may still own reservations until recovery. Check the
+        -- single active batch once, including any delivery already in flight.
         EXISTS (SELECT 1 FROM series_insight_batches b
-          WHERE b.game_title_id = $title AND b.status IN ('preparing','running'))
+          WHERE b.game_title_id = $title AND b.status IN ('preparing','running')
+            AND (b.status = 'preparing' OR (
+              SELECT bool_or(a.status = 'sending') OR
+                (bool_or(a.status IN ('queued','leased')) AND NOT bool_or(a.status IN ('unknown','settled')))
+              FROM series_insight_attempts a WHERE a.batch_id = b.id
+            )))
       FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
       JOIN series_insight_controls c ON c.game_title_id = s.game_title_id
       WHERE s.game_title_id = $title AND c.ocr_enabled AND c.config_key = $ConfigKey
@@ -150,7 +157,7 @@ private[postgres] object PostgresSeriesInsightOverview:
     sql"""
       WITH latest AS (
         SELECT DISTINCT ON (a.scope_key, a.member_id)
-          a.scope_key, a.member_id, a.binding, a.status, b.mode, b.status AS batch_status
+          a.scope_key, a.member_id, a.binding, a.status, a.batch_id, b.mode, b.status AS batch_status
         FROM series_insight_batches b JOIN series_insight_attempts a ON a.batch_id = b.id
         WHERE b.game_title_id = $title AND b.artifact_id = $artifact AND b.config_key = $config
         ORDER BY a.scope_key, a.member_id, (b.status = 'running') DESC, b.created_at DESC, b.id DESC
@@ -161,11 +168,22 @@ private[postgres] object PostgresSeriesInsightOverview:
         JOIN series_insight_batches b ON b.id = a.batch_id
         WHERE r.artifact_id = $artifact AND a.status = 'succeeded'
           AND b.config_key = $config AND a.binding = t.binding
+      ), pending AS (
+        -- Ready work remains attached to the current publication during recalculation.
+        -- Once the pointer changes, intake need not wait for the worker's retirement scan.
+        SELECT id, operation FROM ${PostgresInsightRequests.eligible} q
+        WHERE q.game_title_id = $title AND (q.status = 'waiting' OR q.artifact_id = (
+          SELECT current_artifact_id FROM series_analysis_title_states WHERE game_title_id = $title
+        ))
       )
       SELECT
         (SELECT count(*)::int FROM reusable),
         (SELECT count(*)::int FROM latest t
           WHERE t.status IN ('queued','leased','sending') AND t.mode = 'fill' AND t.batch_status = 'running'
+            -- Recovery cancels the rest of an interrupted batch even after settlement.
+            AND (t.status = 'sending' OR t.batch_id NOT IN (
+              SELECT batch_id FROM latest WHERE status IN ('unknown','settled')
+            ))
             AND NOT EXISTS (SELECT 1 FROM reusable r
               WHERE (r.scope_key, r.member_id) = (t.scope_key, t.member_id))),
         (SELECT count(*)::int FROM series_insight_attempts
@@ -177,13 +195,14 @@ private[postgres] object PostgresSeriesInsightOverview:
             AND mode = 'rebuild' AND status IN ('preparing','running')),
         -- Show the operation doing the work, not an intake record it already covers.
         (SELECT status FROM series_insight_requests WHERE game_title_id = $title
+          AND (status NOT IN ('waiting','ready') OR id IN (SELECT id FROM pending))
           AND NOT (status = 'cancelled' AND (
             (operation = 'ocr' AND reason_code = 'covered_by_rebuild') OR
             (operation = 'fill' AND reason_code = 'covered_by_fill')))
           ORDER BY created_at DESC, id DESC LIMIT 1),
         (SELECT id FROM series_insight_requests WHERE game_title_id = $title
           AND operation = 'rebuild' ORDER BY created_at DESC, id DESC LIMIT 1)
-      FROM series_insight_requests WHERE game_title_id = $title AND status IN ('waiting','ready')
+      FROM pending
     """.query[Activity].unique
 
   // On rollover the new month's balance covers only unsent work. A refusal before admission

@@ -13,7 +13,7 @@ final class SeriesAnalysisEnvelopeCodecSpec extends FunSuite:
     val status = objectValue(SeriesAnalysisStatusResponse(
       1,
       "title-envelope",
-      SeriesAnalysisDesiredResponse("0", "series-analysis-v23", 16),
+      SeriesAnalysisDesiredResponse("0", "series-analysis-v24", 16),
       "unavailable",
       None,
       None,

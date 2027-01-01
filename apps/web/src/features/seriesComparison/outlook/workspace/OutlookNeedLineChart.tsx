@@ -19,7 +19,9 @@ import {
 } from "@/features/seriesComparison/outlook/workspace/chart/ChartAxes";
 import { useChartInspection } from "@/features/seriesComparison/outlook/workspace/chart/ChartInspection";
 import {
+  chartGameLabel,
   layoutEndLabels,
+  outlookChartFrame,
   placeInlineLabel,
 } from "@/features/seriesComparison/outlook/workspace/chart/chartLabels";
 import type { ChartBox } from "@/features/seriesComparison/outlook/workspace/chart/chartLabels";
@@ -85,11 +87,7 @@ export function OutlookNeedLineChart({
     edge,
     ...(goalShown ? [needLineThreshold(cumulative, rivalMean, goalShown)] : []),
   ]);
-  const height = width < 480 ? 210 : 230;
-  const left = 46;
-  const right = Math.max(left + 1, width - (width < 420 ? 108 : 120));
-  const top = 22;
-  const bottom = height - 40;
+  const { height, left, right, top, bottom } = outlookChartFrame(width);
   const x = (h: number) => left + (h / range) * (right - left);
   const y = (value: number) =>
     top + ((value - scale.min) / (scale.max - scale.min)) * (bottom - top);
@@ -157,10 +155,11 @@ export function OutlookNeedLineChart({
     y1: bottom,
   });
 
+  const needLabel = `${names[0]}が上回るのに必要な平均（0.01刻み）`;
   const readoutAt = (h: number) =>
     h === 0
-      ? "今の時点では比べられません"
-      : `${names[0]}が上回るのに必要な平均 ${outlookRequirementText(requiredMean(cumulative, pair[1], h), names[1])}`;
+      ? "1戦後から必要な平均を確認できます"
+      : outlookRequirementText(requiredMean(cumulative, pair[1], h), names[1]);
 
   return (
     <div ref={containerRef} className="min-w-0">
@@ -168,7 +167,7 @@ export function OutlookNeedLineChart({
         range={range}
         plot={{ left, right }}
         label={`${ariaLabel} 矢印キーで戦数を選ぶと、その時点の必要な平均を読めます。`}
-        valueText={(h) => `${h}戦後。${readoutAt(h)}`}
+        valueText={(h) => `${chartGameLabel(h)}。${h === 0 ? "" : needLabel}${readoutAt(h)}`}
       >
         <svg
           width={width}
@@ -309,7 +308,7 @@ export function OutlookNeedLineChart({
               </text>
             </g>
           ))}
-          {inspect !== null ? (
+          {inspect === null ? null : (
             <g>
               <line
                 x1={x(inspect)}
@@ -330,14 +329,15 @@ export function OutlookNeedLineChart({
                 />
               ) : null}
             </g>
-          ) : null}
+          )}
         </svg>
-        {inspect !== null ? (
+        {inspect === null ? null : (
           <ChartReadout x={x(inspect)} width={width}>
-            <span className={contentText.heading}>{inspect}戦後</span>
+            <span className={contentText.heading}>{chartGameLabel(inspect)}</span>
+            {inspect > 0 ? <span>{needLabel}</span> : null}
             <span className="text-text-primary">{readoutAt(inspect)}</span>
           </ChartReadout>
-        ) : null}
+        )}
       </ChartScrubber>
     </div>
   );

@@ -177,11 +177,16 @@ struct Summary {
     judged: Option<Judged>,
 }
 
-impl Summary {
-    fn consistent(&self) -> bool {
-        matches!(self.halves, [Some(first), Some(second)] if first * second > 0.0)
-    }
+/// Cancellation of fractional gaps can leave a rounding residual in an otherwise neutral half.
+fn same_gap_direction(halves: [Option<f64>; 2]) -> bool {
+    let [Some(first), Some(second)] = halves else {
+        return false;
+    };
+    (first > TIE_TOLERANCE && second > TIE_TOLERANCE)
+        || (first < -TIE_TOLERANCE && second < -TIE_TOLERANCE)
+}
 
+impl Summary {
     fn reported_signal(&self) -> Option<Signal> {
         self.judged
             .map(|judged| judged.signal)
@@ -432,11 +437,10 @@ fn build_match<'a>(
             .iter()
             .filter(|other| other.revenue_man_yen > row.revenue_man_yen)
             .count();
-        // Four results whose revenues sum to zero share the revenue equally.
-        let revenue_share = if total_revenue > 0 {
-            exact_i64_as_f64(i64::from(row.revenue_man_yen))? / exact_i64_as_f64(total_revenue)?
-        } else {
-            0.25
+        let revenue_share = match (total_revenue, row.revenue_man_yen) {
+            (0, _) => 0.25,
+            (_, 0) => 0.0, // Keep zero canonical even when the total is negative.
+            (total, revenue) => f64::from(revenue) / exact_i64_as_f64(total)?,
         };
         let [card_shop, plus, card_station, minus, ginji] =
             Item::ALL.map(|item| levels.level_of(item, item.count(&row.incidents)));
@@ -519,7 +523,12 @@ fn judge(
 ) -> Option<()> {
     let observed_players = players
         .iter()
-        .map(|player| Some((player.summary.mean_gap?, player.summary.consistent())))
+        .map(|player| {
+            Some((
+                player.summary.mean_gap?,
+                same_gap_direction(player.summary.halves),
+            ))
+        })
         .collect::<Option<Vec<_>>>()?;
     let mut overall = Vec::new();
     let mut by_player = Vec::new();
@@ -535,7 +544,7 @@ fn judge(
                             slot,
                             count: summary.count,
                             observed: summary.mean_gap?,
-                            consistent: summary.consistent(),
+                            consistent: same_gap_direction(summary.halves),
                         })
                     })
             };

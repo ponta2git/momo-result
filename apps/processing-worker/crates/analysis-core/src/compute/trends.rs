@@ -207,44 +207,30 @@ pub(super) fn revenue_histogram(
     players: &[String],
     value: impl Fn(&PlayerMatchInput) -> i32 + Copy,
 ) -> Value {
-    let all_values = rows.iter().map(|row| value(row)).collect::<Vec<_>>();
-    if all_values.is_empty() {
+    if rows.is_empty() {
         return json!({ "bins": [], "series": [] });
     }
-    let values_for_boundaries = all_values
+    let nonzero = rows
         .iter()
-        .copied()
+        .map(|row| value(row))
         .filter(|candidate| *candidate != 0)
         .collect::<Vec<_>>();
-    let Some(base_bins) = fixed_histogram_bins(&values_for_boundaries) else {
-        if all_values.contains(&0) {
-            return histogram_json(rows, players, value, &[HistogramBin::zero()]);
-        }
-        return json!({ "bins": [], "series": [] });
-    };
-    let bins = if all_values.contains(&0) {
-        bins_with_isolated_zero(base_bins, &values_for_boundaries)
+    let has_zero = nonzero.len() != rows.len();
+    let has_negative = nonzero.iter().any(|candidate| *candidate < 0);
+    let has_positive = nonzero.iter().any(|candidate| *candidate > 0);
+    // Reserve one of the seven bins for zero and one more if a bin can straddle it.
+    let maximum_bins = if has_zero && has_negative && has_positive {
+        5
     } else {
-        base_bins
+        6
+    };
+    let bins = partition_histogram_bins(&nonzero, maximum_bins, None).unwrap_or_default();
+    let bins = if has_zero {
+        bins_with_isolated_zero(bins, has_negative, has_positive)
+    } else {
+        bins
     };
     histogram_json(rows, players, value, &bins)
-}
-
-fn fixed_histogram_bins(values: &[i32]) -> Option<Vec<HistogramBin>> {
-    const BIN_COUNT: i64 = 6;
-    let lower = percentile_i32(values, 0.05).and_then(floor_i64)?;
-    let upper = percentile_i32(values, 0.95).and_then(ceil_i64)?;
-    let width = ((upper - lower).max(1) + 5) / 6;
-    let bins = (0..BIN_COUNT)
-        .map(|index| {
-            let from = lower + index * width;
-            HistogramBin {
-                lower_inclusive: from,
-                upper_exclusive: (index < BIN_COUNT - 1).then_some(from + width),
-            }
-        })
-        .collect();
-    Some(bins)
 }
 
 fn partition_histogram_bins(
@@ -256,8 +242,8 @@ fn partition_histogram_bins(
         return None;
     }
     let minimum = values.iter().min().copied().map(i64::from)?;
-    let lower = percentile_i32(values, 0.05).and_then(floor_i64)?;
-    let upper = percentile_i32(values, 0.95).and_then(ceil_i64)?;
+    let lower = percentile_i32(values, 5).and_then(floor_i64)?;
+    let upper = percentile_i32(values, 95).and_then(ceil_i64)?;
     let span = (upper - lower).max(0);
     let bin_count = maximum_bin_count.min(span.checked_add(1)?).max(1);
     let bins = (0..bin_count)
@@ -285,9 +271,11 @@ const fn histogram_cut(lower: i64, span: i64, index: i64, bin_count: i64) -> i64
     lower + (span * index + bin_count - 1) / bin_count
 }
 
-fn bins_with_isolated_zero(bins: Vec<HistogramBin>, nonzero_values: &[i32]) -> Vec<HistogramBin> {
-    let has_negative = nonzero_values.iter().any(|candidate| *candidate < 0);
-    let has_positive = nonzero_values.iter().any(|candidate| *candidate > 0);
+fn bins_with_isolated_zero(
+    bins: Vec<HistogramBin>,
+    has_negative: bool,
+    has_positive: bool,
+) -> Vec<HistogramBin> {
     let mut negative = Vec::with_capacity(bins.len());
     let mut positive = Vec::with_capacity(bins.len());
     for bin in bins {

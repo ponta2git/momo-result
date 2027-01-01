@@ -89,18 +89,23 @@ fn hand_example() -> Vec<PlayerMatchInput> {
     ])
 }
 
-fn gap_of(gap: &ExpectedRankGap<'_>, member: &str, match_index: usize) -> Option<f64> {
+fn evidence_for<'a>(gap: &'a ExpectedRankGap<'a>, member: &str) -> &'a PlayerEvidence<'a> {
     gap.evidence
         .iter()
-        .find(|player| player.member_id == member)?
+        .find(|player| player.member_id == member)
+        .unwrap_or_else(|| panic!("evidence exists for {member}"))
+}
+
+fn order(rows: &[EvidenceRow<'_>]) -> Vec<usize> {
+    rows.iter().map(|row| row.match_index).collect()
+}
+
+fn gap_of(gap: &ExpectedRankGap<'_>, member: &str, match_index: usize) -> Option<f64> {
+    let player = evidence_for(gap, member);
+    player
         .above
         .iter()
-        .chain(
-            &gap.evidence
-                .iter()
-                .find(|player| player.member_id == member)?
-                .below,
-        )
+        .chain(&player.below)
         .find(|row| row.match_index == match_index)
         .map(|row| row.cell.gap)
 }
@@ -153,14 +158,7 @@ fn the_hand_example_yields_the_layer_average_and_zero_sum_gaps() {
 fn evidence_orders_larger_gaps_first_and_newer_matches_on_ties() {
     let owned = hand_example();
     let gap = analyze_rows(&owned);
-    let evidence = |member: &str| {
-        gap.evidence
-            .iter()
-            .find(|player| player.member_id == member)
-            .unwrap_or_else(|| panic!("evidence exists for {member}"))
-    };
-    let order =
-        |rows: &[EvidenceRow<'_>]| rows.iter().map(|row| row.match_index).collect::<Vec<_>>();
+    let evidence = |member| evidence_for(&gap, member);
     assert_eq!(
         order(&evidence("a").above),
         vec![3, 4, 2, 1],
@@ -185,6 +183,124 @@ fn evidence_orders_larger_gaps_first_and_newer_matches_on_ties() {
 }
 
 #[test]
+fn equal_fractional_gaps_keep_newest_five_across_different_layer_sizes() {
+    // A's older and newer layers average 7/3 and 8/6, B's average 8/3 and 10/6.
+    // Each has six equal gaps of +1/3 (A) or -1/3 (B) competing for five spots.
+    let game = |a, b, c, destination| {
+        [
+            (a, 400, destination, 0),
+            (b, 300, destination, 0),
+            (c, 200, destination, 0),
+            (4, 100, destination, 0),
+        ]
+    };
+    let older = game(2, 3, 1, 0);
+    let newer = game(1, 2, 3, 1);
+    let owned = rows(&[
+        older,
+        older,
+        game(3, 2, 1, 0),
+        newer,
+        newer,
+        newer,
+        newer,
+        game(2, 1, 3, 1),
+        game(2, 1, 3, 1),
+    ]);
+    let gap = analyze_rows(&owned);
+    let above = evidence_for(&gap, "a");
+    let below = evidence_for(&gap, "b");
+    assert_eq!((above.above_count, below.below_count), (6, 6));
+    for (selected, expected) in [(&above.above, 1.0_f64 / 3.0), (&below.below, -1.0 / 3.0)] {
+        assert_eq!(order(selected), [7, 6, 5, 4, 2]);
+        for row in selected {
+            assert_eq!(row.cell.gap.to_bits(), expected.to_bits());
+        }
+    }
+}
+
+#[test]
+fn a_zero_first_half_cannot_turn_a_hint_into_a_trend() {
+    // In the first twelve games the revenue leaders average 4/3 and the runners-up 2.
+    // A's gaps are +1/3, -1, +1/3, +1/3 and eight zeroes. Only the second half is negative.
+    let game = |results: [(i32, i32); PLAYER_COUNT], destination| {
+        results.map(|(rank, revenue)| (rank, revenue, destination, 0))
+    };
+    let up = game([(1, 400), (2, 300), (3, 200), (4, 100)], 0);
+    let down = game([(3, 300), (2, 400), (1, 200), (4, 100)], 0);
+    let mut games = vec![up, down, up, up];
+    games.extend([game([(4, 100), (2, 400), (1, 300), (3, 200)], 0); 2]);
+    games.push(game([(4, 100), (2, 400), (3, 300), (1, 200)], 0));
+    games.extend([game([(4, 100), (1, 400), (2, 300), (3, 200)], 0); 5]);
+    games.extend([game([(4, 100), (1, 100), (2, 100), (3, 100)], 1); 12]);
+    let owned = rows(&games);
+    let gap = analyze_rows(&owned);
+    let summary = &gap
+        .players
+        .iter()
+        .find(|player| player.member_id == "a")
+        .unwrap_or_else(|| panic!("player A exists"))
+        .summary;
+    assert_eq!(summary.reported_signal(), Some(Signal::Hint));
+}
+
+#[test]
+fn both_halves_must_clear_the_zero_tolerance_in_the_same_direction() {
+    for sign in [-1.0, 1.0] {
+        let direction = Some(sign);
+        let boundary = Some(sign * TIE_TOLERANCE);
+        let outside = Some(sign * TIE_TOLERANCE.next_up());
+        for other in [None, Some(0.0), boundary, Some(-sign)] {
+            assert!(
+                !same_gap_direction([direction, other]),
+                "neutral or opposite second half"
+            );
+            assert!(
+                !same_gap_direction([other, direction]),
+                "neutral or opposite first half"
+            );
+        }
+        assert!(
+            same_gap_direction([direction, outside]),
+            "small second-half signal"
+        );
+        assert!(
+            same_gap_direction([outside, direction]),
+            "small first-half signal"
+        );
+    }
+}
+
+#[test]
+fn revenue_share_divides_by_signed_totals_and_splits_only_zero_equally() {
+    for ([a, b, c, d], expected) in [
+        ([-10, -20, -30, -40], [0.1, 0.2, 0.3, 0.4]),
+        ([100, -100, 0, 0], [0.25; 4]),
+        (
+            [i32::MIN, i32::MAX, 0, 0],
+            [2_147_483_648.0, -2_147_483_647.0, 0.0, 0.0],
+        ),
+        (
+            [i32::MIN, i32::MAX, 2, 0],
+            [-2_147_483_648.0, 2_147_483_647.0, 2.0, 0.0],
+        ),
+    ] {
+        let owned = rows(&[[(1, a, 0, 0), (2, b, 0, 0), (3, c, 0, 0), (4, d, 0, 0)]]);
+        let cells = build_match(
+            &owned.iter().collect::<Vec<_>>(),
+            &members(),
+            &CountLevels::from_rows(&owned),
+        )
+        .unwrap_or_else(|| panic!("valid signed revenue fixture"));
+        // Also check the canonical sign of a zero numerator divided by a negative total.
+        assert_eq!(
+            cells.map(|cell| cell.revenue_share.to_bits()),
+            expected.map(f64::to_bits)
+        );
+    }
+}
+
+#[test]
 fn evidence_keeps_full_side_counts_but_only_the_largest_five_results() {
     let original = hand_example();
     let owned = (0..4)
@@ -196,14 +312,7 @@ fn evidence_keeps_full_side_counts_but_only_the_largest_five_results() {
         })
         .collect::<Vec<_>>();
     let gap = analyze_rows(&owned);
-    let evidence = |member| {
-        gap.evidence
-            .iter()
-            .find(|player| player.member_id == member)
-            .unwrap_or_else(|| panic!("player evidence"))
-    };
-    let order =
-        |rows: &[EvidenceRow<'_>]| rows.iter().map(|row| row.match_index).collect::<Vec<_>>();
+    let evidence = |member| evidence_for(&gap, member);
     assert_eq!(evidence("a").above_count, 16);
     assert_eq!(order(&evidence("a").above), vec![15, 11, 7, 3, 16]);
     assert_eq!(evidence("c").below_count, 16);

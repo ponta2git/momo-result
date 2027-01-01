@@ -90,6 +90,13 @@ fn topical_samples_have_support_and_counterexamples_for_every_allowed_choice() -
                 assert_eq!(f.input.get("parts"), Some(&json!([2.25, -0.75])));
             }
             let reading = render(&p, id, "branch")?;
+            let observation = prose(&reading.answer, "observation")?;
+            assert!(observation.contains("提案に残った指標は"));
+            assert!(observation.contains(if shop {
+                "平均停車回数の差が逆転しなかった"
+            } else {
+                "本人の平均が相手の平均より大きく変わった"
+            }));
             let examples = reading
                 .citations
                 .first()
@@ -316,7 +323,19 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
     let prior = render(before, "H5", "branch")?;
     let stable = render(after, "H5", "branch")?;
     assert_eq!(prior.answer.get("status"), Some(&json!("proposal")));
-    assert_eq!(prior.answer, stable.answer);
+    let mut expected = prior.answer;
+    if index == 2 {
+        // Only this player's final pool acquires a second metric.
+        let old = prose(&expected, "observation")?;
+        let intro = "開催ごとの安定性も確かめた結果、提案に残った指標はマイナス駅停車回数だけです。次戦では、";
+        assert!(old.contains(intro));
+        let revised = old.replace(
+            intro,
+            "別の比較ではほかの指標も候補ですが、今回はマイナス駅停車回数を手掛かりに、",
+        );
+        *expected.get_mut("observation").ok_or("observation")? = json!(revised);
+    }
+    assert_eq!(expected, stable.answer);
     assert_eq!(prior.citations, stable.citations);
     let response = json!({"ref":"N-S/reach-property","presentation":"branch"});
     assert!(
@@ -328,8 +347,8 @@ pub(super) fn s10_readings(before: &Prepared, after: &Prepared, index: usize) ->
         let reading = proposal(after, "N-S")?;
         assert!(prose(&reading, "observation")?.contains("目的地に着かなかった試合"));
         assert!(prose(&reading, "check")?.contains("目的地に着かなかった試合"));
-        assert_ne!(prior.answer.get("reasoning"), reading.get("reasoning"));
-        assert_ne!(prior.answer.get("actions"), reading.get("actions"));
+        assert_ne!(expected.get("reasoning"), reading.get("reasoning"));
+        assert_ne!(expected.get("actions"), reading.get("actions"));
         assert!(!prose(&reading, "observation")?.contains("ほかの3人"));
         assert!(!reading.to_string().contains("乙"));
     } else {
@@ -402,12 +421,108 @@ fn invalid_layout_cannot_drop_a_move_or_overwrite_its_condition() -> Test {
             assert!(!prose(second, "concession")?.contains("最後のカード"));
         } else {
             assert!(why.contains("最終手番") && why.contains("追加収益") && why.contains("決算後"));
-            assert!(why.contains("同じ物件") && why.contains("先着"));
+            assert!(why.contains("同じ物件") && why.contains("駅全体"));
+            assert!(!why.contains("旧目的地"));
             assert!(prose(first, "choose")?.contains("移動カードの予算"));
             assert!(prose(second, "choose")?.contains("購入資金を残し"));
             assert!(prose(first, "when")?.contains("独占を待つ利点がない"));
             assert!(prose(first, "switch")?.contains("独占"));
             assert!(prose(&single, "alternative")?.contains("手持ちだけで届く"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn figure_keeps_only_pairs_and_observed_ranks_in_the_cited_condition() -> Test {
+    let mut data = fixture(8, 4);
+    for row in &mut data.player_matches {
+        if row.member_id == "member-0" {
+            row.incidents.destination = i32::from(row.rank == 1);
+            row.incidents.minus_station = i32::from(row.rank == 3);
+            row.incidents.card_shop = i32::from(row.rank == 4);
+            row.revenue_man_yen = match row.rank {
+                2 => 400,
+                3 => 100,
+                _ => 0,
+            };
+        } else if row.member_id == "member-1" && row.rank == 3 {
+            // Tie the subject for first in revenue when the subject finishes second.
+            row.revenue_man_yen = 400;
+        }
+    }
+    let p = player(&data, 0)?;
+    let reading = render(&p, "H2", "single")?;
+    let citation = reading.citations.first().ok_or("citation")?;
+    assert_eq!(
+        citation.get("figure"),
+        Some(&json!({
+            "metrics":[
+                {"metric":"R","decision":"selected","favorable":128,"tied":0,"unfavorable":0},
+                {"metric":"M","decision":"weaker","favorable":64,"tied":64,"unfavorable":0},
+                {"metric":"S","decision":"non_positive","favorable":0,"tied":64,"unfavorable":64}
+            ],
+            "revenueRanks":[
+                {"rank":1.5,"counts":[0,8,0,0]},
+                {"rank":2.5,"counts":[0,0,8,0]},
+                {"rank":4.0,"counts":[0,0,0,8]}
+            ]
+        }))
+    );
+    let outbound = serde_json::to_string(p.request())?;
+    for key in ["figure", "revenueRanks", "favorable", "unfavorable"] {
+        assert!(!outbound.contains(&format!("\"{key}\"")));
+    }
+    for (id, source) in &p.sources {
+        if !id.starts_with('H') || source.usage != EvidenceUse::Action {
+            assert!(source.citation.get("figure").is_none(), "{id}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn figure_requires_full_sample_and_omits_ranks_for_other_metrics() -> Test {
+    for (first, last) in [(3, 4), (3, 5), (2, 6)] {
+        let mut data = fixture(6, 4);
+        for row in &mut data.player_matches {
+            if row.member_id == "member-0" {
+                let event = row
+                    .held_event_id
+                    .strip_prefix("event-")
+                    .ok_or("event")?
+                    .parse::<i32>()?;
+                let included = (row.rank == 2 && event < first) || (row.rank == 4 && event < last);
+                row.incidents.destination = i32::from(!included);
+                row.incidents.card_station = i32::from(row.rank != 4);
+                row.incidents.card_shop = i32::from(row.rank == 2);
+            }
+        }
+        let p = player(&data, 0)?;
+        let h2 = source(&p, "H2")?;
+        assert_eq!(h2.input.get("counts"), Some(&json!([first, last])));
+        assert_eq!(
+            h2.usage == EvidenceUse::Action,
+            first >= 3,
+            "{first} vs {last}"
+        );
+        assert_eq!(h2.related.is_some(), (first, last) == (3, 5));
+        if (first, last) == (3, 5) {
+            let answer = render(&p, "H2", "single")?.answer;
+            assert!(
+                prose(&answer, "observation")?
+                    .contains("カード駅に停車したのは入賞した3戦中3戦、下位の5戦中0戦")
+            );
+            assert_eq!(
+                h2.citation.pointer("/figure/revenueRanks"),
+                Some(&json!([]))
+            );
+            assert_eq!(
+                h2.citation.pointer("/figure/metrics/2/favorable"),
+                Some(&json!(15))
+            );
+        } else {
+            assert!(h2.citation.get("figure").is_none());
         }
     }
     Ok(())
@@ -432,6 +547,19 @@ fn revenue_without_arriving_cannot_be_explained_by_a_first_arrival_reward() -> T
     let answer = render(&p, "H2", "branch")?.answer;
     assert!(prose(&answer, "observation")?.contains("目的地に着かなかった試合"));
     assert!(prose(&answer, "alternative")?.contains("手札"));
+    let why = prose(&answer, "reasoning")?;
+    assert!(why.contains("カード代を引き") && why.contains("品ぞろえ"));
+    assert!(!why.contains("独占") && !why.contains("旧目的地"));
+    let own = p
+        .validate(
+            p.binding(),
+            &json!({"ref":"H2/r-place","presentation":"branch"}),
+        )
+        .map_err(|e| format!("{e:?}"))?
+        .answer;
+    let other = prose(&own, "reasoning")?;
+    assert!(other.contains("駅全体") && !other.contains("品ぞろえ"));
+    assert_eq!(answer.get("observation"), own.get("observation"));
     for key in ["mechanism", "alternative"] {
         assert!(!prose(&answer, key)?.contains("援助金"), "{key}");
     }
@@ -450,6 +578,7 @@ fn another_player_in_range_neither_guarantees_a_race_nor_sets_our_deadline() -> 
     let spend = branch.pointer("/actions/0").ok_or("spend")?;
     let save = branch.pointer("/actions/1").ok_or("save")?;
     let why = prose(&branch, "reasoning")?;
+    assert!(why.contains("ぴったり") && why.contains("回り込める"));
     assert!(why.contains("手札でも間に合わない") && why.contains("最終手番"));
     let race = prose(spend, "switch")?;
     assert!(race.contains("自分も") && race.contains("間に合わない"));
@@ -505,7 +634,8 @@ fn arrival_does_not_always_justify_paying_for_a_shortcut() -> Test {
     assert!(!switch.contains("収益が減って"));
     let single = render(&p, "H7", "single")?.answer;
     assert_eq!(single.pointer("/actions/0"), Some(avoid));
-    assert!(prose(&single, "reasoning")?.contains("下位"));
+    let why = prose(&single, "reasoning")?;
+    assert!(why.contains("下位") && why.contains("夏より冬") && why.contains("止まると支出"));
     assert!(prose(&branch, "check")?.contains("到着しなかった試合"));
     assert!(prose(&branch, "reasoning")?.contains("旧目的地は追いません"));
     Ok(())
@@ -555,6 +685,10 @@ fn same_metric_can_lead_to_different_questions_without_changing_the_proof() -> T
     let place = play("H2/r-place")?;
     let rival = play("Y-R/r-rival")?;
     assert_eq!(win.citations, place.citations);
+    let body = prose(&win.answer, "observation")?;
+    assert_eq!(body, prose(&place.answer, "observation")?);
+    assert!(body.contains("物件収益順位を手掛かりに") || body.contains("物件収益順位だけです"));
+    assert!(body.contains("マイナス駅停車回数") && body.contains("カード売り場停車回数"));
     assert_ne!(rival.citations, place.citations);
     assert_eq!(win.answer.get("check"), place.answer.get("check"));
     assert_ne!(rival.answer.get("check"), place.answer.get("check"));
@@ -610,5 +744,73 @@ fn the_turn_to_watch_follows_the_condition_not_the_players_identity() -> Test {
                 .is_some_and(|s| s.contains(&turn))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn only_the_selected_split_is_rendered_and_only_totals_are_sent() -> Test {
+    let mut input = topical(true);
+    let baseline = player(&input, 0)?;
+    assert!(source(&baseline, "N-S")?.related.is_none());
+    for row in &mut input.player_matches {
+        // Repeat stops in one game, and give every peer stops in every game.
+        row.incidents.card_station = if row.member_id != "member-0" || row.match_no_in_event == 1 {
+            3
+        } else {
+            0
+        };
+    }
+    let p = player(&input, 0)?;
+    for key in ["choices", "priority"] {
+        assert_eq!(baseline.request.input.get(key), p.request.input.get(key));
+    }
+    assert!(
+        p.request
+            .input
+            .pointer("/evidence/N-S/facts/related")
+            .is_none()
+    );
+    assert_eq!(
+        p.request.input.pointer("/evidence/P-S/facts/related"),
+        Some(&json!(["カード駅に停車", 8, 32]))
+    );
+    let answer = proposal(&p, "N-S")?;
+    let text = prose(&answer, "observation")?;
+    assert!(text.contains("カード駅に停車したのは入賞した16戦中8戦、下位の16戦中0戦"));
+    assert_eq!(text.matches("カード駅に停車したのは").count(), 1);
+    assert!(
+        p.sources
+            .values()
+            .filter(|s| s.usage != EvidenceUse::Action)
+            .all(|s| s.related.is_none() && s.input.get("related").is_none())
+    );
+    for row in &mut input.player_matches {
+        row.incidents.card_station = 1;
+    }
+    let constant = player(&input, 0)?;
+    assert_eq!(proposal(&constant, "N-S")?, proposal(&baseline, "N-S")?);
+    assert!(source(&constant, "N-S")?.related.is_none());
+    Ok(())
+}
+
+#[test]
+fn equal_related_frequencies_are_not_an_extra_vote_for_a_paired_claim() -> Test {
+    let mut input = topical(false);
+    for row in &mut input.player_matches {
+        row.incidents.card_shop =
+            i32::from(row.member_id == "member-0" && row.match_no_in_event <= 2);
+    }
+    let p = player(&input, 0)?;
+    let answer = render(&p, "X-R", "single")?.answer;
+    assert!(
+        prose(&answer, "observation")?
+            .contains("カード売り場に停車したのは相手より上位の16戦中8戦、相手より下位の16戦中8戦")
+    );
+    assert!(
+        p.request
+            .input
+            .pointer("/evidence/X-R/facts/related")
+            .is_none()
+    );
     Ok(())
 }

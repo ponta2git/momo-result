@@ -9,6 +9,7 @@ import type {
   SeriesInsightControlsRequest,
   SeriesInsightRequest,
 } from "@/shared/api/seriesInsightAdmin";
+import { ToastHost } from "@/shared/ui/feedback/ToastHost";
 import { AppMotionProvider } from "@/shared/ui/motion/AppMotionProvider";
 import { setDevUser, testDevUserAccountId } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
@@ -39,6 +40,7 @@ function renderAdmin(role: "admin" | "operator" = "admin") {
           <OperationsRoute>
             <SeriesAnalysisAdminPage />
           </OperationsRoute>
+          <ToastHost />
         </AppMotionProvider>
       ),
     },
@@ -114,6 +116,20 @@ describe("AI insight administration", () => {
     expect(commands).toEqual([confirmed, confirmed]);
   });
 
+  it("makes the full cost and stopped reading clear even when filling missing results", async () => {
+    const data = readState();
+    data.reusable = 0;
+    data.fill = { ...data.rebuild, quote: "all-missing" };
+    data.controls.readingEnabled = false;
+    const user = renderAdmin("operator");
+    await user.click(await screen.findByRole("button", { name: generation }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("全6条件 × 4人分（全24件）が費用の対象");
+    expect(dialog).toHaveTextContent("表示を再開するまで読めません");
+    expect(dialog).toHaveTextContent("3.36米ドル");
+    expect(within(dialog).getByRole("button", { name: "全24件を生成する" })).toBeEnabled();
+  });
+
   it("blocks another fill immediately after acceptance and until the batch finishes", async () => {
     const data = readState();
     const batch = data.latestBatch;
@@ -141,8 +157,11 @@ describe("AI insight administration", () => {
     data.pendingRequests = 0;
     data.latestRequestStatus = "attached";
     batch.status = "preparing";
-    await user.click(refresh);
+    await user.click(screen.getByRole("button", { name: "状態を更新" }));
     expect(await screen.findByText(/準備中（全24件）/u)).toBeVisible();
+    expect(screen.getByRole("region", { name: regionName })).not.toHaveTextContent(
+      "考察の生成を受け付けました",
+    );
     expect(review).toBeDisabled();
     batch.status = "running";
     batch.inProgress = 1;
@@ -194,6 +213,7 @@ describe("AI insight administration", () => {
     expect(screen.getByRole("button", { name: generation })).toBeDisabled();
     await user.click(screen.getByRole("radio", { name: "不足分だけ生成する" }));
     await user.click(screen.getByRole("button", { name: generation }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("2件を有料で生成します");
     await user.click(screen.getByRole("button", { name: "不足分2件を生成する" }));
     expect(await screen.findByText(/考察の生成を受け付けました/u)).toBeVisible();
     expect(commands).toEqual([

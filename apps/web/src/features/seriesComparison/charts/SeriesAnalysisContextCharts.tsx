@@ -11,14 +11,17 @@ import {
   MatrixCell,
   MatrixColumnHeader,
   MatrixRowHeader,
+  MatrixUnavailableCell,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
   cardShopKindLabel,
-  formatDecimal,
+  formatRankDistance,
   formatManYen,
   formatPercent,
+  formatRank,
   rankSpreadLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
+import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
 import type { RelativeIntensity, SeriesComparisonAggregate } from "@/shared/api/seriesAnalysis";
 import { MemberSequenceLabel } from "@/shared/matches/MemberSequenceLabel";
 import { PlayOrderMark } from "@/shared/matches/PlayOrderMark";
@@ -40,7 +43,7 @@ export function PlayOrderMatrix({
     <AnalysisMatrix ariaLabel="番手別成績" className="min-w-[42rem] table-fixed">
       <thead>
         <tr>
-          <MatrixAxisHeader className="w-32" columnLabel="番手" rowLabel="プレーヤー" />
+          <MatrixAxisHeader className="w-28 sm:w-32" columnLabel="番手" rowLabel="プレーヤー" />
           {PLAY_ORDERS.map((playOrder) => (
             <MatrixColumnHeader key={playOrder}>
               <PlayOrderMark align="center" playOrder={playOrder} />
@@ -60,20 +63,18 @@ export function PlayOrderMatrix({
                 </MemberSequenceLabel>
                 <span className={cn(contentText.supporting, "mt-1 block tabular-nums")}>
                   {rankSpreadLabel(entry.signal)}
-                  {entry.spread === null ? null : `（${formatDecimal(entry.spread)}位）`}
+                  {entry.spread === null ? null : `（${formatRankDistance(entry.spread)}）`}
                 </span>
               </MatrixRowHeader>
               {PLAY_ORDERS.map((playOrder) => {
                 const cell = cellByPlayOrder.get(playOrder);
                 if (!cell || cell.qualityStatus === "no_target") {
                   return (
-                    <MatrixCell
-                      aria-label={`${entry.displayName}、${playOrder}番手、対象なし`}
-                      className="rounded-xs border border-border bg-surface px-2 py-2 text-center"
+                    <MatrixUnavailableCell
+                      label={`${entry.displayName}、${playOrder}番手`}
+                      missing={!cell}
                       key={playOrder}
-                    >
-                      —
-                    </MatrixCell>
+                    />
                   );
                 }
                 const focused = focusedItemIds.includes(cell.itemId);
@@ -84,11 +85,11 @@ export function PlayOrderMatrix({
                   targetCount: cell.targetCount,
                   worstPlayOrder: showExtremes ? entry.worstPlayOrder : null,
                 });
-                const average =
-                  cell.rankAverage === null ? "—" : `${formatDecimal(cell.rankAverage)}位`;
+                const average = formatRank(cell.rankAverage);
+                const podium = `入賞率${formatPercent(cell.podiumRate)}`;
                 return (
                   <MatrixCell
-                    aria-label={`${entry.displayName}、${cell.playOrder}番手、平均${average}、${cell.targetCount}戦${cell.qualityStatus === "reference" ? "、参考値" : ""}${presentation.label ? `、${presentation.label}` : ""}${focused ? "、この試合" : ""}`}
+                    aria-label={`${entry.displayName}、${cell.playOrder}番手、平均${average}、${cell.targetCount}戦、${podium}${cell.qualityStatus === "reference" ? "、参考値" : ""}${presentation.label ? `、${presentation.label}` : ""}${focused ? "、この試合" : ""}`}
                     className={cn(
                       "rounded-xs border px-2 py-2 text-center",
                       focused && focusedMetricRingClass,
@@ -101,7 +102,7 @@ export function PlayOrderMatrix({
                       {average}
                     </strong>
                     <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
-                      {cell.targetCount}戦・入賞{formatPercent(cell.podiumRate)}
+                      {cell.targetCount}戦・{podium}
                     </p>
                     {cell.qualityStatus === "reference" ? (
                       <p className={contentText.supporting}>参考値</p>
@@ -204,8 +205,10 @@ export function CardShopDestinationQuadrants({
               </MemberSequenceLabel>
             </h3>
             <span className={cn(contentText.supporting, "tabular-nums")}>
-              売り場あり {entry.cardShopMatchCount}/{entry.denominator}戦・目的地なし
-              {formatPercent(entry.cardShopWithoutDestinationRate)}
+              売り場あり {entry.cardShopMatchCount}/{entry.denominator}戦
+              {entry.cardShopMatchCount > 0
+                ? `・うち目的地なし ${entry.cardShopWithoutDestinationCount}戦（${formatPercent(entry.cardShopWithoutDestinationRate)}）`
+                : null}
             </span>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -220,9 +223,10 @@ export function CardShopDestinationQuadrants({
                   data-focused-metric={focused ? "true" : undefined}
                   key={quadrant.itemId}
                 >
-                  <h4 className={contentText.heading}>
+                  <h4 className={cn(contentText.heading, "flex flex-wrap items-center gap-2")}>
                     {cardShopKindLabel(quadrant.kind)}
                     {focused ? "・この試合" : ""}
+                    <SeriesAnalysisQualityAdvisory status={quadrant.qualityStatus} />
                   </h4>
                   <FactList
                     ariaLabel={`${entry.displayName}の${cardShopKindLabel(quadrant.kind)}`}
@@ -231,7 +235,7 @@ export function CardShopDestinationQuadrants({
                       {
                         id: "average-rank",
                         label: "平均順位",
-                        value: `${formatDecimal(quadrant.averageRank)}位`,
+                        value: formatRank(quadrant.averageRank),
                       },
                       { id: "win-rate", label: "勝率", value: formatPercent(quadrant.winRate) },
                       {

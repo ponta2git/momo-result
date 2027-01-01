@@ -10,9 +10,10 @@ import {
   MatrixCell,
   MatrixColumnHeader,
   MatrixRowHeader,
+  MatrixUnavailableCell,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
-  formatDecimal,
+  formatRankAdvantage,
   formatPercent,
   headToHeadSignalLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
@@ -92,10 +93,10 @@ export function RankDistributionBars({
                 ))}
               </div>
               <div className={cn(contentText.supporting, "tabular-nums sm:text-right")}>
-                {entry?.total ?? 0}戦
+                {entry ? `${entry.total}戦` : "データなし"}
               </div>
               <p className={cn(contentText.body, "tabular-nums sm:col-start-2 sm:col-end-4")}>
-                {rankCountSummary(entry?.cells ?? [], focusedItemIds)}
+                {entry ? rankCountSummary(entry.cells, focusedItemIds) : null}
               </p>
             </div>
           );
@@ -135,12 +136,13 @@ export function CrownShareBars({
   return (
     <div className="grid gap-2">
       <div
-        aria-label={`平均順位首位に残った比率。${chartLabel}`}
+        aria-label={`首位と推定された割合。${chartLabel}`}
         className={compositionBarClass}
         role="img"
       >
         {players.map((player, playerIndex) => {
-          const share = shareByMemberId.get(player.memberId) ?? 0;
+          const share = shareByMemberId.get(player.memberId);
+          if (share === undefined) return null;
           return (
             <span
               aria-hidden="true"
@@ -192,7 +194,7 @@ export function HeadToHeadMatrix({
     <AnalysisMatrix ariaLabel="直接対決" className="min-w-[42rem] table-fixed">
       <thead>
         <tr>
-          <MatrixAxisHeader className="w-36" columnLabel="相手" rowLabel="本人" />
+          <MatrixAxisHeader className="w-28 sm:w-36" columnLabel="相手" rowLabel="本人" />
           {players.map((player) => (
             <MatrixColumnHeader key={player.memberId}>
               <span className="flex justify-center">
@@ -218,42 +220,46 @@ export function HeadToHeadMatrix({
                   candidate.subjectMemberId === subject.memberId &&
                   candidate.opponentMemberId === opponent.memberId,
               );
-              const self = subject.memberId === opponent.memberId;
+              if (subject.memberId === opponent.memberId) {
+                return (
+                  <MatrixCell
+                    aria-label={`${subject.displayName}本人`}
+                    className={cn(
+                      contentText.supporting,
+                      "h-20 rounded-xs border border-border bg-surface-subtle text-center",
+                    )}
+                    key={opponent.memberId}
+                  >
+                    —
+                  </MatrixCell>
+                );
+              }
+              const label = `${subject.displayName}対${opponent.displayName}`;
+              if (!entry || entry.matchCount === 0) {
+                return (
+                  <MatrixUnavailableCell label={label} missing={!entry} key={opponent.memberId} />
+                );
+              }
               const record = headToHeadRecord(entry);
+              const average =
+                entry.averageRankDiff === null ? "—" : formatRankAdvantage(entry.averageRankDiff);
+              const rate = formatPercent(entry.betterRankRate);
+              const signal = headToHeadSignalLabel(entry.signal);
               return (
                 <MatrixCell
-                  aria-label={
-                    self
-                      ? `${subject.displayName}本人`
-                      : `${subject.displayName}対${opponent.displayName}、上位率${formatPercent(entry?.betterRankRate)}、${headToHeadSignalLabel(entry?.signal)}、${record}、平均順位差${formatDecimal(entry?.averageRankDiff)}`
-                  }
+                  aria-label={`${label}、上位率${rate}、${signal}、${record}、平均順位は${average}`}
                   className="h-20 rounded-xs border px-2 py-2 text-center"
                   key={opponent.memberId}
-                  style={
-                    self
-                      ? {
-                          backgroundColor: "var(--color-surface-subtle)",
-                          borderColor: "var(--color-border)",
-                        }
-                      : headToHeadCellStyle(entry?.signal, entry?.relativeIntensity ?? "none")
-                  }
+                  style={headToHeadCellStyle(entry.signal, entry.relativeIntensity)}
                 >
-                  {self ? (
-                    <span className={contentText.supporting}>—</span>
-                  ) : (
-                    <>
-                      <strong className={cn(contentText.compactPrimary, "tabular-nums")}>
-                        {formatPercent(entry?.betterRankRate)}
-                      </strong>
-                      <p className={cn(contentText.body, "mt-0.5")}>
-                        {headToHeadSignalLabel(entry?.signal)}
-                      </p>
-                      <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
-                        {record}
-                        <span className="block">順位差{formatDecimal(entry?.averageRankDiff)}</span>
-                      </p>
-                    </>
-                  )}
+                  <strong className={cn(contentText.compactPrimary, "tabular-nums")}>{rate}</strong>
+                  <p className={cn(contentText.body, "mt-0.5")}>{signal}</p>
+                  <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
+                    {record}
+                    <span className="block">
+                      平均順位は<span className="inline-block">{average}</span>
+                    </span>
+                  </p>
                 </MatrixCell>
               );
             })}
@@ -265,9 +271,8 @@ export function HeadToHeadMatrix({
 }
 
 function headToHeadRecord(
-  entry: SeriesComparisonAggregate["headToHead"]["entries"][number] | undefined,
+  entry: SeriesComparisonAggregate["headToHead"]["entries"][number],
 ): string {
-  if (!entry || entry.matchCount === 0) return "—";
   const wins = entry.betterRankCount;
   const losses = entry.matchCount - wins;
   const record = `${wins}勝${losses}敗`;

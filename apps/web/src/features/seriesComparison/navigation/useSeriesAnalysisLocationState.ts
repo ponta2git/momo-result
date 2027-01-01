@@ -72,6 +72,7 @@ export function useSeriesAnalysisLocationState({
   const [normalization, setNormalization] = useState<{
     source: string;
     message: string | undefined;
+    focusMessage?: string | undefined;
     replacement?: string;
   }>();
   const href = `${location.pathname}${location.search}${location.hash}`;
@@ -91,6 +92,7 @@ export function useSeriesAnalysisLocationState({
       setNormalization({
         source: location.key,
         message: inherited ? normalization.message : undefined,
+        focusMessage: inherited ? normalization.focusMessage : undefined,
       });
     }
   }
@@ -126,7 +128,7 @@ export function useSeriesAnalysisLocationState({
   const commitSelectionChange = useCallback(
     (
       change: SeriesAnalysisSelectionChange,
-      updateOptions: { replace?: boolean; displayHash?: string } = {},
+      updateOptions: { replace?: boolean; displayHash?: string; focusMessage?: string } = {},
     ) => {
       const previous = pendingNavigation.current;
       const inFlight =
@@ -138,7 +140,16 @@ export function useSeriesAnalysisLocationState({
       const hash = updateOptions.displayHash ?? inFlight?.hash ?? location.hash;
       const target = `${location.pathname}?${params.toString()}${hash}`;
       pendingNavigation.current = { sourceKey: location.key, target, selection: normalized, hash };
-      setNormalization({ source: location.key, message: undefined });
+      setNormalization((previousNotice) =>
+        updateOptions.focusMessage
+          ? {
+              source: location.key,
+              replacement: params.toString(),
+              message: previousNotice?.message,
+              focusMessage: updateOptions.focusMessage,
+            }
+          : { source: location.key, message: undefined },
+      );
       operation.current += 1;
       setDisplayIntent(
         updateOptions.displayHash
@@ -224,6 +235,20 @@ export function useSeriesAnalysisLocationState({
     () => commitSelectionChange({ kind: "focus", matchId: undefined }),
     [commitSelectionChange],
   );
+  const excludeFocusedMatch = useCallback(
+    (matchId: string, focusMessage: string) => {
+      // Only act on a settled URL. An old response cannot undo a selection in flight.
+      if (
+        !canonicalizationEnabled ||
+        normalizedSelection.focusMatchId !== matchId ||
+        pendingNavigation.current ||
+        searchParams.toString() !== buildSeriesAnalysisSearchParams(normalizedSelection).toString()
+      )
+        return;
+      commitSelectionChange({ kind: "focus", matchId: undefined }, { focusMessage });
+    },
+    [canonicalizationEnabled, commitSelectionChange, normalizedSelection, searchParams],
+  );
   const clearScope = useCallback(
     () => commitSelectionChange({ kind: "clearScope" }, { replace: false }),
     [commitSelectionChange],
@@ -246,6 +271,7 @@ export function useSeriesAnalysisLocationState({
     actions: {
       clearFocusedMatch,
       clearScope,
+      excludeFocusedMatch,
       focusMatch,
       updateGameTitle,
       updateMapMasterId,
@@ -260,6 +286,10 @@ export function useSeriesAnalysisLocationState({
     activeView: selection.view ?? defaultSeriesAnalysisView,
     deferredSelection,
     displayIntent,
+    focusNotice:
+      normalization?.source === location.key && !normalization.replacement
+        ? normalization.focusMessage
+        : undefined,
     normalizationNotice: normalization?.message,
     selection,
   };

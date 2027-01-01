@@ -1,16 +1,39 @@
 import {
+  compareRationals,
   formatRational,
   rational,
-  rationalToNumber,
 } from "@/features/seriesComparison/outlook/calculation";
-import type { RankDistribution, Rational } from "@/features/seriesComparison/outlook/calculation";
+import type {
+  CumulativePair,
+  RankDistribution,
+  Rational,
+} from "@/features/seriesComparison/outlook/calculation";
 import type { OutlookSource } from "@/features/seriesComparison/outlook/outlookWorkspaceState";
+import { formatDateOnly } from "@/shared/lib/dateTime";
 
 /** Two decimals, or up to four with 「約」 when the exact value lies between them. */
 export function outlookAverage(value: Rational) {
-  const n = rationalToNumber(value);
+  const formatted = formatRational(value, 4);
   const exactFour = (value.numerator * 10000n) % value.denominator === 0n;
-  return exactFour ? n.toFixed(4).replace(/(\.\d\d)0+$/u, "$1") : `約${formatRational(value, 4)}`;
+  return exactFour ? formatted.replace(/(\.\d\d)0+$/u, "$1") : `約${formatted}`;
+}
+
+/** A nonzero difference can round to zero, even when the displayed averages coincide. */
+export function outlookStanding(pair: CumulativePair, names: readonly [string, string]) {
+  const games = BigInt(pair.games);
+  const difference = pair.rivalRankSum - pair.focusRankSum;
+  const lead = rational(BigInt(Math.abs(difference)), games);
+  const narrow = difference !== 0 && compareRationals(lead, rational(1n, 100n)) < 0;
+  const amount = narrow ? "0.01位未満" : `${formatRational(lead, 2)}位`;
+  const average = (rankSum: number) => {
+    const value = rational(BigInt(rankSum), games);
+    return narrow ? outlookAverage(value) : formatRational(value, 2);
+  };
+  return {
+    averages: [average(pair.focusRankSum), average(pair.rivalRankSum)] as const,
+    standing:
+      difference === 0 ? "同率" : `${difference > 0 ? names[0] : names[1]}が${amount}の差で先行`,
+  };
 }
 
 /**
@@ -24,8 +47,8 @@ export function signedOutlookGap(gap: Rational) {
 
 /** 2025/03〜05, 2025/11〜2026/01, or a single month. */
 export function outlookMonthRange(period: { startedAt: string; endedAt: string }) {
-  const start = period.startedAt.slice(0, 7).replace("-", "/");
-  const end = period.endedAt.slice(0, 7).replace("-", "/");
+  const start = formatDateOnly(period.startedAt).slice(0, 7);
+  const end = formatDateOnly(period.endedAt).slice(0, 7);
   if (start === end) return start;
   return start.slice(0, 4) === end.slice(0, 4) ? `${start}〜${end.slice(5)}` : `${start}〜${end}`;
 }

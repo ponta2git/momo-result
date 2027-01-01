@@ -14,7 +14,7 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v23",
+  algorithmVersion: "series-analysis-v24",
   artifactId: "artifact-current",
   artifactSchemaVersion: 16,
   gameTitleId: "gt_momotetsu_2",
@@ -439,7 +439,7 @@ export function makeSeriesAnalysisAggregate(
         worstPlayOrder: 4,
       },
     ],
-    players: [player],
+    players: [{ ...player }],
     playerRadar: {
       basis: null,
       monitoring: null,
@@ -457,20 +457,20 @@ export function makeSeriesAnalysisAggregate(
     },
     rankAnalysis: {
       crownCertainty: {
-        bootstrapIterations: 128,
-        leaderChangeCount: 8,
-        shares: [{ memberId: player.memberId, share: 0.92 }],
-        status: "ok",
-        successfulIterations: 128,
+        bootstrapIterations: 0,
+        leaderChangeCount: 0,
+        shares: [{ memberId: player.memberId, share: 0 }],
+        status: "no_target",
+        successfulIterations: 0,
       },
       foldScores: [],
       heldEventCount: 8,
-      improvedFoldCount: 5,
+      improvedFoldCount: 0,
       matchCount: 12,
       modelVersion: "rank-bt-v1",
-      reasonCodes: [],
+      reasonCodes: ["insufficient_matches"],
       requiredImprovedFoldCount: 4,
-      status: "ok",
+      status: "no_target",
     },
     expectedRankGap: makeExpectedRankGap(),
     rankDistribution: [
@@ -527,7 +527,7 @@ export function makeSeriesAnalysisAggregate(
       },
     ],
     schemaVersion: 8,
-    scope,
+    scope: { ...scope },
     source: { gameTitleId: artifact.gameTitleId },
     strategyScatter: {
       points: [
@@ -630,8 +630,65 @@ const fourPlayerReviewPlayers = [
   { displayName: "おーたか", memberId: "member_otaka" },
 ] as const;
 
+function arrivalFigure(others: number): NonNullable<ReviewReading["citations"][number]["figure"]> {
+  return {
+    metrics: [
+      { metric: "D", decision: "selected", favorable: 3 * others - 6, tied: 3, unfavorable: 3 },
+      {
+        metric: "M",
+        decision: "below_threshold",
+        favorable: others,
+        tied: others + 1,
+        unfavorable: others - 1,
+      },
+      {
+        metric: "S",
+        decision: "non_positive",
+        favorable: others - 1,
+        tied: others,
+        unfavorable: others + 1,
+      },
+    ],
+    revenueRanks: [],
+  };
+}
+
+export function setRevenueComparison(reading: ReviewReading) {
+  const citation = reading.citations[0];
+  const { answer } = reading;
+  if (!citation || answer.status !== "proposal") throw new Error("Missing proposal");
+  answer.observation = "目的地に着かなかった試合で、入賞したときは物件収益順位が上でした。";
+  answer.evidence = ["H2"];
+  for (const action of answer.actions) action.refs = ["H2"];
+  reading.citations = [
+    {
+      id: "H2",
+      label: "目的地への到着なし",
+      comparison: "この条件に該当する試合で、物件収益順位の平均を比べます。",
+      unit: "位",
+      groups: [
+        { label: "入賞", count: 4, mean: 1.5 },
+        { label: "下位", count: 4, mean: 2.5 },
+      ],
+      examples: [],
+      figure: {
+        metrics: [
+          { metric: "R", decision: "selected", favorable: 10, tied: 4, unfavorable: 2 },
+          { metric: "M", decision: "non_positive", favorable: 6, tied: 5, unfavorable: 5 },
+          { metric: "S", decision: "weaker", favorable: 9, tied: 3, unfavorable: 4 },
+        ],
+        revenueRanks: [
+          { rank: 1, counts: [2, 0, 0, 1] },
+          { rank: 2, counts: [1, 1, 1, 0] },
+          { rank: 3.5, counts: [0, 0, 1, 1] },
+        ],
+      },
+    },
+  ];
+}
+
 function makeReading(readingId: string, tradeoff = false): ReviewReading {
-  const refs = ["arrival"];
+  const refs = ["H1"];
   return {
     readingId,
     answer: {
@@ -693,8 +750,9 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
     },
     citations: [
       {
-        id: "arrival",
-        label: "目的地への到着回数",
+        id: "H1",
+        label: "物件収益順位が1.5位以内",
+        figure: arrivalFigure(9),
         comparison: [
           "勝利した試合のほうが、目的地への平均到着回数が多くなっています。",
           "",
@@ -704,8 +762,8 @@ function makeReading(readingId: string, tradeoff = false): ReviewReading {
         ].join("\n"),
         unit: "回",
         groups: [
-          { label: "勝利", count: 3, mean: 7 / 3 },
-          { label: "非勝利", count: 9, mean: 1 },
+          { label: "優勝", count: 3, mean: 7 / 3 },
+          { label: "優勝以外", count: 9, mean: 1 },
         ],
         examples: [
           {
@@ -785,10 +843,11 @@ export function makeFourPlayerSeriesAnalysisReview(): SeriesComparisonReviewV3 {
             ...reading,
             citations: reading.citations.map((c) => ({
               ...c,
+              figure: arrivalFigure(8),
               comparison: "全11戦を最終順位で分けて、目的地への平均到着回数を比べました。",
               groups: [
-                { label: "勝利", count: 3, mean: 7 / 3 },
-                { label: "非勝利", count: 8, mean: 1 },
+                { label: "優勝", count: 3, mean: 7 / 3 },
+                { label: "優勝以外", count: 8, mean: 1 },
               ],
             })),
           },

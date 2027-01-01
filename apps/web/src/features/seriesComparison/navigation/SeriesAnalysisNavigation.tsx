@@ -11,12 +11,14 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { useLocation, useNavigationType } from "react-router";
 
+import { gapItemAnchor } from "@/features/seriesComparison/model/expectedRankGapPresentation";
 import {
   useComparisonVisits,
   Visit,
 } from "@/features/seriesComparison/navigation/useComparisonVisits";
 import type { ReviewMatchOrigin } from "@/features/seriesComparison/navigation/useComparisonVisits";
 import type { SeriesAnalysisDisplayIntent } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
+import { fixedMemberIds } from "@/shared/domain/members";
 import { revealPageElement } from "@/shared/ui/layout/revealPageElement";
 
 type Navigation = {
@@ -25,11 +27,39 @@ type Navigation = {
   rememberReviewMatch: (origin: ReviewMatchOrigin) => void;
   returnedMatch: ReviewMatchOrigin | undefined;
   dismissReturnedMatch: () => void;
-  isReviewExpanded: (detailId: string) => boolean;
+  readingChoice: (key: string) => boolean | undefined;
+  rememberReading: (key: string, open: boolean | undefined) => void;
+  isReviewExpanded: (detailId: string) => boolean | undefined;
   rememberReviewExpanded: (detailId: string, expanded: boolean) => void;
 };
 
 const NavigationContext = createContext<Navigation | null>(null);
+
+const gapItemAnchors = new Set(
+  fixedMemberIds.flatMap((memberId) => [
+    gapItemAnchor("minus_station", memberId),
+    gapItemAnchor("card_shop", memberId),
+  ]),
+);
+
+function revealSection(root: HTMLElement, id: string) {
+  if (!id) return;
+  const target = document.getElementById(id);
+  const gapItem = gapItemAnchors.has(id);
+  const section = gapItem ? document.getElementById("metric-expected-rank-gap") : target;
+  if (section?.tagName !== "SECTION" || !root.contains(section)) return;
+  // Only the selected player's available rows emit an item heading. A stale
+  // deep link must not put focus on another player's record or the overall row.
+  if (gapItem && target?.tagName === "H4" && section.contains(target)) {
+    target.focus({ preventScroll: true });
+    revealPageElement(target, "start");
+    return;
+  }
+  const heading = section.querySelector<HTMLElement>("h2, h3");
+  if (!heading) return;
+  heading.focus({ preventScroll: true });
+  revealPageElement(section, "start");
+}
 
 /** Keeps only this page's recent visits; data caches and the application router remain independent. */
 export function SeriesAnalysisNavigation({
@@ -173,13 +203,7 @@ export function SeriesAnalysisNavigation({
         } catch {
           return;
         }
-        const section = id ? document.getElementById(id) : null;
-        if (section?.tagName === "SECTION" && root.contains(section)) {
-          const heading = section.querySelector<HTMLElement>("h2, h3");
-          if (!heading) return;
-          heading.focus({ preventScroll: true });
-          revealPageElement(section, "start");
-        }
+        revealSection(root, id);
       }
       visit.capture();
     },
@@ -204,10 +228,11 @@ export function SeriesAnalysisNavigation({
         visit.clearOrigin();
         setReturned(undefined);
       },
-      isReviewExpanded: (detailId: string) => visit.expandedReviewDetails.has(detailId),
+      readingChoice: (key: string) => (visit.review?.key === key ? visit.review.open : undefined),
+      rememberReading: (key: string, open: boolean | undefined) => visit.rememberReading(key, open),
+      isReviewExpanded: (detailId: string) => visit.review?.details.get(detailId),
       rememberReviewExpanded: (detailId: string, expanded: boolean) => {
-        if (expanded) visit.expandedReviewDetails.add(detailId);
-        else visit.expandedReviewDetails.delete(detailId);
+        visit.review?.details.set(detailId, expanded);
       },
     }),
     [arrive, rememberOrigin, returned, visit],

@@ -20,7 +20,6 @@ export function momentumRateFact(
   if (rate.qualityStatus === "no_target") {
     return { id, label, value: <SeriesAnalysisQualityAdvisory status={rate.qualityStatus} /> };
   }
-  const delta = rate.deltaFromBaseline;
   return {
     id,
     label,
@@ -31,8 +30,7 @@ export function momentumRateFact(
         </span>
         <span>
           通常 {formatPercent(rate.baselineRate)}
-          {delta === null ? null : `（${delta > 0 ? "+" : ""}${formatDecimal(delta * 100)}pt）`}・
-          {momentumSignalLabel(rate.signal)}
+          {baselineChange(rate.deltaFromBaseline)}・{momentumSignalLabel(rate.signal)}
         </span>
         {qualityAdvisory ? (
           <span>
@@ -42,6 +40,14 @@ export function momentumRateFact(
       </span>
     ),
   };
+}
+
+function baselineChange(delta: number | null) {
+  if (delta === null) return null;
+  if (delta !== 0 && Math.abs(delta) + Number.EPSILON < 0.0001) {
+    return `（0.01pt未満の${delta > 0 ? "上昇" : "低下"}）`;
+  }
+  return `（${delta > 0 ? "+" : ""}${formatDecimal(delta * 100)}pt）`;
 }
 
 function momentumSignalLabel(signal: SeriesAnalysisMomentumRate["signal"]): string {

@@ -22,6 +22,11 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
         .and_then(Value::as_object)
         .ok_or("topics")?;
     assert!(!topics.is_empty());
+    let facts = input
+        .pointer("/knowledge/facts")
+        .and_then(Value::as_object)
+        .ok_or("facts")?;
+    let mut referenced = std::collections::BTreeSet::new();
     let choices = input
         .get("choices")
         .and_then(Value::as_array)
@@ -41,6 +46,27 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
         let answer = reading(&p, selected)?;
         assert_eq!(answer.get("evidence"), Some(&json!([id])));
         assert_eq!(answer.get("question"), guide.get("question"));
+        let why = answer
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .ok_or("why")?;
+        let uses = guide.get("uses").and_then(Value::as_array).ok_or("uses")?;
+        for rule_key in uses {
+            let rule_key = rule_key.as_str().ok_or("rule key")?;
+            let fact = facts
+                .get(rule_key)
+                .and_then(Value::as_str)
+                .ok_or("undefined fact")?;
+            assert_eq!(why.matches(fact).count(), 1);
+            referenced.insert(rule_key);
+        }
+        let body = answer
+            .get("observation")
+            .and_then(Value::as_str)
+            .ok_or("reason")?;
+        assert!(topics.len() > 1 && body.contains("ほかの指標も"));
+        assert!(body.len() <= 4096 && body.contains("手掛かり"));
+        assert!(!body.contains("最も重要"));
         let actions = answer
             .get("actions")
             .and_then(Value::as_array)
@@ -51,6 +77,7 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
             .collect::<Vec<_>>();
         assert_eq!(guide.get("options"), Some(&json!(options)));
     }
+    assert_eq!(facts.len(), referenced.len());
     for topic in topics.keys() {
         assert!(
             p.sources
@@ -77,6 +104,8 @@ fn the_book_only_offers_the_verified_topics_and_never_guesses_the_mode() -> Test
 fn changed_edition_scope_or_decision_does_not_publish() -> Test {
     for (path, change) in [
         ("/knowledge/edition", json!("old")),
+        ("/knowledge/facts/shop", json!("必ず買える")),
+        ("/knowledge/plans/detour/uses", json!(["income"])),
         ("/knowledge/table", json!("3年決戦")),
         ("/knowledge/rules", json!("特定の品が必ず並ぶ")),
         ("/knowledge/topics/S", Value::Null),
@@ -219,7 +248,7 @@ fn even_a_valid_selection_cannot_travel_between_players_or_editions() -> Test {
                 .validate(first.binding(), &selection)
                 .is_err_and(|r| r.code == "stale_source")
         );
-        first.request.version = "review-insight-v6";
+        first.request.version = "review-insight-v11";
         assert!(
             first
                 .validate(first.binding(), &selection)

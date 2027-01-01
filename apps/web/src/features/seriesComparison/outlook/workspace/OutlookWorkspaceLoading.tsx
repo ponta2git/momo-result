@@ -27,17 +27,14 @@ export function OutlookWorkspaceLoading() {
       <OutlookWorkspaceFrame
         comparison={
           <OutlookComparisonLayout
-            people={
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-                {["focus", "rival"].map((role) => (
-                  <div key={role} className="grid min-w-0 gap-2">
-                    <Skeleton className="h-5 w-20 max-w-full" />
-                    <Skeleton className="h-11 rounded-sm pointer-fine:h-10" />
-                  </div>
-                ))}
-                <Skeleton className="size-11 rounded-sm" />
+            people={["focus", "rival"].map((role) => (
+              <div key={role} className="grid min-w-0 gap-2">
+                <Skeleton className="h-5 w-20 max-w-full" />
+                <Skeleton className="h-11 rounded-sm pointer-fine:h-10" />
               </div>
-            }
+            ))}
+            swap={<Skeleton className="size-11 rounded-sm" />}
+            hint={<Skeleton className="h-8 w-full max-w-96" />}
             standing={
               <div className="grid min-w-0 gap-2">
                 <Skeleton className="h-4 w-28 max-w-full" />

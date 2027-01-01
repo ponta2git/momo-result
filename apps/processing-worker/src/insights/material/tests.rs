@@ -218,6 +218,37 @@ async fn verify_additions(client: &mut Client, title: Uuid, artifact: Uuid) -> T
     Ok(())
 }
 
+async fn verify_map_name_limit(
+    client: &mut Client,
+    title: Uuid,
+    artifact: Uuid,
+    labels: &Labels,
+) -> TestResult {
+    // The catalog and the comparison reader accept 256 code points before trimming.
+    let tx = client.transaction().await?;
+    tx.execute(
+        "UPDATE map_masters SET name=repeat('　',253)||'東日本' WHERE game_title_id=$1",
+        &[&title],
+    )
+    .await?;
+    assert!(labels.matches(&tx, "overall").await?);
+    tx.execute(
+        "UPDATE map_masters SET name=repeat('　',254)||'東日本' WHERE game_title_id=$1",
+        &[&title],
+    )
+    .await?;
+    assert!(matches!(
+        publication(&tx, artifact, Phase::Admission).await,
+        Err(MaterialError::Invalid)
+    ));
+    assert!(matches!(
+        labels.matches(&tx, "overall").await,
+        Err(MaterialError::Invalid) | Ok(false)
+    ));
+    tx.rollback().await?;
+    Ok(())
+}
+
 async fn verify_map(
     client: &mut Client,
     title: Uuid,
@@ -242,6 +273,7 @@ async fn verify_map(
     let combined = Pending::default()
         .take(client, title, artifact, "overall", *member, &[])
         .await?;
+    verify_map_name_limit(client, title, artifact, &combined.labels).await?;
     client
         .execute(
             "UPDATE map_masters SET name = '西日本編' WHERE game_title_id = $1",

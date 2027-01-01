@@ -441,6 +441,31 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
+  test("an oversized legacy name cannot authorize generation even when it trims to a valid region"):
+    withLedger {
+      def rename(padding: Int) =
+        sql"""UPDATE map_masters SET name = repeat('　', $padding) || '東日本'
+          WHERE legacy_id = 'east'""".update.run.transact(transactor)
+      for
+        _ <- seedSeason
+        _ <- configure(manual.copy(ocrEnabled = true), admin).map(assertRight)
+        _ <- rename(253)
+        valid <- preview("east")
+        quote <- overview
+        _ <- rename(254)
+        blocked <- preview("east")
+        denied <- overview
+        stale <- request(fill(quote), operator, "q" * 64)
+        count <- requestCount
+      yield
+        assert(valid.available)
+        assertEquals(quote.analysisStatus, "current")
+        assert(!blocked.available)
+        assertEquals(denied.analysisStatus, "unavailable")
+        assertEquals(stale.left.map(_.code), Left("CONFLICT"))
+        assertEquals(count, 0)
+    }
+
   test("only maps in the requested population affect availability, including the unconfirmed pair"):
     withLedger {
       for

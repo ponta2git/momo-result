@@ -16,7 +16,9 @@ private[postgres] object PostgresInsightMaps:
     (0x2000 to 0x200a).map(_.toChar).mkString + "\u2028\u2029\u202f\u205f\u3000"
 
   def region(name: Fragment): Fragment = fr"""
-    CASE btrim($name, $whitespace)
+    CASE btrim(CASE WHEN ${PostgresSeriesAnalysisScopeOps.nameFits(
+      name
+    )} THEN $name END, $whitespace)
       WHEN '東日本' THEN 'east' WHEN '東日本編' THEN 'east'
       WHEN '西日本' THEN 'west' WHEN '西日本編' THEN 'west'
     END

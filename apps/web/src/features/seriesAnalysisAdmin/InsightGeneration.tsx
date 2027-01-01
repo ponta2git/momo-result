@@ -74,12 +74,23 @@ export function InsightGeneration({
   const estimate = overview[mode];
   const rebuild = mode === "rebuild";
   const block = generationBlock(overview, mode);
-  const stale = confirmation && confirmation.quote !== estimate.quote;
+  const stale =
+    confirmation &&
+    (confirmation.gameTitleId !== gameTitleId ||
+      confirmation.mode !== mode ||
+      confirmation.quote !== estimate.quote ||
+      confirmation.confirmedTargets !== estimate.targets ||
+      confirmation.confirmedMaxMicros !== estimate.maxMicros);
   const waiting = overview.analysisStatus === "updating";
-  const label = rebuild ? "全件を作り直す" : "不足分だけ生成する";
+  const all = estimate.targets === overview.targets;
   const explanation = rebuild
-    ? "成功済みの分にも改めて費用がかかります。新しい考察がチェックに通るまで、現在の考察を残します。"
-    : "今回の分析と設定で未生成・失敗の分を補います。前回の考察を読める場合も、今回の生成には費用がかかります。";
+    ? `全${estimate.targets}件を作り直します。成功済みの分も費用の対象です。新しい考察がチェックに通るまで、現在の考察を残します。`
+    : all
+      ? `今回は不足分だけでも全${overview.targets / 4}条件 × 4人分（全${estimate.targets}件）が費用の対象です。`
+      : `今回の分析と設定で未生成・失敗の${estimate.targets}件を有料で生成します。`;
+  const effect = overview.controls.readingEnabled
+    ? "前回の考察が表示されていれば、新しい依頼をせずにそのまま読めます。"
+    : "戦績比較での表示は停止中です。生成しても表示を再開するまで読めません。";
   const remaining = overview.budget.availableMicros - estimate.maxMicros;
   return (
     <div className={cn(taskActionPanelClass, "tabular-nums")}>
@@ -95,9 +106,12 @@ export function InsightGeneration({
           value={mode}
           onValueChange={(value) => setMode(value === "rebuild" ? "rebuild" : "fill")}
         />
-        <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
-          {explanation}
-        </p>
+        {estimate.targets > 0 ? (
+          <p className={cn(contentText.supporting, readableTextWidthClass, "text-pretty")}>
+            {explanation}
+            {effect}
+          </p>
+        ) : null}
       </div>
       <div className="grid min-w-0 gap-1" aria-live="polite">
         <p className={contentText.compactPrimary}>
@@ -140,11 +154,13 @@ export function InsightGeneration({
           }
           confirmDisabled={disabled || Boolean(block) || stale}
           confirmLabel={
-            rebuild ? `全${estimate.targets}件を作り直す` : `不足分${estimate.targets}件を生成する`
+            rebuild
+              ? `全${estimate.targets}件を作り直す`
+              : `${all ? "全" : "不足分"}${estimate.targets}件を生成する`
           }
           title={`「${gameTitleName}」で次戦の考察を生成しますか？`}
           tone="primary"
-          description={`${label}（${estimate.targets}件）。${explanation}`}
+          description={explanation + effect}
           pendingLabel="依頼中"
           formatError={formatInsightCommandError}
           onConfirm={async () => {

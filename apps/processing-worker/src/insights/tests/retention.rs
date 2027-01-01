@@ -17,6 +17,13 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
     advance_twice(context, client, Change::WithdrawRadar).await?;
     assert_eq!(remaining(client, context.artifact).await?, 16);
     let replacement = advance_twice(context, client, Change::AddMatches(2)).await?;
+    // The oldest publication still supplies the readings, but the two intervening
+    // publications have lost their pointer protection and have no readings of their own.
+    let [_, _, _, _, pruned] = cleanup_history(client, after_retention(), 1).await?;
+    assert_eq!(
+        pruned, 1,
+        "a retained source must not exhaust the deletion limit"
+    );
     assert_eq!(remaining(client, context.artifact).await?, 16);
     assert_eq!(Context::funds(client).await?, funds);
 
@@ -98,13 +105,12 @@ async fn advance_twice(
         .try_get(0)?)
 }
 
+fn after_retention() -> SystemTime {
+    SystemTime::now() + Duration::from_hours(46 * 24)
+}
+
 async fn remaining(client: &mut Client, artifact: Uuid) -> TestResult<i64> {
-    cleanup_history(
-        client,
-        SystemTime::now() + Duration::from_hours(46 * 24),
-        500,
-    )
-    .await?;
+    cleanup_history(client, after_retention(), 500).await?;
     Ok(client
         .query_one(
             "SELECT count(*) FROM series_insight_readings WHERE artifact_id=$1",

@@ -70,24 +70,37 @@ const DELETE_HISTORY: [&str; 4] = [
 // The ledger is optional. Do not even parse its table names on a pre-ledger
 // database. Keep the source check and the bounded deletion in the same snapshot.
 fn delete_published(has_readings: bool) -> String {
-    let sources = if has_readings {
-        include_str!("history/insight_sources.sql")
+    let expired = r"
+        FROM series_analysis_artifacts a
+        LEFT JOIN series_analysis_artifact_identities i ON i.legacy_id = a.id
+        WHERE a.status = 'published' AND a.published_at < ($1::timestamptz - interval '45 days')
+          AND NOT EXISTS (
+            SELECT 1 FROM series_analysis_title_states s
+            WHERE s.game_title_id = i.game_title_id
+              AND i.id IN (s.current_artifact_id, s.previous_artifact_id, s.notification_baseline_artifact_id)
+          )";
+    // Limit only after protecting readings. Otherwise the oldest retained sources could
+    // fill every pass and prevent newer, unreferenced publications from ever expiring.
+    let (protection, candidates) = if has_readings {
+        let sources = include_str!("history/insight_sources.sql");
+        (
+            format!(
+                "expired AS MATERIALIZED (SELECT a.id, i.id AS artifact_id {expired}),
+                 retained AS MATERIALIZED ({sources}),"
+            ),
+            "FROM series_analysis_artifacts a JOIN expired e ON e.id = a.id
+             WHERE NOT EXISTS (SELECT 1 FROM retained WHERE retained.id = a.id)",
+        )
     } else {
-        "SELECT NULL::text AS id WHERE false"
+        (String::new(), expired)
     };
     format!(
         r"
-      WITH retained AS MATERIALIZED ({sources}), victims AS MATERIALIZED (
-        SELECT a.id FROM series_analysis_artifacts a
-        WHERE a.status = 'published' AND a.published_at < ($1::timestamptz - interval '45 days')
-          AND NOT EXISTS (SELECT 1 FROM retained WHERE retained.id = a.id)
-          AND NOT EXISTS (
-            SELECT 1 FROM series_analysis_title_states s
-            WHERE (SELECT id FROM series_analysis_artifact_identities WHERE legacy_id=a.id) IN (s.current_artifact_id, s.previous_artifact_id, s.notification_baseline_artifact_id)
-          )
+      WITH {protection} victims AS MATERIALIZED (
+        SELECT a.id {candidates}
         ORDER BY a.published_at, a.id
         LIMIT $2
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF a SKIP LOCKED
       )
       DELETE FROM series_analysis_artifacts target
       USING victims

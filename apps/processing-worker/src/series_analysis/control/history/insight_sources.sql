@@ -1,10 +1,17 @@
 -- Keep the same success as the review API for each player and scope. Rank before
 -- checking compatibility: a newer decision to hold also supersedes a proposal.
 -- The title's configured version remains authoritative during a rolling deployment.
-WITH latest AS (
+-- Only expired publications outside the protected pointers can be removed.
+-- A replacement for one of their readings can be on any publication, including current.
+WITH targets AS MATERIALIZED (
+  SELECT DISTINCT r.game_title_id, r.scope_key, r.member_id
+  FROM expired e
+  JOIN series_insight_readings r ON r.artifact_id = e.artifact_id
+), latest AS (
   SELECT DISTINCT ON (r.game_title_id, r.scope_key, r.member_id)
     a.id, r.scope_key, s.current_artifact_id
-  FROM series_insight_readings r
+  FROM targets t
+  JOIN series_insight_readings r USING (game_title_id, scope_key, member_id)
   JOIN series_insight_attempts origin ON origin.id = r.attempt_id AND origin.status = 'succeeded'
   JOIN series_insight_batches b ON b.id = origin.batch_id
   JOIN series_insight_controls c ON c.game_title_id = r.game_title_id AND c.config_key = b.config_key
@@ -18,6 +25,7 @@ WITH latest AS (
   -- Check each pair of publications just once. Neither payload nor billing data is needed.
   SELECT DISTINCT l.id, active.id AS active_id
   FROM latest l
+  JOIN expired e ON e.id = l.id
   JOIN series_analysis_artifact_identities i ON i.id = l.current_artifact_id
   JOIN series_analysis_artifacts active ON active.id = i.legacy_id AND active.status = 'published'
   WHERE l.id <> active.id AND l.scope_key = ANY(active.scope_keys)

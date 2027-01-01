@@ -605,6 +605,7 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(changed.inProgress, 0)
         assertEquals(changed.fill.targets, 32)
         assertEquals(next.inProgress, 0)
+        assertEquals(next.latestBatch.map(_.status), Some("running"))
         assertEquals(next.fill.targets, 32)
         assertEquals(next.fill.shortfallMicros, 4480000L)
     }
@@ -780,6 +781,45 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(restored.latestRequestStatus, Some("ready"))
         assertEquals(requests, List(("fill", "ready")))
     }
+
+  List("fill", "rebuild").foreach { mode =>
+    test(s"a ready $mode blocks competing work only until its publication is replaced"):
+      withLedger {
+        val rebuilding = mode == "rebuild"
+        for
+          initial <- ready
+          command = if rebuilding then rebuild(initial) else fill(initial)
+          original <- request(command, operator, "a" * 64).map(assertRight)
+          _ <-
+            sql"""
+            UPDATE series_analysis_title_states SET pending_work = true, input_revision = input_revision + 1
+            WHERE current_artifact_id = $publication
+          """.update.run.transact(transactor)
+          updating <- overview
+          blocked <- request(rebuild(updating), admin, "b" * 64)
+          // Publication has moved on, but the insight worker has not retired the old request yet.
+          _ <- republish
+          current <- overview
+          accepted <-
+            request(if rebuilding then fill(current) else rebuild(current), admin, "c" * 64)
+          replay <- request(command, operator, "a" * 64).map(assertRight)
+          latest <- overview
+        yield
+          assertEquals(updating.analysisStatus, "updating")
+          assertEquals(updating.pendingRequests, 1)
+          assertEquals(updating.rebuildPending, rebuilding)
+          assertEquals(updating.latestRequestStatus, Some("ready"))
+          assertEquals(blocked.left.map(_.code), Left("CONFLICT"))
+          assertEquals(current.analysisStatus, "current")
+          assertEquals(current.pendingRequests, 0)
+          assert(!current.rebuildPending)
+          assertEquals(current.latestRequestStatus, None)
+          assertEquals(assertRight(accepted).status, "ready")
+          assertEquals(replay, original)
+          assertEquals(latest.pendingRequests, 1)
+          assertEquals(latest.rebuildPending, !rebuilding)
+      }
+  }
 
   test("a rebuild waiting for normal analysis never binds to the previous success"):
     withLedger {

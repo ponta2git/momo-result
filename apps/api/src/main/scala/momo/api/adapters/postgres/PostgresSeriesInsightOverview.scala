@@ -162,7 +162,12 @@ private[postgres] object PostgresSeriesInsightOverview:
         WHERE r.artifact_id = $artifact AND a.status = 'succeeded'
           AND b.config_key = $config AND a.binding = t.binding
       ), pending AS (
-        SELECT id, operation FROM ${PostgresInsightRequests.eligible} q WHERE q.game_title_id = $title
+        -- Ready work remains attached to the current publication during recalculation.
+        -- Once the pointer changes, intake need not wait for the worker's retirement scan.
+        SELECT id, operation FROM ${PostgresInsightRequests.eligible} q
+        WHERE q.game_title_id = $title AND (q.status = 'waiting' OR q.artifact_id = (
+          SELECT current_artifact_id FROM series_analysis_title_states WHERE game_title_id = $title
+        ))
       )
       SELECT
         (SELECT count(*)::int FROM reusable),

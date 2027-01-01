@@ -11,7 +11,7 @@ export type ReviewMatchOrigin = {
 };
 
 export class Visit {
-  readonly expandedReviewDetails = new Set<string>();
+  readonly reviewExpansion = new Map<string, boolean>();
   position?: { x: number; y: number };
   origin: string | ReviewMatchOrigin | undefined;
   cancelled = false;

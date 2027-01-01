@@ -33,8 +33,8 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
       ) : (
         <div className={cn(contentText.body, "flex flex-wrap gap-x-4 gap-y-1")}>
           <span>
-            {analysisStatus === "updating" ? "更新後の見込み" : "生成対象"}　{data.targets / 4}条件
-            × 4人（全{data.targets}件）
+            {analysisStatus === "updating" ? "更新後の見込み" : "最新の分析の生成対象"}　
+            {data.targets / 4}条件 × 4人（全{data.targets}件）
           </span>
           {analysisStatus === "current" && (
             <>

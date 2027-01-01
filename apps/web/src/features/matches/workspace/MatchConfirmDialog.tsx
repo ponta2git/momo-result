@@ -96,7 +96,7 @@ function InsightReservation({
         <CheckboxField
           aria-describedby={estimateId}
           label="次戦の考察を予約する（任意）"
-          description="選ばなくても、試合の確定と通常分析は進みます。"
+          description="予約しなくても試合の確定と通常分析は進みます。集計条件が変わらず試合が増えただけなら、前回の考察も読めます。"
           checked={checked}
           disabled={pending}
           onChange={(event) => onChange(event.currentTarget.checked)}

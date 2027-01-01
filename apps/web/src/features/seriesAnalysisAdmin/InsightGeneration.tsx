@@ -79,7 +79,7 @@ export function InsightGeneration({
   const label = rebuild ? "全件を作り直す" : "不足分だけ生成する";
   const explanation = rebuild
     ? "成功済みの分にも改めて費用がかかります。新しい考察がチェックに通るまで、現在の考察を残します。"
-    : "未生成と失敗分を補います。同じ通常分析と設定で成功済みの考察は再利用します。";
+    : "今回の分析と設定で未生成・失敗の分を補います。前回の考察を読める場合も、今回の生成には費用がかかります。";
   const remaining = overview.budget.availableMicros - estimate.maxMicros;
   return (
     <div className={cn(taskActionPanelClass, "tabular-nums")}>

@@ -245,7 +245,7 @@ export function ReviewAnalysisLinks({
     <nav aria-label={heading} className="min-w-0">
       <h4 className={contentText.heading}>
         {heading}
-        {topics && <span className={contentText.supporting}>（{matchCount}戦）</span>}
+        <span className={contentText.supporting}>（{matchCount}戦）</span>
       </h4>
       <ul className="flex flex-wrap gap-x-4">
         <SectionLinks sections={sections} origin={encodeURIComponent(identity)} />

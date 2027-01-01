@@ -527,6 +527,52 @@ describe("ReviewView", () => {
     );
   });
 
+  it("keeps a previous reading visible during reservation and generation, then withdraws it", async () => {
+    const { review, player } = samplePrevious();
+    player.status = "failed";
+    review.scope.matchCount = 11;
+    const { update } = renderReview(review, player.memberId);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    player.status = "reserved";
+    update(review);
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText(/前回から試合の追加はありません/u)).toBeVisible();
+    expect(screen.getByText(/予約済み/u)).toBeVisible();
+    const next = structuredClone(review);
+    for (const entry of next.players) if (entry.previous) entry.status = "generating";
+    update(next);
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText(/生成を受け付けました/u)).toBeVisible();
+    await userEvent.setup().click(screen.getByRole("button", { name: "根拠と反例" }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    player.previous = null;
+    update(review);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("does not carry a reading with more games than the selected scope", () => {
+    const { review, player } = samplePrevious();
+    player.status = "not_generated";
+    review.scope.matchCount = 10;
+    renderReview(review, player.memberId);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+  });
+
+  it("lets the reader return to the latest analysis after an automatic carry-over", async () => {
+    const user = userEvent.setup();
+    const { review, player } = samplePrevious();
+    player.status = "not_generated";
+    const { update } = renderReview(review, player.memberId);
+    await user.click(screen.getByRole("button", { name: "最新の状態に戻る" }));
+    update(structuredClone(review));
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
+    expect(screen.getByRole("article")).toBeVisible();
+  });
+
   it("keeps the current charts out of a previous hold", async () => {
     const user = userEvent.setup();
     const { review, player, previous } = samplePrevious();
@@ -553,7 +599,7 @@ describe("ReviewView", () => {
       const user = userEvent.setup();
       const { review, player, previous } = samplePrevious();
       player.status = status;
-      review.scope.matchCount = 10;
+      review.scope.matchCount = 13;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
       expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();

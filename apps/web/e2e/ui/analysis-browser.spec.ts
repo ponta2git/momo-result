@@ -210,6 +210,55 @@ test("distinguishes priorities from board conditions and restores the exact acti
   await expect(next).toHaveAttribute("aria-selected", "true");
 });
 
+test("shows the last AI reading without a new generation and replaces it on publication", async ({
+  analysis,
+  page,
+}) => {
+  const player = analysis.reviewFixture.players.find((entry) => entry.previous);
+  if (!player?.previous) throw new Error("Missing previous reading");
+  player.status = "not_generated";
+  const previous = player.previous;
+  await page.setViewportSize({ height: 812, width: 375 });
+  await openAnalysis(page, analysis);
+  await page.getByRole("tab", { name: "次戦に備える" }).click();
+  await page.getByRole("tab", { name: player.displayName }).click();
+  await expect(page.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
+  const ledger = page.getByRole("region", { name: "選択中の試合" });
+  await expect(ledger).toHaveCount(0);
+  await expect(page.getByText(/追加の1戦は/u)).toBeVisible();
+  await expect(page.getByText("最新の分析での考察は未生成です。")).toBeVisible();
+  await expect(page.getByRole("figure")).toContainText("優勝以外（8戦）");
+  await expect(page.getByRole("navigation", { name: "選択範囲の全試合で確かめる" })).toHaveCount(0);
+  await page.getByRole("button", { name: "根拠と反例" }).click();
+  await expect(page.getByRole("dialog")).toHaveAccessibleDescription(/前回分.*11戦/u);
+  const link = page.getByRole("dialog").getByRole("link", { name: "第1戦の試合結果を開く" });
+  await link.click();
+  await checkRecordedResult(page, player.displayName, 3, 3);
+  player.status = "generating";
+  await page.goBack();
+  await expect(link).toBeFocused();
+  await expect(ledger).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/生成を受け付けました/u)).toBeVisible();
+  player.status = "ready";
+  player.previous = null;
+  player.current = {
+    ...previous.reading,
+    readingId: "new-reading",
+    answer: {
+      status: "hold",
+      hold: "比較できる試合が足りません。",
+      holdRefs: previous.reading.citations.map(({ id }) => id),
+      check: "目的地への到着回数を確認しましょう。",
+    },
+  };
+  await page.getByRole("button", { name: "表示を更新" }).click();
+  await expect(page.getByRole("heading", { name: "今回は判断を保留" })).toBeVisible();
+  await expect(ledger).toBeVisible();
+  await expect(page.getByText(/前回の考察を表示中/u)).toHaveCount(0);
+  await expect(page.getByRole("figure")).toHaveCount(0);
+});
+
 test("keeps previous evidence explicit on mobile and leaves it when returning to the latest status", async ({
   analysis,
   page,
@@ -223,6 +272,7 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await past.click();
+  await expect(page.getByRole("region", { name: "選択中の試合" })).toHaveCount(0);
   await expect(page.getByRole("figure")).toContainText("優勝以外（8戦）");
   await page.getByRole("button", { name: "根拠と反例" }).click();
   const dialog = page.getByRole("dialog", { name: "根拠と反例" });
@@ -258,6 +308,7 @@ test("keeps previous evidence explicit on mobile and leaves it when returning to
   await expect(link).toBeFocused();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "最新の状態に戻る" }).click();
+  await expect(page.getByRole("region", { name: "選択中の試合" })).toBeVisible();
   await expect(past).toBeVisible();
   await expect(page.getByRole("button", { name: "根拠と反例" })).toHaveCount(0);
   await expect(people.getByRole("tab", { name: "おーたか" })).toHaveAttribute(

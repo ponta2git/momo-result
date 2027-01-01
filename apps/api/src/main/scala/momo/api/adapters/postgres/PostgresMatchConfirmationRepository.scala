@@ -126,7 +126,7 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
       before <- PostgresAchievementMatchLocks.affectedTitles(List(record.heldEventId))
       _ <- insertMatchCascade(record, updatedAt)
       items <- PostgresAchievementWriteOps.lockForMatch(record.id, achievements)
-      _ <- PostgresAchievementWriteOps.addDeclarations(
+      declarationsChanged <- PostgresAchievementWriteOps.addDeclarations(
         PostgresAchievementMatchLocks.MatchSource(
           record.id,
           record.heldEventId,
@@ -140,7 +140,11 @@ final class PostgresMatchConfirmationRepository[F[_]: MonadCancelThrow](
         AchievementMutationContext(record.createdByAccountId, updatedAt)
       )
       requests <- enqueueMatchRequests(before :+ record.gameTitleId)
-      _ <- PostgresSeriesPlayerRadarMutationOps.changed(before :+ record.gameTitleId, None)
+      _ <- PostgresSeriesPlayerRadarMutationOps.confirmed(
+        record.gameTitleId,
+        before,
+        declarationsChanged
+      )
       result <- reservation match
         case None if fromOcr =>
           PostgresMatchInsightReservation.included(record).map {

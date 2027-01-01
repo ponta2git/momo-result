@@ -300,6 +300,45 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
       )
       assertEquals(stored, (4096L, 1L))
 
+  test(
+    "a new match with a declaration stops a running radar application unlike an ordinary addition"
+  ):
+    val operation = UUID.randomUUID()
+    def application = sql"""
+      SELECT o.status, o.safe_failure_code, s.active_operation_id
+      FROM series_radar_operations o JOIN series_radar_title_states s USING (game_title_id)
+      WHERE o.id = $operation
+    """.query[(String, Option[String], Option[UUID])].unique.transact(transactor)
+    for
+      world <- seed
+      repo <- repository
+      item <- repo.create(definition(world), context).map(right)
+      title = UUID.fromString(world.title.value)
+      _ <-
+      (sql"""INSERT INTO series_radar_operations
+          (id, legacy_id, game_title_id, legacy_game_title_id, kind, status, requested_by,
+           legacy_requested_by, requested_by_display_name, idempotency_key_hash, request_fingerprint)
+        SELECT $operation, ${operation.toString}, $title, ${world.title.value}, 'apply', 'running',
+          a.id, a.legacy_id, a.display_name, 'accepted', 'accepted'
+        FROM momo_login_accounts a WHERE a.legacy_id = ${account.value}
+      """.update.run *>
+        sql"""INSERT INTO series_radar_title_states(game_title_id, active_operation_id)
+          VALUES ($title, $operation)
+          ON CONFLICT (game_title_id) DO UPDATE SET active_operation_id = $operation
+        """.update.run).transact(transactor)
+      _ <- confirmations.confirm(record(world, 1), None, now).map(right)
+      retained <- application
+      _ <- confirmations.confirm(
+        record(world, 2),
+        None,
+        now,
+        List(AddMatchAchievement(item.id, member, item.version, None))
+      ).map(right)
+      stopped <- application
+    yield
+      assertEquals(retained, ("running", None, Some(operation)))
+      assertEquals(stopped, ("failed", Some("evaluation_changed"), None))
+
   test("unchanged claim corrections preserve history and comparison but still reject stale inputs"):
     for
       world <- seed

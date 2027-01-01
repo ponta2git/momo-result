@@ -93,10 +93,27 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
     .getByRole("row", { name: /ぽんた/u })
     .getByRole("link");
   await recentRankScrollbar.focus();
+  await expect(recentRankScrollbar).toHaveAccessibleDescription(/右端が最新の試合/u);
   await recentRankScrollbar.press("Home");
   await expect(recentRankPlayerLinks.first()).toBeInViewport();
   await recentRankScrollbar.press("End");
   await expect(recentRankPlayerLinks.last()).toBeInViewport();
+  await recentRankPlayerLinks.last().focus();
+  for (let index = 0; index < 5; index++) await page.keyboard.press("Shift+Tab");
+  const earlierRank = recentRankPlayerLinks.nth(-6);
+  await expect(earlierRank).toBeFocused();
+  // Viewport intersection alone misses a focused link covered by the sticky player column.
+  await expect
+    .poll(() =>
+      earlierRank.evaluate((link) => {
+        const { left, right, top, height } = link.getBoundingClientRect();
+        return [left + 1, right - 1].every((x) =>
+          link.contains(document.elementFromPoint(x, top + height / 2)),
+        );
+      }),
+    )
+    .toBe(true);
+  await recentRankScrollbar.press("End");
   await expect(recentRankPlayerLinks.last()).toHaveAttribute(
     "href",
     `/matches/${encodeURIComponent(matchId)}`,

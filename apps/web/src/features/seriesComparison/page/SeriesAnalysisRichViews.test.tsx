@@ -359,6 +359,12 @@ describe("rich series analysis views", () => {
     );
 
     const recentRankStrip = screen.getByRole("table", { name: "直近の試合順位" });
+    expect(
+      within(recentRankStrip).getByRole("columnheader", { name: /第11戦/u }),
+    ).toHaveTextContent("第11戦");
+    expect(
+      within(recentRankStrip).getByRole("columnheader", { name: /第12戦/u }),
+    ).toHaveTextContent("この試合第12戦");
     const recentRankPlayerRow = within(recentRankStrip).getByRole("row", { name: /ぽんた/u });
     const recentRankLinks = within(recentRankPlayerRow).getAllByRole("link");
     expect(recentRankLinks.map((link) => link.getAttribute("href"))).toEqual(
@@ -389,7 +395,7 @@ describe("rich series analysis views", () => {
     expect(
       screen.getByRole("link", { name: /ぽんた、第11戦、3位.*試合結果を見る/u }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/連勝 1・連続入賞 2・連続下位 0/u)).toBeInTheDocument();
+    expect(recentRankPlayerRow).toHaveTextContent(/連勝 1\s*連続入賞 2\s*連続下位 0/u);
     const rates = within(screen.getByLabelText("ぽんたの切り替わりの割合")).getAllByRole(
       "definition",
     );

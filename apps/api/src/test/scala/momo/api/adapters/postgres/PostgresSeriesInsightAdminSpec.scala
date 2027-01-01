@@ -9,7 +9,7 @@ import org.typelevel.doobie.postgres.implicits.*
 
 import momo.api.domain.SeriesInsight.*
 import momo.api.domain.ids.{AccountId, MapMasterId, SeasonMasterId}
-import momo.api.domain.{MapMaster, SeriesAnalysisScope}
+import momo.api.domain.{MapMaster, SeriesAnalysisScope, SeriesInsightSettlement}
 import momo.api.errors.AppError
 import momo.api.testing.AppErrorAssertions.assertRight
 import momo.api.testing.TestTags
@@ -826,6 +826,60 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(exact.fill.shortfallMicros, 0L)
         assertEquals(accepted.status, "ready")
         assertEquals(count, 1)
+    }
+
+  test("a fill accepted after settlement must not look like an earlier unresolved request"):
+    withLedger {
+      for
+        initial <- ready
+        original <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- recordAttempt(original.requestId, "overall", Some("delivery_unknown"))
+        blocked <- overview
+        _ = assertEquals(blocked.blockingUnknown, 1)
+        _ = assertEquals(blocked.fill.quote, initial.fill.quote)
+        page <- PostgresSeriesInsightSettlements.read(
+          SeriesInsightSettlement.Query(Some(title), "unknown", None),
+          admin
+        ).transact(transactor).map(assertRight)
+        ref = page.items.headOption.map(_.attemptRef).getOrElse(fail("missing unresolved charge"))
+        decision =
+          SeriesInsightSettlement.Command(
+            ref,
+            "resolve",
+            "no_delivery",
+            0L,
+            "provider_not_received"
+          )
+        // Settlement and manual intake serialize on this administrator's idempotency lock.
+        // Start intake first, then settle before it can revalidate the unchanged fill quote.
+        result <- commitWhileBlocked(
+          xa =>
+            sql"""SELECT pg_advisory_xact_lock(hashtext(id::text), 5)
+            FROM momo_login_accounts WHERE legacy_id=${admin.value}""".query[Unit].unique.transact(
+              xa
+            ),
+          request(fill(initial), admin, "b" * 64),
+          finishFirst = xa =>
+            xa.rawTrans.apply(
+              PostgresSeriesInsightSettlements.decide(decision, admin, "c" * 64)
+            ).map(assertRight).void
+        )
+        accepted = assertRight(result._2)
+        after <- overview
+        // Worker retirement stops every request created at or before the settlement.
+        ordering <-
+          sql"""
+          SELECT r.created_at > a.finished_at, r.updated_at = r.created_at, e.occurred_at = r.created_at
+          FROM series_insight_requests r
+          JOIN series_insight_events e ON e.request_id = r.id AND e.code = 'manual_ready'
+          JOIN series_insight_attempts a ON a.artifact_id = r.artifact_id AND a.status = 'settled'
+          WHERE r.id = ${accepted.requestId}::uuid
+        """.query[(Boolean, Boolean, Boolean)].unique.transact(transactor)
+      yield
+        assertEquals(accepted.status, "ready")
+        assertEquals(after.blockingUnknown, 0)
+        assertEquals(after.fill.quote, initial.fill.quote)
+        assertEquals(ordering, (true, true, true))
     }
 
   test("an unknown charge stays reserved but only blocks work on the same publication"):

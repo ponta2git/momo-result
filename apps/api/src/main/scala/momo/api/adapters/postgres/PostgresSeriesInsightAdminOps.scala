@@ -262,16 +262,20 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       view: Snapshot
   ): ConnectionIO[Accepted] =
     val status = if view.artifact.isDefined then "ready" else "waiting"
+    // A settlement may have committed while this transaction waited for intake locks.
+    // Worker retirement compares its finish time with acceptance, not transaction start.
     sql"""
       WITH accepted AS (
         INSERT INTO series_insight_requests (id, game_title_id, requested_by, operation,
-          idempotency_key_hash, request_hash, input_revision, max_targets, max_micros, status, artifact_id)
+          idempotency_key_hash, request_hash, input_revision, max_targets, max_micros, status, artifact_id,
+          created_at, updated_at)
         VALUES (gen_random_uuid(), $title, $actor, ${command.mode}, $key, $hash, ${view.revision},
-          ${command.confirmedTargets}, ${command.confirmedMaxMicros}, $status, ${view.artifact})
-        RETURNING id
+          ${command.confirmedTargets}, ${command.confirmedMaxMicros}, $status, ${view.artifact},
+          statement_timestamp(), statement_timestamp())
+        RETURNING id, created_at
       )
-      INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code)
-      SELECT gen_random_uuid(), $title, $actor, id, ${s"manual_$status"} FROM accepted
+      INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code,occurred_at)
+      SELECT gen_random_uuid(), $title, $actor, id, ${s"manual_$status"}, created_at FROM accepted
       RETURNING request_id::text, $status::text
     """.query[Accepted].unique.flatTap { receipt =>
       // A zero quote cannot sponsor a paid batch. Keep the original receipt for replay,

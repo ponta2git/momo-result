@@ -53,12 +53,15 @@ private[postgres] object PostgresInsightMaps:
           WHERE m.id = ${ids.lookup(Entity.MapMasters, id.value)}
           FOR UPDATE OF s
         """.query[(UUID, String)].option.flatMap(_.traverse_ { (title, mapId) =>
+          // Combined readings compare regions too. Use each publication's own
+          // map and season-map scopes, since the live match set may have changed.
           sql"""
             DELETE FROM series_insight_readings r
             USING series_analysis_artifact_identities i, series_analysis_scope_aggregate_artifacts scope
             WHERE (r.artifact_id,r.game_title_id) = (i.id,i.game_title_id)
-              AND (i.legacy_id,r.scope_key) = (scope.artifact_id,scope.scope_key)
-              AND r.game_title_id = $title AND scope.map_master_id = $mapId
+              AND r.game_title_id = $title AND i.legacy_id = scope.artifact_id
+              AND scope.map_master_id = $mapId
+              AND r.scope_key IN (scope.scope_key, coalesce('season:' || scope.season_master_id, 'overall'))
           """.update.run.void
         })
     }

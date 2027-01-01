@@ -475,7 +475,9 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(count, 0)
     }
 
-  test("a changed region retires only that map's readings including a concurrent publication"):
+  test(
+    "a changed region retires every reading that used the map, including a concurrent publication"
+  ):
     withLedger {
       def accept =
         overview.flatMap(view =>
@@ -486,9 +488,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       for
         _ <- ready
         map <- west
-        _ <- publish("season_map:spring:east:west")
+        _ <- publish("overall") *> publish("season:spring:east") *>
+          publish("season_map:spring:east:west")
         _ <- republish
         _ <- publish("overall") *> publish("map:east") *> publish("map:west")
+        _ <- publish("season:spring:east") *> publish("season:summer") *>
+          publish("season_map:summer:east")
         _ <- maps.update(map.copy(name = "\u00a0西日本編　")).map(assertRight)
         alias <- overview
         inFlight <- accept
@@ -504,12 +509,12 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
           sql"SELECT input_revision FROM series_analysis_title_states WHERE previous_artifact_id = $publication"
             .query[Long].unique.transact(transactor)
       yield
-        assertEquals(alias.reusable, 3)
+        assertEquals(alias.reusable, 6)
         assertEquals(assertRight(result._2), ())
-        assertEquals(untouched, List("map:east", "overall"))
-        assertEquals(latest.reusable, 2)
-        assertEquals(latest.fill.targets, 30)
-        assertEquals(latest.budget.spentMicros, 60000L)
+        assertEquals(untouched, List("map:east", "season:summer", "season_map:summer:east"))
+        assertEquals(latest.reusable, 3)
+        assertEquals(latest.fill.targets, 29)
+        assertEquals(latest.budget.spentMicros, 120000L)
         assertEquals(revision, 1L)
         assertEquals(latest.analysisStatus, "current")
     }

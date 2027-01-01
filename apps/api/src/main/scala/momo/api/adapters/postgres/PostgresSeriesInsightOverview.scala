@@ -69,8 +69,15 @@ private[postgres] object PostgresSeriesInsightOverview:
     sql"""
       SELECT ${countTargets(title, fr"UNION ALL SELECT s.id, m.id")},
         ${PostgresMatchInsightReservation.pending(fr"c.game_title_id")},
+        -- A stopped batch may still own reservations until recovery. Check the
+        -- single active batch once, including any delivery already in flight.
         EXISTS (SELECT 1 FROM series_insight_batches b
-          WHERE b.game_title_id = $title AND b.status IN ('preparing','running'))
+          WHERE b.game_title_id = $title AND b.status IN ('preparing','running')
+            AND (b.status = 'preparing' OR (
+              SELECT bool_or(a.status = 'sending') OR
+                (bool_or(a.status IN ('queued','leased')) AND NOT bool_or(a.status IN ('unknown','settled')))
+              FROM series_insight_attempts a WHERE a.batch_id = b.id
+            )))
       FROM season_masters s JOIN map_masters m ON m.game_title_id = s.game_title_id
       JOIN series_insight_controls c ON c.game_title_id = s.game_title_id
       WHERE s.game_title_id = $title AND c.ocr_enabled AND c.config_key = $ConfigKey

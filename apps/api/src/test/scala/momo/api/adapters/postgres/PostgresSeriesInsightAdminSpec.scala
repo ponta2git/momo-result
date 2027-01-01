@@ -407,7 +407,16 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         accepted <- request(fill(view), operator, "e" * 64).map(assertRight)
         _ <- startFullBatch(accepted.requestId)
         estimate <- preview("east")
-      yield assertEquals(estimate, ReservationEstimate(true, 32, 4480000L, false, true))
+        _ <- expireSendingAttempt
+        interrupted <- preview("east")
+        // A second call already sent by an older dispatcher still incurs its own charge.
+        _ <- sql"UPDATE series_insight_attempts SET status='sending' WHERE status='leased'"
+          .update.run.transact(transactor)
+        inFlight <- preview("east")
+      yield
+        assertEquals(estimate, ReservationEstimate(true, 32, 4480000L, false, true))
+        assertEquals(interrupted, estimate.copy(generating = false))
+        assertEquals(inFlight, estimate)
     }
 
   test("OCR estimates count a new season and map pair once, without persisting a request"):

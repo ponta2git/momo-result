@@ -27,6 +27,8 @@ type Navigation = {
   rememberReviewMatch: (origin: ReviewMatchOrigin) => void;
   returnedMatch: ReviewMatchOrigin | undefined;
   dismissReturnedMatch: () => void;
+  readingChoice: (key: string) => boolean | undefined;
+  rememberReading: (key: string, open: boolean | undefined) => void;
   isReviewExpanded: (detailId: string) => boolean | undefined;
   rememberReviewExpanded: (detailId: string, expanded: boolean) => void;
 };
@@ -226,9 +228,11 @@ export function SeriesAnalysisNavigation({
         visit.clearOrigin();
         setReturned(undefined);
       },
-      isReviewExpanded: (detailId: string) => visit.reviewExpansion.get(detailId),
+      readingChoice: (key: string) => (visit.review?.key === key ? visit.review.open : undefined),
+      rememberReading: (key: string, open: boolean | undefined) => visit.rememberReading(key, open),
+      isReviewExpanded: (detailId: string) => visit.review?.details.get(detailId),
       rememberReviewExpanded: (detailId: string, expanded: boolean) => {
-        visit.reviewExpansion.set(detailId, expanded);
+        visit.review?.details.set(detailId, expanded);
       },
     }),
     [arrive, rememberOrigin, returned, visit],

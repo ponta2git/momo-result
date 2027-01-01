@@ -70,28 +70,25 @@ function useReviewReading(
     previous?.artifact.artifactId ?? review?.artifact.artifactId,
     reading?.readingId,
   ]);
-  const key = `${identity}:reading`;
   const automatic = player?.status === "not_generated" || player?.status === "reserved";
   // A new request must not interrupt reading. Keep an explicit close distinct
   // from an undecided visit, including on return from a cited match.
   const initialChoice = () => ({
-    key,
+    identity,
     open: player?.current
       ? true
-      : (navigation?.isReviewExpanded(key) ?? (automatic ? true : undefined)),
+      : (navigation?.readingChoice(identity) ?? (automatic ? true : undefined)),
   });
   const [choice, setChoice] = useState(initialChoice);
-  if (choice.key !== key || (automatic && choice.open === undefined)) {
+  if (choice.identity !== identity || (automatic && choice.open === undefined)) {
     setChoice(initialChoice());
   }
   useEffect(() => {
-    if (reading && choice.open !== undefined) {
-      navigation?.rememberReviewExpanded(choice.key, choice.open);
-    }
+    if (reading) navigation?.rememberReading(choice.identity, choice.open);
   }, [choice, navigation, reading]);
-  const past = choice.key === key && choice.open ? previous : null;
+  const past = choice.identity === identity && choice.open ? previous : null;
   function toggle() {
-    setChoice({ key, open: !past });
+    setChoice({ identity, open: !past });
   }
   return { identity, previous, past, toggle };
 }

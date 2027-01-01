@@ -315,20 +315,27 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
     request.matchId match
       case None => AppError.ValidationFailed("matchId is required.").asLeft.pure[ConnectionIO]
       case Some(matchId) =>
+        val validScope = PostgresSeriesAnalysisScopeOps.valid(request.gameTitleId, request.scope)
         val query =
           fr"""
-        SELECT ${identities.wireReference(Entity.GameTitles, fr"m.game_title_id")},
+        SELECT $validScope, ${identities.wireReference(Entity.GameTitles, fr"m.game_title_id")},
           ${identities.wireReference(Entity.SeasonMasters, fr"m.season_master_id")},
           ${identities.wireReference(Entity.MapMasters, fr"m.map_master_id")}, m.analysis_revision,
           ${identities.wireReference(Entity.Members, fr"m.owner_member_id")},
       """ ++ storedColumns(config) ++ fr", c.source_match_revision" ++
             readableArtifact(request) ++ chunkJoin(request) ++
             fr"LEFT JOIN matches m ON m.id = ${identities.lookup(Entity.Matches, matchId.value)}"
-        query.query[(Option[MatchIdentityRow], Option[SeriesAnalysisStoredChunk], Option[Long])]
+        query.query[(
+            Boolean,
+            Option[MatchIdentityRow],
+            Option[SeriesAnalysisStoredChunk],
+            Option[Long]
+        )]
           .unique.map {
-            case (None, _, _) => AppError.NotFound("match", matchId.value).asLeft
-            case (_, None, _) => AppError.AnalysisArtifactExpired().asLeft
-            case (Some(current), Some(row), sourceRevision) =>
+            case (_, None, _, _) => AppError.NotFound("match", matchId.value).asLeft
+            case (false, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
+            case (_, _, None, _) => AppError.AnalysisArtifactExpired().asLeft
+            case (_, Some(current), Some(row), sourceRevision) =>
               val exclusion =
                 if current.gameTitleId != request.gameTitleId then
                   Some(SeriesAnalysisMatchContextExclusion.MatchChangedSinceArtifact)

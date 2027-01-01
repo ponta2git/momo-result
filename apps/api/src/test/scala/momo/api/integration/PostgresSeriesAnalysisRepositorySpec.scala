@@ -22,7 +22,7 @@ import momo.api.adapters.postgres.{
   PostgresSeriesAnalysisRepository
 }
 import momo.api.config.SeriesAnalysisReadConfig
-import momo.api.domain.ids.{AccountId, GameTitleId, MatchId, MemberId, SeasonMasterId}
+import momo.api.domain.ids.{AccountId, GameTitleId, MapMasterId, MatchId, MemberId, SeasonMasterId}
 import momo.api.domain.{
   GameTitle,
   MatchNoteBody,
@@ -848,6 +848,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       assertEquals(oversized, Left(AppError.Internal("Invalid analysis artifact metadata.")))
 
   test("match context classifies live identity and pinned content in one snapshot"):
+    val otherTitleId = GameTitleId.unsafeFromString("title-context-other")
     val context = Files.readString(
       repositoryFile("docs/schemas/fixtures/series-analysis/match-context-payload-v2.json")
     ).replace("member-1", "member_ponta").getBytes(StandardCharsets.UTF_8)
@@ -866,6 +867,9 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
     for
       _ <- seedTitle
       _ <- seedLiveMatch(MatchId.unsafeFromString("match-1"), 1L)
+      _ <- createTitle(otherTitleId, "別の試合作品")
+      _ <- sql"""INSERT INTO map_masters (id, game_title_id, name, display_order)
+          VALUES ('other-map', $otherTitleId, '別作品の地図', 1)""".update.run.transact(transactor)
       _ <- sql"""INSERT INTO season_masters (id, game_title_id, name, display_order)
           VALUES ('different-season', $titleId, '別年度', 2)""".update.run.transact(transactor)
       _ <- insertPublishedArtifact(request.artifactId, 16, currentContract, Some(context), None)
@@ -874,6 +878,14 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       included <- repo.chunk(request)
       missing <- repo.chunk(request.copy(matchId = Some(MatchId.unsafeFromString("missing-match"))))
       expired <- repo.chunk(request.copy(artifactId = "expired-artifact"))
+      invalid <- List(
+        SeriesAnalysisScope.Season(SeasonMasterId.unsafeFromString("absent-season")),
+        SeriesAnalysisScope.Map(MapMasterId.unsafeFromString("other-map")),
+        SeriesAnalysisScope.SeasonMap(
+          SeasonMasterId.unsafeFromString("context-season"),
+          MapMasterId.unsafeFromString("other-map")
+        )
+      ).traverse(scope => repo.chunk(request.copy(scope = scope)))
       outside <- repo.chunk(request.copy(scope =
         SeriesAnalysisScope.Season(
           SeasonMasterId.unsafeFromString("different-season")
@@ -903,6 +915,7 @@ final class PostgresSeriesAnalysisRepositorySpec extends IntegrationSuite with J
       )
       assertEquals(missing, Left(AppError.NotFound("match", "missing-match")))
       assertEquals(expired, Left(AppError.AnalysisArtifactExpired()))
+      invalid.foreach(result => assertEquals(result, Left(AppError.AnalysisScopeNotFound())))
       val _ = contextJson(outside, "not_in_scope")
       val _ = contextJson(noChunk, "not_in_artifact")
       assertEquals(revised, ("member_eu", 2L))

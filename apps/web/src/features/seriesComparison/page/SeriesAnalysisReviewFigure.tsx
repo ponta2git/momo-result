@@ -27,7 +27,7 @@ const directions = {
   S: "カード売り場への停車が多い",
 };
 const decisions = {
-  selected: "今回の着目点",
+  selected: "考察の着目点",
   non_positive: "平均では有利な差なし",
   below_threshold: "割合の差が基準未満",
   weaker: "採用した指標より差が小さい",

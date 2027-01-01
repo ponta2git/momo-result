@@ -131,7 +131,6 @@ export function ReviewView({
         </div>
       ) : selected && response ? (
         <>
-          {!history.past && selectedMatch}
           <TabsRoot
             value={selected.memberId}
             onValueChange={(value) => {
@@ -159,6 +158,7 @@ export function ReviewView({
           >
             <PlayerReview
               history={history}
+              selectedMatch={selectedMatch}
               player={selected}
               scope={response.scope.displayName}
               matchCount={response.scope.matchCount}
@@ -177,12 +177,14 @@ export function ReviewView({
 
 function PlayerReview({
   history,
+  selectedMatch,
   player,
   scope,
   matchCount,
   onOverview,
 }: {
   history: ReturnType<typeof useReviewReading>;
+  selectedMatch?: ReactNode;
   player: ReviewPlayer;
   scope: string;
   matchCount: number;
@@ -190,10 +192,10 @@ function PlayerReview({
 }) {
   const { memberId, displayName, current, status } = player;
   const { identity, previous, past, toggle } = history;
-  const added = past ? matchCount - past.matchCount : 0;
+  const added = previous ? matchCount - previous.matchCount : 0;
   const reading = current ?? past?.reading;
   const previousStamp = previous
-    ? `${formatDateTime(previous.artifact.publishedAt)}公開・${previous.matchCount}戦`
+    ? `${formatDateTime(previous.artifact.publishedAt)}公開の分析・${previous.matchCount}戦`
     : undefined;
   const stamp = past ? `前回分・${previousStamp}` : `${matchCount}戦`;
 
@@ -203,7 +205,9 @@ function PlayerReview({
         <h2 className={cn(contentText.heading, "min-w-0 text-balance")} tabIndex={-1}>
           <MemberSequenceLabel memberId={memberId}>{displayName}の次戦に向けて</MemberSequenceLabel>
         </h2>
-        {reading ? <span className={contentText.supporting}>戦績をもとにAIが生成</span> : null}
+        {current || previous ? (
+          <span className={contentText.supporting}>考察は戦績をもとにAIが生成</span>
+        ) : null}
       </header>
       {!current && status !== "ready" ? (
         <Notice
@@ -228,16 +232,17 @@ function PlayerReview({
             </div>
           }
         >
-          {past && (
+          {previous && (past || status !== "not_generated") && (
             <p>
               {added > 0
-                ? `追加の${added}戦は、この考察に含まれていません。`
-                : "この条件では、前回から試合の追加はありません。"}
+                ? `今回の分析は${matchCount}戦です。追加の${added}戦は、前回の考察に含まれていません。`
+                : `今回の分析も、対象は同じ${matchCount}戦です。`}
             </p>
           )}
-          <p>{messages[status]}</p>
+          {past && status === "not_generated" ? null : <p>{messages[status]}</p>}
         </Notice>
       ) : null}
+      {!past && selectedMatch}
       {reading ? (
         <Reading
           key={identity}

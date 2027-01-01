@@ -96,7 +96,7 @@ describe("ReviewView", () => {
     expect(screen.queryByText(second.watch)).not.toBeInTheDocument();
     const figure = within(screen.getByRole("figure"));
     const table = figure.getByRole("table", { name: "同じ条件で比べた指標" });
-    expect(table).toHaveTextContent("目的地への到着が多い今回の着目点21 / 3組+66.67");
+    expect(table).toHaveTextContent("目的地への到着が多い考察の着目点21 / 3組+66.67");
     expect(table).toHaveTextContent("割合の差が基準未満");
     expect(figure.getByText(/全27組/u)).toBeVisible();
     expect(figure.queryByText(/平均 2.33回/u)).not.toBeInTheDocument();
@@ -138,7 +138,7 @@ describe("ReviewView", () => {
     renderReview(review);
     const figure = within(screen.getByRole("figure"));
     const metrics = figure.getByRole("table", { name: "同じ条件で比べた指標" });
-    expect(metrics).toHaveTextContent("物件収益順位が上今回の着目点10 / 2組+50");
+    expect(metrics).toHaveTextContent("物件収益順位が上考察の着目点10 / 2組+50");
     expect(metrics).toHaveTextContent("平均では有利な差なし6 / 5組+6.25");
     await user.click(figure.getByRole("button", { name: "物件収益順位ごとの入賞率と最終順位" }));
     const ranks = within(figure.getByRole("table", { name: "物件収益順位別の最終順位と入賞率" }));
@@ -557,7 +557,7 @@ describe("ReviewView", () => {
     player.status = "reserved";
     update(review);
     expect(screen.getByRole("article")).toBeVisible();
-    expect(screen.getByText(/前回から試合の追加はありません/u)).toBeVisible();
+    expect(screen.getByText(/今回の分析も、対象は同じ11戦です/u)).toBeVisible();
     expect(screen.getByText(/予約済み/u)).toBeVisible();
     const next = structuredClone(review);
     for (const entry of next.players) if (entry.previous) entry.status = "generating";
@@ -587,7 +587,10 @@ describe("ReviewView", () => {
     const { review, player } = samplePrevious();
     player.status = "not_generated";
     const { update } = renderReview(review, player.memberId);
+    expect(screen.getByText(/今回の分析は12戦です。追加の1戦は/u)).toBeVisible();
+    expect(screen.queryByText(/表示できる考察はありません/u)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "最新の状態に戻る" }));
+    expect(screen.getByText(/表示できる考察はありません/u)).toBeVisible();
     update(structuredClone(review));
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
@@ -624,7 +627,8 @@ describe("ReviewView", () => {
       review.scope.matchCount = 13;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
+      expect(screen.getByText(/前回の考察があります.*公開の分析・11戦/u)).toBeVisible();
+      expect(screen.getByText(/追加の2戦は、前回の考察に含まれていません/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
       expect(screen.getByRole("figure")).toHaveTextContent("優勝以外（8戦）");

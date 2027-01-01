@@ -176,7 +176,7 @@ test("distinguishes priorities from board conditions and restores the exact acti
   const comparison = review
     .getByRole("figure")
     .getByRole("table", { name: "同じ条件で比べた指標" });
-  await expect(comparison).toContainText("目的地への到着が多い今回の着目点");
+  await expect(comparison).toContainText("目的地への到着が多い考察の着目点");
   await expect(comparison).toContainText("21 / 3組+66.67");
   const evidence = review.getByRole("button", { name: "根拠と反例" });
   await evidence.click();
@@ -283,8 +283,15 @@ test("shows the last AI reading without a new generation and replaces it on publ
   await person.evaluate((element) => element.scrollIntoView({ block: "start" }));
   await person.press("Shift+Tab");
   await expectUnobscuredFocus(page.getByRole("tab", { name: "次戦に備える" }));
+  const latest = page.getByRole("button", { name: "最新の状態に戻る" });
+  const previousButton = page.getByRole("button", { name: "前回の考察を見る" });
+  await latest.press("Enter");
+  await expect(ledger).toBeVisible();
+  await expectUnobscuredFocus(previousButton);
+  await previousButton.press("Enter");
+  await expectUnobscuredFocus(latest);
   await expect(page.getByText(/追加の1戦は/u)).toBeVisible();
-  await expect(page.getByText("今回の分析で表示できる考察はありません。")).toBeVisible();
+  await expect(page.getByText("今回の分析で表示できる考察はありません。")).toHaveCount(0);
   await expect(page.getByRole("figure")).toContainText("優勝以外（8戦）");
   await expect(page.getByRole("navigation", { name: "選択範囲の全試合で確かめる" })).toHaveCount(0);
   await page.getByRole("button", { name: "根拠と反例" }).click();

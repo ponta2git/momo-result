@@ -105,21 +105,20 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
         available.map(p => if p.status == Ready then Failed else p.status).getOrElse(NotGenerated)
 
     val previous = state match
-      case Generating | Failed | BudgetShortfall =>
+      case NotGenerated | Reserved | Generating | Failed | BudgetShortfall =>
         for
           p <- available
           if p.status == state
           old <- p.previous
           reading = old.reading
           if compatible(chunk.artifact, count, p, old)
-          if reading.body.hcursor.downField("answer").get[String]("status").contains("proposal")
           answer <- checked(p, reading, old.revisions)
         yield Json.obj(
           "artifact" -> PostgresSeriesAnalysisChunkCodec.artifactJson(reading.artifact),
           "matchCount" -> Json.fromInt(reading.matchCount),
           "reading" -> answer,
         )
-      case _ => None
+      case Ready | Unsupported => None
     Json.obj(
       "memberId" -> Json.fromString(member),
       "status" -> Json.fromString(state.wire),
@@ -135,13 +134,16 @@ private[postgres] object PostgresSeriesAnalysisReviewProjection:
   ): Boolean =
     val old = previous.reading.artifact
     previous.pointer == old.artifactId && old.artifactId != current.artifactId &&
-    old.inputRevision < current.inputRevision &&
+    old.inputRevision <= current.inputRevision &&
     old.gameTitleId == current.gameTitleId && old.algorithmVersion == current.algorithmVersion &&
     SeriesAnalysisArtifactContract.supports(old.artifactSchemaVersion, Some(previous.contractId)) &&
-    // The title gained matches, but all additions may be outside this season or map.
+    // An identical republication keeps the count. Added games may all belong
+    // to a different season or map, but must increase the overall count.
     previous.reading.matchCount > 0 && previous.reading.matchCount <= count &&
-    (previous.reading.scope != SeriesAnalysisScope.Overall ||
-      previous.reading.matchCount < count) &&
+    (if old.inputRevision == current.inputRevision then previous.reading.matchCount == count
+     else
+       previous.reading.scope != SeriesAnalysisScope.Overall ||
+       previous.reading.matchCount < count) &&
     previous.revisions.size == previous.reading.matchCount &&
     publication.revisions.size == count &&
     previous.revisions.forall { case (id, revision) =>

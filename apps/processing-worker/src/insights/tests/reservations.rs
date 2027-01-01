@@ -129,6 +129,14 @@ impl Context<'_> {
                 &[&reservation, &self.artifact],
             )
             .await?;
+        // The simulated publication also consumes the analysis request. Otherwise a
+        // later real publication schedules a spurious follow-up for this fixture.
+        client
+            .execute(
+                "UPDATE series_analysis_job_requests SET status='fulfilled',fulfilled_at=now() WHERE id=$1",
+                &[&request],
+            )
+            .await?;
         Ok(reservation)
     }
 }

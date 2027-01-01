@@ -4,7 +4,7 @@ import java.time.Instant
 
 import cats.syntax.all.*
 import io.circe.Json
-import org.typelevel.doobie.*
+import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
 
@@ -20,7 +20,7 @@ import momo.api.domain.{SeriesAnalysisArtifactRef, SeriesAnalysisScope, SeriesRe
 import momo.api.util.Sha256
 
 /**
- * Resolve the requested scope from the title's own pointers. No caller-supplied old ID,
+ * Resolve the latest successful reading per member from the current publication. No caller-supplied old ID,
  * provider payload, cost, account or generation identifiers cross the public boundary.
  */
 private[postgres] object PostgresSeriesInsightReadings:
@@ -30,7 +30,12 @@ private[postgres] object PostgresSeriesInsightReadings:
   private val Players = 4
   private val MaxMatches = 100000 / Players
 
-  private final case class Body(attempt: String, bytes: Array[Byte])
+  private final case class Body(
+      artifactId: String,
+      isCurrent: Boolean,
+      attempt: String,
+      bytes: Array[Byte]
+  )
   private final case class Player(
       member: String,
       waiting: Boolean,
@@ -38,9 +43,11 @@ private[postgres] object PostgresSeriesInsightReadings:
       rejected: Boolean,
       batch: Option[String],
       attempt: Option[String],
-      current: Option[Body],
-      previous: Option[Body],
+      reading: Option[Body],
   ):
+    def current: Option[Body] = reading.filter(_.isCurrent)
+    def previous: Option[Body] = reading.filterNot(_.isCurrent)
+
     def status: SeriesReviewStatus =
       if current.isDefined then Ready
       else if queued then Generating
@@ -56,9 +63,6 @@ private[postgres] object PostgresSeriesInsightReadings:
           case None if waiting => Reserved
           case None => NotGenerated
 
-    def needsPrevious: Boolean = previous.isDefined &&
-      (status == Generating || status == Failed || status == BudgetShortfall)
-
   private final case class Prior(
       ref: SeriesAnalysisArtifactRef,
       contract: String,
@@ -68,7 +72,7 @@ private[postgres] object PostgresSeriesInsightReadings:
   final class Snapshot private[PostgresSeriesInsightReadings] (
       players: List[Player],
       revisions: Map[String, Long],
-      prior: Option[Prior],
+      priors: Map[String, Prior],
   ):
     def memberIds: List[String] = players.map(_.member)
 
@@ -91,10 +95,10 @@ private[postgres] object PostgresSeriesInsightReadings:
           )
         val previous =
           for
-            old <- prior if player.needsPrevious
             raw <- player.previous
+            old <- priors.get(raw.artifactId)
             answer <- read(raw, old.ref, old.revisions.size)
-          yield Previous(old.ref.artifactId, old.contract, old.revisions, answer)
+          yield Previous(raw.artifactId, old.contract, old.revisions, answer)
         player.member -> Publication(
           chunk.artifact.artifactId,
           ConfigKey,
@@ -121,14 +125,21 @@ private[postgres] object PostgresSeriesInsightReadings:
         players(row.artifact, scope, maxBytes).flatMap { rows =>
           if rows.size != Players then none[Snapshot].pure[ConnectionIO]
           else
-            val needsOld = rows.exists(_.needsPrevious)
+            // A partially completed batch can leave different members on different publications.
+            // Verify each distinct source once, bounded by the fixed player count.
+            val priorIds = rows.flatMap(_.previous.map(_.artifactId)).distinct
             for
-              current <- if needsOld || rows.exists(_.current.isDefined) then
+              current <- if rows.exists(_.reading.isDefined) then
                 sources(row.artifactId, scope, row.artifactGameTitleId.value)
               else Map.empty[String, Long].pure[ConnectionIO]
-              old <- if needsOld && current.nonEmpty then previous(row.artifact, scope)
-              else none[Prior].pure[ConnectionIO]
-            yield Some(new Snapshot(rows, current, old))
+              old <- if current.nonEmpty then
+                priorIds.traverse(previous(row.artifact, scope, current, _))
+              else List.empty[Option[Prior]].pure[ConnectionIO]
+            yield Some(new Snapshot(
+              rows,
+              current,
+              old.flatten.map(p => p.ref.artifactId -> p).toMap
+            ))
         }
     }
 
@@ -138,17 +149,8 @@ private[postgres] object PostgresSeriesInsightReadings:
       maxBytes: Long
   )
       : ConnectionIO[List[Player]] =
-    // A saved success takes precedence over a rebuild. Fetch at most one answer per member.
-    def reading(pointer: Fragment): Fragment = fr"""
-      SELECT r.attempt_id::text AS attempt,
-        CASE WHEN octet_length(r.reading::text) <= $maxBytes
-          THEN convert_to(r.reading::text,'UTF8') ELSE ''::bytea END AS payload
-      FROM series_insight_readings r
-      JOIN series_insight_attempts origin ON origin.id = r.attempt_id AND origin.status = 'succeeded'
-      JOIN series_insight_batches source ON source.id = origin.batch_id AND source.config_key = $ConfigKey
-      WHERE (r.game_title_id, r.artifact_id, r.scope_key, r.member_id) =
-        (s.game_title_id, $pointer, ${scope.key}, m.id)
-    """
+    // Select one success before validating it. Never skip a newer hold or an unreadable
+    // answer to resurface a superseded proposal. Rebuilds keep their last saved success.
     sql"""
       SELECT m.legacy_id,
         EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
@@ -162,7 +164,10 @@ private[postgres] object PostgresSeriesInsightReadings:
           AND NOT EXISTS (SELECT 1 FROM series_insight_events e WHERE e.game_title_id = q.game_title_id
             AND e.code = 'configuration_changed' AND e.request_id IS NULL AND e.occurred_at >= q.updated_at)
           AND (b.id IS NULL OR (b.finished_at IS NOT NULL AND q.updated_at > b.finished_at))),
-        b.status, a.status, now_read.attempt, now_read.payload, old_read.attempt, old_read.payload
+        b.status, a.status, last_read.legacy_id, last_read.is_current, last_read.attempt,
+        CASE WHEN last_read.attempt IS NULL THEN NULL
+          WHEN octet_length(last_read.reading::text) <= $maxBytes
+          THEN convert_to(last_read.reading::text,'UTF8') ELSE ''::bytea END
       FROM series_analysis_artifact_identities i
       JOIN series_analysis_title_states s ON (s.current_artifact_id,s.game_title_id) = (i.id,i.game_title_id)
       JOIN series_insight_controls c ON c.game_title_id = i.game_title_id
@@ -178,9 +183,20 @@ private[postgres] object PostgresSeriesInsightReadings:
       ) b ON true
       LEFT JOIN series_insight_attempts a ON a.batch_id = b.id AND a.scope_key = ${scope.key}
         AND a.member_id = m.id
-      LEFT JOIN LATERAL (${reading(fr"s.current_artifact_id")}) now_read ON true
-      LEFT JOIN LATERAL (${reading(fr"s.previous_artifact_id")}) old_read
-        ON now_read.attempt IS NULL
+      LEFT JOIN LATERAL (
+        SELECT p.legacy_id, r.artifact_id = s.current_artifact_id AS is_current,
+          r.attempt_id::text AS attempt, r.reading
+        FROM series_insight_readings r
+        JOIN series_insight_attempts origin ON origin.id = r.attempt_id AND origin.status = 'succeeded'
+        JOIN series_insight_batches source ON source.id = origin.batch_id AND source.config_key = $ConfigKey
+        JOIN series_analysis_artifact_identities p ON (p.id,p.game_title_id) = (r.artifact_id,r.game_title_id)
+        JOIN series_analysis_artifacts pub ON pub.id = p.legacy_id AND pub.game_title_id = i.legacy_game_title_id
+        WHERE (r.game_title_id, r.scope_key, r.member_id) = (s.game_title_id, ${scope.key}, m.id)
+          AND pub.status = 'published'
+        ORDER BY is_current DESC, pub.input_revision DESC, pub.published_at DESC,
+          r.published_at DESC, r.artifact_id DESC
+        LIMIT 1
+      ) last_read ON true
       WHERE i.legacy_id = ${artifact.artifactId} AND i.legacy_game_title_id = ${artifact.gameTitleId.value}
       LIMIT 5
     """.query[Player].to[List]
@@ -212,27 +228,38 @@ private[postgres] object PostgresSeriesInsightReadings:
 
   private def previous(
       current: SeriesAnalysisArtifactRef,
-      scope: SeriesAnalysisScope
+      scope: SeriesAnalysisScope,
+      revisions: Map[String, Long],
+      priorId: String
   ): ConnectionIO[Option[Prior]] =
     sql"""
       SELECT a.id, a.input_revision, a.artifact_schema_version, a.published_at, rb.created_at,
         a.radar_applied_at, a.validation_contract_id
       FROM series_analysis_artifact_identities i
       JOIN series_analysis_title_states s ON s.current_artifact_id = i.id AND s.game_title_id = i.game_title_id
-      JOIN series_analysis_artifact_identities p ON p.id = s.previous_artifact_id AND p.game_title_id = s.game_title_id
-      JOIN series_analysis_artifacts a ON a.id = p.legacy_id AND a.game_title_id = i.legacy_game_title_id
+      JOIN series_analysis_artifacts active ON active.id = i.legacy_id
+      JOIN series_analysis_artifacts a ON a.id = $priorId AND a.game_title_id = i.legacy_game_title_id
       JOIN series_analysis_scope_aggregate_artifacts before_all ON before_all.artifact_id = a.id
         AND before_all.scope_key = 'overall'
       JOIN series_analysis_scope_aggregate_artifacts after_all ON after_all.artifact_id = i.legacy_id
         AND after_all.scope_key = 'overall'
       LEFT JOIN series_radar_bases rb ON rb.id = a.radar_basis_id AND rb.game_title_id = a.game_title_id
       WHERE i.legacy_id = ${current.artifactId} AND a.status = 'published'
-        AND a.input_revision < ${current.inputRevision} AND a.algorithm_version = ${current.algorithmVersion}
-        AND a.validation_contract_id IS NOT NULL AND ${scope.key} = ANY(a.scope_keys)
+        AND a.algorithm_version = active.algorithm_version
+        AND a.artifact_schema_version = active.artifact_schema_version
+        AND a.validation_contract_id = active.validation_contract_id
+        AND ${scope.key} = ANY(a.scope_keys)
+        -- A cancelled radar operation advances the job fence without changing the
+        -- applied basis. A republish at the same revision must be identical.
+        AND a.radar_basis_id IS NOT DISTINCT FROM active.radar_basis_id
+        AND a.radar_applied_at IS NOT DISTINCT FROM active.radar_applied_at
+        AND (a.input_revision < active.input_revision OR
+          (a.input_revision = active.input_revision AND a.source_input_checksum = active.source_input_checksum
+           AND a.root_checksum = active.root_checksum))
         -- Revisions advance per title, including changes to achievements. Count additions
         -- across all scopes, so an extra game on another map does not invalidate this one.
         AND after_all.item_count - before_all.item_count =
-          (${current.inputRevision} - a.input_revision) * $Players
+          (active.input_revision - a.input_revision) * $Players
         AND NOT EXISTS (
           SELECT 1 FROM series_analysis_match_context_artifacts n
           LEFT JOIN series_analysis_match_context_artifacts o
@@ -260,6 +287,11 @@ private[postgres] object PostgresSeriesInsightReadings:
           basis,
           applied
         )
-        sources(id, scope, current.gameTitleId.value).map(Prior(ref, contract, _))
+        sources(id, scope, current.gameTitleId.value).map { old =>
+          // Retain the current map's identifiers across all prior publications.
+          // Reject the entire reading if even an uncited match is missing or changed.
+          val unchanged = revisions.filter((key, value) => old.get(key).contains(value))
+          Prior(ref, contract, if unchanged.size == old.size then unchanged else Map.empty)
+        }
       }
     )

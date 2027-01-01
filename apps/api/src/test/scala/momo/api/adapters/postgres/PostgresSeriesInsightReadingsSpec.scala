@@ -79,12 +79,15 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           .transact(transactor).map(result => assertRight(result).requestId)
     }
 
-  private def succeed(id: String, body: Json): IO[Unit] =
+  private def succeed(id: String, body: Json): IO[Unit] = succeed(id, body, 0)
+
+  private def succeed(id: String, body: Json, memberOffset: Int): IO[Unit] =
     recordAttemptTx(
       id,
       "overall",
       None,
-      body.noSpaces.replace("cited", "insight-match-1")
+      body.noSpaces.replace("cited", "insight-match-1"),
+      memberOffset
     ).transact(transactor)
 
   private def rejectEstimate(id: String): IO[Unit] =
@@ -93,26 +96,29 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         updated_at=clock_timestamp() WHERE id=$id::uuid
     """.update.run.transact(transactor).void
 
-  private def addGame: IO[UUID] =
+  private def addGame: IO[UUID] = publishGame(publication, 5)
+
+  private def publishGame(after: UUID, number: Int): IO[UUID] =
+    val matchId = number.toString.padTo(128, 'a')
     (sql"""
       INSERT INTO matches(
         id,legacy_id,held_event_id,legacy_held_event_id,match_no_in_event,game_title_id,
         layout_family,season_master_id,map_master_id,owner_member_id,created_by_account_id,played_at
       )
-      SELECT gen_random_uuid(),repeat('a',128),held_event_id,legacy_held_event_id,5,game_title_id,
-        layout_family,season_master_id,map_master_id,owner_member_id,created_by_account_id,played_at + interval '1 day'
+      SELECT gen_random_uuid(),$matchId,held_event_id,legacy_held_event_id,$number,game_title_id,
+        layout_family,season_master_id,map_master_id,owner_member_id,created_by_account_id,played_at + $number * interval '1 hour'
       FROM matches WHERE legacy_id = 'insight-match-1'
     """.update.run *>
       sql"""
       INSERT INTO match_players(match_id,member_id,play_order,rank,total_assets_man_yen,revenue_man_yen)
       SELECT n.id, p.member_id,p.play_order,p.rank,p.total_assets_man_yen,p.revenue_man_yen
       FROM match_players p JOIN matches o ON o.id = p.match_id CROSS JOIN matches n
-      WHERE o.legacy_id = 'insight-match-1' AND n.legacy_id = repeat('a',128)
+      WHERE o.legacy_id = 'insight-match-1' AND n.legacy_id = $matchId
     """.update.run *>
       sql"""
-      UPDATE series_analysis_title_states SET input_revision = input_revision + 1 WHERE current_artifact_id = $publication
+      UPDATE series_analysis_title_states SET input_revision = input_revision + 1 WHERE current_artifact_id = $after
     """.update.run).transact(transactor) *> republish *>
-      sql"SELECT current_artifact_id FROM series_analysis_title_states WHERE previous_artifact_id = $publication"
+      sql"SELECT current_artifact_id FROM series_analysis_title_states WHERE previous_artifact_id = $after"
         .query[UUID].unique.transact(transactor)
 
   private def first(app: TestHttpApp, id: UUID, state: String): IO[Json] =
@@ -196,8 +202,11 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           )
           newer <- addGame
           _ <- app.expectStatus(readGet(path(publication), user.value), Status.Gone)
-          none <- first(app, newer, "not_generated")
-          _ = assertEquals(none.hcursor.downField("previous").focus, Some(Json.Null))
+          saved <- first(app, newer, "not_generated")
+          _ = assertEquals(
+            saved.hcursor.downField("previous").downField("reading").focus,
+            current.hcursor.downField("current").focus
+          )
           id <- request(rebuild = false)
           pending <- first(app, newer, "generating")
           _ = assertEquals(pending.hcursor.downField("previous").get[Int]("matchCount"), Right(4))
@@ -220,6 +229,70 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           )
           hidden <- first(app, newer, "not_generated")
         yield assertEquals(hidden.hcursor.downField("current").focus, Some(Json.Null))
+      }
+    }
+
+  test("a cancelled radar change permits only identical publications at the same input revision"):
+    withLedger {
+      httpAppResource("insight-unchanged").use { app =>
+        for
+          _ <- setup
+          current <- first(app, publication, "ready")
+          same <- republishAfterRadarCancellation(2L, identical = true)
+          saved <- first(app, same, "not_generated")
+          different <- republishAfterRadarCancellation(4L, identical = false)
+          rejected <- first(app, different, "not_generated")
+        yield
+          assertEquals(
+            saved.hcursor.downField("previous").downField("reading").focus,
+            current.hcursor.downField("current").focus
+          )
+          assertEquals(rejected.hcursor.downField("previous").focus, Some(Json.Null))
+      }
+    }
+
+  test("ordinary publications retain each member's last success and never bill for reading it"):
+    withLedger {
+      httpAppResource("insight-continuity").use { app =>
+        def overview =
+          PostgresSeriesInsightAdminOps.overview(title).transact(transactor).map(assertRight)
+        for
+          _ <- setup
+          fifth <- addGame
+          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal, 1))
+          sixth <- publishGame(fifth, 6)
+          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold))
+          seventh <- publishGame(sixth, 7)
+          latest <- publishGame(seventh, 8)
+          _ <- app.expectStatus(readGet(path(sixth), user.value), Status.Gone)
+          before <- overview
+          response <- app.expectOk[Json](readGet(path(latest), user.value))
+          after <- overview
+          players =
+            response.hcursor.get[List[Json]]("players").fold(error => fail(error.message), identity)
+          old = players.map(_.hcursor.downField("previous"))
+          _ <-
+            sql"UPDATE matches SET analysis_revision = analysis_revision + 1 WHERE legacy_id = 'insight-match-2'"
+              .update.run.transact(transactor)
+          corrected <- first(app, latest, "not_generated")
+        yield
+          assertEquals(
+            players.flatMap(_.hcursor.get[String]("status").toOption),
+            List.fill(4)("not_generated")
+          )
+          assertEquals(old.flatMap(_.get[Int]("matchCount").toOption), List(6, 5))
+          assertEquals(
+            old.flatMap(_.downField("artifact").get[String]("artifactId").toOption),
+            List(sixth.toString, fifth.toString)
+          )
+          assertEquals(
+            old.flatMap(_.downField("reading").downField("answer").get[String]("status").toOption),
+            List("hold", "proposal")
+          )
+          assertEquals(corrected.hcursor.downField("previous").focus, Some(Json.Null))
+          assertEquals(after.budget, before.budget)
+          assertEquals(after.reusable, 0)
+          assertEquals(after.fill.targets, 32)
       }
     }
 
@@ -313,7 +386,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       }
     }
 
-  test("budget refusal exposes only the immediate predecessor and an uncited edit revokes it"):
+  test("budget refusal preserves the last reading and an uncited edit revokes it"):
     withLedger {
       httpAppResource("insight-fallback").use { app =>
         for

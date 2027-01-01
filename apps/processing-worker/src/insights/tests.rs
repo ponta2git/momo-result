@@ -18,6 +18,7 @@ use super::{
 mod handover;
 mod recovery;
 mod reservations;
+mod retention;
 mod settlement;
 
 const ONE: i64 = 140_000;
@@ -99,7 +100,8 @@ async fn real_postgres_books_and_settles() -> TestResult {
         context.verify_delivery(&mut client).await?;
         context.verify_recovery(&mut client).await?;
         handover::verify(&context, &mut client).await?;
-        settlement::verify(&context, &mut client).await
+        settlement::verify(&context, &mut client).await?;
+        retention::verify(&context, &mut client).await
     }
     .await;
     client.execute(
@@ -107,6 +109,12 @@ async fn real_postgres_books_and_settles() -> TestResult {
             validation_contract_id=$3 WHERE singleton_key='current'",
         &[&prior.try_get::<_,String>(0)?,&prior.try_get::<_,i32>(1)?,&prior.try_get::<_,Option<String>>(2)?],
     ).await?;
+    client
+        .execute(
+            "DELETE FROM matches WHERE game_title_id=$1 AND match_no_in_event>1",
+            &[&title],
+        )
+        .await?;
     fixture::cleanup(&client).await?;
     result
 }

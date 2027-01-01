@@ -388,32 +388,34 @@ pub(crate) async fn publish(
     .value)
 }
 
-pub(super) async fn next_job(
+pub(crate) async fn next_job(
     client: &Client,
     previous: &ClaimedJob,
     label: &str,
 ) -> SmokeResult<ClaimedJob> {
-    let next = ClaimedJob {
+    let mut next = ClaimedJob {
         work_kind: String::from("analysis"),
         radar_operation_id: None,
         radar_basis_id: None,
-        radar_generation: 0,
         job_id: format!("analysis-notification-{label}"),
         attempt_id: format!("analysis-notification-attempt-{label}"),
         attempt_no: 1,
         fencing_token: previous.fencing_token + 1,
         ..previous.clone()
     };
-    client
-        .execute(
+    // Running fixtures skip the ordinary queue trigger that binds the current radar fence.
+    next.radar_generation = client
+        .query_one(
             r"
         INSERT INTO series_analysis_jobs (id, legacy_id, game_title_id, input_revision, algorithm_version,
                                           artifact_schema_version, validation_contract_id, status, trigger, started_at, lease_owner, lease_attempt_id,
                                           legacy_lease_attempt_id, lease_fencing_token, lease_expires_at, lease_validation_contract_id, attempt_count,
-                                          fencing_counter)
+                                          fencing_counter, radar_generation)
         VALUES (pg_temp.fixture_uuid('series_analysis_jobs', $1), $1, pg_temp.fixture_uuid('game_titles', $2), $3, $4, $5,
                 $6, 'running', 'manual', clock_timestamp(), $7, pg_temp.fixture_uuid('series_analysis_job_attempts', $8), $8, $9,
-                clock_timestamp() + CAST('10 minutes' AS interval), $6, 1, $9)
+                clock_timestamp() + CAST('10 minutes' AS interval), $6, 1, $9,
+                COALESCE((SELECT generation FROM series_radar_title_states WHERE game_title_id=pg_temp.fixture_uuid('game_titles', $2)), 0))
+        RETURNING radar_generation
         ",
             &[
                 &next.job_id,
@@ -427,7 +429,8 @@ pub(super) async fn next_job(
                 &next.fencing_token,
             ],
         )
-        .await?;
+        .await?
+        .try_get(0)?;
     client
         .execute(
             r"

@@ -123,7 +123,7 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
     ).foreach(figure => assert(!valid(figure), figure))
 
   test("only the selected player may read the eligible previous proposal, with its own sources"):
-    List(Generating, Failed, BudgetShortfall).foreach { state =>
+    List(NotGenerated, Reserved, Generating, Failed, BudgetShortfall).foreach { state =>
       val result = render(pending.copy(status = state))
       val player = result.downField("players").downArray
       assertEquals(player.get[String]("status"), Right(state.wire))
@@ -194,13 +194,11 @@ final class PostgresSeriesAnalysisReviewProjectionSpec extends FunSuite with Jso
       previous.copy(reading = r.copy(scope = otherScope)),
       previous.copy(reading = r.copy(memberId = "b")),
       previous.copy(reading = r.copy(rules = "expired")),
-      previous.copy(reading = r.copy(body = hold)),
+      previous.copy(reading = r.copy(body = Json.obj())),
     ).map(old => pending.copy(previous = Some(old))) ++ List(
       pending.copy(permitted = false),
       pending.copy(currentArtifactId = "expired"),
       pending.copy(previous = None),
-      pending.copy(status = NotGenerated),
-      pending.copy(status = Reserved),
       pending.copy(status = Ready),
       pending.copy(status = Unsupported),
       pending.copy(revisions = pending.revisions.updated("uncited", 3L)),

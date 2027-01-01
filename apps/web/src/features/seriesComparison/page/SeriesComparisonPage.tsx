@@ -126,7 +126,7 @@ function SeriesComparisonPageContent() {
       <PageFrame width="analysis">
         <PageContentSurface
           aria-label="戦績比較"
-          className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6"
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 [:where(&_*:focus-visible)]:scroll-mt-(--sticky-below-nav)"
           role="region"
         >
           {comparison.normalizationNotice ? (

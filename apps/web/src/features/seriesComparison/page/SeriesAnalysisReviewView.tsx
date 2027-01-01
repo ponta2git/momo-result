@@ -32,7 +32,7 @@ import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
 const messages = {
-  not_generated: "最新の分析での考察は未生成です。",
+  not_generated: "今回の分析で表示できる考察はありません。",
   unsupported: "この作品では、まだ考察を利用できません。",
   reserved: "次の分析での考察を予約済みです。画面を閉じてもかまいません。",
   generating:

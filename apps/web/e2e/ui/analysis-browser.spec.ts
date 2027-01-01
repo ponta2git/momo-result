@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { createDeferred } from "../../src/test/deferred";
 import { setRevenueComparison } from "../../src/test/msw/seriesAnalysisFixtures";
@@ -22,6 +22,23 @@ const test = base.extend<{ analysis: AnalysisContext }>({
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
 });
+
+// A control can intersect the viewport while a sticky column or the navigation covers it.
+async function expectUnobscuredFocus(control: Locator) {
+  await expect(control).toBeFocused();
+  await expect
+    .poll(() =>
+      control.evaluate((element) => {
+        const { left, right, top, bottom, height, width } = element.getBoundingClientRect();
+        const inside = (x: number, y: number) => element.contains(document.elementFromPoint(x, y));
+        return (
+          [left + 1, right - 1].every((x) => inside(x, top + height / 2)) &&
+          [top + 1, bottom - 1].every((y) => inside(left + width / 2, y))
+        );
+      }),
+    )
+    .toBe(true);
+}
 
 test("opens the selected match in saved analysis and retains it after a failed refresh", async ({
   analysis,
@@ -100,19 +117,7 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
   await expect(recentRankPlayerLinks.last()).toBeInViewport();
   await recentRankPlayerLinks.last().focus();
   for (let index = 0; index < 5; index++) await page.keyboard.press("Shift+Tab");
-  const earlierRank = recentRankPlayerLinks.nth(-6);
-  await expect(earlierRank).toBeFocused();
-  // Viewport intersection alone misses a focused link covered by the sticky player column.
-  await expect
-    .poll(() =>
-      earlierRank.evaluate((link) => {
-        const { left, right, top, height } = link.getBoundingClientRect();
-        return [left + 1, right - 1].every((x) =>
-          link.contains(document.elementFromPoint(x, top + height / 2)),
-        );
-      }),
-    )
-    .toBe(true);
+  await expectUnobscuredFocus(recentRankPlayerLinks.nth(-6));
   await recentRankScrollbar.press("End");
   await expect(recentRankPlayerLinks.last()).toHaveAttribute(
     "href",
@@ -251,8 +256,12 @@ test("shows the last AI reading without a new generation and replaces it on publ
   await expect(page.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
   const ledger = page.getByRole("region", { name: "選択中の試合" });
   await expect(ledger).toHaveCount(0);
+  const person = page.getByRole("tab", { name: player.displayName });
+  await person.evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await person.press("Shift+Tab");
+  await expectUnobscuredFocus(page.getByRole("tab", { name: "次戦に備える" }));
   await expect(page.getByText(/追加の1戦は/u)).toBeVisible();
-  await expect(page.getByText("最新の分析での考察は未生成です。")).toBeVisible();
+  await expect(page.getByText("今回の分析で表示できる考察はありません。")).toBeVisible();
   await expect(page.getByRole("figure")).toContainText("優勝以外（8戦）");
   await expect(page.getByRole("navigation", { name: "選択範囲の全試合で確かめる" })).toHaveCount(0);
   await page.getByRole("button", { name: "根拠と反例" }).click();

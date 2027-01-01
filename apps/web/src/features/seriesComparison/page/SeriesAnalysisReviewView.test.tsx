@@ -578,6 +578,7 @@ describe("ReviewView", () => {
     review.scope.matchCount = 10;
     renderReview(review, player.memberId);
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByText("今回の分析で表示できる考察はありません。")).toBeVisible();
     expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
   });
 

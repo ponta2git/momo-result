@@ -213,6 +213,9 @@ describe("SeriesComparisonPage resource lifecycle", () => {
       await act(async () => queryClient.refetchQueries({ queryKey: key, exact: true }));
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      if (resource === "v2/status") {
+        expect(screen.getByText("現在、この条件で分析結果を表示できません。")).toBeVisible();
+      }
       expect(reviews).toBe(1);
       denied = false;
       await user.click(await screen.findByRole("button", { name: retry }));

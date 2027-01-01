@@ -8,6 +8,7 @@ import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigat
 import { buildSeriesAnalysisSearchParams } from "@/features/seriesComparison/navigation/seriesAnalysisUrl";
 import { useSeriesAnalysisLocationRequest } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
 import { isFixedMemberId } from "@/shared/domain/members";
+import { cn } from "@/shared/ui/cn";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
 import { contentText } from "@/shared/ui/typography";
 
@@ -100,6 +101,8 @@ const analysisViews = [
 
 /** The analysis tabs and their table of contents are fixed by the URL, so loading keeps them. */
 export const analysisViewLabels = analysisViews.map(({ id, label }) => ({ id, label }));
+export const sectionLinkSlotClass =
+  "inline-flex min-h-11 min-w-11 max-w-full items-center justify-center";
 
 export function analysisViewSections(
   view: AnalysisViewId,
@@ -276,7 +279,10 @@ function SectionLinks({
     <li className="max-w-full" key={section.id}>
       <Link
         id={origin ? `review-link-${origin}-${section.id}` : `analysis-toc-${section.id}`}
-        className="inline-flex min-h-11 max-w-full items-center text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+        className={cn(
+          sectionLinkSlotClass,
+          "text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action",
+        )}
         to={{
           pathname: location.pathname,
           search: section.search ?? location.search,

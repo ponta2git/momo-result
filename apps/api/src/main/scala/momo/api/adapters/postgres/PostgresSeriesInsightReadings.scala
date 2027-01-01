@@ -43,6 +43,7 @@ private[postgres] object PostgresSeriesInsightReadings:
       rejected: Boolean,
       batch: Option[String],
       attempt: Option[String],
+      interrupted: Boolean,
       reading: Option[Body],
   ):
     def current: Option[Body] = reading.filter(_.isCurrent)
@@ -54,7 +55,9 @@ private[postgres] object PostgresSeriesInsightReadings:
       else
         batch match
           case Some("preparing") => Generating
-          case Some("running") if attempt.exists(Set("queued", "leased", "sending")) => Generating
+          case Some("running") if attempt.contains("sending") => Generating
+          case Some("running") if !interrupted && attempt.exists(Set("queued", "leased")) =>
+            Generating
           // A fresh reservation for the next publication supersedes an earlier failure.
           case _ if waiting => Reserved
           case _ if rejected => Failed
@@ -207,7 +210,11 @@ private[postgres] object PostgresSeriesInsightReadings:
           AND NOT EXISTS (SELECT 1 FROM series_insight_events e WHERE e.game_title_id = q.game_title_id
             AND e.code = 'configuration_changed' AND e.request_id IS NULL AND e.occurred_at >= q.updated_at)
           AND (b.id IS NULL OR (b.finished_at IS NOT NULL AND q.updated_at > b.finished_at))),
-        b.status, a.status, last_read.legacy_id, last_read.is_current, last_read.attempt,
+        b.status, a.status,
+        -- Recovery will cancel all unsent work, even if the charge has already been settled.
+        EXISTS (SELECT 1 FROM series_insight_attempts stopped
+          WHERE b.status = 'running' AND stopped.batch_id = b.id AND stopped.status IN ('unknown','settled')),
+        last_read.legacy_id, last_read.is_current, last_read.attempt,
         CASE WHEN last_read.attempt IS NULL THEN NULL
           WHEN octet_length(last_read.reading::text) <= $maxBytes
           THEN convert_to(last_read.reading::text,'UTF8') ELSE ''::bytea END

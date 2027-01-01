@@ -1084,3 +1084,36 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
         assertEquals(busy.inProgress, 1)
         assertEquals(busy.fill.targets, 30)
     }
+
+  test("an interrupted fill cannot cover unsent targets before or after settlement"):
+    withLedger {
+      for
+        initial <- ready
+        accepted <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- startFullBatch(accepted.requestId) *> expireSendingAttempt
+        unknown <- overview
+        _ <-
+          sql"""
+          INSERT INTO series_insight_settlements(attempt_id, action, basis, amount_micros, decided_by, reason_code)
+          SELECT t.id, 'resolve', 'no_delivery', 0, a.id, 'provider_not_received'
+          FROM series_insight_attempts t JOIN momo_login_accounts a ON a.legacy_id = ${admin.value}
+          WHERE t.status = 'unknown'
+        """.update.run.transact(transactor)
+        settled <- overview
+        retry <- request(fill(settled), admin, "b" * 64).map(assertRight)
+        quote <- sql"""
+          SELECT max_targets, max_micros FROM series_insight_requests WHERE id = ${retry.requestId}::uuid
+        """.query[(Int, Long)].unique.transact(transactor)
+      yield
+        assertEquals(unknown.blockingUnknown, 1)
+        assertEquals(settled.blockingUnknown, 0)
+        assertEquals(unknown.budget.reservedMicros, 4480000L)
+        assertEquals(settled.budget.reservedMicros, 4340000L)
+        assertEquals(quote, (32, 4480000L))
+        List(unknown, settled).foreach { view =>
+          assertEquals(view.latestBatch.map(_.status), Some("running"))
+          assertEquals(view.inProgress, 0)
+          assertEquals(view.fill.targets, 32)
+          assertEquals(view.fill.maxMicros, 4480000L)
+        }
+    }

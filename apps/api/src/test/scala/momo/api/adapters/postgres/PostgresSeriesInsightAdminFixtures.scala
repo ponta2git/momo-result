@@ -354,3 +354,10 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       UPDATE series_insight_attempts SET status = 'sending'
       WHERE id = (SELECT id FROM series_insight_attempts WHERE batch_id = $batch ORDER BY id LIMIT 1)
     """.update.run).void
+
+  // An older worker recorded the expired send but left the batch running.
+  protected def expireSendingAttempt: IO[Unit] =
+    sql"""
+      UPDATE series_insight_attempts SET status = 'unknown', failure_code = 'dispatch_expired',
+        lease_id = NULL, lease_until = NULL WHERE status = 'sending'
+    """.update.run.transact(transactor).map(rows => assertEquals(rows, 1))

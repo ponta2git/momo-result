@@ -327,6 +327,21 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       }
     }
 
+  test("a charge interruption ends generation for every unsent player"):
+    withLedger {
+      httpAppResource("insight-interrupted").use { app =>
+        for
+          _ <- seedSeason *> configure
+          _ <- request(false).flatMap(startFullBatch)
+          active <- readPlayers(app, path(publication))
+          _ <- expireSendingAttempt
+          stopped <- readPlayers(app, path(publication))
+        yield
+          assertWithheld(active, "generating")
+          assertWithheld(stopped, "failed")
+      }
+    }
+
   test("withdrawn readings are unavailable without turning successful deliveries into failures"):
     withLedger {
       httpAppResource("insight-withdrawn").use { app =>

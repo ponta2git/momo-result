@@ -150,7 +150,7 @@ private[postgres] object PostgresSeriesInsightOverview:
     sql"""
       WITH latest AS (
         SELECT DISTINCT ON (a.scope_key, a.member_id)
-          a.scope_key, a.member_id, a.binding, a.status, b.mode, b.status AS batch_status
+          a.scope_key, a.member_id, a.binding, a.status, a.batch_id, b.mode, b.status AS batch_status
         FROM series_insight_batches b JOIN series_insight_attempts a ON a.batch_id = b.id
         WHERE b.game_title_id = $title AND b.artifact_id = $artifact AND b.config_key = $config
         ORDER BY a.scope_key, a.member_id, (b.status = 'running') DESC, b.created_at DESC, b.id DESC
@@ -173,6 +173,10 @@ private[postgres] object PostgresSeriesInsightOverview:
         (SELECT count(*)::int FROM reusable),
         (SELECT count(*)::int FROM latest t
           WHERE t.status IN ('queued','leased','sending') AND t.mode = 'fill' AND t.batch_status = 'running'
+            -- Recovery cancels the rest of an interrupted batch even after settlement.
+            AND (t.status = 'sending' OR t.batch_id NOT IN (
+              SELECT batch_id FROM latest WHERE status IN ('unknown','settled')
+            ))
             AND NOT EXISTS (SELECT 1 FROM reusable r
               WHERE (r.scope_key, r.member_id) = (t.scope_key, t.member_id))),
         (SELECT count(*)::int FROM series_insight_attempts

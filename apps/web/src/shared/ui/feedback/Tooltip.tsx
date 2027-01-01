@@ -1,5 +1,5 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
-import { cloneElement, useId } from "react";
+import { cloneElement, useId, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import { useDialogFloatingContainer } from "@/shared/ui/feedback/DialogFloatingContainer";
@@ -23,14 +23,17 @@ export function Tooltip({
 }: TooltipProps) {
   const floatingContainer = useDialogFloatingContainer();
   const descriptionId = useId();
-  const trigger = cloneElement(children, {
-    "aria-describedby": [children.props["aria-describedby"], descriptionId]
-      .filter(Boolean)
-      .join(" "),
-  });
+  const [open, setOpen] = useState(false);
+  const trigger = open
+    ? cloneElement(children, {
+        "aria-describedby": [children.props["aria-describedby"], descriptionId]
+          .filter(Boolean)
+          .join(" "),
+      })
+    : children;
 
   return (
-    <BaseTooltip.Root>
+    <BaseTooltip.Root open={open} onOpenChange={setOpen}>
       <BaseTooltip.Trigger delay={delay} render={trigger} />
       <BaseTooltip.Portal container={floatingContainer ?? undefined}>
         <BaseTooltip.Positioner

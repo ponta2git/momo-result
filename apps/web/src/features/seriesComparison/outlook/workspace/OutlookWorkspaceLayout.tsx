@@ -26,14 +26,25 @@ export function OutlookWorkspaceFrame({
 
 export function OutlookComparisonLayout({
   people,
+  swap,
+  hint,
   standing,
 }: {
   people: ReactNode;
+  swap: ReactNode;
+  hint: ReactNode;
   standing: ReactNode;
 }) {
   return (
     <div className={cn("grid min-w-0 grid-cols-1 items-end gap-x-8 gap-y-4", columnsClass)}>
-      {people}
+      <div className="@container/pair grid min-w-0 gap-2">
+        {/* Two controls for five-character names, two gaps, and the 44px swap target. */}
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 @min-[20.75rem]/pair:items-end">
+          <div className="grid min-w-0 gap-2 @min-[20.75rem]/pair:grid-cols-2">{people}</div>
+          {swap}
+        </div>
+        {hint}
+      </div>
       {standing}
     </div>
   );

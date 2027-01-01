@@ -18,6 +18,7 @@ import {
 import {
   outlookMonthRange,
   outlookSourceLabel,
+  outlookStanding,
   signedOutlookGap,
 } from "@/features/seriesComparison/outlook/outlookPresentation";
 import { orderOutlookExamples } from "@/features/seriesComparison/outlook/useOutlookPatterns";
@@ -208,6 +209,17 @@ describe("goal answer", () => {
 });
 
 describe("exact presentation", () => {
+  it("distinguishes a tiny lead, a whole hundredth, and a genuine tie in the current standings", () => {
+    expect(outlookStanding({ games: 400, focusRankSum: 999, rivalRankSum: 1000 }, names)).toEqual({
+      averages: ["2.4975", "2.50"],
+      standing: "いーゆーが0.01位未満の差で先行",
+    });
+    expect(outlookStanding({ ...behind, focusRankSum: 251 }, names).standing).toBe(
+      "ぽんたが0.01位の差で先行",
+    );
+    expect(outlookStanding({ ...behind, focusRankSum: 250 }, names).standing).toBe("同率");
+  });
+
   it("rounds a same-length record from its exact rank sum even at a half step", () => {
     const historical = {
       status: "available",

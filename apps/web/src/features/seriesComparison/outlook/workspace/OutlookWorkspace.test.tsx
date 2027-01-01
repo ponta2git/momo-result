@@ -224,9 +224,14 @@ describe("OutlookWorkspace", () => {
   it("resets the comparison from recent results on swap, retaining focus and table order", async () => {
     const { user } = await renderWorkspace();
     await typeMean(user, "2.60{Enter}");
+    const horizon = goal().getByRole("textbox", { name: "目標の戦数" });
+    await user.clear(horizon);
+    await user.type(horizon, "10");
     const swap = screen.getByRole("button", { name: "注目する人と比較する相手を入れ替える" });
+    expect(swap).toHaveAccessibleDescription(/2人の平均は直近の成績に、目標は100戦に戻ります/u);
     await user.click(swap);
     expect(swap).toHaveFocus();
+    expect(goal(rivalName).getByRole("textbox", { name: "目標の戦数" })).toHaveValue("100");
     expect(meanField()).toHaveValue("2.85");
     expect(meanField(rivalName)).toHaveValue("2.45");
     expect(

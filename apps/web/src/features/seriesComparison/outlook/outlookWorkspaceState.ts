@@ -8,6 +8,7 @@ import type { RankDistribution } from "@/features/seriesComparison/outlook/calcu
 import type { SeriesAnalysisOutlookSummary } from "@/shared/api/seriesAnalysis";
 
 export type OutlookRole = 0 | 1;
+export const initialOutlookHorizon = 100;
 type Period = NonNullable<SeriesAnalysisOutlookSummary["recent"]["period"]>;
 
 /** Where a person's assumed distribution came from; values from results keep their artifact. */
@@ -106,8 +107,8 @@ export function adoptOutlookSummary(
       scopeKey,
       artifactId,
       entries: recent,
-      goalHorizon: 100,
-      goalHorizonText: "100",
+      goalHorizon: initialOutlookHorizon,
+      goalHorizonText: String(initialOutlookHorizon),
     };
   // Only values that still are this comparison's current recent results follow the update.
   const followRecent = current.entries.every(

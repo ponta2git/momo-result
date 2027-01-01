@@ -37,6 +37,16 @@ describe("ChartScrubber", () => {
     fireEvent.keyDown(gap, { key: "PageUp" });
     expect(gap).toHaveAttribute("aria-valuetext", "差 11戦後");
     expect(need).toHaveAttribute("aria-valuetext", "必要な平均 11戦後");
+    fireEvent.blur(gap);
+    fireEvent.focus(need);
+    expect(need).toHaveAttribute("aria-valuetext", "必要な平均 11戦後");
+    fireEvent.keyDown(need, { key: "ArrowLeft" });
+    expect(gap).toHaveAttribute("aria-valuetext", "差 10戦後");
+    fireEvent.keyDown(need, { key: "Escape" });
+    fireEvent.blur(need);
+    fireEvent.focus(gap);
+    expect(gap).toHaveAttribute("aria-valuenow", "100");
+    fireEvent.keyDown(gap, { key: "Home" });
     fireEvent.keyDown(gap, { key: "End" });
     fireEvent.keyDown(gap, { key: "ArrowRight" });
     expect(gap).toHaveAttribute("aria-valuenow", "100");

@@ -38,6 +38,7 @@ export type SliderProps = {
 
 const stepKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"]);
 const edgeKeys = new Set(["Home", "End"]);
+const noMarks: readonly SliderMark[] = [];
 
 /**
  * A single-value slider over Base UI Slider. Base UI owns pointer capture, the hidden range input
@@ -54,7 +55,7 @@ export function Slider({
   min,
   max,
   valueText,
-  marks = [],
+  marks = noMarks,
   startLabel,
   endLabel,
   disabled = false,
@@ -130,13 +131,15 @@ export function Slider({
             {marks.map((mark) => (
               <span
                 key={mark.label}
-                className={cn(
-                  contentText.supporting,
-                  "absolute -translate-x-1/2 whitespace-nowrap",
-                )}
-                style={{ left: percent(mark.value) }}
+                className={cn(contentText.supporting, "absolute whitespace-nowrap tabular-nums")}
+                style={{
+                  left: percent(mark.value),
+                  transform: `translateX(-${percent(mark.value)})`,
+                }}
               >
+                {mark.value < min ? "← " : null}
                 {mark.label}
+                {mark.value > max ? " →" : null}
               </span>
             ))}
           </div>
@@ -199,14 +202,16 @@ export function Slider({
         <BaseSlider.Control className="relative flex min-h-11 w-full touch-pan-y items-center px-2 data-disabled:opacity-60 pointer-fine:min-h-8">
           <BaseSlider.Track className="relative h-1.5 w-full rounded-full bg-border forced-colors:border forced-colors:border-[CanvasText]">
             <BaseSlider.Indicator className="rounded-full bg-action forced-colors:bg-[Highlight]" />
-            {marks.map((mark) => (
-              <span
-                key={mark.label}
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 h-4 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-text-secondary forced-colors:bg-[CanvasText]"
-                style={{ left: percent(mark.value) }}
-              />
-            ))}
+            {marks
+              .filter((mark) => mark.value >= min && mark.value <= max)
+              .map((mark) => (
+                <span
+                  key={mark.label}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 h-4 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-text-secondary forced-colors:bg-[CanvasText]"
+                  style={{ left: percent(mark.value) }}
+                />
+              ))}
             <BaseSlider.Thumb
               data-slider-thumb=""
               id={id}

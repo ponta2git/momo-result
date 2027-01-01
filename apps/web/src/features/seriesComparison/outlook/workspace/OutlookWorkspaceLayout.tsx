@@ -32,7 +32,7 @@ export function OutlookComparisonLayout({
   standing: ReactNode;
 }) {
   return (
-    <div className={cn("grid min-w-0 grid-cols-1 items-end gap-x-10 gap-y-4", columnsClass)}>
+    <div className={cn("grid min-w-0 grid-cols-1 items-end gap-x-8 gap-y-4", columnsClass)}>
       {people}
       {standing}
     </div>
@@ -67,7 +67,7 @@ export function OutlookBodyLayout({
       {strip("page")}
       <div
         className={cn(
-          "grid min-w-0 grid-cols-1 gap-x-10 gap-y-8 lg:items-start lg:gap-y-10",
+          "grid min-w-0 grid-cols-1 gap-8 lg:items-start",
           // A control scrolled into view by focus stops below the navigation and the answer strip.
           "[&_*]:scroll-mt-[calc(var(--global-nav-height)+6rem)] xl:[&_*]:scroll-mt-(--sticky-below-nav)",
           columnsClass,
@@ -81,7 +81,7 @@ export function OutlookBodyLayout({
         >
           {assumptions}
         </div>
-        <div className="grid min-w-0 grid-cols-1 content-start gap-x-8 gap-y-10 xl:grid-cols-2">
+        <div className="grid min-w-0 grid-cols-1 content-start gap-8 xl:grid-cols-2">
           {strip("column")}
           {trend}
           {goal}

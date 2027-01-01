@@ -54,7 +54,7 @@ function stepped(mean: Rational, direction: -1 | 1, steps: number, opponent: Ran
 }
 
 /**
- * One person's future mean: the value, a slider with the recent mark, and a way back to it. The
+ * One person's future mean: the value, the opponent's position, and a way back to recent form. The
  * slot right of the input holds either the pending commit and cancel pair or the way back, so
  * neither moves the input or the slider when it appears.
  */
@@ -79,8 +79,10 @@ export function OutlookAverageControl({
   const inputRef = useRef<HTMLInputElement>(null);
   const player = useOutlookPlayerEditor({ response, role, memberId: memberIds[role] });
   const { view } = player;
-  const pending = view.meanDraft !== undefined || view.error !== undefined;
+  const pending = view.meanDraft !== undefined;
   const currentMean = distributionMean(view.distribution);
+  const opponentMean = distributionMean(view.opponent);
+  const opponentLabel = `相手 ${outlookAverage(opponentMean)}位`;
   const unchanged =
     distributionsEqual(view.distribution, recent) &&
     view.source.kind === "recent" &&
@@ -128,7 +130,7 @@ export function OutlookAverageControl({
             ref={inputRef}
             id={inputId}
             inputMode="decimal"
-            invalid={Boolean(view.error)}
+            invalid={pending && Boolean(view.error)}
             aria-describedby={buildFieldDescribedBy(
               statusId,
               view.error ? `${inputId}-error` : undefined,
@@ -161,7 +163,6 @@ export function OutlookAverageControl({
             <Button
               size="sm"
               variant="secondary"
-              disabled={view.meanDraft === undefined}
               aria-label={`${name}の平均順位を反映`}
               onClick={commit}
             >
@@ -196,8 +197,8 @@ export function OutlookAverageControl({
         value={current}
         min={Math.min(limits.minimumHundredths / 100, current)}
         max={Math.max(limits.maximumHundredths / 100, current)}
-        valueText={`${outlookAverage(currentMean)}位。小さいほど良い成績`}
-        marks={[{ value: rationalToNumber(distributionMean(recent)), label: "直近" }]}
+        valueText={`${outlookAverage(currentMean)}位。${opponentLabel}。小さいほど良い成績`}
+        marks={[{ value: rationalToNumber(opponentMean), label: opponentLabel }]}
         startLabel={`良い ${(limits.minimumHundredths / 100).toFixed(2)}`}
         endLabel={`${(limits.maximumHundredths / 100).toFixed(2)} 悪い`}
         onGestureStart={player.begin}

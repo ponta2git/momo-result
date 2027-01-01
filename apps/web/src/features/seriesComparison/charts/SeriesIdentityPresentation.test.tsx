@@ -84,7 +84,7 @@ describe("series artifact presentation", () => {
         second,
       ]);
       expect(screen.getByRole("img")).toHaveAccessibleName(
-        `平均順位首位に残った比率。おーたか ${first}、あかねまみ ${second}`,
+        `首位と推定された割合。おーたか ${first}、あかねまみ ${second}`,
       );
     },
   );
@@ -110,7 +110,7 @@ describe("series artifact presentation", () => {
     ]);
     expect(
       screen.getByRole("img", {
-        name: "平均順位首位に残った比率。おーたか 40%、あかねまみ 30%、ぽんた 20%、いーゆー 10%",
+        name: "首位と推定された割合。おーたか 40%、あかねまみ 30%、ぽんた 20%、いーゆー 10%",
       }),
     ).toBeInTheDocument();
   });

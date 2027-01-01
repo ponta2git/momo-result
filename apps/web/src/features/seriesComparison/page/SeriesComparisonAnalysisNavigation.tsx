@@ -61,7 +61,7 @@ const analysisViews = [
     sections: [
       { id: "metric-basic", label: "順位" },
       { id: "metric-player-radar", label: "レーダー比較" },
-      { id: "metric-crown-certainty", label: "首位の確からしさ" },
+      { id: "metric-crown-certainty", label: "王座の確からしさ" },
       { id: relatedSections.opponent.id, label: "直接対決" },
       { id: "metric-rate", label: "安定性" },
     ],

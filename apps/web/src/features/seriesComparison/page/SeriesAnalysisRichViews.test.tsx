@@ -17,25 +17,29 @@ import { makeAchievementResource } from "@/test/msw/achievementFixtures";
 import { makeSeriesAnalysisAggregate } from "@/test/msw/seriesAnalysisFixtures";
 import { createTestQueryClient } from "@/test/queryClient";
 
+function renderOverview(response: ReturnType<typeof makeSeriesAnalysisAggregate>) {
+  const client = createTestQueryClient();
+  client.setQueryData(
+    achievementKeys.publication(response.artifact.gameTitleId, response.artifact.artifactId),
+    makeAchievementResource({ artifact: response.artifact }),
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <OverviewView
+        focusedItemIds={["rank-distribution:member_ponta:1"]}
+        response={response}
+        onDrilldown={vi.fn()}
+      />
+    </QueryClientProvider>,
+    { wrapper: MemoryRouter },
+  );
+}
+
 describe("rich series analysis views", () => {
   it("keeps rank counts and crown evidence tied to the displayed data", () => {
     const response = makeSeriesAnalysisAggregate();
     response.summary.rankSpreadSignal = "small";
-    const client = createTestQueryClient();
-    client.setQueryData(
-      achievementKeys.publication(response.artifact.gameTitleId, response.artifact.artifactId),
-      makeAchievementResource({ artifact: response.artifact }),
-    );
-    render(
-      <QueryClientProvider client={client}>
-        <OverviewView
-          focusedItemIds={["rank-distribution:member_ponta:1"]}
-          response={response}
-          onDrilldown={vi.fn()}
-        />
-      </QueryClientProvider>,
-      { wrapper: MemoryRouter },
-    );
+    renderOverview(response);
 
     expect(screen.getByLabelText("現在の順位差")).toHaveTextContent("12戦・差の兆し");
     expect(screen.getByLabelText(/1位 6回 50%、この試合/u)).toBeInTheDocument();
@@ -44,8 +48,62 @@ describe("rich series analysis views", () => {
     );
     expect(document.body).not.toHaveTextContent(/member_ponta|property_focused|rank\.average/u);
 
-    const crownRegion = screen.getByRole("region", { name: "平均順位首位の確からしさ" });
-    expect(within(crownRegion).getByText(/根拠 12戦・8開催/u)).toBeInTheDocument();
+    const crownRegion = screen.getByRole("region", { name: "王座の確からしさ" });
+    expect(crownRegion).toHaveTextContent("対象 12戦・8開催");
+    expect(crownRegion).toHaveTextContent("8開催以上かつ合計32戦以上");
+    expect(crownRegion).not.toHaveTextContent("0%");
+    expect(within(crownRegion).queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("does not attribute an unsuccessful calculation to a lack of games", () => {
+    const response = makeSeriesAnalysisAggregate();
+    response.scope.matchCount = 56;
+    response.rankAnalysis.matchCount = 56;
+    response.rankAnalysis.heldEventCount = 14;
+    response.rankAnalysis.reasonCodes = ["model_not_converged", "insufficient_events"];
+    renderOverview(response);
+    const section = screen.getByRole("region", { name: "王座の確からしさ" });
+    expect(section).toHaveTextContent("計算結果が安定しなかったため");
+    expect(section).not.toHaveTextContent(/32戦以上|0%/u);
+    expect(within(section).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows reference shares including actual zeroes and explains successful draws and ties", async () => {
+    const user = userEvent.setup();
+    const response = makeSeriesAnalysisAggregate();
+    response.players = [
+      { memberId: "member_eu", displayName: "いーゆー" },
+      { memberId: "member_ponta", displayName: "ぽんた" },
+      { memberId: "member_akane_mami", displayName: "あかねまみ" },
+      { memberId: "member_otaka", displayName: "おーたか" },
+    ];
+    const shares = [0.5, 0.4, 0, 0.1];
+    response.scope.matchCount = 32;
+    response.rankAnalysis = {
+      ...response.rankAnalysis,
+      status: "reference",
+      reasonCodes: ["insufficient_events"],
+      matchCount: 32,
+      crownCertainty: {
+        status: "reference",
+        bootstrapIterations: 128,
+        successfulIterations: 120,
+        leaderChangeCount: 10,
+        shares: response.players.map(({ memberId, displayName }, index) => ({
+          memberId,
+          displayName,
+          share: shares[index]!,
+        })),
+      },
+    };
+    renderOverview(response);
+    const section = within(screen.getByRole("region", { name: "王座の確からしさ" }));
+    expect(section.getByText("参考値")).toBeInTheDocument();
+    expect(section.getByRole("img")).toHaveAccessibleName(/あかねまみ 0%/u);
+    expect(section.getByText("0%")).toBeInTheDocument();
+    await user.click(section.getByRole("button", { name: "王座の確からしさの読み方" }));
+    expect(section.getByText(/128回のうち、首位を推定できた120回/u)).toHaveTextContent("0.5回ずつ");
+    expect(section.getByText(/次戦の勝率や期間末の順位は予測しません/u)).toBeInTheDocument();
   });
 
   it("connects observed driver outcomes and guidance to source evidence", async () => {

@@ -136,12 +136,13 @@ export function CrownShareBars({
   return (
     <div className="grid gap-2">
       <div
-        aria-label={`平均順位首位に残った比率。${chartLabel}`}
+        aria-label={`首位と推定された割合。${chartLabel}`}
         className={compositionBarClass}
         role="img"
       >
         {players.map((player, playerIndex) => {
-          const share = shareByMemberId.get(player.memberId) ?? 0;
+          const share = shareByMemberId.get(player.memberId);
+          if (share === undefined) return null;
           return (
             <span
               aria-hidden="true"

@@ -220,8 +220,8 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
           strategy="preserve-inert"
         >
           <ReviewView
-            key={contentIdentity}
-            contentIdentity={contentIdentity}
+            key={scopeIdentity}
+            scopeIdentity={scopeIdentity}
             defaultMemberId={reviewDefaultMemberId}
             onMemberChange={onReviewMemberChange}
             loading={bundle.kind !== "review"}

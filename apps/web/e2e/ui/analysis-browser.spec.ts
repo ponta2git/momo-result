@@ -249,6 +249,13 @@ test("shows the last AI reading without a new generation and replaces it on publ
   await expect(ledger).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByText(/生成を受け付けました/u)).toBeVisible();
+  const alternative = page.getByRole("button", { name: /別の見方/u });
+  await alternative.click();
+  analysis.publishNextAnalysis();
+  await page.getByRole("button", { name: "表示を更新" }).click();
+  await expect(page.getByText(/追加の2戦は/u)).toBeVisible();
+  await expect(alternative).toHaveAttribute("aria-expanded", "true");
+  await expect(ledger).toHaveCount(0);
   player.status = "ready";
   player.previous = null;
   player.current = {

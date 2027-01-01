@@ -42,10 +42,10 @@ const messages = {
     "予算が足りず、考察の生成を見送りました。予算に余裕ができたら運用担当が改めて依頼できます。",
 } satisfies Record<Exclude<ReviewPlayer["status"], "ready">, string>;
 
-function usePreviousReading(
+function useReviewReading(
   player: ReviewPlayer | undefined,
   review: SeriesComparisonReviewV3 | undefined,
-  contentIdentity: string,
+  scopeIdentity: string,
 ) {
   const navigation = useSeriesAnalysisNavigation();
   const candidate = player?.previous;
@@ -61,38 +61,43 @@ function usePreviousReading(
     candidate.matchCount <= review.scope.matchCount
       ? candidate
       : null;
-  const automatic = player?.status === "not_generated" || player?.status === "reserved";
-  const key = JSON.stringify([
-    contentIdentity,
+  // Bind disclosure and focus to the answer's source. The surrounding analysis can be
+  // republished several times while this same verified answer remains available.
+  const reading = player?.current ?? previous?.reading;
+  const identity = JSON.stringify([
+    scopeIdentity,
     player?.memberId,
-    previous?.artifact.artifactId,
-    previous?.reading.readingId,
-    "previous",
+    previous?.artifact.artifactId ?? review?.artifact.artifactId,
+    reading?.readingId,
   ]);
+  const key = `${identity}:reading`;
+  const automatic = player?.status === "not_generated" || player?.status === "reserved";
   // A new request must not interrupt reading. Keep an explicit close distinct
   // from an undecided visit, including on return from a cited match.
   const initialChoice = () => ({
     key,
-    open: navigation?.isReviewExpanded(key) ?? (automatic ? true : undefined),
+    open: player?.current
+      ? true
+      : (navigation?.isReviewExpanded(key) ?? (automatic ? true : undefined)),
   });
   const [choice, setChoice] = useState(initialChoice);
   if (choice.key !== key || (automatic && choice.open === undefined)) {
     setChoice(initialChoice());
   }
   useEffect(() => {
-    if (previous && choice.open !== undefined) {
+    if (reading && choice.open !== undefined) {
       navigation?.rememberReviewExpanded(choice.key, choice.open);
     }
-  }, [choice, navigation, previous]);
+  }, [choice, navigation, reading]);
   const past = choice.key === key && choice.open ? previous : null;
   function toggle() {
     setChoice({ key, open: !past });
   }
-  return { previous, past, toggle };
+  return { identity, previous, past, toggle };
 }
 
 export function ReviewView({
-  contentIdentity,
+  scopeIdentity,
   defaultMemberId,
   loading,
   onMemberChange,
@@ -100,7 +105,7 @@ export function ReviewView({
   response,
   selectedMatch,
 }: {
-  contentIdentity: string;
+  scopeIdentity: string;
   defaultMemberId?: string | null | undefined;
   loading: boolean;
   onMemberChange: ((memberId: string) => void) | undefined;
@@ -114,7 +119,7 @@ export function ReviewView({
     players.find(({ memberId }) => hash === `#review-member-${encodeURIComponent(memberId)}`) ??
     players.find(({ memberId }) => memberId === defaultMemberId) ??
     players[0];
-  const history = usePreviousReading(selected, response, contentIdentity);
+  const history = useReviewReading(selected, response, scopeIdentity);
   return (
     <section
       aria-labelledby={purposeTabId("review")}
@@ -157,7 +162,6 @@ export function ReviewView({
           >
             <PlayerReview
               history={history}
-              contentIdentity={contentIdentity}
               player={selected}
               scope={response.scope.displayName}
               matchCount={response.scope.matchCount}
@@ -175,34 +179,26 @@ export function ReviewView({
 }
 
 function PlayerReview({
-  contentIdentity,
   history,
   player,
   scope,
   matchCount,
   onOverview,
 }: {
-  contentIdentity: string;
-  history: ReturnType<typeof usePreviousReading>;
+  history: ReturnType<typeof useReviewReading>;
   player: ReviewPlayer;
   scope: string;
   matchCount: number;
   onOverview: () => void;
 }) {
   const { memberId, displayName, current, status } = player;
-  const { previous, past, toggle } = history;
+  const { identity, previous, past, toggle } = history;
   const added = past ? matchCount - past.matchCount : 0;
   const reading = current ?? past?.reading;
   const previousStamp = previous
     ? `${formatDateTime(previous.artifact.publishedAt)}公開・${previous.matchCount}戦`
     : undefined;
   const stamp = past ? `前回分・${previousStamp}` : `${matchCount}戦`;
-  const identity = JSON.stringify([
-    contentIdentity,
-    memberId,
-    past?.artifact.artifactId,
-    reading?.readingId,
-  ]);
 
   return (
     <>

@@ -22,7 +22,7 @@ function renderReview(response: SeriesComparisonReviewV3, memberId?: string) {
       loading={false}
       response={review}
       defaultMemberId={memberId}
-      contentIdentity="sample"
+      scopeIdentity="sample"
       onMemberChange={vi.fn()}
       onViewChange={onViewChange}
     />
@@ -525,6 +525,27 @@ describe("ReviewView", () => {
     expect(table.getByRole("row", { name: /^非勝利/u })).toHaveTextContent(
       "非勝利（12戦）平均 0回",
     );
+  });
+
+  it("keeps open evidence only while the same answer survives a newer analysis", async () => {
+    const { review, reading } = sampleProposal();
+    const { update } = renderReview(review);
+    await userEvent.setup().click(screen.getByRole("button", { name: "根拠と反例" }));
+    const next = structuredClone(review);
+    next.artifact.artifactId = "next-publication";
+    next.scope.matchCount += 1;
+    const player = next.players[0];
+    if (!player) throw new Error("Missing player");
+    player.status = "generating";
+    player.current = null;
+    player.previous = { artifact: review.artifact, matchCount: review.scope.matchCount, reading };
+    update(next);
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/前回分.*12戦/u);
+    expect(screen.queryByRole("navigation", { name: "選択範囲の全試合で確かめる" })).toBeNull();
+    player.previous = { ...player.previous, reading: { ...reading, readingId: "other-answer" } };
+    update(next);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "前回の考察を見る" })).toBeVisible();
   });
 
   it("keeps a previous reading visible during reservation and generation, then withdraws it", async () => {

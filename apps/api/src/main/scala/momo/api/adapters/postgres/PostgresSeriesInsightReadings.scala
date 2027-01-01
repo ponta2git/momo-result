@@ -51,16 +51,17 @@ private[postgres] object PostgresSeriesInsightReadings:
     def status: SeriesReviewStatus =
       if current.isDefined then Ready
       else if queued then Generating
-      else if rejected then Failed
       else
         batch match
+          case Some("preparing") => Generating
+          case Some("running") if attempt.exists(Set("queued", "leased", "sending")) => Generating
+          // A fresh reservation for the next publication supersedes an earlier failure.
+          case _ if waiting => Reserved
+          case _ if rejected => Failed
           // At rollover only the unsent targets are cancelled for lack of funds.
           // A failure that happened before rollover has its own outcome.
           case Some("insufficient") if attempt.forall(_ == "cancelled") => BudgetShortfall
-          case Some("preparing") => Generating
-          case Some("running") if attempt.exists(Set("queued", "leased", "sending")) => Generating
           case Some(_) => Failed
-          case None if waiting => Reserved
           case None => NotGenerated
 
   private final case class Prior(

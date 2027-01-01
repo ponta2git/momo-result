@@ -587,19 +587,44 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       }
     }
 
+  private def refuseBudget(artifact: UUID): IO[Unit] =
+    sql"""
+      INSERT INTO series_insight_batches(id,game_title_id,artifact_id,config_key,mode,status,target_count,
+        required_micros,available_micros,finished_at)
+      SELECT gen_random_uuid(),game_title_id,$artifact,config_key,'fill','insufficient',32,4480000,0,now()
+      FROM series_insight_controls
+    """.update.run.transact(transactor).void
+
+  List("failed", "budget_shortfall").foreach { previousStatus =>
+    test(s"a new reservation takes precedence over $previousStatus while its sponsor is eligible"):
+      withLedger {
+        httpAppResource("insight-retry").use { app =>
+          for
+            _ <- setup
+            active <- addGame
+            _ <- if previousStatus == "failed" then request(false).flatMap(rejectEstimate)
+            else refuseBudget(active)
+            prior <- first(app, active, previousStatus)
+            _ <- matchChange(insertGame(6, "insight-match-1"))
+            _ <- request(false, operator)
+            reserved <- first(app, active, "reserved")
+            _ <- sql"""UPDATE momo_login_accounts SET login_enabled=false
+              WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+            inactive <- first(app, active, previousStatus)
+          yield
+            assertEquals(reserved.hcursor.downField("previous").get[Int]("matchCount"), Right(4))
+            assertEquals(inactive, prior)
+        }
+      }
+  }
+
   test("budget refusal preserves the last reading and an uncited edit revokes it"):
     withLedger {
       httpAppResource("insight-fallback").use { app =>
         for
           _ <- setup
           newer <- addGame
-          _ <-
-            sql"""
-            INSERT INTO series_insight_batches(id,game_title_id,artifact_id,config_key,mode,status,target_count,
-              required_micros,available_micros,finished_at)
-            SELECT gen_random_uuid(),game_title_id,$newer,config_key,'fill','insufficient',32,4480000,0,now()
-            FROM series_insight_controls
-          """.update.run.transact(transactor)
+          _ <- refuseBudget(newer)
           limited <- first(app, newer, "budget_shortfall")
           _ = assertEquals(
             limited.hcursor.downField("previous").downField("artifact").get[String]("artifactId"),

@@ -179,10 +179,38 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
       previewNormalized(request.copy(scope = scope))
     )
 
+  // Preview rows have no separate season/map columns. A populated season-map sample has one
+  // map, which together with the complete key identifies both axes without reading live matches.
+  private def previewScope(scope: SeriesAnalysisScope): (Fragment, Fragment) =
+    PostgresSeriesAnalysisScopeOps.ambiguousPair(scope) match
+      case None =>
+        (
+          fr"LEFT JOIN series_radar_preview_scopes s ON s.preview_id = p.id AND s.scope_key = ${scope.key}",
+          Fragment.empty
+        )
+      case Some((_, map)) =>
+        val join = fr"""
+          LEFT JOIN LATERAL (
+            SELECT CASE WHEN sample.map_id = $map THEN sample.payload END AS payload,
+              sample.map_id <> $map AND
+                right(sample.scope_key, length(sample.map_id) + 1) = ':' || sample.map_id AS other_pair
+            FROM (
+              SELECT payload, scope_key,
+                CASE WHEN jsonb_typeof(payload #> '{after,sample,mapCounts}') = 'array'
+                       AND payload #> '{after,sample,mapCounts,1}' IS NULL
+                       AND jsonb_typeof(payload #> '{after,sample,mapCounts,0,mapMasterId}') = 'string'
+                     THEN payload #>> '{after,sample,mapCounts,0,mapMasterId}' END AS map_id
+              FROM series_radar_preview_scopes WHERE preview_id = p.id AND scope_key = ${scope.key}
+            ) sample
+          ) s ON true
+        """
+        (join, fr"WHEN s.other_pair THEN 'empty'")
+
   private def previewNormalized(request: SeriesPlayerRadarPreviewRequest)(using
       identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
     val label = PostgresSeriesAnalysisScopeOps.displayNameRow(request.gameTitleId, request.scope)
     val scope = request.scope
+    val (scopeJoin, otherPair) = previewScope(scope)
     // loadDocument maps a null document to 413. An absent label row means an invalid scope.
     val query =
       fr"""
@@ -211,6 +239,7 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
           'mapMasterId', ${scope.mapMasterId.map(_.value)}, 'displayName', label.display_name,
           'state', CASE WHEN label.fits IS NULL THEN 'invalid'
           WHEN p.status <> 'ready' THEN 'awaiting_analysis'
+          $otherPair
           WHEN ${scope.key} = ANY(p.scope_keys) AND s.payload IS NULL THEN 'unavailable'
           WHEN ${scope.key} = ANY(p.scope_keys) THEN 'available' ELSE 'empty' END),
         'before', s.payload->'before', 'after', s.payload->'after',
@@ -220,7 +249,7 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
       JOIN series_analysis_title_states a ON a.game_title_id = p.game_title_id
       JOIN series_radar_candidates c ON c.id = p.candidate_id AND c.game_title_id = p.game_title_id
       LEFT JOIN series_radar_title_states r ON r.game_title_id = p.game_title_id
-      LEFT JOIN series_radar_preview_scopes s ON s.preview_id = p.id AND s.scope_key = ${scope.key}
+      $scopeJoin
       LEFT JOIN ($label) label ON true
       WHERE p.game_title_id = ${identities.lookup(
           Entity.GameTitles,

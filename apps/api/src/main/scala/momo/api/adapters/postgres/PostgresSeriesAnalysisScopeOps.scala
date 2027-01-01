@@ -26,6 +26,26 @@ private[postgres] object PostgresSeriesAnalysisScopeOps:
         )
       )
 
+  // The persisted season_map key uses an unescaped colon between two legacy IDs.
+  def ambiguousPair(scope: SeriesAnalysisScope): Option[(String, String)] = scope match
+    case SeriesAnalysisScope.SeasonMap(season, map)
+        if season.value.contains(':') || map.value.contains(':') => Some((season.value, map.value))
+    case _ => None
+
+  /**
+   * The aggregate identifies the published pair. NULL for an indexed but missing aggregate
+   * lets readers distinguish corruption from a valid empty pair sharing the same key.
+   */
+  def indexed(scope: SeriesAnalysisScope): Fragment =
+    val included = fr"${scope.key} = ANY(a.scope_keys)"
+    ambiguousPair(scope).fold(included) { (season, map) =>
+      fr"""$included AND (
+        SELECT pair.season_master_id = $season AND pair.map_master_id = $map
+        FROM series_analysis_scope_aggregate_artifacts pair
+        WHERE pair.artifact_id = a.id AND pair.scope_key = ${scope.key}
+      )"""
+    }
+
   /** Valid identities remain selectable even when their current combination has no matches. */
   def valid(gameTitleId: GameTitleId, scope: SeriesAnalysisScope)(using
       identities: PostgresIdentities): Fragment = scope match

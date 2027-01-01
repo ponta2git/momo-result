@@ -191,6 +191,49 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       assertEquals(oversized.left.toOption.map(_.code), Some("PAYLOAD_TOO_LARGE"))
       assertEquals(absent.left.toOption, Some(AppError.AnalysisScopeNotFound()))
 
+  test("an empty season-map pair cannot borrow a saved radar preview with the same key"):
+    def target(season: String, map: String) = SeriesPlayerRadarPreviewRequest(
+      title,
+      previewId,
+      SeriesAnalysisScope.SeasonMap(
+        SeasonMasterId.unsafeFromString(season),
+        MapMasterId.unsafeFromString(map)
+      )
+    )
+    val observed = target("winter:west", "east")
+    val absent = target("winter", "west:east")
+    val key = observed.scope.key
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> seedReady
+      _ <-
+      (sql"INSERT INTO season_masters(id, game_title_id, name, display_order) VALUES ('winter:west', $title, '冬後半', 2)".update.run *>
+        sql"INSERT INTO map_masters(id, game_title_id, name, display_order) VALUES ('west:east', $title, '東西', 2)".update.run *>
+        sql"UPDATE series_radar_previews SET scope_keys = array_append(scope_keys, $key) WHERE id = $previewId".update.run *>
+        sql"""INSERT INTO series_radar_preview_scopes(preview_id, scope_key, payload)
+          SELECT $previewId, $key, jsonb_build_object(
+            'before', scores, 'after', scores, 'beforeAchievements', points, 'afterAchievements', points)
+          FROM (
+            SELECT jsonb_set(payload->'after', '{sample,mapCounts}', '[{"mapMasterId":"east","matchCount":40}]') scores,
+              jsonb_set(payload->'afterAchievements', '{summary,mapMasterId}', '"east"') points
+            FROM series_radar_preview_scopes WHERE preview_id = $previewId AND scope_key = 'overall'
+          ) sample""".update.run).transact(transactor)
+      repository <- repo
+      actual <- repository.radarPreview(observed).map(radarDocument)
+      empty <- repository.radarPreview(absent).map(radarDocument)
+      _ <-
+        sql"DELETE FROM series_radar_preview_scopes WHERE preview_id = $previewId AND scope_key = $key"
+          .update.run.transact(transactor)
+      missing <- repository.radarPreview(observed)
+    yield
+      assertEquals(absent.scope.key, key)
+      assertEquals(actual.hcursor.downField("scope").get[String]("state"), Right("available"))
+      assertEquals(empty.hcursor.downField("scope").get[String]("state"), Right("empty"))
+      List("before", "after", "beforeAchievements", "afterAchievements").foreach { field =>
+        assert(actual.hcursor.downField(field).focus.exists(!_.isNull))
+        assertEquals(empty.hcursor.downField(field).focus, Some(Json.Null))
+      }
+      assertEquals(missing.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
+
   test("the radar deadline includes materialization after the snapshot and returns the permit"):
     val config =
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 2.seconds)

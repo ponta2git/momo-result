@@ -53,7 +53,9 @@ private[postgres] object PostgresSeriesAnalysisScopeStatusOps:
         map.map(_.value)
       )})),
         CASE WHEN a.id IS NULL THEN NULL ELSE
-          ${request.scope.key} = ANY(a.scope_keys) AND a.match_context_chunk_count > 0 END
+          ${PostgresSeriesAnalysisScopeOps.indexed(
+        request.scope
+      )} AND a.match_context_chunk_count > 0 END
       FROM game_titles gt
       LEFT JOIN series_analysis_title_states s ON s.game_title_id = gt.id
       LEFT JOIN series_analysis_artifacts a ON a.game_title_id = ${identities.wireId("gt")}
@@ -80,6 +82,10 @@ private[postgres] object PostgresSeriesAnalysisScopeStatusOps:
         AppError.AnalysisArtifactExpired().asLeft.pure[ConnectionIO]
       case Some((false, _)) =>
         PostgresReadBudget.reject("Analysis scope status", "oversized stored text")
+      case Some((true, row)) if row.artifactId.nonEmpty && row.publishedHasMatches.isEmpty =>
+        AppError.Internal(
+          "A published analysis scope resource is missing."
+        ).asLeft.pure[ConnectionIO]
       case Some((true, row)) =>
         val invalid = List(
           Option.when(season.nonEmpty && row.seasonName.isEmpty)("seasonMasterId"),

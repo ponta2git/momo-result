@@ -43,7 +43,10 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
   override protected def overallReview: ConnectionIO[(Array[Byte], Int)] =
     reviewBytes(None)
 
-  private def reviewBytes(mapId: Option[String]): ConnectionIO[(Array[Byte], Int)] =
+  private def reviewBytes(
+      mapId: Option[String],
+      seasonId: Option[String] = None
+  ): ConnectionIO[(Array[Byte], Int)] =
     val source = Files.readString(
       repositoryFile("docs/schemas/fixtures/series-analysis/review-payload-v8.json")
     )
@@ -53,14 +56,21 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       members <- sql"SELECT legacy_id FROM members ORDER BY legacy_id".query[String].to[List]
       count <-
         sql"""SELECT count(*)::int FROM matches m JOIN map_masters p ON p.id = m.map_master_id
-        WHERE p.legacy_id = coalesce($mapId, p.legacy_id)""".query[Int].unique
+        JOIN season_masters s ON s.id = m.season_master_id
+        WHERE p.legacy_id = coalesce($mapId, p.legacy_id)
+          AND s.legacy_id = coalesce($seasonId, s.legacy_id)""".query[Int].unique
     yield
       val players = members.map(id =>
         parse(player.replace("member-1", id)).fold(error => fail(error.message), identity)
       )
-      val scope = mapId.fold(Json.obj("kind" -> Json.fromString("overall")))(id =>
-        Json.obj("kind" -> Json.fromString("map"), "mapMasterId" -> Json.fromString(id))
-      ).mapObject(_.add("matchCount", Json.fromInt(count)))
+      val kind =
+        if seasonId.isDefined then "season_map" else if mapId.isDefined then "map" else "overall"
+      val scope = Json.obj(
+        "kind" -> Json.fromString(kind),
+        "seasonMasterId" -> seasonId.fold(Json.Null)(Json.fromString),
+        "mapMasterId" -> mapId.fold(Json.Null)(Json.fromString),
+        "matchCount" -> Json.fromInt(count)
+      ).dropNullValues
       val json =
         doc.mapObject(_.add("scope", scope).add("playbookByPlayer", Json.fromValues(players)))
       (json.noSpaces.getBytes(StandardCharsets.UTF_8), depth(json))
@@ -154,6 +164,67 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
   private def setup: IO[Unit] =
     seedSeason *> configure *>
       request(rebuild = false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
+
+  test("an empty season-map pair cannot borrow published analysis or readings with the same key"):
+    withLedger {
+      httpAppResource("insight-pair").use { app =>
+        val key = "season_map:spring:east:east"
+        val status = uri"/api/analytics/series-comparison/v2/scope-status"
+        val season = UUID.randomUUID()
+        val map = UUID.randomUUID()
+        def scoped(base: Uri, id: UUID, seasonId: String, mapId: String) =
+          base.withQueryParam("gameTitleId", title.value).withQueryParam("artifactId", id.toString)
+            .withQueryParam("seasonMasterId", seasonId).withQueryParam("mapMasterId", mapId)
+        for
+          _ <- seedSeason *> configure
+          id <- reviewBytes(Some("east"), Some("spring:east")).flatMap((bytes, depth) =>
+            publishReview(key, bytes, depth)
+          ).transact(transactor)
+          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold, 0, key))
+          _ <-
+          (sql"""INSERT INTO season_masters(id, legacy_id, game_title_id, name, display_order)
+              SELECT $season, 'spring', id, '別の春', 3 FROM game_titles WHERE legacy_id = ${title.value}
+            """.update.run *>
+            sql"""INSERT INTO map_masters(id, legacy_id, game_title_id, name, display_order)
+              SELECT $map, 'east:east', id, '別の地域', 3 FROM game_titles WHERE legacy_id = ${title.value}
+            """.update.run).transact(transactor)
+          observed <-
+            app.expectOk[Json](readGet(scoped(status, id, "spring:east", "east"), user.value))
+          players <- readPlayers(app, scoped(review, id, "spring:east", "east"))
+          absent <-
+            app.expectOk[Json](readGet(scoped(status, id, "spring", "east:east"), user.value))
+          context <- app.expectOk[Json](readGet(
+            scoped(
+              uri"/api/analytics/series-comparison/v3/match-context",
+              id,
+              "spring",
+              "east:east"
+            )
+              .withQueryParam("matchId", "insight-match-1"),
+            user.value
+          ))
+          _ <- List(
+            review,
+            uri"/api/analytics/series-comparison/v5/aggregate",
+            uri"/api/analytics/series-comparison/v2/drilldown?memberId=member_ponta&metricId=rank.averageHistory"
+          ).traverse_(endpoint =>
+            app.expectStatus(
+              readGet(scoped(endpoint, id, season.toString, map.toString), user.value),
+              Status.Conflict
+            )
+          )
+        yield
+          assertEquals(observed.hcursor.get[String]("state"), Right("available"))
+          assert(players.head.hcursor.downField("current").focus.exists(!_.isNull))
+          assertEquals(absent.hcursor.get[String]("state"), Right("empty"))
+          assertEquals(absent.hcursor.get[Boolean]("publishedHasMatches"), Right(false))
+          assertEquals(
+            context.hcursor.downField("inclusion").get[String]("status"),
+            Right("not_in_scope")
+          )
+          assertEquals(context.hcursor.downField("match").focus, Some(Json.Null))
+      }
+    }
 
   previousConfigs.foreach { previous =>
     test(s"$previous successes keep their charge but cannot be reused or shown after upgrade"):

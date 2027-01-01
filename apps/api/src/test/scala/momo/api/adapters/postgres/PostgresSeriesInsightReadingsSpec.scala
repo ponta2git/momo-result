@@ -41,11 +41,11 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
   )
 
   override protected def overallReview: ConnectionIO[(Array[Byte], Int)] =
-    reviewBytes(None)
+    reviewBytes(None, None)
 
   private def reviewBytes(
       mapId: Option[String],
-      seasonId: Option[String] = None
+      seasonId: Option[String]
   ): ConnectionIO[(Array[Byte], Int)] =
     val source = Files.readString(
       repositoryFile("docs/schemas/fixtures/series-analysis/review-payload-v8.json")
@@ -555,7 +555,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         httpAppResource("insight-map").use { app =>
           for
             _ <- seedSeason *> configure
-            east <- reviewBytes(Some("east")).flatMap((bytes, depth) =>
+            east <- reviewBytes(Some("east"), None).flatMap((bytes, depth) =>
               publishReview("map:east", bytes, depth)
             ).transact(transactor)
             target = path(east).withQueryParam("mapMasterId", "east")

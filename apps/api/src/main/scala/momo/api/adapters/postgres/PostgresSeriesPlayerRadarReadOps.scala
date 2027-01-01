@@ -192,8 +192,9 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
         val join = fr"""
           LEFT JOIN LATERAL (
             SELECT CASE WHEN sample.map_id = $map THEN sample.payload END AS payload,
-              sample.map_id <> $map AND
-                right(sample.scope_key, length(sample.map_id) + 1) = ':' || sample.map_id AS other_pair
+              sample.map_id <> $map AND btrim(sample.map_id) <> ''
+                AND length(sample.scope_key) > length('season_map::') + length(sample.map_id)
+                AND right(sample.scope_key, length(sample.map_id) + 1) = ':' || sample.map_id AS other_pair
             FROM (
               SELECT payload, scope_key,
                 CASE WHEN jsonb_typeof(payload #> '{after,sample,mapCounts}') = 'array'

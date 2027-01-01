@@ -221,6 +221,11 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
       actual <- repository.radarPreview(observed).map(radarDocument)
       empty <- repository.radarPreview(absent).map(radarDocument)
       _ <-
+        sql"""UPDATE series_radar_preview_scopes
+        SET payload = jsonb_set(payload, '{after,sample,mapCounts,0,mapMasterId}', '"winter:west:east"')
+        WHERE preview_id = $previewId AND scope_key = $key""".update.run.transact(transactor)
+      malformed <- repository.radarPreview(absent)
+      _ <-
         sql"DELETE FROM series_radar_preview_scopes WHERE preview_id = $previewId AND scope_key = $key"
           .update.run.transact(transactor)
       missing <- repository.radarPreview(observed)
@@ -232,6 +237,7 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         assert(actual.hcursor.downField(field).focus.exists(!_.isNull))
         assertEquals(empty.hcursor.downField(field).focus, Some(Json.Null))
       }
+      assertEquals(malformed.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
       assertEquals(missing.left.toOption.map(_.code), Some("INTERNAL_ERROR"))
 
   test("the radar deadline includes materialization after the snapshot and returns the permit"):

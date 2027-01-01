@@ -69,12 +69,6 @@ function PairGap({ row, pairs }: { row: ReviewMetric; pairs: number }) {
 
 type Summary = NonNullable<NonNullable<ReturnType<typeof reviewPresentation>>["figure"]>;
 
-function rankRate(rate: number | null) {
-  if (rate !== null && rate > 0 && rate < 0.001) return "0.1%未満";
-  if (rate !== null && rate < 1 && rate > 0.999) return "99.9%超";
-  return formatPercent(rate);
-}
-
 function RankDistribution({ rows }: { rows: Summary["distribution"] }) {
   return (
     <div className="grid gap-2">
@@ -117,7 +111,7 @@ function RankDistribution({ rows }: { rows: Summary["distribution"] }) {
                 </MatrixCell>
               ))}
               <MatrixCell>
-                <span className={contentText.compactPrimary}>{rankRate(rate)}</span>
+                <span className={contentText.compactPrimary}>{formatPercent(rate)}</span>
                 <span className={cn(contentText.supporting, "block")}>
                   {podium}/{total}戦
                 </span>

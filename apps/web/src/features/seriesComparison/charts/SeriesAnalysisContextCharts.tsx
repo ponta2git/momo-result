@@ -14,7 +14,7 @@ import {
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
   cardShopKindLabel,
-  formatDecimal,
+  formatRankDistance,
   formatManYen,
   formatPercent,
   formatRank,
@@ -62,7 +62,7 @@ export function PlayOrderMatrix({
                 </MemberSequenceLabel>
                 <span className={cn(contentText.supporting, "mt-1 block tabular-nums")}>
                   {rankSpreadLabel(entry.signal)}
-                  {entry.spread === null ? null : `（${formatDecimal(entry.spread)}位）`}
+                  {entry.spread === null ? null : `（${formatRankDistance(entry.spread)}）`}
                 </span>
               </MatrixRowHeader>
               {PLAY_ORDERS.map((playOrder) => {

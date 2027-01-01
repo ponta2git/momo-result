@@ -40,8 +40,34 @@ export function formatHistogramManYenBin({
   return `${formatStoredManYen(lowerInclusive)}〜${upperLabel}`;
 }
 
-export function formatPercent(value: number | null | undefined): string {
+// Subtracting two averages in [1, 4] can put an exact hundredth just below 0.01.
+function belowRankPrecision(value: number) {
+  const distance = Math.abs(value);
+  return distance > 0 && distance + 4 * Number.EPSILON < 0.01;
+}
+
+export function formatRankDistance(value: number): string {
+  return belowRankPrecision(value) ? "0.01位未満" : formatRank(Math.abs(value));
+}
+
+/** Positive when the subject ranks above the comparison group. */
+export function formatRankAdvantage(advantage: number): string {
+  if (advantage === 0) return "同じ";
+  const direction = advantage > 0 ? "上" : "下";
+  return `${formatRankDistance(advantage)}${belowRankPrecision(advantage) ? "の差で" : ""}${direction}`;
+}
+
+/** Ratios of amounts can be negative or exceed one. */
+export function formatRatioPercent(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : percentFormatter.format(value);
+}
+
+/** Do not turn a rare outcome into "never" or "always" by rounding it to a boundary. */
+export function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  if (value > 0 && value < 0.001) return "0.1%未満";
+  if (value < 1 && value > 0.999) return "99.9%超";
+  return formatRatioPercent(value);
 }
 
 export function rankSpreadLabel(

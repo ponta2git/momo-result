@@ -12,7 +12,7 @@ import {
   MatrixRowHeader,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
-  formatDecimal,
+  formatRankAdvantage,
   formatPercent,
   headToHeadSignalLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
@@ -181,6 +181,11 @@ export function CrownShareBars({
   );
 }
 
+function headToHeadAverage(difference: number | null | undefined) {
+  if (difference === null || difference === undefined) return "平均順位差 —";
+  return `平均順位は${formatRankAdvantage(difference)}`;
+}
+
 export function HeadToHeadMatrix({
   players,
   entries,
@@ -220,12 +225,13 @@ export function HeadToHeadMatrix({
               );
               const self = subject.memberId === opponent.memberId;
               const record = headToHeadRecord(entry);
+              const average = headToHeadAverage(entry?.averageRankDiff);
               return (
                 <MatrixCell
                   aria-label={
                     self
                       ? `${subject.displayName}本人`
-                      : `${subject.displayName}対${opponent.displayName}、上位率${formatPercent(entry?.betterRankRate)}、${headToHeadSignalLabel(entry?.signal)}、${record}、平均順位差${formatDecimal(entry?.averageRankDiff)}`
+                      : `${subject.displayName}対${opponent.displayName}、上位率${formatPercent(entry?.betterRankRate)}、${headToHeadSignalLabel(entry?.signal)}、${record}、${average}`
                   }
                   className="h-20 rounded-xs border px-2 py-2 text-center"
                   key={opponent.memberId}
@@ -250,7 +256,7 @@ export function HeadToHeadMatrix({
                       </p>
                       <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
                         {record}
-                        <span className="block">順位差{formatDecimal(entry?.averageRankDiff)}</span>
+                        <span className="block">{average}</span>
                       </p>
                     </>
                   )}

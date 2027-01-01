@@ -2,6 +2,7 @@ import { RevenueConversionMatrices } from "@/features/seriesComparison/charts/Se
 import {
   formatDecimal,
   formatPercent,
+  formatRankAdvantage,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { AnalysisViewProps } from "@/features/seriesComparison/model/seriesAnalysisViewTypes";
 import { AnalysisSection } from "@/features/seriesComparison/page/SeriesAnalysisViewPrimitives";
@@ -223,9 +224,7 @@ function formatDependence({
   if (upperTargetCount === 0 || lowerTargetCount === 0) return "上位と下位の両方に試合が必要です。";
   if (value === null) return "—";
   if (value === 0) return "平均順位は同じ";
-  const difference = formatDecimal(Math.abs(value));
-  if (difference === "0") return "平均順位の差は0.01位未満";
-  return `到着上位の試合が${difference}位${value < 0 ? "下" : "上"}`;
+  return `到着上位の試合が${formatRankAdvantage(value)}`;
 }
 
 function outcomeDetailsFact(id: string, label: string, outcome: Outcome): FactListItem {

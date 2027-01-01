@@ -1,6 +1,6 @@
 import {
   directionLabel,
-  formatDecimal,
+  formatRankDistance,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { cn } from "@/shared/ui/cn";
 import { compactBadgeClass, badgeToneClass } from "@/shared/ui/status/badgeRecipes";
@@ -19,8 +19,10 @@ export function ChangeBadge({
   direction: ChangeDirection;
   magnitude: number | null;
 }) {
-  const absoluteMagnitude = magnitude !== null && magnitude < 0 ? -magnitude : magnitude;
-  const value = absoluteMagnitude === null ? "" : `${formatDecimal(absoluteMagnitude)} `;
+  const value =
+    (direction === "improved" || direction === "declined") && magnitude !== null && magnitude !== 0
+      ? `${formatRankDistance(magnitude)} `
+      : "";
   return (
     <span className={cn(compactBadgeClass, "w-fit tabular-nums", changeTone(direction))}>
       {value}
@@ -36,14 +38,9 @@ export function deltaDirection(value: number | null): ChangeDirection {
   return "unchanged";
 }
 
-export function formatSignedDecimal(value: number | null): string {
-  if (value === null) return "—";
-  return `${value > 0 ? "+" : ""}${formatDecimal(value)}`;
-}
-
 export function rankDeltaLabel(delta: number | null): string {
   if (delta === null) return "初戦";
-  if (delta === 0) return "0位・維持";
+  if (delta === 0) return "維持";
   return `${delta < 0 ? -delta : delta}位・${delta < 0 ? "改善" : "後退"}`;
 }
 

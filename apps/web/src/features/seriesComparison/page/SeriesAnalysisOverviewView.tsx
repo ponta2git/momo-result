@@ -11,6 +11,8 @@ import {
   formatDecimal,
   formatManYen,
   formatPercent,
+  formatRank,
+  formatRankDistance,
   rankSpreadLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { AnalysisViewProps } from "@/features/seriesComparison/model/seriesAnalysisViewTypes";
@@ -89,7 +91,7 @@ export const OverviewView = memo(function OverviewView({
               <dd className={cn(contentText.primary, "mt-1 tabular-nums")}>
                 {response.summary.averageRankSpread === null
                   ? "—"
-                  : `${formatDecimal(response.summary.averageRankSpread)}位`}
+                  : formatRankDistance(response.summary.averageRankSpread)}
                 <span className={cn(contentText.supporting, "mt-1 block")}>
                   {response.scope.matchCount}戦・
                   {rankSpreadLabel(response.summary.rankSpreadSignal)}
@@ -117,7 +119,7 @@ export const OverviewView = memo(function OverviewView({
                 key: "average-rank",
                 renderCell: (metric) => (
                   <span className={contentText.compactPrimary}>
-                    {formatDecimal(metric.rank.average)}位
+                    {formatRank(metric.rank.average)}
                   </span>
                 ),
               },

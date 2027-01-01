@@ -31,7 +31,7 @@ impl Condition {
                     .iter()
                     .map(|game| game.player(subject).map(|p| p.total_assets_man_yen))
                     .collect::<Result<Vec<_>>>()?;
-                Self::LowAssets(percentile_i32(&assets, 0.25).ok_or(BAD)?)
+                Self::LowAssets(percentile_i32(&assets, 25).ok_or(BAD)?)
             }
             "H4" => Self::Order(worst_order),
             "H5" => Self::Ginji,

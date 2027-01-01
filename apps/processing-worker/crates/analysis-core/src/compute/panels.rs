@@ -351,8 +351,8 @@ fn asset_style_thresholds(
 ) -> AssetStyleThresholds {
     let grouped = asset_style_rows(rows, assets_by_rank);
     AssetStyleThresholds {
-        low: percentile_i32(&grouped.assets, 0.1),
-        high: percentile_i32(&grouped.assets, 0.9),
+        low: percentile_i32(&grouped.assets, 10),
+        high: percentile_i32(&grouped.assets, 90),
         blowout_win: percentile_f64(&grouped.win_margins, 0.75),
         near_miss_second: percentile_f64(&grouped.second_gaps, 0.25),
         heavy_loss: percentile_f64(&grouped.lower_half_gaps, 0.75),
@@ -435,8 +435,8 @@ fn asset_style_base<'a>(
         thresholds.heavy_loss,
         |value, threshold| value >= threshold,
     );
-    let p10_assets = percentile_i32(&grouped.assets, 0.1);
-    let p90_assets = percentile_i32(&grouped.assets, 0.9);
+    let p10_assets = percentile_i32(&grouped.assets, 10);
+    let p90_assets = percentile_i32(&grouped.assets, 90);
     AssetStyleBase {
         member_id,
         target_count: rows.len(),

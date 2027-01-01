@@ -459,11 +459,11 @@ fn source_metrics(matches: &[RadarSourceMatch]) -> BTreeMap<String, [Option<f64>
                 .collect::<Vec<_>>();
             let values = [
                 average(rows.iter().map(|row| f64::from(row.rank))),
-                percentile_i32(&revenue, 0.9),
+                percentile_i32(&revenue, 90),
                 average(revenue.iter().copied().map(f64::from)),
-                percentile_i32(&assets, 0.1),
-                percentile_i32(&assets, 0.5),
-                percentile_i32(&assets, 0.9),
+                percentile_i32(&assets, 10),
+                percentile_i32(&assets, 50),
+                percentile_i32(&assets, 90),
             ];
             (member_id, values)
         })

@@ -19,9 +19,17 @@ use super::{
     signals::{change_direction, compare_play_orders},
 };
 
-struct EventRankHistory {
-    rows: Vec<Value>,
-    latest_cumulative_average_delta: Option<f64>,
+#[derive(Default)]
+struct EventRankHistory<'a> {
+    order: Vec<&'a str>,
+    by_id: BTreeMap<&'a str, EventRanks<'a>>,
+}
+
+struct EventRanks<'a> {
+    first_played_at: &'a str,
+    ranks: Vec<i32>,
+    before: Option<f64>,
+    after: f64,
 }
 
 struct PlayOrderBreakdown {
@@ -78,10 +86,11 @@ pub(super) fn build(
     ])
 }
 
-fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
+pub(super) fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
     let mut rank_sum = 0.0;
     let mut rank_count = 0_usize;
     let mut previous_rank = None;
+    let mut events = EventRankHistory::default();
     let match_rows = rows
         .iter()
         .enumerate()
@@ -90,6 +99,7 @@ fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
             rank_sum += f64::from(row.rank);
             rank_count = rank_count.saturating_add(1);
             let after = average_total(rank_sum, rank_count).unwrap_or_else(|| f64::from(row.rank));
+            events.record(row, before, after);
             let previous_rank = previous_rank.replace(row.rank);
             json!({
                 "itemId": format!("rank-history:{}", row.match_id),
@@ -114,7 +124,7 @@ fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
         .zip(current)
         .filter(|_| match_rows.len() >= 2)
         .map(|(first, current)| current - first);
-    let event_history = event_rank_history(rows);
+    let (event_rows, latest_delta) = events.into_rows();
     object([
         (
             "kind",
@@ -126,12 +136,12 @@ fn rank_history_payload(rows: &[&PlayerMatchInput]) -> Value {
                 "targetCount": rows.len(),
                 "currentAverageRank": current,
                 "averageRankDeltaFromFirst": average_rank_delta_from_first,
-                "latestHeldEventAverageRankDelta": event_history.latest_cumulative_average_delta,
+                "latestHeldEventAverageRankDelta": latest_delta,
                 "qualityStatus": quality_status(rows.len()),
             }),
         ),
         ("matchRows", match_rows.into()),
-        ("eventRows", event_history.rows.into()),
+        ("eventRows", event_rows.into()),
     ])
 }
 
@@ -259,72 +269,64 @@ fn play_order_index(play_order: i32) -> Option<usize> {
         .filter(|index| *index < 4)
 }
 
-#[cfg(test)]
-pub(super) fn event_rank_rows(rows: &[&PlayerMatchInput]) -> Vec<Value> {
-    event_rank_history(rows).rows
-}
-
-fn event_rank_history(rows: &[&PlayerMatchInput]) -> EventRankHistory {
-    let mut event_order = Vec::<&str>::new();
-    let mut events = BTreeMap::<&str, Vec<&PlayerMatchInput>>::new();
-    for row in rows {
+impl<'a> EventRankHistory<'a> {
+    fn record(&mut self, row: &'a PlayerMatchInput, before: Option<f64>, after: f64) {
         let event_id = row.held_event_id.as_str();
-        match events.entry(event_id) {
-            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().push(row),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                event_order.push(event_id);
-                entry.insert(vec![row]);
+        // Events can interleave. Keep first-appearance order and take both boundaries
+        // from the match timeline, including intervening matches from other events.
+        let event = self.by_id.entry(event_id).or_insert_with(|| {
+            self.order.push(event_id);
+            EventRanks {
+                first_played_at: &row.played_at,
+                ranks: Vec::new(),
+                before,
+                after,
             }
-        }
+        });
+        event.ranks.push(row.rank);
+        event.after = after;
     }
-    let mut previous: Option<f64> = None;
-    let mut cumulative_sum = 0.0;
-    let mut cumulative_count = 0_usize;
-    let rows_with_delta = event_order
-        .into_iter()
-        .filter_map(|event_id| {
-            events
-                .remove(event_id)
-                .map(|event_rows| (event_id, event_rows))
-        })
-        .map(|(held_event_id, event_rows)| {
-            let ranks = event_rows.iter().map(|row| row.rank).collect::<Vec<_>>();
-            let event_sum = ranks.iter().map(|rank| f64::from(*rank)).sum::<f64>();
-            let event_average = average_total(event_sum, ranks.len()).unwrap_or(0.0);
-            let before = average_total(cumulative_sum, cumulative_count);
-            cumulative_sum += event_sum;
-            cumulative_count = cumulative_count.saturating_add(ranks.len());
-            let after = average_total(cumulative_sum, cumulative_count).unwrap_or(event_average);
-            let event_delta = previous.map(|previous| event_average - previous);
-            previous = Some(event_average);
-            let event_rank_delta = ranks
-                .first()
-                .zip(ranks.last())
-                .filter(|_| ranks.len() >= 2)
-                .map(|(first, last)| last - first);
-            let cumulative_average_delta = before.map(|before| after - before);
-            (
-                json!({
+
+    fn into_rows(mut self) -> (Vec<Value>, Option<f64>) {
+        let mut previous = None;
+        let mut latest_delta = None;
+        let rows = self
+            .order
+            .into_iter()
+            .filter_map(|held_event_id| {
+                let EventRanks {
+                    first_played_at,
+                    ranks,
+                    before,
+                    after,
+                } = self.by_id.remove(held_event_id)?;
+                let event_average = average(ranks.iter().map(|rank| f64::from(*rank)));
+                let event_delta = event_average
+                    .zip(previous)
+                    .map(|(current, prior)| current - prior);
+                previous = event_average;
+                let event_rank_delta = ranks
+                    .first()
+                    .zip(ranks.last())
+                    .filter(|_| ranks.len() >= 2)
+                    .map(|(first, last)| last - first);
+                latest_delta = before.map(|before| after - before);
+                Some(json!({
                     "heldEventId": held_event_id,
-                    "firstPlayedAt": event_rows.first().map(|row| &row.played_at),
-                    "matchCount": event_rows.len(),
+                    "firstPlayedAt": first_played_at,
+                    "matchCount": ranks.len(),
                     "ranks": ranks,
                     "eventAverageRank": event_average,
                     "eventAverageRankDelta": event_delta,
                     "eventRankDelta": event_rank_delta,
                     "cumulativeAverageBefore": before,
                     "cumulativeAverageAfter": after,
-                    "cumulativeAverageDelta": cumulative_average_delta,
+                    "cumulativeAverageDelta": latest_delta,
                     "changeDirection": change_direction(before, after, true),
-                }),
-                cumulative_average_delta,
-            )
-        })
-        .collect::<Vec<_>>();
-    let latest_cumulative_average_delta = rows_with_delta.last().and_then(|(_, delta)| *delta);
-    EventRankHistory {
-        rows: rows_with_delta.into_iter().map(|(row, _)| row).collect(),
-        latest_cumulative_average_delta,
+                }))
+            })
+            .collect();
+        (rows, latest_delta)
     }
 }
 

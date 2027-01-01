@@ -355,9 +355,9 @@ pub(super) fn recent_ranks(
                 "qualityStatus": quality_status(selected.len()),
                 "averageRank": average(selected.iter().map(|row| f64::from(row.rank))),
                 "podiumRate": rate(selected.iter().filter(|row| row.rank <= 2).count(), selected.len()),
-                "winStreak": suffix_count(rows, |row| row.rank == 1),
-                "podiumStreak": suffix_count(rows, |row| row.rank <= 2),
-                "lowerHalfStreak": suffix_count(rows, |row| row.rank >= 3),
+                "winStreak": suffix_count(selected, |row| row.rank == 1),
+                "podiumStreak": suffix_count(selected, |row| row.rank <= 2),
+                "lowerHalfStreak": suffix_count(selected, |row| row.rank >= 3),
                 "rows": selected.iter().map(|row| json!({
                     "itemId": format!("recent-rank:{}:{}", member_id, row.match_id),
                     "matchId": row.match_id,

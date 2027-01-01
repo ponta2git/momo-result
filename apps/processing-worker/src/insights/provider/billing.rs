@@ -28,6 +28,13 @@ struct Usage {
     output_tokens: u64,
     total_tokens: u64,
     input_tokens_details: Inputs,
+    output_tokens_details: Option<Outputs>,
+}
+
+// Older replies may omit the breakdown. Reasoning is part of the output total.
+#[derive(Deserialize)]
+struct Outputs {
+    reasoning_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +68,10 @@ pub(super) fn charge(response: &Value, counted: u64) -> Option<i64> {
     if usage.input_tokens != counted
         || !(1..=MAX_INPUT).contains(&usage.input_tokens)
         || usage.output_tokens > MAX_OUTPUT
+        || usage
+            .output_tokens_details
+            .and_then(|details| details.reasoning_tokens)
+            .is_some_and(|count| count > usage.output_tokens)
         || usage.total_tokens != usage.input_tokens + usage.output_tokens
     {
         return None;

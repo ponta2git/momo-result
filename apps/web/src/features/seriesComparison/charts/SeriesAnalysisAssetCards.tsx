@@ -10,6 +10,7 @@ import {
   formatDecimal,
   formatManYen,
   formatPercent,
+  formatRatioPercent,
   profileLabel,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
@@ -89,7 +90,7 @@ export function AssetComparisonCards({
                 {profileLabel(performance?.strategyKind ?? null)}
               </p>
               <p className={cn(contentText.supporting, "mt-1 tabular-nums")}>
-                物件収益比率 {formatPercent(performance?.averageRevenueAssetRate)}
+                物件収益比率 {formatRatioPercent(performance?.averageRevenueAssetRate)}
               </p>
             </section>
             <section className="min-w-0">
@@ -249,10 +250,10 @@ export function StrategyProfileQuadrant({
         topLeft: "遊戯王型（カード重視）／上位",
         topRight: "桃鉄型（物件重視）／上位",
       }}
-      formatX={formatPercent}
+      formatX={formatRatioPercent}
       formatY={formatDecimal}
       points={profile.entries.map((entry) => ({
-        label: `${entry.displayName}、物件収益比率${formatPercent(entry.averageRevenueAssetRate)}、順位スコア${formatDecimal(entry.averageRankScore)}`,
+        label: `${entry.displayName}、物件収益比率${formatRatioPercent(entry.averageRevenueAssetRate)}、順位スコア${formatDecimal(entry.averageRankScore)}`,
         seriesId: entry.memberId,
         x: entry.averageRevenueAssetRate,
         y: entry.averageRankScore,

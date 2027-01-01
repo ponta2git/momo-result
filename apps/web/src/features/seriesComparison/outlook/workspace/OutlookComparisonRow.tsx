@@ -1,9 +1,10 @@
 import { ArrowLeftRight } from "lucide-react";
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 
 import type { SeriesAnalysisSelection } from "@/features/seriesComparison/model/seriesAnalysisSelection";
-import { formatRational, rational } from "@/features/seriesComparison/outlook/calculation";
+import { outlookStanding } from "@/features/seriesComparison/outlook/outlookPresentation";
 import { buildOutlookComparisonView } from "@/features/seriesComparison/outlook/outlookProjections";
+import { initialOutlookHorizon } from "@/features/seriesComparison/outlook/outlookWorkspaceState";
 import { OutlookComparisonLayout } from "@/features/seriesComparison/outlook/workspace/OutlookWorkspaceLayout";
 import type { SeriesAnalysisOutlookSummary } from "@/shared/api/seriesAnalysis";
 import { orderFixedMembers } from "@/shared/domain/members";
@@ -29,38 +30,38 @@ export function OutlookComparisonRow({
     () => buildOutlookComparisonView(summary, selection.focusMemberId, selection.rivalMemberId),
     [summary, selection.focusMemberId, selection.rivalMemberId],
   );
-  const games = BigInt(cumulative.games);
-  const averages = [
-    rational(BigInt(cumulative.focusRankSum), games),
-    rational(BigInt(cumulative.rivalRankSum), games),
-  ] as const;
-  const difference = cumulative.rivalRankSum - cumulative.focusRankSum;
-  const lead = rational(BigInt(Math.abs(difference)), games);
+  const resetHint = useId();
+  const { averages, standing } = outlookStanding(cumulative, names);
   return (
     <OutlookComparisonLayout
-      people={
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
-          {([0, 1] as const).map((role) => (
-            <SelectField
-              key={role}
-              label={role === 0 ? "注目する人" : "比較する相手"}
-              value={memberIds[role]}
-              options={orderFixedMembers(summary.players).map((player) => ({
-                label: player.displayName,
-                value: player.memberId,
-                disabled: player.memberId === memberIds[role === 0 ? 1 : 0],
-              }))}
-              onValueChange={(id) => onMemberChange?.(role === 0 ? "focus" : "rival", id)}
-            />
-          ))}
-          <IconButton
-            variant="quiet"
-            icon={<ArrowLeftRight />}
-            aria-label="注目する人と比較する相手を入れ替える"
-            tooltip="入れ替える"
-            onClick={() => onPairChange?.(memberIds[1], memberIds[0])}
-          />
-        </div>
+      people={([0, 1] as const).map((role) => (
+        <SelectField
+          aria-describedby={resetHint}
+          key={role}
+          label={role === 0 ? "注目する人" : "比較する相手"}
+          value={memberIds[role]}
+          options={orderFixedMembers(summary.players).map((player) => ({
+            label: player.displayName,
+            value: player.memberId,
+            disabled: player.memberId === memberIds[role === 0 ? 1 : 0],
+          }))}
+          onValueChange={(id) => onMemberChange?.(role === 0 ? "focus" : "rival", id)}
+        />
+      ))}
+      swap={
+        <IconButton
+          variant="quiet"
+          icon={<ArrowLeftRight className="rotate-90 @min-[20.75rem]/pair:rotate-0" />}
+          aria-label="注目する人と比較する相手を入れ替える"
+          aria-describedby={resetHint}
+          tooltip="入れ替える"
+          onClick={() => onPairChange?.(memberIds[1], memberIds[0])}
+        />
+      }
+      hint={
+        <p id={resetHint} className={cn(contentText.supporting, "text-balance")}>
+          変更・入れ替えで、2人の平均は直近の成績に、目標は{initialOutlookHorizon}戦に戻ります。
+        </p>
       }
       standing={
         <div className="grid min-w-0 gap-2">
@@ -77,14 +78,10 @@ export function OutlookComparisonRow({
             {displayRoles.map(({ memberId, role }) => (
               <span key={memberId} className="inline-flex items-center">
                 <MemberSequenceLabel memberId={memberId}>{names[role]}</MemberSequenceLabel>
-                <span className="ml-1.5">{formatRational(averages[role], 2)}位</span>
+                <span className="ml-1.5">{averages[role]}位</span>
               </span>
             ))}
-            <span className="text-text-primary">
-              {difference === 0
-                ? "同率"
-                : `${difference > 0 ? names[0] : names[1]}が ${formatRational(lead, 2)} 先行`}
-            </span>
+            <span className="text-text-primary">{standing}</span>
           </p>
         </div>
       }

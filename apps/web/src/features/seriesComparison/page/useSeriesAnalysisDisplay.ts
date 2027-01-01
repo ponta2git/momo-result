@@ -5,6 +5,7 @@ import {
   retainSeriesAnalysisDisplayBundle,
   resolveSeriesAnalysisVisibleBundle,
   sameSeriesAnalysisDisplayBundle,
+  seriesAnalysisFocusExclusionNotice,
   seriesAnalysisScopeSignature,
   seriesAnalysisBundleResource,
 } from "@/features/seriesComparison/model/seriesAnalysisDisplayBundle";
@@ -116,6 +117,11 @@ export function useSeriesAnalysisDisplay({
   );
   const displaySettling = deferredBundle !== nextAcceptedBundle;
   const bundleFetching = active.fetching || (matchContext.requested && matchContext.fetching);
+  const focusExclusion = matchContext.notFound
+    ? "選択した試合が見つからないため、強調表示を解除しました。"
+    : bundleResolution.kind === "excluded" && !matchContext.fetching && !matchContext.failed
+      ? seriesAnalysisFocusExclusionNotice(bundleResolution.status)
+      : undefined;
   const visibility = resolveSeriesAnalysisVisibleBundle({
     activeView,
     artifactId: publishedArtifactId,
@@ -135,8 +141,10 @@ export function useSeriesAnalysisDisplay({
     candidateArtifactId,
     focus: {
       data: visibility.bundle?.matchContext,
+      exclusion: focusExclusion,
       hasError:
         matchContext.requested &&
+        focusExclusion === undefined &&
         (matchContext.failed ||
           Boolean(
             active.failed &&

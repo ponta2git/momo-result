@@ -32,6 +32,15 @@ test("retains an edited outlook within comparison and resets it after match-list
   await expect(average).toHaveValue(originalMean.toFixed(2));
   await expect(page.getByRole("region", { name: "この平均が続くと" })).toBeVisible();
   await expect(charts(page)).toHaveCount(2);
+  const gap = charts(page).first();
+  const need = charts(page).last();
+  await gap.press("Home");
+  await need.hover();
+  await expect(need).not.toHaveAttribute("aria-valuenow", "0");
+  const hovered = await need.getAttribute("aria-valuenow");
+  await need.click();
+  await expect(need).toBeFocused();
+  await expect(need).toHaveAttribute("aria-valuenow", String(hovered));
   await slider.focus();
   await slider.press("ArrowRight");
   await expect(average).toHaveValue(editedMean);
@@ -126,6 +135,17 @@ test("keeps the season when explicitly leaving a map filter at mobile width", as
   await expect(charts(page)).toHaveCount(2);
   await thumb.scrollIntoViewIfNeeded();
   await expect(thumb).toBeInViewport();
+  const gap = charts(page).first();
+  const need = charts(page).last();
+  await gap.press("Home");
+  await gap.press("PageUp");
+  await expect(gap).toHaveAttribute("aria-valuenow", "10");
+  await page.setViewportSize({ height: 812, width: 320 });
+  await page.getByRole("textbox", { name: "目標の戦数", exact: true }).focus();
+  await need.focus();
+  await expect(need).toHaveAttribute("aria-valuetext", /^10戦後。/u);
+  await expect(need.getByText("10戦後", { exact: true })).toBeInViewport();
+  await expect(gap.getByText("10戦後", { exact: true })).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(

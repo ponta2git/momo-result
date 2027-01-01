@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 
 import { useChartInspection } from "@/features/seriesComparison/outlook/workspace/chart/ChartInspection";
+import { outlookChartFrame } from "@/features/seriesComparison/outlook/workspace/chart/chartLabels";
 import { cn } from "@/shared/ui/cn";
 import { contentText } from "@/shared/ui/typography";
 
@@ -26,8 +27,9 @@ export function ChartScrubber({
   valueText: (h: number) => string;
   children: ReactNode;
 }) {
-  const { h, set } = useChartInspection();
-  // A press is recreated on every pointerdown, so a lost pointerup cannot lock the graph.
+  const { h, keyboardH, set, setKeyboardH } = useChartInspection();
+  const shown = h ?? keyboardH ?? range;
+  // Only contact gestures need a rollback point. Mouse hover also works after releasing outside.
   const press = useRef<{ pointerId: number; before: number | null } | null>(null);
   const position = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -35,26 +37,28 @@ export function ChartScrubber({
     return Math.max(0, Math.min(range, Math.round(ratio * range)));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const current = h ?? range;
     const step = event.key === "PageUp" || event.key === "PageDown" ? 10 : 1;
     let next: number | null = null;
-    if (["ArrowRight", "ArrowUp", "PageUp"].includes(event.key)) next = current + step;
-    if (["ArrowLeft", "ArrowDown", "PageDown"].includes(event.key)) next = current - step;
+    if (["ArrowRight", "ArrowUp", "PageUp"].includes(event.key)) next = shown + step;
+    if (["ArrowLeft", "ArrowDown", "PageDown"].includes(event.key)) next = shown - step;
     if (event.key === "Home") next = 0;
     if (event.key === "End") next = range;
     if (event.key === "Escape") {
       if (h !== null) event.preventDefault();
+      setKeyboardH(null);
       set(null);
       return;
     }
     if (next === null) return;
     event.preventDefault();
-    set(Math.max(0, Math.min(range, next)));
+    const selected = Math.max(0, Math.min(range, next));
+    setKeyboardH(selected);
+    set(selected);
   };
-  const shown = h ?? range;
   return (
     <div
       role="slider"
+      data-chart-scrubber=""
       tabIndex={0}
       aria-label={label}
       aria-orientation="horizontal"
@@ -65,28 +69,36 @@ export function ChartScrubber({
       className="relative touch-pan-y rounded-xs select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
       onKeyDown={onKeyDown}
       onFocus={() => {
-        if (h === null) set(range);
+        if (h === null) set(shown);
       }}
-      onBlur={() => set(null)}
+      onBlur={(event) => {
+        // Pointer down on the other plot already set the shared position before this blur.
+        const next = event.relatedTarget;
+        if (next instanceof HTMLElement && next.dataset["chartScrubber"] !== undefined) return;
+        set(null);
+      }}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button > 0) return;
-        press.current = { pointerId: event.pointerId, before: h };
+        if (event.pointerType !== "mouse")
+          press.current = { pointerId: event.pointerId, before: h };
         set(position(event));
       }}
       onPointerMove={(event) => {
         if (event.pointerType === "mouse" || press.current?.pointerId === event.pointerId)
           set(position(event));
       }}
-      onPointerUp={() => {
-        press.current = null;
+      onPointerUp={(event) => {
+        if (press.current?.pointerId === event.pointerId) press.current = null;
       }}
-      onPointerCancel={() => {
+      onPointerCancel={(event) => {
         const current = press.current;
+        if (!current || current.pointerId !== event.pointerId) return;
         press.current = null;
-        if (current) set(current.before);
+        set(current.before);
       }}
       onPointerLeave={(event) => {
-        if (event.pointerType === "mouse" && !press.current) set(null);
+        if (event.pointerType === "mouse" && !press.current)
+          set(event.currentTarget.matches(":focus-visible") ? keyboardH : null);
       }}
     >
       {children}
@@ -104,14 +116,25 @@ export function ChartReadout({
   width: number;
   children: ReactNode;
 }) {
+  const { compact, right } = outlookChartFrame(width);
   return (
     <div
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute top-6 z-(--z-tooltip) grid min-w-44 gap-0.5 rounded-sm border border-border bg-surface px-3 py-2 shadow-raised tabular-nums",
+        "pointer-events-none absolute z-(--z-tooltip) grid gap-1 bg-surface tabular-nums",
+        compact
+          ? "inset-y-0 right-0 content-center pl-1"
+          : "top-6 w-48 max-w-full rounded-sm border border-border px-3 py-2 shadow-raised",
         contentText.supporting,
       )}
-      style={x > width / 2 ? { right: width - x + 10 } : { left: x + 10 }}
+      style={
+        compact
+          ? { left: right + 4 }
+          : {
+              [x > width / 2 ? "right" : "left"]:
+                `clamp(0px, ${Math.min(x, width - x) + 8}px, 100% - 12rem)`,
+            }
+      }
     >
       {children}
     </div>

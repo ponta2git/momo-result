@@ -115,8 +115,24 @@ const hundredths = (value: number) => (value / 100).toFixed(2);
 export function outlookRequirementText(required: RequiredMean, rivalName: string) {
   if (required.maximumHundredths !== null) return `${hundredths(required.maximumHundredths)}位以下`;
   return required.kind === "precision-impossible"
-    ? "入力できる細かさでは指定できません"
+    ? "0.01刻みでは指定できません"
     : `${rivalName}がこの平均なら届きません`;
+}
+
+/** A short window's exact mean can need a positive improvement smaller than one input step. */
+function improvementFromRecent(
+  recentMean: Rational,
+  recentGames: number,
+  maximum: number | null,
+): string | null {
+  if (maximum === null) return null;
+  const improvement = subtractRationals(recentMean, rational(BigInt(maximum), 100n));
+  if (improvement.numerator <= 0n) return null;
+  const amount =
+    compareRationals(improvement, rational(1n, 100n)) < 0
+      ? "0.01未満"
+      : formatRational(improvement, 2);
+  return `直近${recentGames}戦から${amount}の改善`;
 }
 
 export type OutlookGoalAnswer = Readonly<{
@@ -163,15 +179,20 @@ export function outlookGoalAnswer({
   const recentMean = distributionMean(recent[0]);
   const recentWithin = compareRationals(recentMean, required.threshold) < 0;
   const recentCompatible = areDistributionsCompatible(recent[0], rival);
-  const improvement: Rational | null =
-    maximum === null ? null : subtractRationals(recentMean, rational(BigInt(maximum), 100n));
+  const requirement = outlookRequirementText(required, names[1]);
   const answer = reaches
     ? `今の平均 ${outlookAverage(distributionMean(focus))}位で${ahead ? "先行を保てます" : "上回れます"}`
     : maximum === null
-      ? required.kind === "precision-impossible"
-        ? "入力できる細かさでは指定できません"
-        : `${names[1]}がこの平均なら届きません`
-      : `平均 ${hundredths(maximum)}位以下`;
+      ? requirement
+      : `平均 ${requirement}`;
+  // An exact recent result can beat the threshold even above the last input grid point.
+  const margin = reaches
+    ? maximum === null
+      ? requirement
+      : `0.01刻みで入力するなら${requirement}`
+    : recentWithin && !recentCompatible
+      ? "直近の平均は届きますが、内訳の見直しが必要です"
+      : improvementFromRecent(recentMean, recentGames, maximum);
   return {
     ahead,
     required,
@@ -180,21 +201,16 @@ export function outlookGoalAnswer({
     short: reaches
       ? "今の平均で届く"
       : maximum === null
-        ? "届かない条件"
-        : `平均${hundredths(maximum)}位以下`,
+        ? required.kind === "precision-impossible"
+          ? "0.01刻みでは指定不可"
+          : "届かない条件"
+        : `平均${requirement}`,
     apply:
       !reaches && maximum !== null
         ? { hundredths: maximum, label: `${names[0]}を ${hundredths(maximum)}位で試す` }
         : null,
     premise: `${names[1]}が${outlookAverage(distributionMean(rival))}位を続ける前提`,
-    margin:
-      reaches && maximum !== null
-        ? `必要なのは ${hundredths(maximum)}位以下`
-        : recentWithin && !recentCompatible
-          ? "平均は届くが内訳の見直しが必要"
-          : improvement !== null && improvement.numerator > 0n
-            ? `直近${recentGames}戦から${formatRational(improvement, 2)}の改善`
-            : null,
+    margin,
     perspectives: outlookReviewPerspectives({
       focus,
       recentFocus: recent[0],
@@ -246,8 +262,11 @@ export function outlookBestRecord(
   historical: OutlookHistoricalWindow | undefined,
   failed: boolean,
 ): string | null {
-  if (historical?.window)
-    return `連続${goalHorizon}戦の自己ベスト ${historical.window.averageRank.toFixed(2)}位（${outlookMonthRange(historical.window.period)}）`;
+  if (historical?.window) {
+    const { rankSum, windowSize, period } = historical.window;
+    const average = formatRational(rational(BigInt(rankSum), BigInt(windowSize)), 2);
+    return `連続${goalHorizon}戦の自己ベスト ${average}位（${outlookMonthRange(period)}）`;
+  }
   if (historical?.status === "insufficient") return `連続${goalHorizon}戦の記録はまだありません`;
   return failed ? null : "自己ベストを読み込み中";
 }
@@ -287,7 +306,7 @@ export function outlookDetailRows({
         focusAverage: projected.focusAverage,
         rivalAverage: projected.rivalAverage,
         gap: projected.gap,
-        exampleGaps: h === 0 ? [] : exampleGapsAt(h),
+        exampleGaps: exampleGapsAt(h),
         required: h === 0 ? null : requiredMean(cumulative, pair[1], h),
       };
     });

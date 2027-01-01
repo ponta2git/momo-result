@@ -36,19 +36,19 @@ pub(super) async fn prepare<T: Send + 'static>(
             &[
                 (&publication.artifact, Type::TEXT),
                 (&key, Type::TEXT),
-                (&publication.title, Type::TEXT),
                 (&limit, Type::INT8),
             ],
         )
         .await?
         .ok_or(INVALID)?;
-    let (scope, map) = scope_identity(&row)?;
+    let scope = scope_identity(&row)?;
+    let map = publication.region(&row)?;
     let item_count =
         usize::try_from(row.try_get::<_, i32>("item_count")?).map_err(|_err| INVALID)?;
     if scope.key() != key || item_count > MAXIMUM_PLAYER_MATCH_ROWS {
         return Err(INVALID);
     }
-    let mut contexts = contexts(tx, &publication.artifact, key, item_count / 4, limit).await?;
+    let mut contexts = contexts(tx, &publication, key, item_count / 4, limit).await?;
     DECODER
         .run(move || {
             contexts.sort_unstable_by_key(MatchContext::match_index);
@@ -99,11 +99,10 @@ pub(super) async fn prepare<T: Send + 'static>(
         .await?
 }
 
-fn scope_identity(row: &Row) -> Result<(ScopeRef, Option<Map>), MaterialError> {
+fn scope_identity(row: &Row) -> Result<ScopeRef, MaterialError> {
     let season = row.try_get::<_, Option<String>>("season_master_id")?;
     let map = row.try_get::<_, Option<String>>("map_master_id")?;
-    let region = region(row)?;
-    let scope = match (season, map) {
+    Ok(match (season, map) {
         (None, None) => ScopeRef::Overall,
         (Some(season_master_id), None) => ScopeRef::Season { season_master_id },
         (None, Some(map_master_id)) => ScopeRef::Map { map_master_id },
@@ -111,19 +110,7 @@ fn scope_identity(row: &Row) -> Result<(ScopeRef, Option<Map>), MaterialError> {
             season_master_id,
             map_master_id,
         },
-    };
-    Ok((scope, region))
-}
-
-pub(super) fn region(row: &Row) -> Result<Option<Map>, MaterialError> {
-    let mapped = row.try_get::<_, Option<&str>>("map_master_id")?.is_some();
-    let name = row.try_get::<_, Option<&str>>("map_name")?;
-    match (mapped, name.map(str::trim)) {
-        (false, None) => Ok(None),
-        (true, Some("東日本" | "東日本編")) => Ok(Some(Map::East)),
-        (true, Some("西日本" | "西日本編")) => Ok(Some(Map::West)),
-        _ => Err(INVALID),
-    }
+    })
 }
 
 // The full validator attested the original canonical bytes before publication. Verify
@@ -142,13 +129,13 @@ fn decode<T: DeserializeOwned>(
 
 async fn contexts(
     tx: &Transaction<'_>,
-    artifact: &str,
+    publication: &Publication,
     key: &str,
     count: usize,
     limit: i64,
 ) -> Result<Vec<MatchContext>, MaterialError> {
     let parameters: [(&(dyn ToSql + Sync), Type); 3] = [
-        (&artifact, Type::TEXT),
+        (&publication.artifact, Type::TEXT),
         (&key, Type::TEXT),
         (&limit, Type::INT8),
     ];
@@ -169,7 +156,8 @@ async fn contexts(
             result.extend(decode_batch(std::mem::take(&mut batch)).await?);
             bytes = 0;
         }
-        batch.push(row);
+        let region = publication.region(&row)?.ok_or(INVALID)?;
+        batch.push((row, region));
         bytes += size;
     }
     result.extend(decode_batch(batch).await?);
@@ -179,11 +167,11 @@ async fn contexts(
     Ok(result)
 }
 
-async fn decode_batch(rows: Vec<Row>) -> Result<Vec<MatchContext>, MaterialError> {
+async fn decode_batch(rows: Vec<(Row, Map)>) -> Result<Vec<MatchContext>, MaterialError> {
     DECODER
         .run(move || {
             rows.into_iter()
-                .map(|row| {
+                .map(|(row, region)| {
                     let mut context: MatchContext = decode(&row, "payload", "checksum")?;
                     if context.match_id() != row.try_get::<_, &str>("match_id")?
                         || context.source_revision()
@@ -193,7 +181,7 @@ async fn decode_batch(rows: Vec<Row>) -> Result<Vec<MatchContext>, MaterialError
                     }
                     let extra = serde_json::from_value(row.try_get("supplement")?)
                         .map_err(|_error| INVALID)?;
-                    context.attach(&extra, region(&row)?.ok_or(INVALID)?)?;
+                    context.attach(&extra, region)?;
                     Ok(context)
                 })
                 .collect()

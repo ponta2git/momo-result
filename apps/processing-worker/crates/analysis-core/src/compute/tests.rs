@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use proptest::{array::uniform4, prop_assert, prop_assert_eq, proptest};
 use serde_json::json;
 
-use super::{drilldown::event_rank_rows, *};
+use super::*;
 use crate::model::IncidentCounts;
 
 fn item_ids(node: &Value) -> BTreeSet<String> {
@@ -107,10 +107,10 @@ fn assert_ordered_bins(bins: &[Value]) {
 #[test]
 fn recent_rank_window_keeps_the_latest_twenty_matches_in_order() {
     let owned_rows = (1..=24)
-        .map(|match_index| row(match_index, 1))
+        .flat_map(|match_index| [row(match_index, 1), row(match_index, 3)])
         .collect::<Vec<_>>();
     let rows = owned_rows.iter().collect::<Vec<_>>();
-    let players = vec![String::from("member-1")];
+    let players = vec![String::from("member-1"), String::from("member-3")];
     let grouped_rows = player_matches_by_member(&rows, &players);
 
     let recent = metrics::recent_ranks(&players, &grouped_rows);
@@ -129,6 +129,12 @@ fn recent_rank_window_keeps_the_latest_twenty_matches_in_order() {
         .map(|index| format!("match-{index}"))
         .collect::<Vec<_>>();
     assert_eq!(match_ids, expected);
+    assert_eq!(field(entry, "/winStreak"), 20);
+    assert_eq!(field(entry, "/podiumStreak"), 20);
+    assert_eq!(field(entry, "/lowerHalfStreak"), 0);
+    let lower = recent.get(1).expect("lower half entry");
+    assert_eq!(field(lower, "/lowerHalfStreak"), 20);
+    assert_eq!(field(lower, "/podiumStreak"), 0);
 }
 
 #[track_caller]
@@ -570,7 +576,8 @@ fn event_history_preserves_chronology_instead_of_identifier_order() {
     second.held_event_id = String::from("event-a");
     let rows = [&first, &second];
 
-    let events = event_rank_rows(&rows);
+    let history = drilldown::rank_history_payload(&rows);
+    let events = array(&history, "/eventRows");
 
     assert_eq!(
         events
@@ -588,6 +595,47 @@ fn event_history_preserves_chronology_instead_of_identifier_order() {
             .get(1)
             .and_then(|event| event.get("cumulativeAverageDelta")),
         Some(&json!(0.0))
+    );
+}
+
+#[test]
+fn event_history_uses_match_order_across_interleaved_events() {
+    let opening = row(1, 1);
+    let mut intervening = row(2, 1);
+    intervening.match_no_in_event = 1;
+    intervening.rank = 2;
+    let mut closing = row(3, 1);
+    closing.held_event_id.clone_from(&opening.held_event_id);
+    closing.match_no_in_event = 2;
+    closing.rank = 4;
+
+    let history = &drilldown::rank_history_payload(&[&opening, &intervening, &closing]);
+    let first = field(history, "/eventRows/0");
+    let latest = field(history, "/eventRows/1");
+    assert_eq!(field(first, "/ranks"), &json!([1, 4]));
+    assert_eq!(field(first, "/eventRankDelta"), 3);
+    assert!(
+        field(first, "/cumulativeAverageBefore").is_null(),
+        "no previous match at opening"
+    );
+    assert_eq!(
+        field(first, "/cumulativeAverageAfter"),
+        field(history, "/matchRows/2/cumulativeAverageRank")
+    );
+    assert_eq!(
+        field(latest, "/cumulativeAverageBefore"),
+        field(history, "/matchRows/0/cumulativeAverageRank")
+    );
+    assert_eq!(
+        field(latest, "/cumulativeAverageAfter"),
+        field(history, "/matchRows/1/cumulativeAverageRank")
+    );
+    assert_eq!(field(latest, "/eventAverageRankDelta"), -0.5);
+    assert_eq!(field(latest, "/cumulativeAverageDelta"), 0.5);
+    assert_eq!(field(latest, "/changeDirection"), "declined");
+    assert_eq!(
+        field(history, "/summary/latestHeldEventAverageRankDelta"),
+        0.5
     );
 }
 
@@ -655,6 +703,38 @@ proptest! {
             prop_assert!(lower <= i64::from(assets));
             prop_assert!(upper.is_null() || i64::from(assets) < upper.as_i64().expect("upper bound"));
         }
+    }
+
+    #[test]
+    fn revenue_histogram_partitions_each_players_history(
+        games in proptest::collection::vec(
+            uniform4(proptest::prop_oneof![-2..=2, i32::MIN..=i32::MAX]), 1..=12
+        ),
+    ) {
+        let owned = revenue_rows(&games);
+        let rows = owned.iter().collect::<Vec<_>>();
+        let players = ordered_member_ids(&rows);
+        let histogram = trends::revenue_histogram(&rows, &players, |entry| entry.revenue_man_yen);
+        let bins = array(&histogram, "/bins");
+        prop_assert!(bins.len() <= 7);
+        assert_ordered_bins(bins);
+        let mut total = 0;
+        for player in players {
+            let counts = histogram_counts_for(&histogram, &player);
+            let player_total = counts.iter().sum::<u64>();
+            prop_assert_eq!(player_total, u64::try_from(games.len()).expect("game count"));
+            total += player_total;
+            for (bin, count) in bins.iter().zip(counts) {
+                let lower = field(bin, "/lowerInclusive").as_i64().expect("lower bound");
+                let upper = field(bin, "/upperExclusive").as_i64();
+                let expected = rows.iter().filter(|row| {
+                    let revenue = i64::from(row.revenue_man_yen);
+                    row.member_id == player && lower <= revenue && upper.is_none_or(|end| revenue < end)
+                }).count();
+                prop_assert_eq!(count, u64::try_from(expected).expect("bin count"));
+            }
+        }
+        prop_assert_eq!(total, u64::try_from(rows.len()).expect("player-match count"));
     }
 }
 
@@ -798,32 +878,72 @@ fn asset_style_preserves_gaps_larger_than_i32() {
     }
 }
 
-fn revenue_histogram(values: [i32; 4]) -> Value {
-    let player_matches = (1..=4)
-        .zip(values)
-        .map(|(player, revenue)| {
-            let mut value = row(1, player);
-            value.revenue_man_yen = revenue;
-            value
+fn revenue_rows(games: &[[i32; 4]]) -> Vec<PlayerMatchInput> {
+    (1..)
+        .zip(games)
+        .flat_map(|(game, values)| {
+            (1..=4).zip(values).map(move |(player, revenue)| {
+                let mut value = row(game, player);
+                value.revenue_man_yen = *revenue;
+                value
+            })
         })
-        .collect();
+        .collect()
+}
+
+fn revenue_histogram(values: [i32; 4]) -> Value {
     let resources = compute_all(&AnalysisInput {
         game_title_id: String::from("title-1"),
         input_revision: 1,
-        player_matches,
+        player_matches: revenue_rows(&[values]),
     });
-    field(
-        &overall_aggregate(&resources).payload,
-        "/histograms/revenue",
-    )
-    .clone()
+    let aggregate = overall_aggregate(&resources);
+    crate::payload::validate_computed(aggregate).expect("publishable revenue histogram");
+    field(&aggregate.payload, "/histograms/revenue").clone()
 }
 
 #[test]
-fn revenue_histogram_isolates_zero_between_negative_and_positive_bins() {
-    let histogram = revenue_histogram([-5, 0, 1, 5]);
+fn revenue_histogram_keeps_values_below_the_fifth_percentile() {
+    let histogram = revenue_histogram([100, 200, 300, 400]);
     let bins = array(&histogram, "/bins");
-    assert!(bins.len() <= 8, "histogram must stay within the bin limit");
+    assert_ordered_bins(bins);
+    let counts = histogram_counts_for(&histogram, "member-1");
+    assert_eq!(counts.first(), Some(&1), "the lowest revenue is included");
+    assert_eq!(
+        field(bins.first().expect("first bin"), "/lowerInclusive"),
+        100
+    );
+}
+
+#[test]
+fn revenue_histogram_uses_one_bin_for_tied_extreme_values() {
+    for revenue in [i32::MIN, i32::MAX] {
+        let histogram = revenue_histogram([revenue; 4]);
+        for player in 1..=4 {
+            assert_eq!(
+                histogram_counts_for(&histogram, &format!("member-{player}")),
+                [1]
+            );
+        }
+    }
+}
+
+#[test]
+fn revenue_histogram_isolates_zero_from_positive_and_negative_values() {
+    for values in [
+        [-5, 0, 1, 5],
+        [-100, 0, 80, 100],
+        [i32::MIN, 0, 1, i32::MAX],
+        [-1, 0, -1, 0],
+        [0, 1, 2, 1],
+    ] {
+        assert_isolated_revenue_zero(&revenue_histogram(values), values);
+    }
+}
+
+fn assert_isolated_revenue_zero(histogram: &Value, values: [i32; 4]) {
+    let bins = array(histogram, "/bins");
+    assert!(bins.len() <= 7, "histogram must stay within the bin limit");
     assert_ordered_bins(bins);
     let (zero_index, zero) = bins
         .iter()
@@ -831,14 +951,14 @@ fn revenue_histogram_isolates_zero_between_negative_and_positive_bins() {
         .find(|(_, bin)| field(bin, "/lowerInclusive") == 0 && field(bin, "/upperExclusive") == 1)
         .expect("a dedicated zero bin");
     assert_eq!(field(zero, "/index"), zero_index);
-    assert_eq!(array(&histogram, "/series").len(), 4);
-    for player in 1..=4 {
-        let counts = histogram_counts_for(&histogram, &format!("member-{player}"));
+    assert_eq!(array(histogram, "/series").len(), 4);
+    for (player, revenue) in (1..=4).zip(values) {
+        let counts = histogram_counts_for(histogram, &format!("member-{player}"));
         assert_eq!(counts.iter().sum::<u64>(), 1);
         assert_eq!(
             counts.get(zero_index),
-            Some(&u64::from(player == 2)),
-            "only member-2 has zero revenue"
+            Some(&u64::from(revenue == 0)),
+            "only zero revenue belongs in the dedicated bin"
         );
     }
 }

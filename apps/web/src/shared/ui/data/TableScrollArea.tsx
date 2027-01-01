@@ -10,14 +10,19 @@ type TableScrollAreaProps = {
   showHint?: boolean | undefined;
 } & ({ label: string; labelledBy?: never } | { label?: never; labelledBy: string });
 
-/** One scroll boundary for ordinary and specialized native tables, focusable only on overflow. */
-export function TableScrollArea({
+export function TableScrollArea(props: TableScrollAreaProps) {
+  return <DataScrollArea {...props} subject="表" />;
+}
+
+/** Only overflowing data needs an extra keyboard stop and a visible scroll hint. */
+export function DataScrollArea({
   children,
   label,
   labelledBy,
   maxHeight,
   showHint = true,
-}: TableScrollAreaProps) {
+  subject,
+}: TableScrollAreaProps & { subject: "表" | "グラフ" | "試合一覧" }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const hintId = useId();
   const [overflow, setOverflow] = useState({ horizontal: false, vertical: false });
@@ -40,17 +45,14 @@ export function TableScrollArea({
     return () => observer.disconnect();
   }, []);
   const scrollable = overflow.horizontal || overflow.vertical;
-  const namedScroll = label !== undefined || scrollable;
+  const namedScroll = (subject === "表" && label !== undefined) || scrollable;
   const hintVisible = scrollable && showHint;
   return (
     <div className="min-w-0">
       {hintVisible ? (
         <p className={cn(contentText.supporting, "mb-2")} id={hintId}>
-          {overflow.horizontal && overflow.vertical
-            ? "表は上下左右にスクロールできます。"
-            : overflow.horizontal
-              ? "表は左右にスクロールできます。"
-              : "表は上下にスクロールできます。"}
+          {subject}は{overflow.vertical ? "上下" : ""}
+          {overflow.horizontal ? "左右" : ""}にスクロールできます。
         </p>
       ) : null}
       <div
@@ -61,7 +63,7 @@ export function TableScrollArea({
         )}
         ref={scrollRef}
         role={namedScroll ? "region" : undefined}
-        aria-label={label}
+        aria-label={namedScroll ? label : undefined}
         aria-labelledby={namedScroll ? labelledBy : undefined}
         aria-describedby={hintVisible ? hintId : undefined}
         tabIndex={scrollable ? 0 : undefined}

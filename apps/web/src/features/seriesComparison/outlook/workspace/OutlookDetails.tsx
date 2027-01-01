@@ -68,8 +68,10 @@ export function OutlookDetails({
     >
       <div className="grid min-w-0 grid-cols-1 gap-4">
         <p className={cn(contentText.supporting, readableTextWidthClass)}>
-          差は{names[0]}から見た総合平均の差で、＋なら{names[0]}が上です。必要な平均は、
-          {names[1]}がこれからの平均を続けるとき、{names[0]}がその時点で上回るための平均です。
+          差は{names[0]}から見た総合平均の差で、＋なら{names[0]}が上です。
+          図の「必要な平均」は同率になる境界です。表と図の読み取り値は、{names[1]}
+          が今の設定を続けるときに
+          {names[0]}が上回れる平均を0.01刻みで示します。
         </p>
         <DataTable
           caption={{

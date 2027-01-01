@@ -21,6 +21,9 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   private type Result[A] = EitherT[ConnectionIO, AppError, A]
   private final case class Title(id: UUID, supported: Boolean)
 
+  // Match the Worker's gate before taking a title lock and retiring pending requests.
+  private val writerGate = sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
+
   private def available: Result[Unit] =
     EitherT(PostgresInsightSchema.available.map(ok =>
       Either.cond(
@@ -96,12 +99,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   def configure(command: Configure, actor: AccountId)(using PostgresIdentities)
       : ConnectionIO[Either[AppError, Controls]] =
     (for
-      // Match the Worker writer gate before locking the title. A running batch
-      // may still be committing when the administrator asks us to stop it.
-      _ <- EitherT.liftF(
-        sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
-          .whenA(!command.dispatchEnabled || command.confirmUpgrade)
-      )
+      _ <- EitherT.liftF(writerGate.whenA(!command.dispatchEnabled || command.confirmUpgrade))
       account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
       current <- EitherT.liftF(PostgresSeriesInsightOverview.controls(title))
@@ -235,9 +233,12 @@ private[postgres] object PostgresSeriesInsightAdminOps:
           )
         case None =>
           for
+            _ <- EitherT.liftF(writerGate)
             title <- lockTitle(command.gameTitleId)
+            _ <- EitherT.liftF(PostgresInsightRequests.lockSponsors(title))
             view <- EitherT.liftF(PostgresSeriesInsightOverview.read(title, supported = true))
             _ <- EitherT.fromEither[ConnectionIO](view.overview.validate(command))
+            _ <- EitherT.liftF(PostgresInsightRequests.cancelRevoked(title))
             saved <- EitherT.liftF(saveRequest(title, account, keyHash, hash, command, view))
           yield saved
     yield receipt).value
@@ -261,16 +262,20 @@ private[postgres] object PostgresSeriesInsightAdminOps:
       view: Snapshot
   ): ConnectionIO[Accepted] =
     val status = if view.artifact.isDefined then "ready" else "waiting"
+    // A settlement may have committed while this transaction waited for intake locks.
+    // Worker retirement compares its finish time with acceptance, not transaction start.
     sql"""
       WITH accepted AS (
         INSERT INTO series_insight_requests (id, game_title_id, requested_by, operation,
-          idempotency_key_hash, request_hash, input_revision, max_targets, max_micros, status, artifact_id)
+          idempotency_key_hash, request_hash, input_revision, max_targets, max_micros, status, artifact_id,
+          created_at, updated_at)
         VALUES (gen_random_uuid(), $title, $actor, ${command.mode}, $key, $hash, ${view.revision},
-          ${command.confirmedTargets}, ${command.confirmedMaxMicros}, $status, ${view.artifact})
-        RETURNING id
+          ${command.confirmedTargets}, ${command.confirmedMaxMicros}, $status, ${view.artifact},
+          statement_timestamp(), statement_timestamp())
+        RETURNING id, created_at
       )
-      INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code)
-      SELECT gen_random_uuid(), $title, $actor, id, ${s"manual_$status"} FROM accepted
+      INSERT INTO series_insight_events (id,game_title_id,actor_id,request_id,code,occurred_at)
+      SELECT gen_random_uuid(), $title, $actor, id, ${s"manual_$status"}, created_at FROM accepted
       RETURNING request_id::text, $status::text
     """.query[Accepted].unique.flatTap { receipt =>
       // A zero quote cannot sponsor a paid batch. Keep the original receipt for replay,

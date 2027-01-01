@@ -22,7 +22,7 @@ function renderReview(response: SeriesComparisonReviewV3, memberId?: string) {
       loading={false}
       response={review}
       defaultMemberId={memberId}
-      contentIdentity="sample"
+      scopeIdentity="sample"
       onMemberChange={vi.fn()}
       onViewChange={onViewChange}
     />
@@ -96,7 +96,7 @@ describe("ReviewView", () => {
     expect(screen.queryByText(second.watch)).not.toBeInTheDocument();
     const figure = within(screen.getByRole("figure"));
     const table = figure.getByRole("table", { name: "同じ条件で比べた指標" });
-    expect(table).toHaveTextContent("目的地への到着が多い今回の着目点21 / 3組+66.67");
+    expect(table).toHaveTextContent("目的地への到着が多い考察の着目点21 / 3組+66.67");
     expect(table).toHaveTextContent("割合の差が基準未満");
     expect(figure.getByText(/全27組/u)).toBeVisible();
     expect(figure.queryByText(/平均 2.33回/u)).not.toBeInTheDocument();
@@ -138,7 +138,7 @@ describe("ReviewView", () => {
     renderReview(review);
     const figure = within(screen.getByRole("figure"));
     const metrics = figure.getByRole("table", { name: "同じ条件で比べた指標" });
-    expect(metrics).toHaveTextContent("物件収益順位が上今回の着目点10 / 2組+50");
+    expect(metrics).toHaveTextContent("物件収益順位が上考察の着目点10 / 2組+50");
     expect(metrics).toHaveTextContent("平均では有利な差なし6 / 5組+6.25");
     await user.click(figure.getByRole("button", { name: "物件収益順位ごとの入賞率と最終順位" }));
     const ranks = within(figure.getByRole("table", { name: "物件収益順位別の最終順位と入賞率" }));
@@ -527,6 +527,77 @@ describe("ReviewView", () => {
     );
   });
 
+  it("keeps open evidence only while the same answer survives a newer analysis", async () => {
+    const { review, reading } = sampleProposal();
+    const { update } = renderReview(review);
+    await userEvent.setup().click(screen.getByRole("button", { name: "根拠と反例" }));
+    const next = structuredClone(review);
+    next.artifact.artifactId = "next-publication";
+    next.scope.matchCount += 1;
+    const player = next.players[0];
+    if (!player) throw new Error("Missing player");
+    player.status = "generating";
+    player.current = null;
+    player.previous = { artifact: review.artifact, matchCount: review.scope.matchCount, reading };
+    update(next);
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/前回分.*12戦/u);
+    expect(screen.queryByRole("navigation", { name: "選択範囲の全試合で確かめる" })).toBeNull();
+    player.previous = { ...player.previous, reading: { ...reading, readingId: "other-answer" } };
+    update(next);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "前回の考察を見る" })).toBeVisible();
+  });
+
+  it("keeps a previous reading visible during reservation and generation, then withdraws it", async () => {
+    const { review, player } = samplePrevious();
+    player.status = "failed";
+    review.scope.matchCount = 11;
+    const { update } = renderReview(review, player.memberId);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    player.status = "reserved";
+    update(review);
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText(/今回の分析も、対象は同じ11戦です/u)).toBeVisible();
+    expect(screen.getByText(/予約済み/u)).toBeVisible();
+    const next = structuredClone(review);
+    for (const entry of next.players) if (entry.previous) entry.status = "generating";
+    update(next);
+    expect(screen.getByRole("article")).toBeVisible();
+    expect(screen.getByText(/生成を受け付けました/u)).toBeVisible();
+    await userEvent.setup().click(screen.getByRole("button", { name: "根拠と反例" }));
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    player.previous = null;
+    update(review);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("does not carry a reading with more games than the selected scope", () => {
+    const { review, player } = samplePrevious();
+    player.status = "not_generated";
+    review.scope.matchCount = 10;
+    renderReview(review, player.memberId);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByText("今回の分析で表示できる考察はありません。")).toBeVisible();
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+  });
+
+  it("lets the reader return to the latest analysis after an automatic carry-over", async () => {
+    const user = userEvent.setup();
+    const { review, player } = samplePrevious();
+    player.status = "not_generated";
+    const { update } = renderReview(review, player.memberId);
+    expect(screen.getByText(/今回の分析は12戦です。追加の1戦は/u)).toBeVisible();
+    expect(screen.queryByText(/表示できる考察はありません/u)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "最新の状態に戻る" }));
+    expect(screen.getByText(/表示できる考察はありません/u)).toBeVisible();
+    update(structuredClone(review));
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "今の差を見る" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
+    expect(screen.getByRole("article")).toBeVisible();
+  });
+
   it("keeps the current charts out of a previous hold", async () => {
     const user = userEvent.setup();
     const { review, player, previous } = samplePrevious();
@@ -553,10 +624,11 @@ describe("ReviewView", () => {
       const user = userEvent.setup();
       const { review, player, previous } = samplePrevious();
       player.status = status;
-      review.scope.matchCount = 10;
+      review.scope.matchCount = 13;
       const { update } = renderReview(review, player.memberId);
       expect(screen.queryByRole("article")).not.toBeInTheDocument();
-      expect(screen.getByText(/前回の考察があります.*公開・11戦/u)).toBeVisible();
+      expect(screen.getByText(/前回の考察があります.*公開の分析・11戦/u)).toBeVisible();
+      expect(screen.getByText(/追加の2戦は、前回の考察に含まれていません/u)).toBeVisible();
       await user.click(screen.getByRole("button", { name: "前回の考察を見る" }));
       expect(screen.getByText(/前回の考察を表示中.*11戦/u)).toBeVisible();
       expect(screen.getByRole("figure")).toHaveTextContent("優勝以外（8戦）");

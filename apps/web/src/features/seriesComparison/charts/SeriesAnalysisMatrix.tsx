@@ -19,7 +19,14 @@ export function AnalysisMatrix({
   const captionId = useId();
   return (
     <TableScrollArea labelledBy={captionId}>
-      <table className={cn("w-full border-separate border-spacing-1", className)}>
+      {/* Keep the row identity under the axis label while the other columns scroll. */}
+      <table
+        className={cn(
+          "w-full border-separate border-spacing-1",
+          "[&_th:first-child]:sticky [&_th:first-child]:left-0 [&_th:first-child]:z-(--z-base) [&_th:first-child]:bg-surface",
+          className,
+        )}
+      >
         <caption className="sr-only" id={captionId}>
           {ariaLabel}
         </caption>
@@ -91,6 +98,22 @@ export function MatrixCell({ children, className, ...props }: ComponentPropsWith
     <td className={cn("align-middle", className)} {...props}>
       {children}
     </td>
+  );
+}
+
+/** A missing row must keep its column without being counted as an observed zero. */
+export function MatrixUnavailableCell({ label, missing }: { label: string; missing: boolean }) {
+  const status = missing ? "データなし" : "対象なし";
+  return (
+    <MatrixCell
+      aria-label={`${label}、${status}`}
+      className={cn(
+        contentText.supporting,
+        "rounded-xs border border-border px-2 py-2 text-center",
+      )}
+    >
+      {status}
+    </MatrixCell>
   );
 }
 

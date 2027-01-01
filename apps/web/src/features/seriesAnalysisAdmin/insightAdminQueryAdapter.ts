@@ -18,10 +18,10 @@ import type { AuthorizationLease } from "@/shared/auth/authorization";
 import { canReadProtectedQuery } from "@/shared/auth/authorizationQueryAdapter";
 import { useAuthorization } from "@/shared/auth/useAuthorization";
 
-type Command =
+export type InsightCommand =
   | { kind: "request"; body: SeriesInsightRequest }
   | { kind: "configure"; body: SeriesInsightControlsRequest };
-type Submission = Command & { lease: AuthorizationLease };
+type Submission = InsightCommand & { lease: AuthorizationLease };
 
 export function useInsightAdministration(gameTitleId: string, active: boolean) {
   const client = useQueryClient();
@@ -52,13 +52,9 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
       }
       const { body } = submission;
       if (submission.kind === "request") {
-        const receipt = await runIdempotentMutation(
-          keys,
-          "seriesAnalysis.insightRequest",
-          body,
-          (options) => requestSeriesInsight(submission.body, options),
+        return runIdempotentMutation(keys, "seriesAnalysis.insightRequest", body, (options) =>
+          requestSeriesInsight(submission.body, options),
         );
-        return receipt.status;
       }
       await runIdempotentMutation(keys, "seriesAnalysis.insightControls", body, (options) =>
         configureSeriesInsight(submission.body, options),
@@ -83,12 +79,13 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
   const current = command.variables && authorization.isCurrent(command.variables.lease);
   const pending = Boolean(current && command.isPending);
   const ready = enabled && !pending && !overview.isFetching && overview.isSuccess;
-  async function submit(operation: Command) {
+  async function submit(operation: InsightCommand) {
     const lease = authorization.begin(operation.kind === "configure" ? "admin" : "operations");
     if (!lease || !ready || operation.body.gameTitleId !== gameTitleId) {
       throw new DOMException("この操作はできません。", "AbortError");
     }
-    await command.mutateAsync({ ...operation, lease });
+    const result = await command.mutateAsync({ ...operation, lease });
+    return authorization.isCurrent(lease) ? result : undefined;
   }
   return {
     data: authorization.retained.operations ? overview.data : undefined,
@@ -97,7 +94,6 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
     refreshDisabled: !active || !authorization.allowed.operations || pending || overview.isFetching,
     refresh: () => {
       if (active && authorization.begin("operations")) {
-        command.reset();
         void overview.refetch();
       }
     },
@@ -105,7 +101,6 @@ export function useInsightAdministration(gameTitleId: string, active: boolean) {
     admin: authorization.retained.admin,
     canConfigure: ready && authorization.allowed.admin,
     canRequest: ready,
-    receipt: current ? command.data : undefined,
     submit,
   };
 }

@@ -1,7 +1,7 @@
 -- Read only facts missing from the attested context. A revised or missing
 -- match drops out of this join and fails the publication's row-count check.
 SELECT c.match_id, c.source_match_revision::text, c.payload, c.checksum,
-       region.legacy_id AS map_master_id, region.name AS map_name,
+       region.legacy_id AS map_master_id,
        jsonb_build_object(
            'season_index', dense_rank() OVER (ORDER BY season.legacy_id),
            'match_no_in_event', m.match_no_in_event,

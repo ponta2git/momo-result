@@ -1,6 +1,5 @@
 import { outlookComparisonKey } from "@/features/seriesComparison/model/seriesAnalysisSelection";
 import {
-  areDistributionsCompatible,
   distributionFromCounts,
   distributionsEqual,
   incompatibleRanks,
@@ -9,6 +8,7 @@ import type { RankDistribution } from "@/features/seriesComparison/outlook/calcu
 import type { SeriesAnalysisOutlookSummary } from "@/shared/api/seriesAnalysis";
 
 export type OutlookRole = 0 | 1;
+export const initialOutlookHorizon = 100;
 type Period = NonNullable<SeriesAnalysisOutlookSummary["recent"]["period"]>;
 
 /** Where a person's assumed distribution came from; values from results keep their artifact. */
@@ -23,8 +23,7 @@ export type OutlookEntry = {
   meanDraft?: string | undefined;
   error?: string | undefined;
 };
-type SavedEntry = Pick<OutlookEntry, "distribution" | "source">;
-type SavedPair = readonly [SavedEntry, SavedEntry];
+type SavedPair = readonly [OutlookEntry, OutlookEntry];
 
 /** Shown once a newer artifact is adopted, until it is dismissed or the comparison changes. */
 export type OutlookNotice = "followed-recent" | "kept-assumptions";
@@ -49,10 +48,12 @@ export type OutlookWorkspaceState = {
 
 export const otherRole = (role: OutlookRole): OutlookRole => (role === 0 ? 1 : 0);
 
-const saved = (state: OutlookWorkspaceState): SavedPair => [
-  { distribution: state.entries[0].distribution, source: state.entries[0].source },
-  { distribution: state.entries[1].distribution, source: state.entries[1].source },
-];
+/** A refused reset belongs to one comparison. A draft's validation belongs to its text. */
+function clearResetError(entry: OutlookEntry): OutlookEntry {
+  return entry.meanDraft === undefined && entry.error !== undefined
+    ? { ...entry, error: undefined }
+    : entry;
+}
 
 export function outlookPlayer<T extends { memberId: string }>(
   players: readonly T[],
@@ -67,7 +68,7 @@ export function outlookPlayer<T extends { memberId: string }>(
 export function recentOutlookEntry(
   response: SeriesAnalysisOutlookSummary,
   memberId: string,
-): SavedEntry {
+): Pick<OutlookEntry, "distribution" | "source"> {
   return {
     distribution: distributionFromCounts(
       outlookPlayer(response.recent.players, memberId).rankCounts,
@@ -89,7 +90,7 @@ export function adoptOutlookSummary(
   memberIds: [string, string],
 ): OutlookWorkspaceState | undefined {
   if (
-    !response.players.length ||
+    response.players.length === 0 ||
     memberIds.some((id) => !response.recent.players.some((player) => player.memberId === id))
   )
     return undefined;
@@ -106,8 +107,8 @@ export function adoptOutlookSummary(
       scopeKey,
       artifactId,
       entries: recent,
-      goalHorizon: 100,
-      goalHorizonText: "100",
+      goalHorizon: initialOutlookHorizon,
+      goalHorizonText: String(initialOutlookHorizon),
     };
   // Only values that still are this comparison's current recent results follow the update.
   const followRecent = current.entries.every(
@@ -123,7 +124,7 @@ export function adoptOutlookSummary(
           { ...recent[0], meanDraft: current.entries[0].meanDraft },
           { ...recent[1], meanDraft: current.entries[1].meanDraft },
         ]
-      : current.entries,
+      : [clearResetError(current.entries[0]), clearResetError(current.entries[1])],
     notice: followRecent ? "followed-recent" : "kept-assumptions",
   };
 }
@@ -148,38 +149,28 @@ export function applyOutlookDistribution(
   distribution: RankDistribution,
   source: OutlookSource,
 ): OutlookWorkspaceState {
-  const other = state.entries[otherRole(role)].distribution;
-  if (!areDistributionsCompatible(distribution, other))
+  const opponent = otherRole(role);
+  const other = state.entries[opponent];
+  const conflicts = incompatibleRanks(distribution, other.distribution);
+  if (conflicts.length > 0) {
+    const ranks = conflicts.map((rank) => `${rank}位`).join("・");
     return updateOutlookEntry(state, role, {
-      error: `${incompatibleRanks(distribution, other)
-        .map((rank) => `${rank}位`)
-        .join(
-          "・",
-        )}は、相手と合わせると20戦あたり20回を超えます。相手の平均を変えてから試してください。`,
+      error: `${ranks}は、相手と合わせると20戦あたり20回を超えます。相手の平均を変えてから試してください。`,
     });
-  const prior = state.entries[role];
-  const sameSource =
-    prior.source.kind === source.kind &&
-    (source.kind !== "recent" ||
-      (prior.source.kind === "recent" && prior.source.artifactId === source.artifactId));
-  if (distributionsEqual(prior.distribution, distribution) && sameSource)
-    return updateOutlookEntry(state, role, { meanDraft: undefined, error: undefined });
-  return {
-    ...updateOutlookEntry(state, role, {
-      distribution,
-      source,
-      meanDraft: undefined,
-      error: undefined,
-    }),
-    rejection: undefined,
-  };
+  }
+  // Equal counts can represent a newer artifact or period. Keep the selected source with them.
+  const entries: [OutlookEntry, OutlookEntry] = [...state.entries];
+  entries[role] = { distribution, source, meanDraft: undefined, error: undefined };
+  if (!distributionsEqual(state.entries[role].distribution, distribution))
+    entries[opponent] = clearResetError(other);
+  return { ...state, entries, rejection: undefined };
 }
 
 export function beginOutlookGesture(
   state: OutlookWorkspaceState,
   role: OutlookRole,
 ): OutlookWorkspaceState {
-  return state.gesture ? state : { ...state, gesture: { role, before: saved(state) } };
+  return state.gesture ? state : { ...state, gesture: { role, before: state.entries } };
 }
 
 /** Ends one drag or key hold; cancelling, or ending where it began, restores the exact start. */
@@ -188,26 +179,23 @@ export function finishOutlookGesture(
   cancel = false,
 ): OutlookWorkspaceState {
   if (!state.gesture) return state;
-  const { before } = state.gesture;
-  const unchanged = state.entries.every((entry, i) =>
-    distributionsEqual(entry.distribution, before[i as OutlookRole].distribution),
-  );
-  if (!cancel && !unchanged) return { ...state, gesture: undefined };
-  return {
-    ...state,
-    gesture: undefined,
-    entries: [
-      { ...state.entries[0], ...before[0] },
-      { ...state.entries[1], ...before[1] },
-    ],
-  };
+  const { before, role } = state.gesture;
+  const active = state.entries[role];
+  const unchanged = distributionsEqual(active.distribution, before[role].distribution);
+  if (!cancel && (!unchanged || active.error !== undefined))
+    return { ...state, gesture: undefined };
+  const entries: [OutlookEntry, OutlookEntry] = [...before];
+  const opponent = otherRole(role);
+  const { meanDraft, error } = state.entries[opponent];
+  // Preserve independent typing in the other field during a drag.
+  if (meanDraft !== before[opponent].meanDraft)
+    entries[opponent] = { ...before[opponent], meanDraft, error };
+  return { ...state, gesture: undefined, entries };
 }
 
-/** True while the given person, or either person, has unapplied text or an error. */
+/** Invalid typed values keep their draft. A refused reset leaves no pending input. */
 export function outlookHasPendingInput(state: OutlookWorkspaceState, role?: OutlookRole): boolean {
-  const roles: OutlookRole[] = role === undefined ? [0, 1] : [role];
-  return roles.some(
-    (value) =>
-      state.entries[value].meanDraft !== undefined || state.entries[value].error !== undefined,
-  );
+  return role === undefined
+    ? state.entries.some((entry) => entry.meanDraft !== undefined)
+    : state.entries[role].meanDraft !== undefined;
 }

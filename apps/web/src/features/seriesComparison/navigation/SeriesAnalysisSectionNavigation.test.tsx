@@ -236,7 +236,9 @@ describe("series analysis section navigation", () => {
     const response = structuredClone(review);
     const reading = response.players.find((entry) => entry.memberId === "member_ponta")?.current;
     if (!reading) throw new Error("Missing player");
+    const originalId = reading.readingId;
     const router = await setup({ url: initialUrl + "#review-member-member_ponta", response });
+    await user.click(screen.getByRole("button", { name: /別の見方/u }));
     const link = screen.getByRole("link", { name: "目的地到着と順位" });
     await user.click(link);
     await waitFor(() =>
@@ -247,6 +249,17 @@ describe("series analysis section navigation", () => {
     const replacement = await screen.findByRole("link", { name: "目的地到着と順位" });
     expect(replacement.id).not.toBe(link.id);
     expect(replacement).not.toHaveFocus();
+
+    // The same history entry now belongs to the replacement. Even a rollback
+    // must not bring back the discarded reading's expanded sections.
+    await user.click(replacement);
+    await screen.findByRole("heading", { name: "目的地到着と順位" });
+    reading.readingId = originalId;
+    await act(async () => router.navigate(-1));
+    expect(await screen.findByRole("button", { name: /別の見方/u })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 
   it("opens the full-scope outcomes from a hold and restores the match, player and link on Back", async () => {

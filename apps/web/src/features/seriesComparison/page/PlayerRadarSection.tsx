@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 
 import { AnalysisSection } from "@/features/seriesComparison/page/SeriesAnalysisViewPrimitives";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
@@ -66,8 +67,10 @@ export function PlayerRadarSection({
   radar,
   achievements,
   achievementsHref,
+  notice,
 }: {
   radar: PlayerRadarDisplay;
+  notice?: ReactNode;
   achievements?: readonly AchievementScorePlayer[] | undefined;
   achievementsHref?: string | undefined;
 }) {
@@ -110,6 +113,7 @@ export function PlayerRadarSection({
       }
     >
       <div className="grid gap-4">
+        {notice}
         {referenceScoresGrouped ? (
           <div className="flex flex-wrap items-center gap-2">
             {achievements ? <span className={contentText.supporting}>成績6軸</span> : null}
@@ -155,17 +159,8 @@ export function PlayerRadarSection({
                   header: "観点",
                   key: "axis",
                   rowHeader: true,
-                  minWidth: "10rem",
-                  renderCell: (axis) => (
-                    <div className="grid justify-items-start gap-1">
-                      <PlayerRadarAxisLabel label={axis.label} />
-                      {axis.id === "achievement" && achievementsHref ? (
-                        <LinkButton to={achievementsHref} variant="quiet" size="sm">
-                          実績リストを開く
-                        </LinkButton>
-                      ) : null}
-                    </div>
-                  ),
+                  minWidth: "clamp(7rem, 20vw, 10rem)",
+                  renderCell: (axis) => <PlayerRadarAxisLabel label={axis.label} />,
                 },
                 ...players.map((player) => ({
                   header: (
@@ -175,7 +170,7 @@ export function PlayerRadarSection({
                   ),
                   align: "right" as const,
                   key: player.memberId,
-                  minWidth: "8.5rem",
+                  minWidth: "8rem",
                   tabular: true,
                   renderCell: (axis: (typeof displayAxes)[number]) => {
                     if (axis.id === "achievement") {
@@ -211,6 +206,13 @@ export function PlayerRadarSection({
               stickyRowHeader
               verticalAlign="top"
             />
+            {achievements && achievementsHref ? (
+              <div className="mt-2">
+                <LinkButton to={achievementsHref} variant="quiet" size="sm">
+                  実績リストを開く
+                </LinkButton>
+              </div>
+            ) : null}
           </Disclosure>
           <Disclosure
             ariaLabel="レーダーの採点基準"
@@ -253,7 +255,7 @@ export function PlayerRadarSection({
                       header: "観点",
                       key: "axis",
                       rowHeader: true,
-                      minWidth: "7rem",
+                      minWidth: "clamp(6rem, 20vw, 7rem)",
                       renderCell: (axis) => <PlayerRadarAxisLabel label={axis.label} />,
                     },
                     ...Array.from({ length: 9 }, (_, index) => index + 2).map((score) => ({
@@ -261,7 +263,7 @@ export function PlayerRadarSection({
                       align: "right" as const,
                       key: `score-${score}`,
                       tabular: true,
-                      minWidth: "9rem",
+                      minWidth: "8.5rem",
                       renderCell: (axis: (typeof playerRadarAxes)[number]) => {
                         const threshold = radar.basis?.axes
                           .find((entry) => entry.axisId === axis.id)

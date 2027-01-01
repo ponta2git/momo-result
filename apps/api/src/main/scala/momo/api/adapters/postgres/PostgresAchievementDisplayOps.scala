@@ -70,10 +70,15 @@ private[postgres] object PostgresAchievementDisplayOps:
         new AppException(AppError.Internal("Achievement display metadata is unavailable."))
           .raiseError[ConnectionIO, Unit]
       maps <- if refs.mapIds.isEmpty then List.empty[(String, String)].pure[ConnectionIO]
-      else sql"""SELECT ${ids.wireId("m")}, m.name FROM map_masters m
-        WHERE ${ids.retainedIn("m", "id", refs.mapIds)}
-          AND m.game_title_id = ${ids.lookup(Entity.GameTitles, title.value)}
-      """.query[(String, String)].to[List]
+      else
+        PostgresReadBudget.guardedRows[(String, String)](
+          sql"""SELECT ${PostgresSeriesAnalysisScopeOps.mapNameColumns("m")} FROM map_masters m
+          WHERE ${ids.retainedIn("m", "id", refs.mapIds)}
+            AND m.game_title_id = ${ids.lookup(Entity.GameTitles, title.value)}
+        """,
+          refs.mapIds.size,
+          "Achievement map display names"
+        )
       matches <- if refs.matchIds.isEmpty then List.empty[String].pure[ConnectionIO]
       else
         sql"SELECT ${ids.wireId("m")} FROM matches m WHERE ${ids.retainedIn("m", "id", refs.matchIds)}"

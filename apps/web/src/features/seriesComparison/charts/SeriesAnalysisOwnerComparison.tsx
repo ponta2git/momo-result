@@ -147,7 +147,7 @@ function OwnerTable({
       rows={comparison.rows}
       getRowKey={(row) => row.memberId}
       stickyRowHeader
-      minWidth="43rem"
+      minWidth={comparison.owners.length === 1 ? "100%" : "43rem"}
       layout="fixed"
       scrollArea={{ label: `オーナー別の${definition.label}の表`, maxHeight: "min(32rem, 65dvh)" }}
     />

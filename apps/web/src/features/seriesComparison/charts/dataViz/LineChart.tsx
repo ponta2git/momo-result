@@ -1,8 +1,9 @@
+import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";
 import {
+  axisTicks,
   finiteNumber,
   indexTicks,
   niceCeil,
-  numberTicks,
 } from "@/features/seriesComparison/charts/dataViz/scales";
 import { useChartWidth } from "@/features/seriesComparison/charts/dataViz/useChartWidth";
 import {
@@ -11,6 +12,7 @@ import {
   createDataVizSeriesPresentationLookup,
 } from "@/shared/seriesAnalysis/seriesPresentation";
 import type { DataVizSeriesIdentity } from "@/shared/seriesAnalysis/seriesPresentation";
+import { DataScrollArea } from "@/shared/ui/data/TableScrollArea";
 
 export type DataVizLineSeries = {
   id: string;
@@ -74,14 +76,14 @@ export function DataVizLineChart({
     const ratio = (value - minValue) / ySpan;
     return padding.top + (lowValueAtTop ? ratio : 1 - ratio) * chartHeight;
   };
-  const ticks = yTicks ?? numberTicks(minValue, maxValue, 5, minimumYStep);
+  const ticks = yTicks ?? axisTicks(minValue, maxValue, minimumYStep);
   const focusedPoint = plottedSeries
     .flatMap((item) => item.points)
     .find((point) => focusItemIdSet.has(point.itemId));
 
   return (
-    <figure className="grid max-w-full min-w-0 gap-2">
-      <div className="max-w-full min-w-0 overflow-x-auto pb-1" ref={containerRef}>
+    <figure className="grid max-w-full min-w-0 gap-2" ref={containerRef}>
+      <DataScrollArea label={ariaLabel} subject="グラフ">
         <svg
           aria-label={ariaLabel}
           className="block max-w-none rounded-sm bg-surface"
@@ -238,7 +240,7 @@ export function DataVizLineChart({
             {yAxisLabel}
           </text>
         </svg>
-      </div>
+      </DataScrollArea>
       <DataVizLegend series={seriesIdentity} variant="line" />
       <LineValues
         focusItemIds={focusItemIdSet}
@@ -281,13 +283,16 @@ function LineValues({
   return (
     <DataVizTable
       label={label}
-      minWidth={seriesIdentity.length > 2 ? "36rem" : "24rem"}
+      minWidth={
+        seriesIdentity.length > 2 ? "36rem" : seriesIdentity.length === 2 ? "24rem" : "100%"
+      }
       rows={[...byIndex].toSorted(([first], [second]) => first - second)}
       getRowKey={([index]) => String(index)}
       columns={[
         {
           key: "index",
           header: xAxisLabel,
+          width: "6rem",
           rowHeader: true,
           renderCell: ([index, points]) => (
             <>
@@ -312,4 +317,3 @@ function LineValues({
     />
   );
 }
-import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";

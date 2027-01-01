@@ -19,7 +19,8 @@ private[postgres] object PostgresMatchInsightReservation:
   // require reconfirmation if this game adds a scope, so only promise OCR coverage.
   def pending(title: Fragment): Fragment =
     fr"""EXISTS (
-    SELECT 1 FROM series_insight_requests i JOIN series_insight_controls active USING (game_title_id)
+    SELECT 1 FROM ${PostgresInsightRequests.eligible} i
+    JOIN series_insight_controls active USING (game_title_id)
     WHERE i.game_title_id = $title AND i.operation = 'ocr' AND i.status = 'waiting'
       AND active.config_key = ${PostgresInsightSchema.ConfigKey}
   )"""

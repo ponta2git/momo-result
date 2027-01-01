@@ -71,13 +71,15 @@ export function RankTransitionMatrix({
             </MatrixRowHeader>
             {SERIES_RANKS.map((toRank) => {
               const cell = cellByRanks.get(`${fromRank}:${toRank}`);
+              const hasTarget = cell !== undefined && cell.rate !== null;
               const focused = cell !== undefined && focusedItemIds.includes(cell.itemId);
+              const tied = cell && "hasRevenueTie" in cell && cell.hasRevenueTie;
               const label = revenue
                 ? `収益${fromRank}位から最終${toRank}位`
                 : `${fromRank}位から${toRank}位`;
               return (
                 <MatrixCell
-                  aria-label={`${label}、${cell ? `${cell.count}戦、${formatPercent(cell.rate)}${focused ? "、この試合" : ""}` : "対象なし"}`}
+                  aria-label={`${label}、${hasTarget ? `${cell.count}戦、${formatPercent(cell.rate)}${tied ? "、同率あり" : ""}${focused ? "、この試合" : ""}` : "対象なし"}`}
                   className={cn(
                     "rounded-xs border px-2 py-2 text-center",
                     revenue && "max-sm:px-0",
@@ -86,7 +88,7 @@ export function RankTransitionMatrix({
                   data-focused-metric={focused ? "true" : undefined}
                   key={toRank}
                   style={
-                    cell && cell.count > 0
+                    hasTarget && cell.count > 0
                       ? {
                           backgroundColor: rankBackgroundColor(toRank, cell.rate ?? 0),
                           borderColor: rankBorderColor(toRank),
@@ -97,7 +99,7 @@ export function RankTransitionMatrix({
                         }
                   }
                 >
-                  {cell ? (
+                  {hasTarget ? (
                     <>
                       <strong className={cn(contentText.compactPrimary, "tabular-nums")}>
                         {cell.count}
@@ -111,6 +113,7 @@ export function RankTransitionMatrix({
                       >
                         {formatPercent(cell.rate)}
                       </p>
+                      {tied ? <p className={contentText.supporting}>同率あり</p> : null}
                       {focused ? (
                         <p className={cn(focusedMetricLabelClass, "mt-0.5 text-balance")}>
                           この試合

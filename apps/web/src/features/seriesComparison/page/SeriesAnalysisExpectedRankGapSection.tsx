@@ -312,6 +312,7 @@ function BackgroundDisclosure({ item }: { item: ExpectedRankGapItem }) {
           {
             header: "回数",
             key: "level",
+            width: "6rem",
             renderCell: (row) => row.label,
             rowHeader: true,
           },
@@ -342,6 +343,7 @@ function BackgroundDisclosure({ item }: { item: ExpectedRankGapItem }) {
         density="compact"
         getRowKey={(row) => String(row.levelIndex)}
         minWidth="44rem"
+        stickyRowHeader
         rows={rows}
       />
     </Disclosure>

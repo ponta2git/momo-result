@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode, Ref } from "react";
 import { Link } from "react-router";
 
 import { cn } from "@/shared/ui/cn";
+import { revealPageElement } from "@/shared/ui/layout/revealPageElement";
 
 export function SeriesAnalysisMatchLink({
   ariaLabel,
@@ -20,7 +21,7 @@ export function SeriesAnalysisMatchLink({
   focused?: boolean | undefined;
   matchId: string;
   onNavigate?: (() => void) | undefined;
-  presentation: "axis" | "inline" | "rank-cell" | "text";
+  presentation: "inline" | "rank-cell" | "text";
   ref?: Ref<HTMLAnchorElement> | undefined;
   title?: string | undefined;
 }) {
@@ -28,17 +29,17 @@ export function SeriesAnalysisMatchLink({
     <Link
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex min-h-11 items-center text-sm/5 font-plain text-action underline-offset-4 hover:underline",
+        "inline-flex min-h-11 min-w-11 items-center text-sm/5 font-plain text-action underline-offset-4 hover:underline",
         presentation === "text"
           ? ""
           : presentation === "inline"
             ? "gap-1"
-            : presentation === "axis"
-              ? cn("justify-center text-xs/4 whitespace-nowrap", focused ? "" : "text-text-muted")
-              : cn(
-                  "size-11 justify-center overflow-hidden rounded-xs border p-0 tabular-nums no-underline hover:no-underline",
-                  focused ? "ring-2 ring-action ring-offset-2 ring-offset-surface" : "",
-                ),
+            : cn(
+                "size-11 justify-center overflow-hidden rounded-xs border p-0 tabular-nums no-underline hover:no-underline focus-visible:outline-offset-1",
+                focused
+                  ? "ring-2 ring-action ring-offset-2 ring-offset-surface focus-visible:ring-0"
+                  : "",
+              ),
       )}
       style={
         colors
@@ -52,6 +53,11 @@ export function SeriesAnalysisMatchLink({
       title={title}
       to={`/matches/${encodeURIComponent(matchId)}`}
       ref={ref}
+      onFocus={(event) => {
+        // A keyboard target can be partially hidden behind the pinned player column.
+        if (presentation === "rank-cell" && event.currentTarget.matches(":focus-visible"))
+          revealPageElement(event.currentTarget);
+      }}
       onClick={(event) => {
         if (
           !event.defaultPrevented &&

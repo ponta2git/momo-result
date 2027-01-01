@@ -216,6 +216,29 @@ async fn reconciles_disjoint_cache_rates_and_charges_reasoning_once() -> Result 
     Ok(())
 }
 
+#[test]
+fn reasoning_breakdown_never_adds_a_second_charge() -> Result {
+    let mut response = completed();
+    response
+        .get_mut("usage")
+        .and_then(Value::as_object_mut)
+        .ok_or("usage")?
+        .remove("output_tokens_details");
+    assert_eq!(billing::charge(&response, 12_000), Some(109_902));
+    for count in [None, Some(0), Some(8_000)] {
+        let usage = response
+            .get_mut("usage")
+            .and_then(Value::as_object_mut)
+            .ok_or("usage")?;
+        usage.insert(
+            "output_tokens_details".to_owned(),
+            json!({"reasoning_tokens": count}),
+        );
+        assert_eq!(billing::charge(&response, 12_000), Some(109_902));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_stalled_generation_expires_without_releasing_its_reservation() -> Result {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -259,6 +282,9 @@ async fn a_stalled_generation_expires_without_releasing_its_reservation() -> Res
 #[case::different_model("/model", json!("replacement"), "usage_unknown")]
 #[case::inconsistent_count("/usage/input_tokens", json!(11_999), "usage_unknown")]
 #[case::over_output("/usage/output_tokens", json!(8_001), "usage_unknown")]
+#[case::reasoning_over_output("/usage/output_tokens_details/reasoning_tokens", json!(8_001), "usage_unknown")]
+#[case::invalid_reasoning("/usage/output_tokens_details/reasoning_tokens", json!(-1), "usage_unknown")]
+#[case::fractional_reasoning("/usage/output_tokens_details/reasoning_tokens", json!(9.5), "usage_unknown")]
 #[case::no_usage("/usage", Value::Null, "usage_unknown")]
 #[case::unpriced_write(
     "/usage/input_tokens_details/cache_write_tokens_details",

@@ -8,7 +8,13 @@ use crate::{
 
 // P50/P75/P90 of the range of k independent standard normals. These are the roots of
 // k ∫ φ(x)[Φ(x+q)−Φ(x)]^(k−1) dx = p, with φ and Φ the standard density and CDF.
-const FOUR_WAY_RANGE: [f64; 3] = [1.97832, 2.61621, 3.24046];
+// Keep the quantiles unrounded until the final comparison. Even a five-decimal
+// approximation moves the P90 threshold by a whole rank-sum tick at 276 games.
+const FOUR_WAY_RANGE: [f64; 3] = [
+    1.978_320_485_539_712_5,
+    2.616_224_282_645_232_4,
+    3.240_446_220_927_358_6,
+];
 
 pub(super) fn rank_spread_signal(spread: Option<f64>, match_count: usize) -> &'static str {
     let (Some(value), Some(n)) = (spread, count_as_f64(match_count)) else {
@@ -141,8 +147,16 @@ pub(super) fn compare_play_orders(
     // sample size to account for imbalance, and the actual number of eligible orders.
     let scale = (1.25 * f64::midpoint(best_count.recip(), worst_count.recip())).sqrt();
     let [hint, visible, large] = match ranks.len() {
-        2 => [0.95388, 1.62684, 2.32617],
-        3 => [1.58779, 2.24838, 2.90238],
+        2 => [
+            0.953_872_552_408_939_5,
+            1.626_839_695_195_236_9,
+            2.326_174_307_353_347,
+        ],
+        3 => [
+            1.587_787_750_446_347,
+            2.248_346_039_919_976_4,
+            2.902_380_213_428_252,
+        ],
         _ => FOUR_WAY_RANGE,
     };
     let signal = if spread >= large * scale {
@@ -247,6 +261,7 @@ mod tests {
             (40, 16, 21, 26),
             (49, 18, 24, 29),
             (50, 18, 24, 30),
+            (276, 42, 56, 69),
         ] {
             for (sum, expected) in [
                 (small - 1, "flat"),
@@ -323,6 +338,13 @@ mod tests {
         );
         assert_eq!(compare(&[normal, worse]).signal, "large");
         assert_eq!(compare(&[normal, (4, Some(2.5), 4)]).signal, "hint");
+        // The standardized difference 2.248368... is just above the three-way P75.
+        let close = compare(&[
+            (1, Some(30.0 / 19.0), 19),
+            (2, Some(67.0 / 32.0), 32),
+            (3, Some(2.0), 3),
+        ]);
+        assert_eq!(close.signal, "visible");
     }
 
     #[test]

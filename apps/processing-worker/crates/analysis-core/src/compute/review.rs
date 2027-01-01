@@ -249,7 +249,7 @@ fn player_assessments(
         .iter()
         .map(|row| row.total_assets_man_yen)
         .collect::<Vec<_>>();
-    let low_assets = percentile_i32(&assets, 0.25);
+    let low_assets = percentile_i32(&assets, 25);
     let orders = play_order_comparison(rows);
     for category in CATEGORIES {
         let split = outcome_split(category);

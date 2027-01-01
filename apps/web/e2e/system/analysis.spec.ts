@@ -125,7 +125,7 @@ test("saved and edited results reach worker analysis, the browser and the origin
   await page.getByRole("tab", { exact: true, name: "推移" }).click();
   const source = page
     .getByRole("table", { name: "直近の試合順位" })
-    .getByRole("link", { name: /^第1戦の試合結果を見る/u });
+    .getByRole("link", { name: /^ぽんた、第1戦、1位(?:、この試合)?。試合結果を見る$/u });
   await expect(source).toHaveAttribute("href", `/matches/${fixture.matchId}`);
   await source.click();
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();

@@ -7,7 +7,11 @@ use uuid::Uuid;
 use super::{Lease, Next, Result, authorized, balance};
 
 pub(super) async fn sweep(tx: &Transaction<'_>) -> Result<()> {
-    tx.batch_execute(include_str!("recover.sql")).await?;
+    // A different worker version may find the lost response. Release the unsent
+    // reservations before settlement can clear the unknown charge.
+    if let Some(expired) = tx.query_typed_opt(include_str!("recover.sql"), &[]).await? {
+        halt(tx, expired.try_get(0)?, "unresolved_charge", None).await?;
+    }
     retire(tx).await
 }
 
@@ -19,12 +23,10 @@ pub(super) async fn retire(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) async fn advance(tx: &Transaction<'_>, batch: Uuid) -> Result<Next> {
-    if !authorized(tx, batch).await? {
-        halt(tx, batch, "dispatch_revoked", None).await?;
-        return Ok(Next::Idle);
-    }
+    // An older worker could leave an open batch after recovery. Reconciliation
+    // changes the accounting only, never the decision to stop sending.
     let state = tx.query_one(
-        "SELECT count(*) FILTER (WHERE status='unknown') > 0,
+        "SELECT count(*) FILTER (WHERE status IN ('unknown','settled')) > 0,
            count(*) FILTER (WHERE status IN ('sending','leased')) > 0,
            count(*) FILTER (WHERE status='queued') > 0,
            coalesce(sum(max_micros) FILTER (WHERE status='queued' AND
@@ -34,6 +36,10 @@ pub(super) async fn advance(tx: &Transaction<'_>, batch: Uuid) -> Result<Next> {
     if state.try_get(0)? {
         halt(tx, batch, "unresolved_charge", None).await?;
         return Ok(Next::Progress);
+    }
+    if !authorized(tx, batch).await? {
+        halt(tx, batch, "dispatch_revoked", None).await?;
+        return Ok(Next::Idle);
     }
     if state.try_get(1)? {
         return Ok(Next::Idle);

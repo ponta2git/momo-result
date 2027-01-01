@@ -1,5 +1,16 @@
 export type ChartBox = Readonly<{ x0: number; y0: number; x1: number; y1: number }>;
 
+export const chartGameLabel = (h: number) => (h === 0 ? "現在" : `${h}戦後`);
+
+/** Both plots use the same axis bounds. On narrow plots the readout replaces the end labels. */
+export function outlookChartFrame(width: number) {
+  const compact = width < 420;
+  const height = compact ? 210 : 230;
+  const left = 46;
+  const right = Math.max(left + 1, width - (compact ? 108 : 120));
+  return { compact, height, left, right, top: 22, bottom: height - 40 };
+}
+
 /**
  * Places labels at their anchors, in anchor order, at least `gap` apart and inside
  * [top, bottom]. Labels move only as far as needed, so each stays next to its own line.

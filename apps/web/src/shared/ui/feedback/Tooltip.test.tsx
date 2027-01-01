@@ -46,6 +46,7 @@ describe("Tooltip", () => {
     );
 
     const trigger = screen.getByRole("button", { name: "保存について" });
+    expect(trigger).toHaveAttribute("aria-describedby", "existing-description");
     act(() => {
       trigger.focus();
       vi.runOnlyPendingTimers();
@@ -57,6 +58,9 @@ describe("Tooltip", () => {
     expect(trigger).toHaveAccessibleDescription(
       "変更は確認後に保存されます 保存前に入力内容を確認します",
     );
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(trigger).toHaveAttribute("aria-describedby", "existing-description");
+    expect(trigger).toHaveAccessibleDescription("変更は確認後に保存されます");
   });
 
   it("keeps a dialog's description inside its owning accessible layer", () => {

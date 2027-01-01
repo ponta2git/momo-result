@@ -17,7 +17,10 @@ import momo.api.domain.{
   HeldEvent,
   HeldEventListSearchCriteria,
   HeldEventListSort,
-  PageRequest
+  PageRequest,
+  SeriesAnalysisArtifactRef,
+  SeriesAnalysisScope,
+  SeriesAnalysisScopeStatusRequest
 }
 import momo.api.integration.IntegrationSuite
 import momo.api.repositories.CachedReferenceRepositories
@@ -101,6 +104,62 @@ final class PostgresReadBudgetSpec extends IntegrationSuite:
       assertAppException(oversizedLabel, "PAYLOAD_TOO_LARGE", "oversized stored text")
       assertAppException(oversizedScopes, "PAYLOAD_TOO_LARGE", "too many records")
       assertEquals(admin.map(_.titleOptions.map(_.confirmedMatchCount)), Right(List(extra.toLong)))
+  }
+
+  test("analysis scope and map labels are bounded individually before hydration") {
+    val exact = "🚀" * PostgresReadBudget.NameCodePoints
+    val map = MapMasterId.unsafeFromString("budget_map")
+    val season = SeasonMasterId.unsafeFromString("budget_season")
+    val pair = SeriesAnalysisScope.SeasonMap(season, map)
+    val artifact = SeriesAnalysisArtifactRef("budget", titleId, 0L, "test", 16, now)
+    def status(scope: SeriesAnalysisScope) = PostgresSeriesAnalysisScopeStatusOps.read(
+      SeriesAnalysisScopeStatusRequest(titleId, None, scope)
+    ).transact(transactor)
+    def metadata(scope: SeriesAnalysisScope, mapIds: List[String]) =
+      PostgresSeriesAnalysisChunkOps.displayMetadata(
+        artifact,
+        scope,
+        Nil,
+        SeriesAnalysisReadConfig.defaults,
+        mapIds
+      ).transact(transactor)
+    for
+      _ <- seedCatalog
+      _ <-
+      (sql"UPDATE season_masters SET name = $exact WHERE id = $season".update.run *>
+        sql"UPDATE map_masters SET name = $exact WHERE id = $map".update.run).transact(transactor)
+      accepted <- status(pair)
+      labels <- metadata(pair, List(map.value))
+      _ <- sql"UPDATE map_masters SET name = name || 'x' WHERE id = $map".update.run.transact(
+        transactor
+      )
+      mapStatus <- status(pair).attempt
+      mapLabel <- metadata(SeriesAnalysisScope.Map(map), Nil).attempt
+      pairLabel <- metadata(pair, Nil).attempt
+      radarLabel <- metadata(SeriesAnalysisScope.Overall, List(map.value)).attempt
+      unrelated <- metadata(SeriesAnalysisScope.Season(season), Nil)
+      unknown <-
+        status(SeriesAnalysisScope.SeasonMap(season, MapMasterId.unsafeFromString("absent")))
+      _ <- sql"UPDATE season_masters SET name = name || 'x' WHERE id = $season".update.run.transact(
+        transactor
+      )
+      seasonStatus <- status(SeriesAnalysisScope.Season(season)).attempt
+      seasonLabel <- metadata(SeriesAnalysisScope.Season(season), Nil).attempt
+    yield
+      assertEquals(
+        accepted.map(row => (row.state, row.seasonName, row.mapName)),
+        Right(("empty", Some(exact), Some(exact)))
+      )
+      assertEquals(labels.scopeName, Some(s"$exact / $exact"))
+      assertEquals(labels.mapNames, Map(map.value -> exact))
+      assertEquals(unrelated.scopeName, Some(exact))
+      assertEquals(
+        unknown.map(row => row.state -> row.invalidFields),
+        Right("invalid" -> List("mapMasterId"))
+      )
+      List(mapStatus, mapLabel, pairLabel, radarLabel, seasonStatus, seasonLabel).foreach(
+        assertAppException(_, "PAYLOAD_TOO_LARGE", "oversized stored text")
+      )
   }
 
   test("catalog text guard counts Unicode code points and preserves an exact-limit name") {

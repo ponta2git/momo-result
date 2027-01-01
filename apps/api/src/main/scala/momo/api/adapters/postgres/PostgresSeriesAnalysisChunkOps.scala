@@ -117,22 +117,21 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       mapIds: List[String],
   )(using identities: PostgresIdentities): ConnectionIO[DisplayMetadata] =
     val ids = identities.lookupArray(Entity.Members, memberIds)
-    val scopeName = PostgresSeriesAnalysisScopeOps.displayName(artifact.gameTitleId, scope)
-    val query =
-      fr"SELECT ${identities.wireId("m")}, m.display_name, scope.display_name FROM (SELECT" ++
-        scopeName ++
-        fr"""AS display_name) scope
-        LEFT JOIN members m ON m.id = ANY($ids)
-      """
+    val scopeName = PostgresSeriesAnalysisScopeOps.displayNameRow(artifact.gameTitleId, scope)
     for
       _ <- localStatementTimeout(config)
-      rows <- query.query[(Option[MemberDisplayNameRow], Option[String])].nel
+      rows <- PostgresReadBudget.guardedRows[(Option[MemberDisplayNameRow], String)](
+        fr"""SELECT scope.fits, ${identities.wireId("m")}, m.display_name, scope.display_name
+          FROM ($scopeName) scope LEFT JOIN members m ON m.id = ANY($ids)""",
+        math.max(1, memberIds.size),
+        "Analysis scope display name"
+      )
       maps <- if mapIds.isEmpty then Map.empty[String, String].pure[ConnectionIO]
       else
         val ids = identities.lookupArray(Entity.MapMasters, mapIds)
-        PostgresReadBudget.rows[(String, String)](
+        PostgresReadBudget.guardedRows[(String, String)](
           fr"""
-          SELECT ${identities.wireId("mm")}, name FROM map_masters mm
+          SELECT ${PostgresSeriesAnalysisScopeOps.mapNameColumns("mm")} FROM map_masters mm
           WHERE game_title_id = ${identities.lookup(
               Entity.GameTitles,
               artifact.gameTitleId.value
@@ -142,8 +141,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
           "Analysis map display names"
         ).map(_.toMap)
     yield DisplayMetadata(
-      rows.toList.flatMap(_._1).map(row => row.id -> row.displayName).toMap,
-      rows.head._2,
+      rows.flatMap(_._1).map(row => row.id -> row.displayName).toMap,
+      rows.headOption.map(_._2),
       maps
     )
 
@@ -188,7 +187,7 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
         )} AND char_length(layout_family) <= ${PostgresReadBudget.KeyCodePoints})"""
     else fr"NULL::text"
     val query = fr"SELECT" ++ exists ++ fr"," ++ memberExists ++
-      fr", ${request.scope.key} = ANY(a.scope_keys)," ++
+      fr", ${PostgresSeriesAnalysisScopeOps.indexed(request.scope)}," ++
       storedColumns(config) ++ fr"," ++ memberColumns ++ fr"," ++ reviewLayout ++
       readableArtifact(request) ++ chunkJoin(request) ++ memberJoin
     query.query[(
@@ -203,6 +202,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       case (_, false, _, _, _, _) =>
         AppError.NotFound("member", request.memberId.fold("")(_.value)).asLeft
       case (_, _, _, None, _, _) => AppError.AnalysisArtifactExpired().asLeft
+      case (_, _, None, _, _, _) =>
+        AppError.Internal("A published analysis scope resource is missing.").asLeft
       case (_, _, indexed, Some(row), _, _)
           if row.scopeKind.isEmpty &&
             (overallOutlook ||
@@ -274,21 +275,29 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
     AND a.validation_contract_id = ${SeriesAnalysisArtifactContract.ValidationContractId}
   """
 
+  private def pairFilter(scope: SeriesAnalysisScope): Fragment =
+    PostgresSeriesAnalysisScopeOps.ambiguousPair(scope).fold(Fragment.empty) { (season, map) =>
+      fr"AND c.season_master_id = $season AND c.map_master_id = $map"
+    }
+
   private def chunkJoin(request: SeriesAnalysisChunkRequest): Fragment = request.kind match
-    case SeriesAnalysisChunkKind.Aggregate => fr"""
+    case SeriesAnalysisChunkKind.Aggregate =>
+      fr"""
         LEFT JOIN series_analysis_scope_aggregate_artifacts c
           ON c.artifact_id = a.id AND c.scope_key = ${request.scope.key}
-      """
-    case SeriesAnalysisChunkKind.Review => fr"""
+      """ ++ pairFilter(request.scope)
+    case SeriesAnalysisChunkKind.Review =>
+      fr"""
         LEFT JOIN series_analysis_scope_review_artifacts c
           ON c.artifact_id = a.id AND c.scope_key = ${request.scope.key}
-      """
-    case SeriesAnalysisChunkKind.Drilldown => fr"""
+      """ ++ pairFilter(request.scope)
+    case SeriesAnalysisChunkKind.Drilldown =>
+      fr"""
         LEFT JOIN series_analysis_drilldown_artifacts c
           ON c.artifact_id = a.id AND c.scope_key = ${request.scope.key}
          AND c.member_id = ${request.memberId.map(_.value)}
          AND c.metric_id = ${request.metric.map(_.id)}
-      """
+      """ ++ pairFilter(request.scope)
     case SeriesAnalysisChunkKind.MatchContext => fr"""
         LEFT JOIN series_analysis_match_context_artifacts c
           ON c.artifact_id = a.id AND c.scope_key = ${request.scope.key}
@@ -315,20 +324,27 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
     request.matchId match
       case None => AppError.ValidationFailed("matchId is required.").asLeft.pure[ConnectionIO]
       case Some(matchId) =>
+        val validScope = PostgresSeriesAnalysisScopeOps.valid(request.gameTitleId, request.scope)
         val query =
           fr"""
-        SELECT ${identities.wireReference(Entity.GameTitles, fr"m.game_title_id")},
+        SELECT $validScope, ${identities.wireReference(Entity.GameTitles, fr"m.game_title_id")},
           ${identities.wireReference(Entity.SeasonMasters, fr"m.season_master_id")},
           ${identities.wireReference(Entity.MapMasters, fr"m.map_master_id")}, m.analysis_revision,
           ${identities.wireReference(Entity.Members, fr"m.owner_member_id")},
       """ ++ storedColumns(config) ++ fr", c.source_match_revision" ++
             readableArtifact(request) ++ chunkJoin(request) ++
             fr"LEFT JOIN matches m ON m.id = ${identities.lookup(Entity.Matches, matchId.value)}"
-        query.query[(Option[MatchIdentityRow], Option[SeriesAnalysisStoredChunk], Option[Long])]
+        query.query[(
+            Boolean,
+            Option[MatchIdentityRow],
+            Option[SeriesAnalysisStoredChunk],
+            Option[Long]
+        )]
           .unique.map {
-            case (None, _, _) => AppError.NotFound("match", matchId.value).asLeft
-            case (_, None, _) => AppError.AnalysisArtifactExpired().asLeft
-            case (Some(current), Some(row), sourceRevision) =>
+            case (_, None, _, _) => AppError.NotFound("match", matchId.value).asLeft
+            case (false, _, _, _) => AppError.AnalysisScopeNotFound().asLeft
+            case (_, _, None, _) => AppError.AnalysisArtifactExpired().asLeft
+            case (_, Some(current), Some(row), sourceRevision) =>
               val exclusion =
                 if current.gameTitleId != request.gameTitleId then
                   Some(SeriesAnalysisMatchContextExclusion.MatchChangedSinceArtifact)

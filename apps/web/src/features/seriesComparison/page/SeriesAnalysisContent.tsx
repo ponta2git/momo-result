@@ -168,16 +168,20 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
   const contentIdentity = `${artifactId}:${scopeIdentity}:${bundle.view}`;
   const root = useRef<HTMLDivElement>(null);
 
+  const selectedMatch = matchContext ? (
+    <SeriesAnalysisSelectedMatch context={matchContext} onClear={onClearFocusedMatch} />
+  ) : null;
+
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4" ref={root}>
-      {matchContext ? (
+      {selectedMatch && activeView !== "review" ? (
         <StaleShield
           active={shielded}
           fallback={null}
           statusPlacement="external"
           strategy="preserve-inert"
         >
-          <SeriesAnalysisSelectedMatch context={matchContext} onClear={onClearFocusedMatch} />
+          {selectedMatch}
         </StaleShield>
       ) : null}
       {showPurposeTabs ? <PurposeTabs activeView={activeView} onViewChange={onViewChange} /> : null}
@@ -216,12 +220,13 @@ export const SeriesAnalysisContent = memo(function SeriesAnalysisContent({
           strategy="preserve-inert"
         >
           <ReviewView
-            key={contentIdentity}
-            contentIdentity={contentIdentity}
+            key={scopeIdentity}
+            scopeIdentity={scopeIdentity}
             defaultMemberId={reviewDefaultMemberId}
             onMemberChange={onReviewMemberChange}
             loading={bundle.kind !== "review"}
             response={bundle.kind === "review" ? bundle.review : undefined}
+            selectedMatch={selectedMatch}
             onViewChange={onViewChange}
           />
           <SeriesAnalysisArrival ready={navigationReady && bundle.kind === "review"} root={root} />

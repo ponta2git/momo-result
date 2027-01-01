@@ -11,11 +11,22 @@ export type ReviewMatchOrigin = {
 };
 
 export class Visit {
-  readonly expandedReviewDetails = new Set<string>();
+  // One history entry identifies a single player and scope. Keep its latest
+  // reading and its disclosures together, even while the analysis is republished.
+  review?: {
+    key: string;
+    open: boolean | undefined;
+    details: Map<string, boolean>;
+  };
   position?: { x: number; y: number };
   origin: string | ReviewMatchOrigin | undefined;
   cancelled = false;
   handled = false;
+  rememberReading(key: string, open: boolean | undefined) {
+    if (this.review?.key === key) this.review.open = open;
+    else this.review = { key, open, details: new Map() };
+  }
+
   begin() {
     this.cancelled = false;
     this.handled = false;

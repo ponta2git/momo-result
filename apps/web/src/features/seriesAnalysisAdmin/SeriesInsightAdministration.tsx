@@ -6,6 +6,7 @@ import {
   requestStatus,
 } from "@/features/seriesAnalysisAdmin/insightAdminPresentation";
 import { useInsightAdministration } from "@/features/seriesAnalysisAdmin/insightAdminQueryAdapter";
+import type { InsightCommand } from "@/features/seriesAnalysisAdmin/insightAdminQueryAdapter";
 import { InsightControlsDialog } from "@/features/seriesAnalysisAdmin/InsightControlsDialog";
 import { InsightBudget, InsightGeneration } from "@/features/seriesAnalysisAdmin/InsightGeneration";
 import { SeriesAnalysisSettlementPanel } from "@/features/seriesAnalysisAdmin/SeriesAnalysisSettlementPanel";
@@ -15,6 +16,7 @@ import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { Notice } from "@/shared/ui/feedback/Notice";
 import { Skeleton } from "@/shared/ui/feedback/Skeleton";
+import { showToast } from "@/shared/ui/feedback/Toast";
 import { readableTextWidthClass } from "@/shared/ui/layout/readableText";
 import { contentText } from "@/shared/ui/typography";
 
@@ -33,8 +35,8 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
       ) : (
         <div className={cn(contentText.body, "flex flex-wrap gap-x-4 gap-y-1")}>
           <span>
-            {analysisStatus === "updating" ? "更新後の見込み" : "生成対象"}　{data.targets / 4}条件
-            × 4人（全{data.targets}件）
+            {analysisStatus === "updating" ? "更新後の見込み" : "最新の分析の生成対象"}　
+            {data.targets / 4}条件 × 4人（全{data.targets}件）
           </span>
           {analysisStatus === "current" && (
             <>
@@ -88,12 +90,6 @@ function InsightStatus({ data, admin }: { data: SeriesInsightOverview; admin: bo
   );
 }
 
-const receipts = {
-  configured: "考察の設定を保存しました。",
-  ready: "考察の生成を受け付けました。「考察の状態を更新」で進み具合を確認できます。",
-  waiting: "考察の生成を受け付けました。通常分析の公開後に生成対象を確定します。",
-};
-
 function controlsMode(data: SeriesInsightOverview | undefined) {
   if (data?.supported) return "current";
   if (!data?.controls.version) return undefined;
@@ -112,6 +108,18 @@ export function SeriesInsightAdministration({
   const state = useInsightAdministration(gameTitleId, active);
   const { data, admin } = state;
   const mode = controlsMode(data);
+  // Acceptance is a one-time event. Only the refreshed overview owns the ongoing status.
+  async function submit(command: InsightCommand) {
+    const result = await state.submit(command);
+    if (!result) return;
+    const configured = result === "configured";
+    showToast({
+      ...(configured ? {} : { id: `insight-request:${result.requestId}` }),
+      title: configured ? "考察の設定を保存しました。" : "考察の生成を受け付けました。",
+      description: gameTitleName,
+      tone: "success",
+    });
+  }
   return (
     <section
       aria-label={`次戦の考察（${gameTitleName}）`}
@@ -129,7 +137,7 @@ export function SeriesInsightAdministration({
               gameTitleId={gameTitleId}
               gameTitleName={gameTitleName}
               mode={mode}
-              onSave={(body) => state.submit({ kind: "configure", body })}
+              onSave={(body) => submit({ kind: "configure", body })}
             />
           ) : null}
           {mode || state.error || state.refreshing ? (
@@ -147,7 +155,6 @@ export function SeriesInsightAdministration({
           ) : null}
         </div>
       </header>
-      {state.receipt ? <Notice tone="success">{receipts[state.receipt]}</Notice> : null}
       {state.error ? (
         <Notice title="考察の状態を確認できません" tone="warning">
           {data ? "前回取得した内容を表示しています。" : null}
@@ -168,7 +175,7 @@ export function SeriesInsightAdministration({
                 gameTitleId={gameTitleId}
                 gameTitleName={gameTitleName}
                 overview={data}
-                onRequest={(body) => state.submit({ kind: "request", body })}
+                onRequest={(body) => submit({ kind: "request", body })}
               />
             ) : null}
           </div>

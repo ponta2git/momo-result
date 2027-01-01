@@ -14,7 +14,7 @@ import { memberDisplayName } from "@/shared/domain/members";
 import { makePlayerRadarEvaluation } from "@/test/msw/playerRadarFixtures";
 
 export const analysisArtifact = {
-  algorithmVersion: "series-analysis-v23",
+  algorithmVersion: "series-analysis-v24",
   artifactId: "artifact-current",
   artifactSchemaVersion: 16,
   gameTitleId: "gt_momotetsu_2",
@@ -439,7 +439,7 @@ export function makeSeriesAnalysisAggregate(
         worstPlayOrder: 4,
       },
     ],
-    players: [player],
+    players: [{ ...player }],
     playerRadar: {
       basis: null,
       monitoring: null,
@@ -457,20 +457,20 @@ export function makeSeriesAnalysisAggregate(
     },
     rankAnalysis: {
       crownCertainty: {
-        bootstrapIterations: 128,
-        leaderChangeCount: 8,
-        shares: [{ memberId: player.memberId, share: 0.92 }],
-        status: "ok",
-        successfulIterations: 128,
+        bootstrapIterations: 0,
+        leaderChangeCount: 0,
+        shares: [{ memberId: player.memberId, share: 0 }],
+        status: "no_target",
+        successfulIterations: 0,
       },
       foldScores: [],
       heldEventCount: 8,
-      improvedFoldCount: 5,
+      improvedFoldCount: 0,
       matchCount: 12,
       modelVersion: "rank-bt-v1",
-      reasonCodes: [],
+      reasonCodes: ["insufficient_matches"],
       requiredImprovedFoldCount: 4,
-      status: "ok",
+      status: "no_target",
     },
     expectedRankGap: makeExpectedRankGap(),
     rankDistribution: [
@@ -527,7 +527,7 @@ export function makeSeriesAnalysisAggregate(
       },
     ],
     schemaVersion: 8,
-    scope,
+    scope: { ...scope },
     source: { gameTitleId: artifact.gameTitleId },
     strategyScatter: {
       points: [

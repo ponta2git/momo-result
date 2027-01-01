@@ -8,7 +8,7 @@ pub(crate) const HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_hours(1);
 
 // Materialize the locked victim set once. A rescanned locking subquery can select
 // new victims after each deletion and silently exceed its LIMIT.
-const DELETE_HISTORY: [&str; 5] = [
+const DELETE_HISTORY: [&str; 4] = [
     r"
       WITH victims AS MATERIALIZED (
         SELECT id FROM series_analysis_operation_requests
@@ -65,26 +65,52 @@ const DELETE_HISTORY: [&str; 5] = [
       USING victims
       WHERE target.id = victims.id
     ",
-    r"
-      WITH victims AS MATERIALIZED (
-        SELECT a.id FROM series_analysis_artifacts a
+];
+
+// The ledger is optional. Do not even parse its table names on a pre-ledger
+// database. Keep the source check and the bounded deletion in the same snapshot.
+fn delete_published(has_readings: bool) -> String {
+    let expired = r"
+        FROM series_analysis_artifacts a
+        LEFT JOIN series_analysis_artifact_identities i ON i.legacy_id = a.id
         WHERE a.status = 'published' AND a.published_at < ($1::timestamptz - interval '45 days')
           AND NOT EXISTS (
             SELECT 1 FROM series_analysis_title_states s
-            WHERE (SELECT id FROM series_analysis_artifact_identities WHERE legacy_id=a.id) IN (s.current_artifact_id, s.previous_artifact_id, s.notification_baseline_artifact_id)
-          )
+            WHERE s.game_title_id = i.game_title_id
+              AND i.id IN (s.current_artifact_id, s.previous_artifact_id, s.notification_baseline_artifact_id)
+          )";
+    // Limit only after protecting readings. Otherwise the oldest retained sources could
+    // fill every pass and prevent newer, unreferenced publications from ever expiring.
+    let (protection, candidates) = if has_readings {
+        let sources = include_str!("history/insight_sources.sql");
+        (
+            format!(
+                "expired AS MATERIALIZED (SELECT a.id, i.id AS artifact_id {expired}),
+                 retained AS MATERIALIZED ({sources}),"
+            ),
+            "FROM series_analysis_artifacts a JOIN expired e ON e.id = a.id
+             WHERE NOT EXISTS (SELECT 1 FROM retained WHERE retained.id = a.id)",
+        )
+    } else {
+        (String::new(), expired)
+    };
+    format!(
+        r"
+      WITH {protection} victims AS MATERIALIZED (
+        SELECT a.id {candidates}
         ORDER BY a.published_at, a.id
         LIMIT $2
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF a SKIP LOCKED
       )
       DELETE FROM series_analysis_artifacts target
       USING victims
       WHERE target.id = victims.id
-    ",
-];
+    "
+    )
+}
 
 /// Prunes expired terminal history and unreferenced artifacts as one bounded transaction.
-/// Public results, the notification input baseline and unfinished jobs survive regardless of age.
+/// Public results, the notification baseline, active insight sources and unfinished jobs survive.
 ///
 /// # Errors
 /// Returns a database error after rollback if any cleanup statement fails.
@@ -97,8 +123,17 @@ pub(crate) async fn cleanup_history(
     transaction
         .batch_execute("SET LOCAL statement_timeout = '5s'; SET LOCAL lock_timeout = '1s'")
         .await?;
+    let has_readings = transaction
+        .query_typed_one(
+            "SELECT to_regclass('public.series_insight_readings') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .try_get(0)?;
+    let published = delete_published(has_readings);
+    let statements = DELETE_HISTORY.into_iter().chain([published.as_str()]);
     let mut deleted = [0; 5];
-    for (count, statement) in deleted.iter_mut().zip(DELETE_HISTORY) {
+    for (count, statement) in deleted.iter_mut().zip(statements) {
         *count = transaction
             .execute(statement, &[&now, &limit_per_table])
             .await?;

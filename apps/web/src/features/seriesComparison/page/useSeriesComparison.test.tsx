@@ -17,14 +17,17 @@ import {
 import type { OutlookWorkspaceState } from "@/features/seriesComparison/outlook/outlookWorkspaceState";
 import { useSeriesComparison } from "@/features/seriesComparison/page/useSeriesComparison";
 import { decodeSeriesAnalysisArtifact } from "@/shared/api/seriesAnalysisArtifactDecoder";
+import { seriesAnalysisMatchContextQueryOptions } from "@/shared/api/seriesAnalysisQueryOptions";
 import { useAuthStatus } from "@/shared/auth/useAuthStatus";
 import { canonicalResultMemberIds } from "@/shared/domain/members";
 import { setDevUser } from "@/test/auth";
 import { createDeferred } from "@/test/deferred";
 import { setupMsw } from "@/test/msw/lifecycle";
 import {
+  analysisArtifact,
   makeSeriesAnalysisAggregate,
   makeSeriesAnalysisExcludedMatchContext,
+  makeSeriesAnalysisMatchContext,
   makeSeriesAnalysisScopeStatus,
 } from "@/test/msw/seriesAnalysisFixtures";
 import { makeSeriesAnalysisOutlookSummary } from "@/test/msw/seriesAnalysisOutlookFixtures";
@@ -63,6 +66,8 @@ function ComparisonHarness({
         {comparison.resource.data ? "ready" : "loading"}
       </output>
       <output aria-label="analysis focus">{comparison.filters.selection.focusMatchId ?? ""}</output>
+      <output aria-label="loaded focus">{comparison.focus.data?.matchId ?? ""}</output>
+      {comparison.focus.hasError ? <p>選択試合の取得失敗</p> : null}
       {comparison.focus.notice ? <p aria-label="focus notice">{comparison.focus.notice}</p> : null}
       <button type="button" onClick={() => comparison.actions.focusMatch("match-excluded")}>
         対象外の試合を選択
@@ -77,6 +82,15 @@ function AfterSignIn({ children }: { children: ReactNode }) {
 }
 
 const outlook = "/analytics/series?gameTitleId=gt_momotetsu_2&view=outlook";
+const matchContextPath = "/api/analytics/series-comparison/v3/match-context";
+const focusedUrl = "/analytics/series?gameTitleId=gt_momotetsu_2&focusMatchId=match-12&view=flow";
+
+function contextError(status: number, code: string) {
+  return HttpResponse.json(
+    { type: "about:blank", title: "Unavailable", detail: "Unavailable", status, code },
+    { status },
+  );
+}
 
 function RetainedOutlookHarness({ initial }: { initial: OutlookWorkspaceState }) {
   const store = useOutlookWorkspaceStore();
@@ -255,6 +269,157 @@ describe("useSeriesComparison", () => {
       );
     }
   });
+
+  it("replaces only a missing match and scopes its explanation to that visit", async () => {
+    server.use(
+      http.get(matchContextPath, ({ request }) => {
+        if (new URL(request.url).searchParams.get("matchId") === "missing")
+          return contextError(404, "NOT_FOUND");
+        return HttpResponse.json(makeSeriesAnalysisMatchContext());
+      }),
+    );
+    const remaining = "ownerMetric=assets.average&gameTitleId=gt_momotetsu_2&view=context";
+    const { router } = renderWithRouter(
+      createTestQueryClient(),
+      [focusedUrl, `/analytics/series?${remaining}&focusMatchId=missing#metric-owner`],
+      [{ path: "/analytics/series", element: <ComparisonHarness /> }],
+    );
+    expect(await screen.findByLabelText("focus notice")).toHaveTextContent(
+      "試合が見つからないため",
+    );
+    expect(router.state.historyAction).toBe("REPLACE");
+    expect(router.state.location).toMatchObject({ search: `?${remaining}`, hash: "#metric-owner" });
+    expect(screen.queryByText("選択試合の取得失敗")).not.toBeInTheDocument();
+    await act(async () => router.navigate(-1));
+    await waitFor(() =>
+      expect(screen.getByLabelText("loaded focus")).toHaveTextContent("match-12"),
+    );
+    expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+    await act(async () => router.navigate(1));
+    expect(screen.getByLabelText("analysis focus")).toBeEmptyDOMElement();
+    expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+  });
+
+  it("drops the exclusion reason after a scope change even when no other match is selected", async () => {
+    server.use(
+      http.get(matchContextPath, () =>
+        HttpResponse.json(makeSeriesAnalysisExcludedMatchContext("match_changed_since_artifact")),
+      ),
+    );
+    const { router } = renderWithRouter(createTestQueryClient(), focusedUrl, [
+      { path: "/analytics/series", element: <ComparisonHarness /> },
+    ]);
+    expect(await screen.findByLabelText("focus notice")).toHaveTextContent("分析後に更新");
+    await act(async () =>
+      router.navigate(
+        "/analytics/series?gameTitleId=gt_momotetsu_2&seasonMasterId=season_current&view=flow",
+      ),
+    );
+    expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [410, "ANALYSIS_ARTIFACT_EXPIRED"],
+    [503, "SERVICE_UNAVAILABLE"],
+    [404, "OTHER"],
+  ] as const)(
+    "retains the selected match on %s %s and recovers an expired read once",
+    async (status, code) => {
+      let calls = 0;
+      server.use(
+        http.get(matchContextPath, () => {
+          calls += 1;
+          return calls === 1
+            ? contextError(status, code)
+            : HttpResponse.json(makeSeriesAnalysisMatchContext());
+        }),
+      );
+      const { router } = renderWithRouter(createTestQueryClient(), focusedUrl, [
+        { path: "/analytics/series", element: <ComparisonHarness /> },
+      ]);
+      if (status === 410) {
+        await waitFor(() =>
+          expect(screen.getByLabelText("loaded focus")).toHaveTextContent("match-12"),
+        );
+        expect(calls).toBe(2);
+      } else {
+        expect(await screen.findByText("選択試合の取得失敗")).toBeInTheDocument();
+        expect(calls).toBe(1);
+      }
+      expect(new URLSearchParams(router.state.location.search).get("focusMatchId")).toBe(
+        "match-12",
+      );
+      expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+    },
+  );
+
+  it("ignores a late not-found response after selecting another match", async () => {
+    const gate = createDeferred();
+    let waiting = false;
+    server.use(
+      http.get(matchContextPath, async ({ request }) => {
+        if (new URL(request.url).searchParams.get("matchId") === "missing") {
+          waiting = true;
+          await gate.promise;
+          return contextError(404, "NOT_FOUND");
+        }
+        return HttpResponse.json(makeSeriesAnalysisMatchContext());
+      }),
+    );
+    const { router } = renderWithRouter(
+      createTestQueryClient(),
+      focusedUrl.replace("match-12", "missing"),
+      [{ path: "/analytics/series", element: <ComparisonHarness /> }],
+    );
+    await waitFor(() => expect(waiting).toBe(true));
+    await act(async () => router.navigate(focusedUrl));
+    await waitFor(() =>
+      expect(screen.getByLabelText("loaded focus")).toHaveTextContent("match-12"),
+    );
+    await act(async () => gate.resolve());
+    expect(router.state.location.search).toContain("focusMatchId=match-12");
+    expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    "waits for the live response before clearing a cached not-found match (recovered: %s)",
+    async (recovered) => {
+      const gate = createDeferred();
+      let calls = 0;
+      server.use(
+        http.get(matchContextPath, async () => {
+          calls += 1;
+          if (calls === 1) return contextError(404, "NOT_FOUND");
+          await gate.promise;
+          return recovered
+            ? HttpResponse.json(makeSeriesAnalysisMatchContext())
+            : contextError(503, "SERVICE_UNAVAILABLE");
+        }),
+      );
+      const client = createTestQueryClient();
+      await client.fetchQuery(
+        seriesAnalysisMatchContextQueryOptions({
+          gameTitleId: analysisArtifact.gameTitleId,
+          artifactId: analysisArtifact.artifactId,
+          matchId: "match-12",
+        }),
+      );
+      const { router } = renderWithRouter(client, focusedUrl, [
+        { path: "/analytics/series", element: <ComparisonHarness /> },
+      ]);
+      await waitFor(() => expect(calls).toBe(2));
+      await act(async () => gate.resolve());
+      if (recovered) {
+        await waitFor(() =>
+          expect(screen.getByLabelText("loaded focus")).toHaveTextContent("match-12"),
+        );
+      } else {
+        expect(await screen.findByText("選択試合の取得失敗")).toBeInTheDocument();
+      }
+      expect(router.state.location.search).toContain("focusMatchId=match-12");
+      expect(screen.queryByLabelText("focus notice")).not.toBeInTheDocument();
+    },
+  );
 
   it("starts an unspecified outlook from the signed-in player and writes the pair to the URL", async () => {
     setDevUser();

@@ -4,6 +4,7 @@ import { OutlookWorkspaceLoading } from "@/features/seriesComparison/outlook/wor
 import {
   analysisViewLabels,
   analysisViewSections,
+  sectionLinkSlotClass,
 } from "@/features/seriesComparison/page/SeriesComparisonAnalysisNavigation";
 import { Skeleton } from "@/shared/ui/feedback/Skeleton";
 import { PageContentSurface } from "@/shared/ui/layout/PageContentSurface";
@@ -87,9 +88,9 @@ export function AnalysisSectionsSkeleton({ view }: { view: AnalysisViewId }) {
   const sections = analysisViewSections(view);
   return (
     <div aria-hidden="true" className="grid gap-8">
-      <div className="flex min-w-0 gap-x-2 overflow-hidden py-1 text-sm/5">
+      <div className="flex min-w-0 flex-wrap gap-x-4 py-1 text-sm/5">
         {sections.map((section) => (
-          <span className="inline-flex min-h-11 shrink-0 items-center" key={section.id}>
+          <span className={sectionLinkSlotClass} key={section.id}>
             <Skeleton as="span">
               <span className="invisible">{section.label}</span>
             </Skeleton>

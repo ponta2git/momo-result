@@ -153,6 +153,28 @@ fn raw_axes_use_complete_selected_history_and_linear_quantiles() {
 }
 
 #[test]
+fn revenue_percentile_on_a_boundary_gets_the_inclusive_score() {
+    let mut sample = input(8);
+    for row in &mut sample.player_matches {
+        row.revenue_man_yen = if row.match_id == "match-0007" {
+            110
+        } else {
+            10
+        };
+    }
+    // The 90th percentile is 30% of the way from 10 to 110, exactly 40.
+    let evaluation = evaluate(sample, Some(&hand_basis()));
+    let axis = evaluation
+        .players
+        .iter()
+        .flat_map(|player| &player.axes)
+        .find(|cell| cell.axis_id == RadarAxis::RevenueP90)
+        .unwrap_or_else(|| panic!("revenue percentile"));
+    assert_eq!(axis.score, Some(2));
+    assert_eq!(axis.raw_value, Some(40.0));
+}
+
+#[test]
 fn spread_boundaries_match_the_hand_calculated_example_and_include_equality() {
     let basis = hand_basis();
     let expected = [40.0, 80.0, 120.0, 160.0, 200.0, 240.0, 280.0, 320.0, 360.0];

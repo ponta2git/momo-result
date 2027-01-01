@@ -1,9 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 import {
-  formatDecimal,
   formatPercent,
+  formatRank,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
@@ -48,34 +48,25 @@ export function RecentRankStrips({
         <thead>
           <tr>
             <th
-              className="sticky left-0 z-(--z-sticky) w-40 min-w-40 bg-surface pr-2 align-bottom"
+              className="sticky left-0 z-(--z-sticky) w-(--player-width) min-w-(--player-width) bg-surface pr-2 align-bottom"
               scope="col"
             >
               <span className="sr-only">プレーヤー</span>
             </th>
-            {axisRows.map((row, pointIndex) => {
+            {axisRows.map((row) => {
               const matchIndex = matchIndexes.get(row.matchId);
               const focused = focusedMatchIds.has(row.matchId);
-              const showMarker =
-                focused || shouldShowRankStripMatchMarker(matchIndex, pointIndex, axisRows.length);
               return (
                 <th
-                  className={`w-11 min-w-11 px-0 text-center align-bottom ${focused ? "w-14 min-w-14" : ""}`}
+                  className={cn(
+                    contentText.supporting,
+                    "min-w-11 px-1 text-center align-bottom tabular-nums whitespace-nowrap",
+                  )}
                   key={row.matchId}
                   scope="col"
                 >
-                  {showMarker ? (
-                    <SeriesAnalysisMatchLink
-                      ariaLabel={`${formatSeriesMatchIndex(matchIndex)}の試合結果を見る${focused ? "、この試合" : ""}`}
-                      focused={focused}
-                      matchId={row.matchId}
-                      presentation="axis"
-                    >
-                      {focused ? "この試合" : formatSeriesMatchIndex(matchIndex)}
-                    </SeriesAnalysisMatchLink>
-                  ) : (
-                    <span aria-hidden="true" className="block h-11" />
-                  )}
+                  {focused ? <span className="block text-action">この試合</span> : null}
+                  {formatSeriesMatchIndex(matchIndex, "未設定")}
                 </th>
               );
             })}
@@ -87,7 +78,7 @@ export function RecentRankStrips({
             return (
               <tr key={player.memberId}>
                 <th
-                  className="sticky left-0 z-(--z-base) w-40 min-w-40 bg-surface py-1 pr-2 pl-2 text-left align-middle"
+                  className="sticky left-0 z-(--z-base) w-(--player-width) max-w-(--player-width) min-w-(--player-width) bg-surface py-1 pr-2 text-left align-middle"
                   scope="row"
                 >
                   <span className={cn(contentText.body, "block break-words")}>
@@ -95,17 +86,22 @@ export function RecentRankStrips({
                       {player.displayName}
                     </MemberSequenceLabel>
                   </span>
-                  <span className={cn(contentText.supporting, "block tabular-nums")}>
-                    平均{formatDecimal(entry?.averageRank)}位・入賞
-                    {formatPercent(entry?.podiumRate)}
+                  <span
+                    className={cn(contentText.supporting, "flex flex-wrap gap-x-2 tabular-nums")}
+                  >
+                    <span>平均{formatRank(entry?.averageRank)}</span>
+                    <span>入賞率{formatPercent(entry?.podiumRate)}</span>
                   </span>
                   <span className="mt-0.5 inline-flex empty:hidden">
                     <SeriesAnalysisQualityAdvisory status={entry?.qualityStatus ?? "no_target"} />
                   </span>
                   {entry ? (
-                    <span className={cn(contentText.supporting, "block tabular-nums")}>
-                      連勝 {entry.winStreak}・連続入賞 {entry.podiumStreak}・連続下位{" "}
-                      {entry.lowerHalfStreak}
+                    <span
+                      className={cn(contentText.supporting, "flex flex-wrap gap-x-2 tabular-nums")}
+                    >
+                      <span>連勝 {entry.winStreak}</span>
+                      <span>連続入賞 {entry.podiumStreak}</span>
+                      <span>連続下位 {entry.lowerHalfStreak}</span>
                     </span>
                   ) : null}
                 </th>
@@ -114,7 +110,10 @@ export function RecentRankStrips({
                   const matchIndex = matchIndexes.get(axisRow.matchId);
                   const focused = row ? focusedItemIds.includes(row.itemId) : false;
                   return (
-                    <td className="h-11 w-11 min-w-11 px-0 align-middle" key={axisRow.matchId}>
+                    <td
+                      className="h-11 min-w-11 px-0 text-center align-middle"
+                      key={axisRow.matchId}
+                    >
                       {row ? (
                         <SeriesAnalysisMatchLink
                           ariaLabel={`${player.displayName}、${formatSeriesMatchIndex(matchIndex)}、${row.rank}位${focused ? "、この試合" : ""}。試合結果を見る`}
@@ -159,6 +158,8 @@ function RecentRankScroller({
   latestPointKey: string;
 }) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollbarRef = useRef<HTMLInputElement>(null);
+  const hintId = useId();
   const pinnedToLatestRef = useRef(true);
   const [scrollMetrics, setScrollMetrics] = useState({
     clientWidth: 0,
@@ -174,10 +175,12 @@ function RecentRankScroller({
   const syncScrollMetrics = useCallback(() => {
     const element = scrollContainerRef.current;
     if (!element) return;
+    // The pinned player column never scrolls. The thumb represents only the match columns.
+    const pinned = element.querySelector("th")?.offsetWidth ?? 0;
     const next = {
-      clientWidth: element.clientWidth,
+      clientWidth: Math.max(0, element.clientWidth - pinned),
       scrollLeft: element.scrollLeft,
-      scrollWidth: element.scrollWidth,
+      scrollWidth: Math.max(0, element.scrollWidth - pinned),
     };
     setScrollMetrics((current) =>
       current.clientWidth === next.clientWidth &&
@@ -204,6 +207,12 @@ function RecentRankScroller({
     };
     const handleResize = () => {
       if (pinnedToLatestRef.current) element.scrollLeft = element.scrollWidth;
+      if (
+        element.scrollWidth <= element.clientWidth &&
+        document.activeElement === scrollbarRef.current
+      ) {
+        element.focus({ preventScroll: true });
+      }
       syncScrollMetrics();
     };
 
@@ -227,55 +236,46 @@ function RecentRankScroller({
   }, [latestPointKey, syncScrollMetrics]);
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 [--player-width:7rem] sm:[--player-width:10rem]">
+      {maximumScrollLeft > 0 ? (
+        <p id={hintId} className={cn(contentText.supporting, "mb-2")}>
+          表は左右にスクロールできます。右端が最新の試合です。
+        </p>
+      ) : null}
       <div
         aria-label="直近順位"
-        className="w-full [scrollbar-width:none] overflow-x-auto pb-2 [&::-webkit-scrollbar]:hidden"
+        aria-describedby={maximumScrollLeft > 0 ? hintId : undefined}
+        className="relative isolate w-full scroll-pr-1 scroll-pl-[calc(var(--player-width)+0.25rem)] [scrollbar-width:none] overflow-x-auto pb-2 focus-visible:-outline-offset-2 [&::-webkit-scrollbar]:hidden"
         ref={scrollContainerRef}
         role="region"
+        tabIndex={-1}
       >
         {children}
       </div>
-      <input
-        aria-label="直近順位を横スクロール"
-        aria-valuetext={
-          maximumScrollLeft > 0
-            ? `${Math.round((scrollMetrics.scrollLeft / maximumScrollLeft) * 100)}%`
-            : "すべて表示"
-        }
-        className="h-11 w-full cursor-ew-resize appearance-none bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action disabled:cursor-default disabled:opacity-100 pointer-fine:h-3 [&::-webkit-slider-runnable-track]:h-2 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-surface-selected [&::-webkit-slider-thumb]:-mt-0.5 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-(--recent-rank-scroll-thumb-width) [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-solid [&::-webkit-slider-thumb]:border-surface [&::-webkit-slider-thumb]:bg-text-muted"
-        disabled={maximumScrollLeft === 0}
-        max={Math.max(maximumScrollLeft, 1)}
-        min={0}
-        onChange={(event) => {
-          const element = scrollContainerRef.current;
-          if (!element) return;
-          element.scrollLeft = Number(event.currentTarget.value);
-          syncScrollMetrics();
-        }}
-        style={
-          {
-            "--recent-rank-scroll-thumb-width": scrollbarThumbWidth,
-          } as CSSProperties
-        }
-        type="range"
-        value={Math.min(scrollMetrics.scrollLeft, maximumScrollLeft)}
-      />
+      {maximumScrollLeft > 0 ? (
+        <input
+          ref={scrollbarRef}
+          aria-describedby={hintId}
+          aria-label="直近順位を横スクロール"
+          aria-valuetext={`${Math.round((scrollMetrics.scrollLeft / maximumScrollLeft) * 100)}%`}
+          className="h-11 w-full cursor-ew-resize appearance-none bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action pointer-fine:h-8 [&::-webkit-slider-runnable-track]:h-2 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-surface-selected [&::-webkit-slider-thumb]:-mt-0.5 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-(--recent-rank-scroll-thumb-width) [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-solid [&::-webkit-slider-thumb]:border-surface [&::-webkit-slider-thumb]:bg-text-muted"
+          max={maximumScrollLeft}
+          min={0}
+          onChange={(event) => {
+            const element = scrollContainerRef.current;
+            if (!element) return;
+            element.scrollLeft = Number(event.currentTarget.value);
+            syncScrollMetrics();
+          }}
+          style={
+            {
+              "--recent-rank-scroll-thumb-width": scrollbarThumbWidth,
+            } as CSSProperties
+          }
+          type="range"
+          value={Math.min(scrollMetrics.scrollLeft, maximumScrollLeft)}
+        />
+      ) : null}
     </div>
-  );
-}
-
-export function shouldShowRankStripMatchMarker(
-  matchIndex: number | undefined,
-  pointIndex: number,
-  pointCount: number,
-): boolean {
-  return (
-    pointIndex === 0 ||
-    pointIndex === pointCount - 1 ||
-    (typeof matchIndex === "number" &&
-      Number.isInteger(matchIndex) &&
-      matchIndex > 0 &&
-      matchIndex % 5 === 0)
   );
 }

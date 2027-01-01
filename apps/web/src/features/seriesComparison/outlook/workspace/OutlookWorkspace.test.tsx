@@ -127,6 +127,41 @@ describe("OutlookWorkspace", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the opponent and keeps a refused reset actionable without invalidating the active average", async () => {
+    const { user } = await renderWorkspace();
+    const slider = screen.getByRole("slider", { name: `${focusName}の平均順位を動かす` });
+    expect(slider).toHaveAttribute("aria-valuetext", expect.stringContaining("相手 2.45位"));
+    await typeMean(user, "3.65{Enter}");
+    await typeMean(user, "1.00{Enter}", rivalName);
+    expect(meanField(rivalName)).toHaveValue("1.00");
+    expect(screen.getByText("← 相手 1.00位")).toBeVisible();
+    const restore = screen.getByRole("button", { name: `${focusName}を直近の成績に戻す` });
+    await user.click(restore);
+    expect(screen.getByRole("alert")).toHaveTextContent("1位");
+    expect(meanField()).toHaveValue("3.65");
+    expect(meanField()).not.toHaveAttribute("aria-invalid", "true");
+    expect(restore).toBeEnabled();
+    expect(screen.queryByText(/未反映・結果/u)).not.toBeInTheDocument();
+    await typeMean(user, "2.45{Enter}", rivalName);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(restore);
+    expect(meanField()).toHaveValue("2.85");
+  });
+
+  it("rounds both readout averages from their rank sums at the half step", async () => {
+    await renderWorkspace();
+    const graph = trend().getByRole("slider");
+    fireEvent.focus(graph);
+    fireEvent.keyDown(graph, { key: "Home" });
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(graph, { key: "PageUp" });
+    fireEvent.keyDown(graph, { key: "ArrowLeft" });
+    fireEvent.keyDown(graph, { key: "ArrowLeft" });
+    expect(graph).toHaveAttribute(
+      "aria-valuetext",
+      expect.stringContaining("いーゆー 2.64・ぽんた 2.45"),
+    );
+  });
+
   it("applies the goal's required mean to the focus person only and waits for the rival's pending input", async () => {
     const { user } = await renderWorkspace();
     await typeMean(user, "2.30", rivalName);
@@ -189,9 +224,14 @@ describe("OutlookWorkspace", () => {
   it("resets the comparison from recent results on swap, retaining focus and table order", async () => {
     const { user } = await renderWorkspace();
     await typeMean(user, "2.60{Enter}");
+    const horizon = goal().getByRole("textbox", { name: "目標の戦数" });
+    await user.clear(horizon);
+    await user.type(horizon, "10");
     const swap = screen.getByRole("button", { name: "注目する人と比較する相手を入れ替える" });
+    expect(swap).toHaveAccessibleDescription(/2人の平均は直近の成績に、目標は100戦に戻ります/u);
     await user.click(swap);
     expect(swap).toHaveFocus();
+    expect(goal(rivalName).getByRole("textbox", { name: "目標の戦数" })).toHaveValue("100");
     expect(meanField()).toHaveValue("2.85");
     expect(meanField(rivalName)).toHaveValue("2.45");
     expect(

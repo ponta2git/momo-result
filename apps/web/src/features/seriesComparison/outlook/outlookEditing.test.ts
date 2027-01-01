@@ -68,12 +68,55 @@ describe("outlook editing", () => {
       hundredths: 260,
     });
     expect(mean(moved, 0)).toEqual(rational(13n, 5n));
-    const cancelled = editOutlook(moved, { kind: "finish-gesture", cancel: true });
+    const cancelled = editOutlook(moved, { kind: "finish-gesture", role: 0, cancel: true });
     expect(cancelled.entries[0]).toMatchObject(state.entries[0]);
     expect(cancelled.gesture).toBeUndefined();
     const back = editOutlook(moved, { kind: "mean", role: 0, hundredths: 285 });
-    const ended = editOutlook(back, { kind: "finish-gesture", cancel: false });
+    const ended = editOutlook(back, { kind: "finish-gesture", role: 0, cancel: false });
     expect(ended.entries[0].source.kind).toBe("recent");
+  });
+
+  it("restores a draft and its validation on cancellation without dropping the rival's input", async () => {
+    const state = start(await makeSeriesAnalysisOutlookSummary());
+    const draft = editOutlook(state, { kind: "mean-draft", role: 0, text: "5" });
+    const invalid = editOutlook(draft, { kind: "commit-mean", role: 0 });
+    expect(invalid.entries[0].error).toBeDefined();
+    const otherChanged = editOutlook(invalid, { kind: "mean", role: 1, hundredths: 260 });
+    expect(otherChanged.entries[0]).toBe(invalid.entries[0]);
+    const drag = editOutlook(invalid, { kind: "begin-gesture", role: 0 });
+    const moved = editOutlook(drag, { kind: "mean", role: 0, hundredths: 260 });
+    const typed = editOutlook(moved, { kind: "mean-draft", role: 1, text: "2.60" });
+    const cancelled = editOutlook(typed, { kind: "finish-gesture", role: 0, cancel: true });
+    expect(cancelled.entries[0]).toEqual(invalid.entries[0]);
+    expect(cancelled.entries[1].meanDraft).toBe("2.60");
+    expect(outlookGoalBlock(cancelled)).toBe("rival-pending");
+    expect(outlookExampleBlock(cancelled)).toBe("pending");
+    const back = editOutlook(moved, { kind: "mean", role: 0, hundredths: 285 });
+    expect(editOutlook(back, { kind: "finish-gesture", role: 0, cancel: false }).entries).toEqual(
+      invalid.entries,
+    );
+  });
+
+  it("keeps a separately committed mean when the first slider later sends Escape", async () => {
+    const state = start(await makeSeriesAnalysisOutlookSummary());
+    const drag = editOutlook(state, { kind: "begin-gesture", role: 0 });
+    const moved = editOutlook(drag, { kind: "mean", role: 0, hundredths: 260 });
+    expect(editOutlook(moved, { kind: "finish-gesture", role: 1, cancel: true })).toBe(moved);
+    const typed = editOutlook(moved, { kind: "mean-draft", role: 1, text: "2.30" });
+    const committed = editOutlook(typed, { kind: "commit-mean", role: 1 });
+    expect(mean(committed, 1)).toEqual(rational(23n, 10n));
+    expect(editOutlook(committed, { kind: "finish-gesture", role: 0, cancel: true })).toBe(
+      committed,
+    );
+  });
+
+  it("keeps the reason for a rejected change after releasing the slider", async () => {
+    const state = start(await makeSeriesAnalysisOutlookSummary());
+    const drag = editOutlook(state, { kind: "begin-gesture", role: 0 });
+    const refused = editOutlook(drag, { kind: "mean", role: 0, hundredths: 100 });
+    const released = editOutlook(refused, { kind: "finish-gesture", role: 0, cancel: false });
+    expect(released.entries[0].error).toMatch(/両立/u);
+    expect(mean(released, 0)).toEqual(mean(state, 0));
   });
 
   it("refuses a recent reset that cannot share games with the rival, changing neither person", async () => {
@@ -95,6 +138,20 @@ describe("outlook editing", () => {
     expect(refused.entries[0].distribution).toBe(focusAway.entries[0].distribution);
     expect(refused.entries[1].distribution).toBe(focusAway.entries[1].distribution);
     expect(refused.entries[0].error).toMatch(/3位/u);
+    expect(outlookExampleBlock(refused)).toBeNull();
+    const adjusting = editOutlook(refused, { kind: "begin-gesture", role: 1 });
+    const moved = editOutlook(adjusting, { kind: "mean", role: 1, hundredths: 250 });
+    const cancelled = editOutlook(moved, { kind: "finish-gesture", role: 1, cancel: true });
+    expect(cancelled.entries).toEqual(refused.entries);
+    const adjusted = editOutlook(moved, { kind: "finish-gesture", role: 1, cancel: false });
+    expect(adjusted.entries[0].error).toBeUndefined();
+    const restored = editOutlook(adjusted, {
+      kind: "restore-recent",
+      role: 0,
+      recent: recentOutlookEntry(summary, ids[0]),
+    });
+    expect(restored.entries[0].distribution).toEqual(state.entries[0].distribution);
+    expect(restored.entries[1]).toBe(adjusted.entries[1]);
   });
 
   it("keeps the last valid goal while its text is incomplete or out of range", async () => {
@@ -155,6 +212,40 @@ describe("outlook editing", () => {
   });
 
   describe("applying a past example", () => {
+    it("rejects stale proposals but adopts the selected period of a newer equal-count example", async () => {
+      const summary = await makeSeriesAnalysisOutlookSummary();
+      const state = start(summary);
+      const examples = await makeSeriesAnalysisOutlookExamples({ memberId: ids[0] });
+      const example = examples.examples.types.find(
+        (candidate) => candidate.window.averageRank === 2.2,
+      )!;
+      const oldProposal = {
+        kind: "apply-example",
+        expected: expectation(state, summary),
+        example,
+      } as const;
+      const applied = editOutlook(state, oldProposal);
+      expect(applied.entries[0].source.kind).toBe("example");
+      const corrected = await makeCorrectedOutlookSummary(summary);
+      const updated = adoptOutlookSummary(applied, corrected, "scope", ids)!;
+      expect(updated.entries[0].source).toEqual(applied.entries[0].source);
+      expect(editOutlook(updated, oldProposal)).toBe(updated);
+      const period = corrected.recent.period!;
+      expect(period).not.toEqual(example.window.period);
+      const selected = editOutlook(updated, {
+        kind: "apply-example",
+        expected: expectation(updated, corrected),
+        example: { ...example, window: { ...example.window, period } },
+      });
+      expect(selected.entries[0].distribution).toEqual(applied.entries[0].distribution);
+      expect(selected.entries[0].source).toEqual({
+        kind: "example",
+        artifactId: updated.artifactId,
+        period,
+      });
+      expect(selected.entries[1]).toBe(updated.entries[1]);
+    });
+
     it("waits for either person's unapplied text and then sets only the focus person", async () => {
       const summary = await makeSeriesAnalysisOutlookSummary();
       const examples = await makeSeriesAnalysisOutlookExamples({ memberId: ids[0] });

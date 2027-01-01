@@ -105,5 +105,63 @@ pub(super) async fn verify(context: &Context<'_>, client: &mut Client) -> TestRe
         assert_eq!(closed.try_get::<_, i64>(1)?, 2 - i64::from(sent));
         assert_eq!(closed.try_get::<_, i64>(2)?, 0);
     }
+    let previous = "review-insight-v11";
+    for (owner, already_recovered) in [
+        (previous, false),
+        (previous, true),
+        (momo_analysis_core::insight::VERSION, true),
+    ] {
+        expired_send(context, client, &mut replacement, owner, already_recovered).await?;
+    }
+    Ok(())
+}
+
+/// An unrelated worker may discover a lost response before the owning version runs again.
+async fn expired_send(
+    context: &Context<'_>,
+    client: &mut Client,
+    peer: &mut Client,
+    owner: &str,
+    already_recovered: bool,
+) -> TestResult {
+    let (_, spent) = Context::funds(client).await?;
+    configure(client, context.title, owner).await?;
+    let batch = context.reserve_pair(client, 0).await?;
+    let lease = old_lease(client, batch).await?;
+    client.execute(
+        "UPDATE series_insight_attempts SET status='sending',lease_until=clock_timestamp()+interval '50 milliseconds'
+         WHERE id=$1", &[&lease.attempt]
+    ).await?;
+    if already_recovered {
+        // A previous build recovered the charge but did not close this batch.
+        client.execute(
+            "UPDATE series_insight_attempts SET status='unknown',failure_code='dispatch_expired',
+              lease_id=NULL,lease_until=NULL WHERE id=$1", &[&lease.attempt],
+        ).await?;
+    } else {
+        time::sleep(Duration::from_millis(75)).await;
+        store::scan(peer, ONE).await?;
+        assert_eq!(Context::funds(client).await?, (ONE, spent));
+    }
+    client.execute(
+        "INSERT INTO series_insight_settlements(attempt_id,action,basis,amount_micros,decided_by,reason_code)
+         SELECT $1,'resolve','usage',$2,id,'provider_usage' FROM momo_login_accounts WHERE legacy_id='account_ponta'",
+        &[&lease.attempt,&ACTUAL]
+    ).await?;
+    if already_recovered {
+        assert!(matches!(
+            store::scan(peer, ONE).await?,
+            Next::Idle | Next::Progress
+        ));
+    }
+    assert_eq!(Context::funds(client).await?, (0, spent + ACTUAL));
+    let status: String = client
+        .query_one(
+            "SELECT status FROM series_insight_batches WHERE id=$1 AND finished_at IS NOT NULL",
+            &[&batch],
+        )
+        .await?
+        .try_get(0)?;
+    assert_eq!(status, "failed");
     Ok(())
 }

@@ -35,6 +35,9 @@ export function SeriesAnalysisStatusFeedback({
       />
     );
   }
+  const visibleData = displayedPublishedAt
+    ? `${lastUpdatedText(displayedPublishedAt)}を表示しています。`
+    : undefined;
   if (hasError) {
     return (
       <Notice
@@ -42,12 +45,14 @@ export function SeriesAnalysisStatusFeedback({
         tone="warning"
         title="計算状態を確認できません"
       >
-        <p>取得済みの分析はそのまま表示します。</p>
+        <p>{visibleData ?? "現在、この条件で分析結果を表示できません。"}</p>
       </Notice>
     );
   }
 
   const calculation = status.calculation;
+  const published =
+    visibleData ?? `${lastUpdatedText(status.currentArtifact.publishedAt)}が公開済みです。`;
   if (calculation?.status === "queued" || calculation?.status === "running") {
     const recalculatingCurrent = status.artifactFreshness === "current";
     const title = recalculatingCurrent
@@ -59,8 +64,9 @@ export function SeriesAnalysisStatusFeedback({
         : "新しい戦績データを計算中です";
     return (
       <Notice tone="info" title={title}>
-        完了まで、{lastUpdatedText(displayedPublishedAt ?? status.currentArtifact.publishedAt)}
-        を表示します。
+        {displayedPublishedAt
+          ? `完了まで、${lastUpdatedText(displayedPublishedAt)}を表示します。`
+          : published}
       </Notice>
     );
   }
@@ -74,16 +80,14 @@ export function SeriesAnalysisStatusFeedback({
             : "分析データを再計算できませんでした"
         }
       >
-        {lastUpdatedText(displayedPublishedAt ?? status.currentArtifact.publishedAt)}
-        を表示しています。
+        {published}
       </Notice>
     );
   }
   if (status.artifactFreshness === "stale") {
     return (
       <Notice tone="warning" title="新しい試合結果はまだ反映されていません">
-        {lastUpdatedText(displayedPublishedAt ?? status.currentArtifact.publishedAt)}
-        を表示しています。
+        {published}
       </Notice>
     );
   }

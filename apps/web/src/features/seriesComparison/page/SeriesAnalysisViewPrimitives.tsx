@@ -13,7 +13,7 @@ import { contentText } from "@/shared/ui/typography";
 export function MetricDefinitions() {
   return (
     <Dialog
-      description="どの指標も、選択した範囲で本人が参加した試合を分母にしています。"
+      description="条件別の割合は、選択した範囲のうち、その条件に当てはまる試合を分母にします。"
       title="指標の読み方"
       trigger={
         <Button icon={<BookOpenText />} size="sm" variant="quiet">
@@ -130,7 +130,7 @@ const metricReadings = [
     id: "rank.average",
     label: "平均順位",
     value:
-      "同順位がなければ4人を合わせた平均は2.5位で、2.5位より小さい人が4人の中で平均より上です。先頭と次点が近いときは「平均順位首位の確からしさ」で、開催の偏りで並んだだけかを確かめます。",
+      "同順位がなければ4人を合わせた平均は2.5位で、2.5位より小さい人が4人の中で平均より上です。「王座の確からしさ」では、開催を選び直して番手などの条件を考慮したときの首位の割合も確認できます。",
   },
   {
     id: "rank.distribution",
@@ -142,7 +142,7 @@ const metricReadings = [
     id: "rank.standardDeviation",
     label: "順位のぶれ",
     value:
-      "毎試合の順位の散らばり（標準偏差）です。毎回同じ順位なら0、1〜4位を同じ回数ずつ取ると約1.1、1位と4位だけなら1.5です。",
+      "毎試合の順位の散らばり（標準偏差）です。毎回同じ順位なら0、1〜4位を同じ回数ずつ取ると約1.1、1位と4位だけを同じ回数ずつ取ると1.5です。",
   },
   {
     id: "podium.rate",
@@ -160,6 +160,12 @@ const metricReadings = [
     label: "平均物件収益",
     value:
       "物件収益と目的地の到着が多いほど総資産が増え、上位になりやすいのはルール上当然です。この2つから見込まれる順位との差は「見込みとの差」で読みます。",
+  },
+  {
+    id: "nonRevenue.rankDelta",
+    label: "収益順位と最終順位の差",
+    value:
+      "平均収益順位から平均最終順位を引いた値です。＋なら、物件収益の順位より上位で終えています。",
   },
   {
     id: "destination.average",

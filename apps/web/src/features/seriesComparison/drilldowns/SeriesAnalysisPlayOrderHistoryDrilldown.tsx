@@ -1,8 +1,10 @@
 import { DataVizLineChart } from "@/features/seriesComparison/charts/dataViz/LineChart";
 import {
   formatDateTime,
-  formatDecimal,
   formatPercent,
+  formatRank,
+  formatRankAdvantage,
+  formatRankDistance,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import {
@@ -19,7 +21,7 @@ import { DataTable } from "@/shared/ui/data/DataTable";
 import { FactList } from "@/shared/ui/data/FactList";
 import { contentText } from "@/shared/ui/typography";
 
-import { ChangeBadge, formatSignedDecimal } from "./SeriesAnalysisChangeBadge";
+import { ChangeBadge } from "./SeriesAnalysisChangeBadge";
 
 type PlayOrderHistoryPayload = Extract<
   SeriesAnalysisDrilldownV3["payload"],
@@ -30,7 +32,7 @@ const PLAY_ORDERS = [1, 2, 3, 4] as const;
 
 function extremeOrder(order: number | null, rank: number | null) {
   if (rank === null) return "判定保留";
-  return `${order === null ? "同率" : `${order}番手`}・${formatDecimal(rank)}位`;
+  return `${order === null ? "同率" : `${order}番手`}・${formatRank(rank)}`;
 }
 
 export function PlayOrderHistoryDrilldown({
@@ -51,7 +53,7 @@ export function PlayOrderHistoryDrilldown({
           {
             id: "current",
             label: "現在",
-            value: `${formatDecimal(payload.summary.currentAverageRank)}位`,
+            value: formatRank(payload.summary.currentAverageRank),
           },
           {
             id: "best",
@@ -75,7 +77,7 @@ export function PlayOrderHistoryDrilldown({
             value:
               payload.summary.spread === null
                 ? "判定保留"
-                : `${formatDecimal(payload.summary.spread)}位`,
+                : formatRankDistance(payload.summary.spread),
           },
           ...(qualityAdvisory
             ? [
@@ -99,15 +101,19 @@ export function PlayOrderHistoryDrilldown({
               </span>
             </div>
             <p className={cn(contentText.primary, "mt-1 tabular-nums")}>
-              {formatDecimal(row.rankAverage)}位
+              {row.targetCount === 0 ? "対象なし" : formatRank(row.rankAverage)}
             </p>
-            <p className={cn(contentText.body, "mt-2")}>
-              入賞{row.podiumCount}戦・{formatPercent(row.podiumRate)}／下位{row.lowerHalfCount}
-              戦・{formatPercent(row.lowerHalfRate)}
-            </p>
+            {row.targetCount > 0 ? (
+              <p className={cn(contentText.body, "mt-2")}>
+                入賞{row.podiumCount}戦・{formatPercent(row.podiumRate)}／下位{row.lowerHalfCount}
+                戦・{formatPercent(row.lowerHalfRate)}
+              </p>
+            ) : null}
             <p className={cn(contentText.supporting, "mt-1 tabular-nums")}>
-              全体同番手 {formatDecimal(row.baselineRankAverage)}位・差{" "}
-              {formatSignedDecimal(row.baselineDelta)}位
+              同番手の全員平均 {formatRank(row.baselineRankAverage)}
+              {row.baselineDelta === null
+                ? null
+                : `・本人は${formatRankAdvantage(-row.baselineDelta)}`}
             </p>
           </div>
         ))}
@@ -116,7 +122,7 @@ export function PlayOrderHistoryDrilldown({
         ariaLabel={`${playerName}の番手別累積平均順位の推移`}
         domain={[1, 4]}
         formatIndex={formatSeriesMatchIndex}
-        formatValue={(value) => `${formatDecimal(value)}位`}
+        formatValue={formatRank}
         lowValueAtTop
         minimumYStep={0.5}
         series={PLAY_ORDERS.map((playOrder) => ({
@@ -144,6 +150,7 @@ export function PlayOrderHistoryDrilldown({
             tabular: true,
             header: "試合",
             key: "match",
+            width: "6rem",
             renderCell: (row) => (
               <SeriesAnalysisMatchLink
                 ariaLabel={`${formatSeriesMatchIndex(row.matchIndex)}の試合結果を見る`}
@@ -189,7 +196,7 @@ export function PlayOrderHistoryDrilldown({
             tabular: true,
             header: "番手別通算",
             key: "cumulative-average",
-            renderCell: (row) => `${formatDecimal(row.cumulativeAverageRank)}位`,
+            renderCell: (row) => formatRank(row.cumulativeAverageRank),
           },
           {
             header: "変化",
@@ -200,10 +207,13 @@ export function PlayOrderHistoryDrilldown({
               ) : (
                 <span className="inline-flex flex-wrap items-center gap-2">
                   <span className="tabular-nums">
-                    {formatDecimal(row.previousCumulativeAverageRank)}位 →{" "}
-                    {formatDecimal(row.cumulativeAverageRank)}位
+                    {formatRank(row.previousCumulativeAverageRank)} →{" "}
+                    {formatRank(row.cumulativeAverageRank)}
                   </span>
-                  <ChangeBadge direction={row.changeDirection} magnitude={null} />
+                  <ChangeBadge
+                    direction={row.changeDirection}
+                    magnitude={row.cumulativeAverageRank - row.previousCumulativeAverageRank}
+                  />
                 </span>
               ),
           },
@@ -212,6 +222,7 @@ export function PlayOrderHistoryDrilldown({
         getRowKey={(row) => row.itemId}
         minWidth="62rem"
         rows={payload.seriesByPlayOrder}
+        stickyRowHeader
       />
     </div>
   );

@@ -38,6 +38,44 @@ function renderScope(focus = "") {
 }
 
 describe("SeriesComparison empty scope", () => {
+  it.each(["empty", "available"] as const)(
+    "links to matches for an unfiltered zero-game title with %s scope status",
+    async (state) => {
+      const aggregate = makeSeriesAnalysisAggregate();
+      aggregate.scope = { ...aggregate.scope, matchCount: 0 };
+      let aggregateReads = 0;
+      server.use(
+        http.get("/api/analytics/series-comparison/v2/scope-status", () =>
+          HttpResponse.json(
+            makeSeriesAnalysisScopeStatus({
+              state,
+              currentHasMatches: state === "available",
+              publishedHasMatches: state === "available",
+            }),
+          ),
+        ),
+        http.get("/api/analytics/series-comparison/v5/aggregate", () => {
+          aggregateReads += 1;
+          return HttpResponse.json(aggregate);
+        }),
+      );
+      const client = createTestQueryClient();
+      renderWithRouter(client, "/analytics/series?gameTitleId=gt_momotetsu_2&view=overview", [
+        { path: "/analytics/series", Component: SeriesComparisonPage },
+      ]);
+      expect(await screen.findByRole("link", { name: "試合一覧を開く" })).toHaveAttribute(
+        "href",
+        "/matches",
+      );
+      expect(screen.getByText("この作品の試合を確定すると、戦績を比較できます。")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "全シーズン・全マップに戻す" }),
+      ).not.toBeInTheDocument();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(aggregateReads).toBe(state === "available" ? 1 : 0);
+    },
+  );
+
   it("reads title-wide achievement points for a new map with no comparison aggregate", async () => {
     const reads: string[] = [];
     server.use(
@@ -78,6 +116,11 @@ describe("SeriesComparison empty scope", () => {
     );
     const { client } = renderScope();
     const scores = await screen.findByRole("table", { name: "実績達成の点数とポイント" });
+    expect(
+      screen.getByText(
+        /実績達成は全シーズンの通算です。選択中のマップの実績には、全マップ共通の項目も含みます/u,
+      ),
+    ).toBeVisible();
     const ponta = within(scores).getByRole("row", { name: /ぽんた/u });
     expect(within(ponta).getByText("10点")).toBeVisible();
     expect(within(ponta).getByText("2／2")).toBeVisible();

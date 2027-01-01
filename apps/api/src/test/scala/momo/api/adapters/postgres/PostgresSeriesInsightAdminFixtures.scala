@@ -117,43 +117,71 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
 
   protected def republish: IO[Unit] = publish(UUID.randomUUID()).transact(transactor)
 
+  protected def republishAfterRadarCancellation(generation: Long, identical: Boolean): IO[UUID] =
+    val id = UUID.randomUUID()
+    val root = if identical then digest else "sha256:" + "0" * 64
+    (sql"""
+      INSERT INTO series_radar_title_states(game_title_id, generation)
+      SELECT id, $generation FROM game_titles WHERE legacy_id = ${title.value}
+      ON CONFLICT (game_title_id) DO UPDATE SET generation = EXCLUDED.generation
+    """.update.run *> overallReview.flatMap((bytes, depth) =>
+      publish(id, bytes, depth, generation, root, "overall")
+    )).transact(transactor).as(id)
+
   protected def useConfig(key: String): IO[Unit] =
     sql"UPDATE series_insight_controls SET config_key = $key".update.run.void.transact(transactor)
 
-  // Match the non-empty populations above. The colon in a legacy ID is intentional.
-  private val scopes = fr"""
+  // The two seasons and maps stay fixed. A new match can introduce a new pair.
+  private val scopes =
+    fr"""
     (VALUES ('overall','overall',NULL,NULL),
       ('season:spring:east','season','spring:east',NULL), ('season:summer','season','summer',NULL),
-      ('map:east','map',NULL,'east'), ('map:west','map',NULL,'west'),
-      ('season_map:spring:east:east','season_map','spring:east','east'),
-      ('season_map:spring:east:west','season_map','spring:east','west'),
-      ('season_map:summer:east','season_map','summer','east')
+      ('map:east','map',NULL,'east'), ('map:west','map',NULL,'west')
+      UNION ALL
+      SELECT DISTINCT 'season_map:' || s.legacy_id || ':' || p.legacy_id, 'season_map', s.legacy_id, p.legacy_id
+      FROM matches x JOIN season_masters s ON x.season_master_id = s.id
+      JOIN map_masters p ON p.id = x.map_master_id
     ) scopes(key,kind,season,map_key)
   """
 
   protected def overallReview: ConnectionIO[(Array[Byte], Int)] =
     ("{}".getBytes(StandardCharsets.UTF_8), 1).pure[ConnectionIO]
 
-  private def publish(id: UUID): ConnectionIO[Unit] =
-    overallReview.flatMap((bytes, depth) => publish(id, bytes, depth))
+  private val digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
 
-  private def publish(id: UUID, review: Array[Byte], depth: Int): ConnectionIO[Unit] =
+  private def publish(id: UUID): ConnectionIO[Unit] =
+    overallReview.flatMap((bytes, depth) => publish(id, bytes, depth, 0L, digest, "overall"))
+
+  protected def publishReview(scope: String, bytes: Array[Byte], depth: Int): ConnectionIO[UUID] =
+    val id = UUID.randomUUID()
+    publish(id, bytes, depth, 0L, digest, scope).as(id)
+
+  private def publish(
+      id: UUID,
+      review: Array[Byte],
+      depth: Int,
+      generation: Long,
+      root: String,
+      reviewScope: String
+  ): ConnectionIO[Unit] =
     val reviewSize = review.length
     val reviewChecksum = "sha256:" + momo.api.util.Sha256.hex(review)
     val artifact = id.toString
     val payload = "{}".getBytes(StandardCharsets.UTF_8)
-    val digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     (sql"""
       INSERT INTO series_analysis_artifacts(
         id, game_title_id, input_revision, algorithm_version, artifact_schema_version,
-        source_input_checksum, root_checksum, aggregate_chunk_count, review_chunk_count,
+        source_input_checksum, root_checksum, radar_generation, aggregate_chunk_count, review_chunk_count,
         drilldown_chunk_count, match_context_chunk_count, outlook_summary_chunk_count,
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
       SELECT $artifact, g.legacy_id, s.input_revision, s.algorithm_version, s.artifact_schema_version,
-             $digest, $digest, 8, 8, 0, 4 * (SELECT count(*)::int FROM matches), 3, 4, 44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches),
-             44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches), ARRAY(SELECT key FROM $scopes)
+             $digest, $root, $generation, index_data.n, index_data.n, 0, 4 * m.n, 3, 4,
+             12 + 4 * index_data.n + $reviewSize + 8 * m.n,
+             12 + 4 * index_data.n + $reviewSize + 8 * m.n, index_data.keys
       FROM series_analysis_title_states s JOIN game_titles g ON g.id = s.game_title_id
+      CROSS JOIN (SELECT count(*)::int AS n, array_agg(key ORDER BY key) AS keys FROM $scopes) index_data
+      CROSS JOIN (SELECT count(*)::int AS n FROM matches) m
       WHERE g.legacy_id = ${title.value}
     """.update.run *>
       sql"""
@@ -172,11 +200,11 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
          decoded_bytes, item_count, nesting_depth, checksum)
       SELECT $artifact, key, kind, season, map_key,
-        CASE WHEN key = 'overall' THEN $review ELSE $payload END,
-        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
-        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
-        4, CASE WHEN key = 'overall' THEN $depth ELSE 1 END,
-        CASE WHEN key = 'overall' THEN $reviewChecksum ELSE $digest END
+        CASE WHEN key = $reviewScope THEN $review ELSE $payload END,
+        CASE WHEN key = $reviewScope THEN $reviewSize ELSE 2 END,
+        CASE WHEN key = $reviewScope THEN $reviewSize ELSE 2 END,
+        4, CASE WHEN key = $reviewScope THEN $depth ELSE 1 END,
+        CASE WHEN key = $reviewScope THEN $reviewChecksum ELSE $digest END
       FROM $scopes
     """.update.run *>
       sql"""
@@ -240,13 +268,14 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       scope: String,
       unknownCause: Option[String],
   ): ConnectionIO[Unit] =
-    recordAttemptTx(requestId, scope, unknownCause, """{"answer":{},"citations":[]}""")
+    recordAttemptTx(requestId, scope, unknownCause, """{"answer":{},"citations":[]}""", 0)
 
   protected def recordAttemptTx(
       requestId: String,
       scope: String,
       unknownCause: Option[String],
       reading: String,
+      memberOffset: Int,
   ): ConnectionIO[Unit] =
     val batch = UUID.randomUUID()
     val outcome = unknownCause match
@@ -272,7 +301,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
           sql"""
           UPDATE series_insight_batches SET status = 'succeeded', finished_at = now() WHERE id = $batch
         """.update.run
-    (startBatch(requestId, batch, 1, scope) *> outcome).void
+    (startBatch(requestId, batch, 1, scope, "fixture", memberOffset) *> outcome).void
 
   // With the complete scope list one attempt is sending, one leased and the rest queued.
   protected def startBatch(
@@ -280,7 +309,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       batch: UUID,
       size: Int,
       firstScope: String,
-  ): ConnectionIO[Unit] = startBatch(requestId, batch, size, firstScope, "fixture")
+  ): ConnectionIO[Unit] = startBatch(requestId, batch, size, firstScope, "fixture", 0)
 
   protected def startBatch(
       requestId: String,
@@ -288,6 +317,15 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       size: Int,
       firstScope: String,
       binding: String,
+  ): ConnectionIO[Unit] = startBatch(requestId, batch, size, firstScope, binding, 0)
+
+  private def startBatch(
+      requestId: String,
+      batch: UUID,
+      size: Int,
+      firstScope: String,
+      binding: String,
+      memberOffset: Int,
   ): ConnectionIO[Unit] =
     val request = UUID.fromString(requestId)
     (sql"""
@@ -308,7 +346,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       SELECT gen_random_uuid(), b.id, b.game_title_id, b.artifact_id, scopes.key, m.id, $binding,
              date_trunc('month', now() AT TIME ZONE 'Asia/Tokyo')::date, 140000
       FROM series_insight_batches b CROSS JOIN members m CROSS JOIN $scopes
-      WHERE b.id = $batch ORDER BY (scopes.key = $firstScope) DESC, scopes.key, m.legacy_id LIMIT $size
+      WHERE b.id = $batch ORDER BY (scopes.key = $firstScope) DESC, scopes.key, m.legacy_id LIMIT $size OFFSET $memberOffset
     """.update.run *> sql"""
       UPDATE series_insight_batches SET status = 'running' WHERE id = $batch
     """.update.run *>
@@ -321,3 +359,10 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       UPDATE series_insight_attempts SET status = 'sending'
       WHERE id = (SELECT id FROM series_insight_attempts WHERE batch_id = $batch ORDER BY id LIMIT 1)
     """.update.run).void
+
+  // An older worker recorded the expired send but left the batch running.
+  protected def expireSendingAttempt: IO[Unit] =
+    sql"""
+      UPDATE series_insight_attempts SET status = 'unknown', failure_code = 'dispatch_expired',
+        lease_id = NULL, lease_until = NULL WHERE status = 'sending'
+    """.update.run.transact(transactor).map(rows => assertEquals(rows, 1))

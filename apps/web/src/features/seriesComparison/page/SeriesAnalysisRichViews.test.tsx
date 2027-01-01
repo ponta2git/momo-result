@@ -84,11 +84,12 @@ describe("rich series analysis views", () => {
     expect(rankDetails).toHaveTextContent("到着上位 7戦・下位 5戦");
     expect(rankDetails).toHaveTextContent("到着回数が最多の内訳（5戦）");
     expect(screen.getByText("4億5000万円")).toBeInTheDocument();
-    expect(screen.getByText("-5万円〜-3万円")).toBeInTheDocument();
-    expect(screen.getByText("-2万円〜0円")).toBeInTheDocument();
-    expect(screen.getByText("-2万円〜0円、1戦")).toBeInTheDocument();
-    expect(screen.getByText("0円")).toBeInTheDocument();
-    expect(screen.getByText("1万円〜9999万円")).toBeInTheDocument();
+    const assets = screen.getByRole("figure", { name: "4人の総資産分布" });
+    expect(assets).toHaveTextContent("-5万円〜-3万円");
+    expect(assets).toHaveTextContent(/-2万円〜0円\s*1戦/u);
+    const profits = screen.getByRole("figure", { name: "4人の物件収益分布" });
+    expect(profits).toHaveTextContent(/0円\s*1戦/u);
+    expect(profits).toHaveTextContent("1万円〜9999万円");
     await user.click(
       screen.getByRole("button", { name: "物件収益比率と総資産の散布図の数値を表で見る" }),
     );

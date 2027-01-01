@@ -5,6 +5,7 @@ import {
   createDataVizSeriesPresentationLookup,
 } from "@/shared/seriesAnalysis/seriesPresentation";
 import type { DataVizSeriesIdentity } from "@/shared/seriesAnalysis/seriesPresentation";
+import { DataScrollArea } from "@/shared/ui/data/TableScrollArea";
 import { contentText } from "@/shared/ui/typography";
 
 export function DataVizQuadrantPlot({
@@ -56,7 +57,7 @@ export function DataVizQuadrantPlot({
 
   return (
     <figure className="grid max-w-full min-w-0 gap-2">
-      <div className="overflow-x-auto pb-1">
+      <DataScrollArea label={ariaLabel} subject="グラフ">
         <svg
           aria-label={ariaLabel}
           className="block w-[620px] max-w-none min-w-[620px] rounded-sm bg-surface"
@@ -124,7 +125,7 @@ export function DataVizQuadrantPlot({
             {yAxisLabel}
           </text>
         </svg>
-      </div>
+      </DataScrollArea>
       <p className={contentText.supporting}>
         破線は4人の中央値です。近い点は断定せず、同程度として読みます。
       </p>

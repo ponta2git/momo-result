@@ -439,7 +439,7 @@ export function makeSeriesAnalysisAggregate(
         worstPlayOrder: 4,
       },
     ],
-    players: [player],
+    players: [{ ...player }],
     playerRadar: {
       basis: null,
       monitoring: null,
@@ -527,7 +527,7 @@ export function makeSeriesAnalysisAggregate(
       },
     ],
     schemaVersion: 8,
-    scope,
+    scope: { ...scope },
     source: { gameTitleId: artifact.gameTitleId },
     strategyScatter: {
       points: [

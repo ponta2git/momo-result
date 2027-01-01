@@ -8,7 +8,6 @@ import { useSeriesAnalysisNavigation } from "@/features/seriesComparison/navigat
 import { buildSeriesAnalysisSearchParams } from "@/features/seriesComparison/navigation/seriesAnalysisUrl";
 import { useSeriesAnalysisLocationRequest } from "@/features/seriesComparison/navigation/useSeriesAnalysisLocationState";
 import { isFixedMemberId } from "@/shared/domain/members";
-import { cn } from "@/shared/ui/cn";
 import { TabsList, TabsRoot, TabsTab } from "@/shared/ui/forms/Tabs";
 import { contentText } from "@/shared/ui/typography";
 
@@ -71,7 +70,7 @@ const analysisViews = [
     label: "勝因候補",
     sections: [
       { id: relatedSections.assets.id, label: "資産の残し方" },
-      { id: revenueOutcomeId, label: "物件収益と勝ち" },
+      { id: revenueOutcomeId, label: relatedSections.R.label },
       destinationOutcome,
       { id: "metric-strategy-scatter", label: "試合ごとの資産と収益" },
       { id: "metric-expected-rank-gap", label: "見込みとの差" },
@@ -81,10 +80,10 @@ const analysisViews = [
     id: "flow",
     label: "推移",
     sections: [
-      { id: "metric-match-digest", label: "最近の試合" },
-      { id: "metric-recent-form", label: "直近" },
-      { id: relatedSections.momentum.id, label: "切り替え" },
-      { id: "metric-match-no", label: "第n試合傾向" },
+      { id: "metric-match-digest", label: "荒れ方と直近の試合" },
+      { id: "metric-recent-form", label: "順位の推移" },
+      { id: relatedSections.momentum.id, label: "順位の切り替わり" },
+      { id: "metric-match-no", label: "開催内の試合順" },
     ],
   },
   {
@@ -213,7 +212,7 @@ export function AnalysisTableOfContents({ view }: { view: AnalysisViewId }) {
   if (!definition) return null;
   return (
     <nav aria-label={`${definition.label}の目次`} className="min-w-0 py-1 text-sm">
-      <ol className="flex min-w-0 flex-1 [scrollbar-width:thin] gap-x-2 overflow-x-auto">
+      <ol className="flex min-w-0 flex-wrap gap-x-4">
         <SectionLinks sections={definition.sections} />
       </ol>
     </nav>
@@ -274,13 +273,10 @@ function SectionLinks({
   const location = useLocation();
   const navigation = useSeriesAnalysisNavigation();
   return sections.map((section) => (
-    <li className={cn("shrink-0", origin && "max-w-full")} key={section.id}>
+    <li className="max-w-full" key={section.id}>
       <Link
         id={origin ? `review-link-${origin}-${section.id}` : `analysis-toc-${section.id}`}
-        className={cn(
-          "inline-flex min-h-11 shrink-0 items-center text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action",
-          !origin && "whitespace-nowrap",
-        )}
+        className="inline-flex min-h-11 max-w-full items-center text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
         to={{
           pathname: location.pathname,
           search: section.search ?? location.search,

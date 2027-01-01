@@ -1,9 +1,6 @@
 import { ArrowUpRight, Search } from "lucide-react";
 
-import {
-  focusedMetricLabelClass,
-  focusedMetricRingClass,
-} from "@/features/seriesComparison/charts/chartPresentation";
+import { focusedMetricRingClass } from "@/features/seriesComparison/charts/chartPresentation";
 import {
   playerName,
   formatDateTime,
@@ -17,6 +14,7 @@ import { formatSeriesMatchIndex } from "@/shared/domain/matchLabels";
 import { Button } from "@/shared/ui/actions/Button";
 import { cn } from "@/shared/ui/cn";
 import { FactList } from "@/shared/ui/data/FactList";
+import { DataScrollArea } from "@/shared/ui/data/TableScrollArea";
 import { compactBadgeClass, badgeToneClass } from "@/shared/ui/status/badgeRecipes";
 import { contentText } from "@/shared/ui/typography";
 
@@ -55,15 +53,15 @@ export function MatchDigestStrip({
       {digest.recent.length === 0 ? (
         <p className={cn(contentText.body, "py-3")}>対象試合はありません。</p>
       ) : (
-        <div className="[scrollbar-width:thin] [scrollbar-color:var(--color-border)_transparent] overflow-x-auto pb-1">
-          <div className="flex min-w-max gap-4">
+        <DataScrollArea label={`直近${digest.shownCount}戦の結果`} subject="試合一覧">
+          <div className="flex min-w-max gap-4 p-1">
             {digest.recent.toReversed().map((match) => {
               const focused = focusedItemIds.includes(match.itemId);
               const flags = match.flags.filter((flag) => flagOrder.includes(flag));
               return (
                 <article
                   className={cn(
-                    "w-52 shrink-0 rounded-md border border-border bg-surface p-4",
+                    "flex w-52 shrink-0 flex-col rounded-md border border-border bg-surface p-3",
                     focused && focusedMetricRingClass,
                   )}
                   data-focused-metric={focused ? "true" : undefined}
@@ -81,7 +79,7 @@ export function MatchDigestStrip({
                       </SeriesAnalysisMatchLink>
                       <p className={cn(contentText.compactPrimary, "mt-0.5 break-words")}>
                         {match.winnerMemberId
-                          ? playerName(players, match.winnerMemberId)
+                          ? `優勝 ${playerName(players, match.winnerMemberId)}`
                           : "勝者不明"}
                       </p>
                     </div>
@@ -90,7 +88,6 @@ export function MatchDigestStrip({
                   <p className={cn(contentText.supporting, "mt-1")}>
                     {formatDateTime(match.playedAt)}
                   </p>
-                  {focused ? <p className={cn(focusedMetricLabelClass, "mt-1")}>選択中</p> : null}
                   <div className="mt-2">
                     <FactList
                       ariaLabel={`${formatSeriesMatchIndex(match.matchIndex)}の資産差と銀次`}
@@ -114,7 +111,7 @@ export function MatchDigestStrip({
                       layout="plain"
                     />
                   </div>
-                  <div className="mt-2 flex min-h-6 flex-wrap gap-2">
+                  <div className="mt-2 flex min-h-6 flex-1 flex-wrap content-start gap-2">
                     {flags.length === 0 ? (
                       <span className={contentText.supporting}>該当なし</span>
                     ) : (
@@ -127,10 +124,12 @@ export function MatchDigestStrip({
                   </div>
                   <div className="mt-2">
                     <Button
+                      aria-label={`${formatSeriesMatchIndex(match.matchIndex)}を${focused ? "選択中" : "比較する"}`}
+                      aria-disabled={focused || undefined}
                       icon={<Search aria-hidden="true" />}
                       size="sm"
                       variant={focused ? "secondary" : "quiet"}
-                      onClick={() => onFocusMatch(match.matchId)}
+                      onClick={focused ? undefined : () => onFocusMatch(match.matchId)}
                     >
                       {focused ? "選択中" : "比較する"}
                     </Button>
@@ -139,7 +138,7 @@ export function MatchDigestStrip({
               );
             })}
           </div>
-        </div>
+        </DataScrollArea>
       )}
     </div>
   );

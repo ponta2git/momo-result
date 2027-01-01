@@ -78,6 +78,15 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
   const { matchId } = analysis;
   await page.setViewportSize({ height: 844, width: 390 });
   await openAnalysis(page, analysis);
+  await expect(page.getByRole("button", { name: "第1戦を選択中" })).toBeDisabled();
+  const contents = page.getByRole("navigation", { name: "推移の目次" });
+  await contents.getByRole("link", { name: "順位の推移" }).press("Enter");
+  await expect(page.getByRole("heading", { name: "直近順位と累積推移" })).toBeFocused();
+  const graph = page.getByRole("region", { name: "4人の累積入賞率の推移" });
+  await expect(graph).toHaveAccessibleDescription("グラフは左右にスクロールできます。");
+  await graph.focus();
+  await graph.press("ArrowRight");
+  await expect.poll(() => graph.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
   const recentRankScrollbar = page.getByRole("slider", { name: "直近順位を横スクロール" });
   const recentRankPlayerLinks = page
     .getByRole("table", { name: "直近の試合順位" })

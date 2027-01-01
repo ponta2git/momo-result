@@ -1,4 +1,4 @@
-import { niceCeil, numberTicks } from "@/features/seriesComparison/charts/dataViz/scales";
+import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";
 import { dataVizSeriesPresentation } from "@/shared/seriesAnalysis/seriesPresentation";
 import type { DataVizSeriesIdentity } from "@/shared/seriesAnalysis/seriesPresentation";
 import { contentText } from "@/shared/ui/typography";
@@ -15,23 +15,23 @@ export function DataVizHistogramChart({
   seriesIdentity: DataVizSeriesIdentity[];
 }) {
   const maximum = Math.max(1, ...series.flatMap((item) => item.counts));
-  const countCeil = niceCeil(maximum, 1);
+
   const countsById = new Map(series.map((item) => [item.id, item.counts]));
   return (
-    <figure aria-label={ariaLabel} className="grid gap-2">
-      <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-4">
+    <figure aria-label={ariaLabel} className="grid min-w-0 gap-2">
+      <p className={contentText.supporting}>全員共通の金額帯・目盛り（0〜{maximum}戦）</p>
+      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
         {seriesIdentity.map((identity) => (
           <SingleHistogram
             bins={bins}
             color={dataVizSeriesPresentation(identity.id).color}
-            countCeil={countCeil}
+            maximum={maximum}
             counts={countsById.get(identity.id) ?? []}
             identity={identity}
             key={identity.id}
           />
         ))}
       </div>
-      <p className={contentText.supporting}>4人とも同じ金額帯と件数目盛りで比較しています。</p>
       <DataVizTable
         label={ariaLabel}
         minWidth={seriesIdentity.length > 2 ? "36rem" : "24rem"}
@@ -58,97 +58,65 @@ export function DataVizHistogramChart({
 function SingleHistogram({
   bins,
   color,
-  countCeil,
+  maximum,
   counts,
   identity,
 }: {
   bins: Array<{ id: number; label: string }>;
   color: string;
-  countCeil: number;
+  maximum: number;
   counts: number[];
   identity: DataVizSeriesIdentity;
 }) {
-  const width = 320;
-  const height = 236;
-  const padding = { bottom: 72, left: 92, right: 16, top: 18 };
-  const chartWidth = width - padding.left - padding.right;
-  const chartHeight = height - padding.top - padding.bottom;
-  const binWidth = chartWidth / Math.max(1, bins.length);
-  const barWidth = Math.max(10, binWidth * 0.62);
   return (
-    <div className="w-full max-w-sm min-w-0 rounded-sm border border-border bg-surface p-3">
-      <div className="mb-2 flex min-w-0 items-center gap-2 text-sm font-plain">
+    <div className="grid min-w-0 content-start gap-2">
+      <h4 className="flex min-w-0 items-center gap-2 text-sm font-plain">
         <span
           aria-hidden="true"
-          className="size-2.5 rounded-full"
+          className="size-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: color }}
         />
         <span className="min-w-0 break-words">{identity.label}</span>
-      </div>
-      <div className="overflow-x-auto pb-1">
-        <svg
-          aria-label={`${identity.label}の分布`}
-          className="block w-[320px] max-w-none min-w-[320px] rounded-sm bg-surface"
-          role="img"
-          style={{ aspectRatio: `${width} / ${height}` }}
-          viewBox={`0 0 ${width} ${height}`}
-        >
-          {numberTicks(0, countCeil, 5, 1).map((tick) => {
-            const y = height - padding.bottom - (tick / countCeil) * chartHeight;
-            return (
-              <g key={tick}>
-                <line
-                  stroke="var(--color-border)"
-                  strokeDasharray={tick === 0 ? undefined : "4 4"}
-                  x1={padding.left}
-                  x2={width - padding.right}
-                  y1={y}
-                  y2={y}
-                />
-                <text
-                  fill="var(--color-text-secondary)"
-                  fontSize="12"
-                  textAnchor="end"
-                  x={padding.left - 8}
-                  y={y + 4}
-                >
-                  {tick}
-                </text>
-              </g>
-            );
-          })}
-          {bins.map((bin, binIndex) => {
-            const count = counts[binIndex] ?? 0;
-            const barHeight = (count / countCeil) * chartHeight;
-            const center = padding.left + binIndex * binWidth + binWidth / 2;
-            return (
-              <g key={bin.id}>
-                <rect
-                  fill={color}
-                  height={barHeight}
-                  rx="2"
-                  width={barWidth}
-                  x={center - barWidth / 2}
-                  y={height - padding.bottom - barHeight}
-                >
-                  <title>{`${bin.label}、${count}戦`}</title>
-                </rect>
-                <text
-                  fill="var(--color-text-secondary)"
-                  fontSize="12"
-                  textAnchor="end"
-                  transform={`rotate(-30 ${center} ${height - 48})`}
-                  x={center}
-                  y={height - 48}
-                >
-                  {bin.label}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
+      </h4>
+      <dl
+        aria-label={`${identity.label}の分布`}
+        className="grid items-center gap-x-2 gap-y-1 text-xs tabular-nums"
+        style={{
+          gridTemplateColumns: `minmax(0,1.25fr) minmax(0,1fr) calc(${String(maximum).length}ch + 1em)`,
+        }}
+      >
+        {bins.map((bin, index) => {
+          const count = counts[index];
+          const [from, to] = bin.label.split("〜");
+          return (
+            <div className="col-span-full grid min-h-6 grid-cols-subgrid items-center" key={bin.id}>
+              <dt className="text-text-secondary">
+                {to ? (
+                  <>
+                    <span className="inline-block max-w-full">{from}〜</span>
+                    <span className="inline-block max-w-full">{to}</span>
+                  </>
+                ) : (
+                  bin.label
+                )}
+              </dt>
+              <dd className="col-span-2 grid grid-cols-subgrid items-center">
+                <span aria-hidden="true" className="h-3 rounded-xs bg-surface-subtle">
+                  {count !== undefined && (
+                    <span
+                      className="block h-full rounded-xs"
+                      style={{ backgroundColor: color, width: `${(count / maximum) * 100}%` }}
+                    />
+                  )}
+                </span>
+                <span className="text-right whitespace-nowrap text-text-primary">
+                  {count === undefined ? "—" : `${count}戦`}
+                </span>
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
     </div>
   );
 }
-import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";

@@ -14,7 +14,7 @@ const identities = [1, 2, 3, 4].map((index) => ({
 }));
 
 describe("data visualizations at the analysis display bound", () => {
-  it("lets keyboard users skip plotted links and reads exact scatter values through bounded pages", async () => {
+  it("opens matches from identifiable rows, never overlapping plot points", async () => {
     const user = userEvent.setup();
     const points = Array.from({ length: 53 }, (_, index) => ({
       href: `/matches/match-${index + 1}`,
@@ -41,7 +41,7 @@ describe("data visualizations at the analysis display bound", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { hidden: true })).not.toBeInTheDocument();
     await user.tab();
     const disclosure = screen.getByRole("button", { name: "試合の資産の数値を表で見る" });
     expect(disclosure).toHaveFocus();
@@ -76,6 +76,7 @@ describe("data visualizations at the analysis display bound", () => {
     render(
       <DataVizLineChart
         ariaLabel="累積値"
+        domain={[0, 7]}
         focusItemIds={["first-2"]}
         formatIndex={(index) => `第${index}戦`}
         formatValue={(value) => `${value}回`}
@@ -93,6 +94,9 @@ describe("data visualizations at the analysis display bound", () => {
         yAxisLabel="累積回数"
       />,
     );
+    const plot = screen.getByRole("img", { name: "累積値" });
+    expect(plot).toHaveTextContent("6回");
+    expect(plot).not.toHaveTextContent("8回");
     await user.click(screen.getByRole("button", { name: "累積値の数値を表で見る" }));
     const table = screen.getByRole("table", { name: "累積値の数値" });
     expect(
@@ -116,8 +120,11 @@ describe("data visualizations at the analysis display bound", () => {
             { id: 0, label: "0〜100万円" },
             { id: 1, label: "100〜200万円" },
           ]}
-          series={[{ id: "player-1", counts: [0, 2] }]}
-          seriesIdentity={[identities[0]!]}
+          series={[
+            { id: "player-1", counts: [0, 2] },
+            { id: "player-2", counts: [4] },
+          ]}
+          seriesIdentity={identities.slice(0, 2)}
         />
         <DataVizQuadrantPlot
           ariaLabel="収益と順位"
@@ -139,10 +146,15 @@ describe("data visualizations at the analysis display bound", () => {
         />
       </>,
     );
+    const first = within(screen.getByLabelText("プレーヤー1の分布")).getAllByRole("definition");
+    expect(first[0]).toHaveTextContent("0戦");
+    expect(first[1]).toHaveTextContent("2戦");
+    expect(screen.getByRole("figure", { name: "金額帯" })).toHaveTextContent("0〜4戦");
+    expect(screen.getByLabelText("プレーヤー2の分布")).toHaveTextContent("—");
     await user.click(screen.getByRole("button", { name: "金額帯の数値を表で見る" }));
     const histogram = screen.getByRole("table", { name: "金額帯の数値" });
-    expect(within(histogram).getByRole("row", { name: "0〜100万円 0戦" })).toBeInTheDocument();
-    expect(within(histogram).getByRole("row", { name: "100〜200万円 2戦" })).toBeInTheDocument();
+    expect(within(histogram).getByRole("row", { name: "0〜100万円 0戦 4戦" })).toBeInTheDocument();
+    expect(within(histogram).getByRole("row", { name: "100〜200万円 2戦 —" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "収益と順位の数値を表で見る" }));
     expect(
       within(screen.getByRole("table", { name: "収益と順位の数値" })).getByRole("row", {

@@ -1,7 +1,8 @@
+import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";
 import {
+  axisTicks,
   finiteNumber,
   niceCeil,
-  numberTicks,
 } from "@/features/seriesComparison/charts/dataViz/scales";
 import { useChartWidth } from "@/features/seriesComparison/charts/dataViz/useChartWidth";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@/shared/seriesAnalysis/seriesPresentation";
 import type { DataVizSeriesIdentity } from "@/shared/seriesAnalysis/seriesPresentation";
 import { LinkButton } from "@/shared/ui/actions/LinkButton";
+import { DataScrollArea } from "@/shared/ui/data/TableScrollArea";
 import { contentText } from "@/shared/ui/typography";
 
 export type DataVizScatterPoint = {
@@ -73,8 +75,8 @@ export function DataVizScatterPlot({
   const y = (value: number) => padding.top + (1 - (value - minY) / ySpan) * chartHeight;
 
   return (
-    <figure className="grid max-w-full min-w-0 gap-2">
-      <div className="max-w-full min-w-0 overflow-x-auto pb-1" ref={containerRef}>
+    <figure className="grid max-w-full min-w-0 gap-2" ref={containerRef}>
+      <DataScrollArea label={ariaLabel} subject="グラフ">
         <svg
           aria-label={ariaLabel}
           className="block max-w-none rounded-sm bg-surface"
@@ -97,7 +99,7 @@ export function DataVizScatterPlot({
             y1={padding.top}
             y2={height - padding.bottom}
           />
-          {numberTicks(minX, maxX, 5, xMinimumStep).map((tick) => (
+          {axisTicks(minX, maxX, xMinimumStep).map((tick) => (
             <g key={`x-${tick}`}>
               <line
                 stroke="var(--color-border)"
@@ -118,7 +120,7 @@ export function DataVizScatterPlot({
               </text>
             </g>
           ))}
-          {numberTicks(minY, maxY, 5, yMinimumStep).map((tick) => (
+          {axisTicks(minY, maxY, yMinimumStep).map((tick) => (
             <g key={`y-${tick}`}>
               <line
                 stroke="var(--color-border)"
@@ -141,8 +143,9 @@ export function DataVizScatterPlot({
           ))}
           {plotted.map((point) => {
             const focused = focusItemIdSet.has(point.itemId);
-            const mark = (
+            return (
               <DataVizPointMark
+                key={point.itemId}
                 cx={x(point.x)}
                 cy={y(point.y)}
                 opacity={focused ? 1 : focusItemIds.length > 0 ? 0.48 : 0.78}
@@ -153,27 +156,6 @@ export function DataVizScatterPlot({
               >
                 <title>{`${point.label}${focused ? "、この試合" : ""}、${xAxisLabel}${formatX(point.x)}、${yAxisLabel}${formatY(point.y)}`}</title>
               </DataVizPointMark>
-            );
-            return point.href ? (
-              <a
-                aria-hidden="true"
-                aria-label={`${point.label}の試合結果を見る`}
-                className="min-h-11 min-w-11"
-                href={point.href}
-                key={point.itemId}
-                tabIndex={-1}
-              >
-                <circle
-                  aria-hidden="true"
-                  cx={x(point.x)}
-                  cy={y(point.y)}
-                  fill="transparent"
-                  r="22"
-                />
-                {mark}
-              </a>
-            ) : (
-              <g key={point.itemId}>{mark}</g>
             );
           })}
           <text
@@ -196,9 +178,10 @@ export function DataVizScatterPlot({
             {yAxisLabel}
           </text>
         </svg>
-      </div>
+      </DataScrollArea>
       <p className={contentText.supporting}>
-        1点は1人が1試合で残した値です。選択中の試合は、ほかの点と異なる輪郭で示します。
+        1点は1人の1試合分です。選択中の試合は、ほかの点と異なる輪郭で示します。
+        {points.some((point) => point.href) && "試合結果は「数値を表で見る」から開けます。"}
       </p>
       <DataVizLegend series={seriesIdentity} />
       <DataVizTable
@@ -260,4 +243,3 @@ export function DataVizScatterPlot({
     </figure>
   );
 }
-import { DataVizTable } from "@/features/seriesComparison/charts/dataViz/DataVizTable";

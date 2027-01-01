@@ -87,6 +87,15 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
   private def save(app: TestHttpApp, body: Json, key: String): IO[Json] =
     app.expectOk[Json](writePost(path, body, actor, Some(key)))
 
+  private def preview(app: TestHttpApp, title: Title, reader: String): IO[Json] =
+    app.expectOk[Json](readGet(
+      Uri.unsafeFromString("/api/analytics/series-comparison/v2/insight-reservation")
+        .withQueryParam("gameTitleId", title.id.toString)
+        .withQueryParam("seasonMasterId", s"season-${title.legacy}")
+        .withQueryParam("mapMasterId", s"map-${title.legacy}"),
+      reader
+    ))
+
   test(
     "only the confirmed OCR title is reserved, even with coalesced jobs and another affected title"
   ):
@@ -113,13 +122,7 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
           writePost(path, first.mapObject(_.remove("reserveInsight")), actor, Some(key)),
           Status.Conflict
         )
-        reservation <- app.expectOk[Json](readGet(
-          Uri.unsafeFromString("/api/analytics/series-comparison/v2/insight-reservation")
-            .withQueryParam("gameTitleId", title.id.toString)
-            .withQueryParam("seasonMasterId", s"season-${title.legacy}")
-            .withQueryParam("mapMasterId", s"map-${title.legacy}"),
-          actor
-        ))
+        reservation <- preview(app, title, actor)
         _ = assertEquals(jsonField[Boolean](reservation, "pendingReservation"), migrated)
         _ = assertEquals(jsonField[Boolean](reservation, "generating"), false)
         next <- draft(title, 3, true)
@@ -161,6 +164,38 @@ final class PostgresMatchInsightReservationSpec extends IntegrationSuite with Ht
             )
         else IO.unit
       yield ()
+    }
+
+  test("only an enabled OCR sponsor promises coverage in both preview and confirmation"):
+    httpAppResource("ocr-reservation-sponsor").use { app =>
+      def login(enabled: Boolean): IO[Unit] =
+        sql"UPDATE momo_login_accounts SET login_enabled=$enabled WHERE legacy_id=$actor"
+          .update.run.transact(transactor).void
+      def confirm(title: Title, number: Int, reserve: Boolean): IO[Json] =
+        draft(title, number, true).flatMap { body =>
+          val payload = body.mapObject(_.add("reserveInsight", Json.fromBoolean(reserve)))
+          app.expectOk[Json](writePost(path, payload, Some(fresh)))
+        }
+      (for
+        (title, migrated) <- setup
+        _ = assume(migrated, "Requires the momo-db insight ledger migrations")
+        first <- draft(title, 1, true)
+        _ <- save(app, first, fresh)
+        _ <- login(false)
+        missing <- preview(app, title, DefaultAccountId)
+        optedOut <- confirm(title, 2, reserve = false)
+        replacement <- confirm(title, 3, reserve = true)
+        pending <- preview(app, title, DefaultAccountId)
+        _ <- sql"""UPDATE series_insight_controls SET ocr_enabled=false
+          WHERE game_title_id=${title.id}""".update.run.transact(transactor)
+        included <- confirm(title, 4, reserve = false)
+      yield
+        assertEquals(jsonField[Boolean](missing, "pendingReservation"), false)
+        assertEquals(optedOut.hcursor.downField("insightReservation").focus, None)
+        assertEquals(jsonField[String](replacement, "insightReservation"), "reserved")
+        assertEquals(jsonField[Boolean](pending, "pendingReservation"), true)
+        assertEquals(jsonField[String](included, "insightReservation"), "included")
+      ).guarantee(login(true))
     }
 
   test("a pending reservation from the previous generator does not promise OCR coverage"):

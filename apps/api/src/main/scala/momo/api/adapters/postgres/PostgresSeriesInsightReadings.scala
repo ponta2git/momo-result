@@ -193,10 +193,10 @@ private[postgres] object PostgresSeriesInsightReadings:
         WHERE i.legacy_id = ${artifact.artifactId} AND i.legacy_game_title_id = ${artifact.gameTitleId.value}
       )
       SELECT m.legacy_id,
-        EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
+        EXISTS (SELECT 1 FROM ${PostgresInsightRequests.eligible} q WHERE q.game_title_id = s.game_title_id
           AND q.status = 'waiting'),
-        s.readable AND EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
-          AND q.status = 'ready' AND q.artifact_id = s.current_artifact_id),
+        s.readable AND EXISTS (SELECT 1 FROM ${PostgresInsightRequests.eligible} q
+          WHERE q.game_title_id = s.game_title_id AND q.status = 'ready' AND q.artifact_id = s.current_artifact_id),
         -- Pre-batch failures have no configuration key. Ignore failures before
         -- the last generator change, without discarding them on ordinary pauses.
         s.readable AND EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id

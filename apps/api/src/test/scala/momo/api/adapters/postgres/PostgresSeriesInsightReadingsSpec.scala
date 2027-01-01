@@ -18,6 +18,7 @@ import org.typelevel.doobie.postgres.implicits.*
 import momo.api.bootstrap.ApiApp
 import momo.api.config.AppConfig
 import momo.api.domain.SeriesInsight.{Configure, Request}
+import momo.api.domain.ids.AccountId
 import momo.api.http.HttpAppTestFixtures
 import momo.api.http.HttpAssertions.{expectOk, expectStatus}
 import momo.api.testing.AppErrorAssertions.assertRight
@@ -70,7 +71,9 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       admin
     ).transact(transactor).map(assertRight).void
 
-  private def request(rebuild: Boolean): IO[String] =
+  private def request(rebuild: Boolean): IO[String] = request(rebuild, admin)
+
+  private def request(rebuild: Boolean, actor: AccountId): IO[String] =
     PostgresSeriesInsightAdminOps.overview(title).transact(transactor).map(assertRight).flatMap {
       view =>
         val estimate = if rebuild then view.rebuild else view.fill
@@ -82,7 +85,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           estimate.maxMicros,
           rebuild
         )
-        PostgresSeriesInsightAdminOps.request(command, admin, UUID.randomUUID().toString)
+        PostgresSeriesInsightAdminOps.request(command, actor, UUID.randomUUID().toString)
           .transact(transactor).map(result => assertRight(result).requestId)
     }
 
@@ -202,6 +205,54 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           assert(!view.controls.dispatchEnabled)
           assertEquals(current.hcursor.downField("current").focus, Some(Json.Null))
           assertEquals(pending.hcursor.downField("previous").focus, Some(Json.Null))
+      }
+    }
+
+  List(true -> "reserved", false -> "generating").foreach { (updating, status) =>
+    test(s"a $status request needs an eligible sponsor even when intake is paused"):
+      withLedger {
+        httpAppResource("insight-sponsor").use { app =>
+          for
+            _ <- seedSeason *> configure
+            _ <- sql"""UPDATE series_analysis_title_states SET pending_work=$updating
+              WHERE current_artifact_id=$publication""".update.run.transact(transactor)
+            _ <- request(false, operator)
+            eligible <- readPlayers(app, path(publication))
+            _ <- sql"""UPDATE momo_login_accounts SET role='user'
+              WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+            demoted <- readPlayers(app, path(publication))
+            _ <- sql"""UPDATE momo_login_accounts SET role='operator',login_enabled=false
+              WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+            disabled <- readPlayers(app, path(publication))
+            _ <- sql"""UPDATE momo_login_accounts SET login_enabled=true
+              WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+            _ <- request(false)
+            _ <- sql"""UPDATE momo_login_accounts SET login_enabled=false
+              WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+            _ <- sql"UPDATE series_insight_controls SET manual_enabled=false".update.run.transact(
+              transactor
+            )
+            covered <- readPlayers(app, path(publication))
+          yield
+            assertWithheld(eligible, status)
+            assertWithheld(demoted, "not_generated")
+            assertWithheld(disabled, "not_generated")
+            assertWithheld(covered, status)
+        }
+      }
+  }
+
+  test("disabling a sponsor leaves their published answer available"):
+    withLedger {
+      httpAppResource("insight-published").use { app =>
+        for
+          _ <- seedSeason *> configure
+          _ <- request(false, operator).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal))
+          before <- first(app, publication, "ready")
+          _ <- sql"""UPDATE momo_login_accounts SET login_enabled=false
+            WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+          after <- first(app, publication, "ready")
+        yield assertEquals(after, before)
       }
     }
 

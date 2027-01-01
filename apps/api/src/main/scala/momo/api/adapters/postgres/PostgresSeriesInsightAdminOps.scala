@@ -21,6 +21,9 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   private type Result[A] = EitherT[ConnectionIO, AppError, A]
   private final case class Title(id: UUID, supported: Boolean)
 
+  // Match the Worker's gate before taking a title lock and retiring pending requests.
+  private val writerGate = sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
+
   private def available: Result[Unit] =
     EitherT(PostgresInsightSchema.available.map(ok =>
       Either.cond(
@@ -96,12 +99,7 @@ private[postgres] object PostgresSeriesInsightAdminOps:
   def configure(command: Configure, actor: AccountId)(using PostgresIdentities)
       : ConnectionIO[Either[AppError, Controls]] =
     (for
-      // Match the Worker writer gate before locking the title. A running batch
-      // may still be committing when the administrator asks us to stop it.
-      _ <- EitherT.liftF(
-        sql"SELECT pg_advisory_xact_lock(19790514, 2)".query[Unit].unique
-          .whenA(!command.dispatchEnabled || command.confirmUpgrade)
-      )
+      _ <- EitherT.liftF(writerGate.whenA(!command.dispatchEnabled || command.confirmUpgrade))
       account <- administrator(actor, lock = true)
       title <- lockTitle(command.gameTitleId)
       current <- EitherT.liftF(PostgresSeriesInsightOverview.controls(title))
@@ -235,9 +233,12 @@ private[postgres] object PostgresSeriesInsightAdminOps:
           )
         case None =>
           for
+            _ <- EitherT.liftF(writerGate)
             title <- lockTitle(command.gameTitleId)
+            _ <- EitherT.liftF(PostgresInsightRequests.lockSponsors(title))
             view <- EitherT.liftF(PostgresSeriesInsightOverview.read(title, supported = true))
             _ <- EitherT.fromEither[ConnectionIO](view.overview.validate(command))
+            _ <- EitherT.liftF(PostgresInsightRequests.cancelRevoked(title))
             saved <- EitherT.liftF(saveRequest(title, account, keyHash, hash, command, view))
           yield saved
     yield receipt).value

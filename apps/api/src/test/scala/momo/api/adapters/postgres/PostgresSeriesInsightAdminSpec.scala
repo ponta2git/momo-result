@@ -719,6 +719,68 @@ final class PostgresSeriesInsightAdminSpec extends PostgresSeriesInsightAdminFix
       """.update.run.transact(transactor) *> republish
     }
 
+  test("a replacement rebuild retires a disabled sponsor only after validating the new quote"):
+    withLedger {
+      def login(enabled: Boolean) =
+        sql"""UPDATE momo_login_accounts SET login_enabled=$enabled
+          WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+      for
+        _ <- ready
+        _ <- sql"""UPDATE series_analysis_title_states SET pending_work=true
+          WHERE current_artifact_id=$publication""".update.run.transact(transactor)
+        initial <- overview
+        old <- request(rebuild(initial), operator, "a" * 64).map(assertRight)
+        _ <- login(false)
+        available <- overview
+        command = rebuild(available)
+        rejected <- request(command.copy(confirmedTargets = 0), admin, "b" * 64)
+        unchanged <- sql"""SELECT status FROM series_insight_requests
+          WHERE id=${old.requestId}::uuid""".query[String].unique.transact(transactor)
+        replacement <- request(command, admin, "c" * 64).map(assertRight)
+        _ <- login(true)
+        replay <- request(rebuild(initial), operator, "a" * 64).map(assertRight)
+        restored <- overview
+        history <- sql"""SELECT r.status, e.code FROM series_insight_requests r
+          JOIN series_insight_events e ON e.request_id=r.id AND e.code=r.reason_code
+          WHERE r.id=${old.requestId}::uuid""".query[(String, String)].to[List].transact(transactor)
+      yield
+        assertEquals(available.pendingRequests, 0)
+        assert(!available.rebuildPending)
+        assertEquals(available.latestRequestStatus, None)
+        assertEquals(rejected.left.map(_.code), Left("CONFLICT"))
+        assertEquals(unchanged, "waiting")
+        assertEquals(replacement.status, "waiting")
+        assertEquals(replay, old)
+        assertEquals(restored.pendingRequests, 1)
+        assert(restored.rebuildPending)
+        assertEquals(history, List(("cancelled", "permission_revoked")))
+    }
+
+  test("a concurrent restoration of a ready fill sponsor blocks a conflicting rebuild"):
+    withLedger {
+      for
+        initial <- ready
+        _ <- request(fill(initial), operator, "a" * 64).map(assertRight)
+        _ <- sql"""UPDATE momo_login_accounts SET role='user'
+          WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
+        available <- overview
+        result <- commitWhileBlocked(
+          xa => sql"""UPDATE momo_login_accounts SET role='operator'
+            WHERE legacy_id=${operator.value}""".update.run.transact(xa),
+          request(rebuild(available), admin, "b" * 64)
+        )
+        restored <- overview
+        requests <- sql"SELECT operation,status FROM series_insight_requests"
+          .query[(String, String)].to[List].transact(transactor)
+      yield
+        assertEquals(available.pendingRequests, 0)
+        assertEquals(available.latestRequestStatus, None)
+        assertEquals(result._2.left.map(_.code), Left("CONFLICT"))
+        assertEquals(restored.pendingRequests, 1)
+        assertEquals(restored.latestRequestStatus, Some("ready"))
+        assertEquals(requests, List(("fill", "ready")))
+    }
+
   test("a rebuild waiting for normal analysis never binds to the previous success"):
     withLedger {
       for

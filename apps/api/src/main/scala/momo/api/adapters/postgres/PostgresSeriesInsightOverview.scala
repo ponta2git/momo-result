@@ -161,6 +161,8 @@ private[postgres] object PostgresSeriesInsightOverview:
         JOIN series_insight_batches b ON b.id = a.batch_id
         WHERE r.artifact_id = $artifact AND a.status = 'succeeded'
           AND b.config_key = $config AND a.binding = t.binding
+      ), pending AS (
+        SELECT id, operation FROM ${PostgresInsightRequests.eligible} q WHERE q.game_title_id = $title
       )
       SELECT
         (SELECT count(*)::int FROM reusable),
@@ -177,13 +179,14 @@ private[postgres] object PostgresSeriesInsightOverview:
             AND mode = 'rebuild' AND status IN ('preparing','running')),
         -- Show the operation doing the work, not an intake record it already covers.
         (SELECT status FROM series_insight_requests WHERE game_title_id = $title
+          AND (status NOT IN ('waiting','ready') OR id IN (SELECT id FROM pending))
           AND NOT (status = 'cancelled' AND (
             (operation = 'ocr' AND reason_code = 'covered_by_rebuild') OR
             (operation = 'fill' AND reason_code = 'covered_by_fill')))
           ORDER BY created_at DESC, id DESC LIMIT 1),
         (SELECT id FROM series_insight_requests WHERE game_title_id = $title
           AND operation = 'rebuild' ORDER BY created_at DESC, id DESC LIMIT 1)
-      FROM series_insight_requests WHERE game_title_id = $title AND status IN ('waiting','ready')
+      FROM pending
     """.query[Activity].unique
 
   // On rollover the new month's balance covers only unsent work. A refusal before admission

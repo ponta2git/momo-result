@@ -125,7 +125,7 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
       SELECT id, $generation FROM game_titles WHERE legacy_id = ${title.value}
       ON CONFLICT (game_title_id) DO UPDATE SET generation = EXCLUDED.generation
     """.update.run *> overallReview.flatMap((bytes, depth) =>
-      publish(id, bytes, depth, generation, root)
+      publish(id, bytes, depth, generation, root, "overall")
     )).transact(transactor).as(id)
 
   protected def useConfig(key: String): IO[Unit] =
@@ -148,14 +148,19 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
   private val digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
 
   private def publish(id: UUID): ConnectionIO[Unit] =
-    overallReview.flatMap((bytes, depth) => publish(id, bytes, depth, 0L, digest))
+    overallReview.flatMap((bytes, depth) => publish(id, bytes, depth, 0L, digest, "overall"))
+
+  protected def publishReview(scope: String, bytes: Array[Byte], depth: Int): ConnectionIO[UUID] =
+    val id = UUID.randomUUID()
+    publish(id, bytes, depth, 0L, digest, scope).as(id)
 
   private def publish(
       id: UUID,
       review: Array[Byte],
       depth: Int,
       generation: Long,
-      root: String
+      root: String,
+      reviewScope: String
   ): ConnectionIO[Unit] =
     val reviewSize = review.length
     val reviewChecksum = "sha256:" + momo.api.util.Sha256.hex(review)
@@ -190,11 +195,11 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         (artifact_id, scope_key, scope_kind, season_master_id, map_master_id, payload, encoded_bytes,
          decoded_bytes, item_count, nesting_depth, checksum)
       SELECT $artifact, key, kind, season, map_key,
-        CASE WHEN key = 'overall' THEN $review ELSE $payload END,
-        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
-        CASE WHEN key = 'overall' THEN $reviewSize ELSE 2 END,
-        4, CASE WHEN key = 'overall' THEN $depth ELSE 1 END,
-        CASE WHEN key = 'overall' THEN $reviewChecksum ELSE $digest END
+        CASE WHEN key = $reviewScope THEN $review ELSE $payload END,
+        CASE WHEN key = $reviewScope THEN $reviewSize ELSE 2 END,
+        CASE WHEN key = $reviewScope THEN $reviewSize ELSE 2 END,
+        4, CASE WHEN key = $reviewScope THEN $depth ELSE 1 END,
+        CASE WHEN key = $reviewScope THEN $reviewChecksum ELSE $digest END
       FROM $scopes
     """.update.run *>
       sql"""

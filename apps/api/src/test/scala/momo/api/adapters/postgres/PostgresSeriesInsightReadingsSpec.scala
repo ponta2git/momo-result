@@ -8,9 +8,9 @@ import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import io.circe.Json
 import io.circe.parser.parse
-import org.http4s.Status
 import org.http4s.circe.*
 import org.http4s.implicits.*
+import org.http4s.{Status, Uri}
 import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
@@ -40,6 +40,9 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
   )
 
   override protected def overallReview: ConnectionIO[(Array[Byte], Int)] =
+    reviewBytes(None)
+
+  private def reviewBytes(mapId: Option[String]): ConnectionIO[(Array[Byte], Int)] =
     val source = Files.readString(
       repositoryFile("docs/schemas/fixtures/series-analysis/review-payload-v8.json")
     )
@@ -47,14 +50,18 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
     val player = doc.hcursor.downField("playbookByPlayer").downArray.focus.get.noSpaces
     for
       members <- sql"SELECT legacy_id FROM members ORDER BY legacy_id".query[String].to[List]
-      count <- sql"SELECT count(*)::int FROM matches".query[Int].unique
+      count <-
+        sql"""SELECT count(*)::int FROM matches m JOIN map_masters p ON p.id = m.map_master_id
+        WHERE p.legacy_id = coalesce($mapId, p.legacy_id)""".query[Int].unique
     yield
       val players = members.map(id =>
         parse(player.replace("member-1", id)).fold(error => fail(error.message), identity)
       )
+      val scope = mapId.fold(Json.obj("kind" -> Json.fromString("overall")))(id =>
+        Json.obj("kind" -> Json.fromString("map"), "mapMasterId" -> Json.fromString(id))
+      ).mapObject(_.add("matchCount", Json.fromInt(count)))
       val json =
-        doc.hcursor.downField("scope").downField("matchCount").set(Json.fromInt(count)).top.get
-          .mapObject(_.add("playbookByPlayer", Json.fromValues(players)))
+        doc.mapObject(_.add("scope", scope).add("playbookByPlayer", Json.fromValues(players)))
       (json.noSpaces.getBytes(StandardCharsets.UTF_8), depth(json))
 
   private def configure: IO[Unit] =
@@ -79,12 +86,12 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
           .transact(transactor).map(result => assertRight(result).requestId)
     }
 
-  private def succeed(id: String, body: Json): IO[Unit] = succeed(id, body, 0)
+  private def succeed(id: String, body: Json): IO[Unit] = succeed(id, body, 0, "overall")
 
-  private def succeed(id: String, body: Json, memberOffset: Int): IO[Unit] =
+  private def succeed(id: String, body: Json, memberOffset: Int, scope: String): IO[Unit] =
     recordAttemptTx(
       id,
-      "overall",
+      scope,
       None,
       body.noSpaces.replace("cited", "insight-match-1"),
       memberOffset
@@ -98,7 +105,7 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
 
   private def addGame: IO[UUID] = publishGame(publication, 5)
 
-  private def publishGame(after: UUID, number: Int): IO[UUID] =
+  private def insertGame(number: Int, template: String): ConnectionIO[Unit] =
     val matchId = number.toString.padTo(128, 'a')
     (sql"""
       INSERT INTO matches(
@@ -107,29 +114,37 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       )
       SELECT gen_random_uuid(),$matchId,held_event_id,legacy_held_event_id,$number,game_title_id,
         layout_family,season_master_id,map_master_id,owner_member_id,created_by_account_id,played_at + $number * interval '1 hour'
-      FROM matches WHERE legacy_id = 'insight-match-1'
+      FROM matches WHERE legacy_id = $template
     """.update.run *>
       sql"""
       INSERT INTO match_players(match_id,member_id,play_order,rank,total_assets_man_yen,revenue_man_yen)
       SELECT n.id, p.member_id,p.play_order,p.rank,p.total_assets_man_yen,p.revenue_man_yen
       FROM match_players p JOIN matches o ON o.id = p.match_id CROSS JOIN matches n
-      WHERE o.legacy_id = 'insight-match-1' AND n.legacy_id = $matchId
-    """.update.run *>
+      WHERE o.legacy_id = $template AND n.legacy_id = $matchId
+    """.update.run).void
+
+  private def publishGame(after: UUID, number: Int): IO[UUID] =
+    (insertGame(number, "insight-match-1") *>
       sql"""
       UPDATE series_analysis_title_states SET input_revision = input_revision + 1 WHERE current_artifact_id = $after
     """.update.run).transact(transactor) *> republish *>
       sql"SELECT current_artifact_id FROM series_analysis_title_states WHERE previous_artifact_id = $after"
         .query[UUID].unique.transact(transactor)
 
-  private def first(app: TestHttpApp, id: UUID, state: String): IO[Json] =
-    app.expectOk[Json](readGet(path(id), user.value)).map { response =>
+  private def readPlayers(app: TestHttpApp, target: Uri): IO[List[Json]] =
+    app.expectOk[Json](readGet(target, user.value)).map { response =>
       val players =
         response.hcursor.get[List[Json]]("players").fold(error => fail(error.message), identity)
       assertEquals(players.length, 4)
-      assertEquals(players.head.hcursor.get[String]("status"), Right(state))
       assert(!response.noSpaces.contains("playbookByPlayer"))
       assert(!response.noSpaces.contains("opponentComparisons"))
       assert(!response.noSpaces.contains("attempt"))
+      players
+    }
+
+  private def first(app: TestHttpApp, id: UUID, state: String): IO[Json] =
+    readPlayers(app, path(id)).map { players =>
+      assertEquals(players.head.hcursor.get[String]("status"), Right(state))
       players.head
     }
 
@@ -259,17 +274,16 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         for
           _ <- setup
           fifth <- addGame
-          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal, 1))
+          _ <-
+            request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.proposal, 1, "overall"))
           sixth <- publishGame(fifth, 6)
           _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold))
           seventh <- publishGame(sixth, 7)
           latest <- publishGame(seventh, 8)
           _ <- app.expectStatus(readGet(path(sixth), user.value), Status.Gone)
           before <- overview
-          response <- app.expectOk[Json](readGet(path(latest), user.value))
+          players <- readPlayers(app, path(latest))
           after <- overview
-          players =
-            response.hcursor.get[List[Json]]("players").fold(error => fail(error.message), identity)
           old = players.map(_.hcursor.downField("previous"))
           _ <-
             sql"UPDATE matches SET analysis_revision = analysis_revision + 1 WHERE legacy_id = 'insight-match-2'"
@@ -370,6 +384,71 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         yield assertEquals(player.hcursor.downField("previous").focus, Some(Json.Null))
       }
     }
+
+  private def matchChange(change: ConnectionIO[Unit]): IO[Unit] =
+    (change *> PostgresSeriesAnalysisMutationOps.enqueueMatchMutation(List(title))).transact(
+      transactor
+    )
+
+  private def assertWithheld(players: List[Json], state: String): Unit =
+    players.foreach { player =>
+      assertEquals(player.hcursor.get[String]("status"), Right(state))
+      assertEquals(player.hcursor.downField("current").focus, Some(Json.Null))
+      assertEquals(player.hcursor.downField("previous").focus, Some(Json.Null))
+    }
+
+  test("pending additions keep both saved generations until a separate achievement mutation"):
+    withLedger {
+      httpAppResource("insight-unpublished").use { app =>
+        for
+          _ <- setup
+          active <- addGame
+          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold, 1, "overall"))
+          published <- readPlayers(app, path(active))
+          _ <- matchChange(insertGame(6, "insight-match-1"))
+          _ <- matchChange(insertGame(7, "insight-match-3"))
+          added <- readPlayers(app, path(active))
+          _ <- PostgresSeriesAnalysisMutationOps.enqueueAchievementMutation(
+            List(title)
+          ).transact(transactor)
+          changed <- readPlayers(app, path(active))
+          _ <- request(false)
+          reserved <- readPlayers(app, path(active))
+        yield
+          assert(published.head.hcursor.downField("previous").focus.exists(!_.isNull))
+          assert(published(1).hcursor.downField("current").focus.exists(!_.isNull))
+          assertEquals(added, published)
+          assertWithheld(changed, "not_generated")
+          assertWithheld(reserved, "reserved")
+      }
+    }
+
+  List(
+    "correction" -> sql"""UPDATE matches SET analysis_revision = analysis_revision + 1
+      WHERE legacy_id = 'insight-match-3'""".update.run.void,
+    "deletion" -> sql"DELETE FROM matches WHERE legacy_id = 'insight-match-3'".update.run.void
+  ).foreach { (mutation, change) =>
+    test(s"a pending $mutation on another map invalidates the reading before republication"):
+      withLedger {
+        httpAppResource("insight-map").use { app =>
+          for
+            _ <- seedSeason *> configure
+            east <- reviewBytes(Some("east")).flatMap((bytes, depth) =>
+              publishReview("map:east", bytes, depth)
+            ).transact(transactor)
+            target = path(east).withQueryParam("mapMasterId", "east")
+            _ <-
+              request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold, 0, "map:east"))
+            _ <- matchChange(insertGame(5, "insight-match-3"))
+            added <- readPlayers(app, target)
+            _ <- matchChange(change)
+            changed <- readPlayers(app, target)
+          yield
+            assert(added.head.hcursor.downField("current").focus.exists(!_.isNull))
+            assertWithheld(changed, "not_generated")
+        }
+      }
+  }
 
   test("failure before funding still offers the prior proposal until the retry succeeds"):
     withLedger {

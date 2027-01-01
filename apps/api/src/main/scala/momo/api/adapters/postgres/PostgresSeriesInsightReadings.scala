@@ -4,9 +4,9 @@ import java.time.Instant
 
 import cats.syntax.all.*
 import io.circe.Json
-import org.typelevel.doobie.ConnectionIO
 import org.typelevel.doobie.implicits.*
 import org.typelevel.doobie.postgres.implicits.*
+import org.typelevel.doobie.{ConnectionIO, Fragment}
 
 import momo.api.adapters.postgres.PostgresInsightSchema.ConfigKey
 import momo.api.adapters.postgres.PostgresSeriesAnalysisReviewProjection.{
@@ -143,6 +143,35 @@ private[postgres] object PostgresSeriesInsightReadings:
         }
     }
 
+  // A newer input can already invalidate the last publication while analysis is queued,
+  // running or failed. As in the worker's material/publication.sql, only new unedited
+  // matches may account for the gap. Check the title, including other maps and seasons.
+  private def inputsCompatible(artifact: SeriesAnalysisArtifactRef): Fragment =
+    val revision = artifact.inputRevision
+    fr"""
+      CASE
+        WHEN s.input_revision = $revision THEN true
+        WHEN s.input_revision > $revision THEN
+          (SELECT count(DISTINCT j.input_revision) FROM series_analysis_job_requests j
+           WHERE j.game_title_id = s.game_title_id AND j.trigger = 'match_mutation'
+             AND j.input_revision > $revision AND j.input_revision <= s.input_revision)
+            = s.input_revision - $revision
+          AND EXISTS (
+            SELECT 1 FROM series_analysis_scope_aggregate_artifacts x
+            JOIN matches m ON m.game_title_id = s.game_title_id
+            LEFT JOIN series_analysis_match_context_artifacts c
+              ON c.artifact_id = x.artifact_id AND c.scope_key = x.scope_key AND c.match_id = m.legacy_id
+            WHERE x.artifact_id = i.legacy_id AND x.scope_key = 'overall'
+              AND x.item_count > 0 AND x.item_count % $Players = 0
+            GROUP BY x.item_count
+            HAVING count(*) FILTER (WHERE c.source_match_revision = m.analysis_revision) = x.item_count / $Players
+               AND count(*) FILTER (WHERE c.match_id IS NULL AND m.analysis_revision = 0) = s.input_revision - $revision
+               AND count(*) = x.item_count / $Players + (s.input_revision - $revision)
+          )
+        ELSE false
+      END
+    """
+
   private def players(
       artifact: SeriesAnalysisArtifactRef,
       scope: SeriesAnalysisScope,
@@ -151,15 +180,26 @@ private[postgres] object PostgresSeriesInsightReadings:
       : ConnectionIO[List[Player]] =
     // Select one success before validating it. Never skip a newer hold or an unreadable
     // answer to resurface a superseded proposal. Rebuilds keep their last saved success.
+    // Materialize the compatibility check once for all four members. A waiting
+    // request belongs to the next publication, so it survives withdrawal of this one.
     sql"""
+      WITH title AS MATERIALIZED (
+        SELECT s.game_title_id, s.current_artifact_id, i.legacy_id, i.legacy_game_title_id,
+          ${inputsCompatible(artifact)} AS readable
+        FROM series_analysis_artifact_identities i
+        JOIN series_analysis_title_states s ON (s.current_artifact_id,s.game_title_id) = (i.id,i.game_title_id)
+        JOIN series_insight_controls c ON c.game_title_id = i.game_title_id
+          AND c.reading_enabled AND c.config_key = $ConfigKey
+        WHERE i.legacy_id = ${artifact.artifactId} AND i.legacy_game_title_id = ${artifact.gameTitleId.value}
+      )
       SELECT m.legacy_id,
         EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
           AND q.status = 'waiting'),
-        EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
+        s.readable AND EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
           AND q.status = 'ready' AND q.artifact_id = s.current_artifact_id),
         -- Pre-batch failures have no configuration key. Ignore failures before
         -- the last generator change, without discarding them on ordinary pauses.
-        EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
+        s.readable AND EXISTS (SELECT 1 FROM series_insight_requests q WHERE q.game_title_id = s.game_title_id
           AND q.artifact_id = s.current_artifact_id AND q.status IN ('failed','reconfirm')
           AND NOT EXISTS (SELECT 1 FROM series_insight_events e WHERE e.game_title_id = q.game_title_id
             AND e.code = 'configuration_changed' AND e.request_id IS NULL AND e.occurred_at >= q.updated_at)
@@ -168,16 +208,13 @@ private[postgres] object PostgresSeriesInsightReadings:
         CASE WHEN last_read.attempt IS NULL THEN NULL
           WHEN octet_length(last_read.reading::text) <= $maxBytes
           THEN convert_to(last_read.reading::text,'UTF8') ELSE ''::bytea END
-      FROM series_analysis_artifact_identities i
-      JOIN series_analysis_title_states s ON (s.current_artifact_id,s.game_title_id) = (i.id,i.game_title_id)
-      JOIN series_insight_controls c ON c.game_title_id = i.game_title_id
-        AND c.reading_enabled AND c.config_key = $ConfigKey
-      JOIN series_analysis_outlook_reference_artifacts ref ON ref.artifact_id = i.legacy_id
+      FROM title s
+      JOIN series_analysis_outlook_reference_artifacts ref ON ref.artifact_id = s.legacy_id
         AND ref.scope_key = 'overall'
       JOIN members m ON m.legacy_id = ref.member_id
       LEFT JOIN LATERAL (
         SELECT id, status, finished_at FROM series_insight_batches
-        WHERE game_title_id = s.game_title_id AND artifact_id = s.current_artifact_id
+        WHERE s.readable AND game_title_id = s.game_title_id AND artifact_id = s.current_artifact_id
           AND config_key = $ConfigKey
         ORDER BY (status IN ('running','preparing')) DESC, created_at DESC, id DESC LIMIT 1
       ) b ON true
@@ -190,14 +227,13 @@ private[postgres] object PostgresSeriesInsightReadings:
         JOIN series_insight_attempts origin ON origin.id = r.attempt_id AND origin.status = 'succeeded'
         JOIN series_insight_batches source ON source.id = origin.batch_id AND source.config_key = $ConfigKey
         JOIN series_analysis_artifact_identities p ON (p.id,p.game_title_id) = (r.artifact_id,r.game_title_id)
-        JOIN series_analysis_artifacts pub ON pub.id = p.legacy_id AND pub.game_title_id = i.legacy_game_title_id
-        WHERE (r.game_title_id, r.scope_key, r.member_id) = (s.game_title_id, ${scope.key}, m.id)
+        JOIN series_analysis_artifacts pub ON pub.id = p.legacy_id AND pub.game_title_id = s.legacy_game_title_id
+        WHERE s.readable AND (r.game_title_id, r.scope_key, r.member_id) = (s.game_title_id, ${scope.key}, m.id)
           AND pub.status = 'published'
         ORDER BY is_current DESC, pub.input_revision DESC, pub.published_at DESC,
           r.published_at DESC, r.artifact_id DESC
         LIMIT 1
       ) last_read ON true
-      WHERE i.legacy_id = ${artifact.artifactId} AND i.legacy_game_title_id = ${artifact.gameTitleId.value}
       LIMIT 5
     """.query[Player].to[List]
 

@@ -263,11 +263,11 @@ function PageLoadingSkeleton({
         {contextSkeleton}
         <PageContentSurface className="grid gap-6" padding={contentPadding}>
           {toolbarSkeleton}
-          <div className="grid gap-2">
+          <div className="grid min-w-0 gap-2">
             <Skeleton className="h-14 rounded-sm" />
-            <div className="flex min-h-9 items-center justify-between gap-2">
-              <Skeleton className="h-4 w-40" />
-              <Skeleton className="h-11 w-32 rounded-sm pointer-fine:h-9" />
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <Skeleton className="h-4 w-44 max-w-full" />
+              <Skeleton className="h-11 w-32 max-w-full rounded-sm pointer-fine:h-9" />
             </div>
           </div>
           <TabsSkeleton tabs={3} />

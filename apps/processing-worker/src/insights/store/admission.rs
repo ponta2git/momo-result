@@ -72,15 +72,27 @@ pub(super) async fn candidate(tx: &Transaction<'_>, ceiling: i64) -> Result<Next
 }
 
 async fn sponsors(tx: &Transaction<'_>, plan: Publication) -> Result<Vec<Uuid>> {
+    // Intake and publication lock the title before making requests ready. At READ
+    // COMMITTED a query waiting for that lock cannot see their newly committed rows.
+    // Hold the publication here and collect sponsors in a fresh statement snapshot.
+    let publication = tx
+        .query_opt(
+            "SELECT 1 FROM series_analysis_title_states
+             WHERE game_title_id=$1 AND current_artifact_id=$2 FOR SHARE",
+            &[&plan.title, &plan.artifact],
+        )
+        .await?;
     super::recovery::retire(tx).await?;
+    if publication.is_none() {
+        return Ok(Vec::new());
+    }
     let rows = tx.query(
         "SELECT r.id FROM series_insight_requests r
-         JOIN series_analysis_title_states s USING (game_title_id)
          JOIN series_insight_controls c USING (game_title_id)
          JOIN game_titles g ON g.id=r.game_title_id
          JOIN momo_login_accounts a ON a.id=r.requested_by
          WHERE r.status='ready' AND r.game_title_id=$1 AND r.artifact_id=$2
-           AND r.artifact_id=s.current_artifact_id AND c.enabled AND c.config_key=$3
+           AND c.enabled AND c.config_key=$3
            AND g.layout_family='momotetsu_2' AND a.login_enabled
            AND (r.operation='ocr' OR a.role IN ('admin','operator'))
            AND (r.operation='rebuild')=$4 AND (NOT $4 OR r.id=$5)
@@ -89,7 +101,7 @@ async fn sponsors(tx: &Transaction<'_>, plan: Publication) -> Result<Vec<Uuid>> 
            AND NOT EXISTS (SELECT 1 FROM series_insight_batches
                            WHERE game_title_id=$1 AND status IN ('preparing','running'))
            AND NOT EXISTS (SELECT 1 FROM series_insight_attempts WHERE artifact_id=$2 AND status='unknown')
-         ORDER BY r.id FOR UPDATE OF r FOR SHARE OF s,c,g,a",
+         ORDER BY r.id FOR UPDATE OF r FOR SHARE OF c,g,a",
         &[&plan.title,&plan.artifact,&CONFIG,&plan.rebuild,&plan.anchor],
     ).await?;
     let ids = rows

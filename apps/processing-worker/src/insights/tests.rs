@@ -142,6 +142,30 @@ async fn assert_standby(client: &mut Client) -> TestResult {
     Ok(())
 }
 
+// Only commit once a Worker holds the writer gate and is waiting on this API
+// transaction. Its blocked statement cannot see the new request at READ COMMITTED.
+async fn commit_during_admission(intake: tokio_postgres::Transaction<'_>) -> TestResult {
+    time::timeout(Duration::from_secs(15), async {
+        loop {
+            let blocked: bool = intake
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks
+                     WHERE locktype='advisory' AND classid=19790514 AND objid=2 AND granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    &[],
+                )
+                .await?
+                .try_get(0)?;
+            if blocked {
+                return intake.commit().await;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+    Ok(())
+}
+
 struct Context<'a> {
     database: &'a str,
     provider: Provider,
@@ -243,18 +267,31 @@ impl Context<'_> {
             return Err("no work to price".into());
         };
         let mut peer = postgres::connect(self.database).await?;
-        let (left, right) = tokio::join!(
+        // The API locks the title before accepting another fill for the same quote.
+        let mut api = postgres::connect(self.database).await?;
+        let intake = api.transaction().await?;
+        intake
+            .query_one(
+                "SELECT game_title_id FROM series_analysis_title_states
+                 WHERE game_title_id=$1 FOR UPDATE",
+                &[&self.title],
+            )
+            .await?;
+        let joining = self.submit(intake.client(), "fill", BATCH).await?;
+        let (left, right, committed) = tokio::join!(
             price(client, plan, &self.provider, &self.stop),
             price(&mut peer, plan, &self.provider, &self.stop),
+            commit_during_admission(intake),
         );
         left?;
         right?;
+        committed?;
         let counts = client
             .query_one(
                 "SELECT count(DISTINCT r.id),count(DISTINCT r.batch_id),count(DISTINCT a.id)
              FROM series_insight_requests r JOIN series_insight_attempts a USING (batch_id)
-             WHERE r.id IN ($1,$2)",
-                &[&first, &second],
+             WHERE r.id IN ($1,$2,$3)",
+                &[&first, &second, &joining],
             )
             .await?;
         assert_eq!(
@@ -263,7 +300,7 @@ impl Context<'_> {
                 counts.try_get::<_, i64>(1)?,
                 counts.try_get::<_, i64>(2)?
             ),
-            (2, 1, 16)
+            (3, 1, 16)
         );
         assert_standby(client).await?;
         assert_eq!(Self::funds(client).await?, (BATCH, 0));

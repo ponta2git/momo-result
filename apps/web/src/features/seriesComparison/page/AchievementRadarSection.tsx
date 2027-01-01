@@ -1,3 +1,4 @@
+import { formatDateTime } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { PlayerRadarSection } from "@/features/seriesComparison/page/PlayerRadarSection";
 import { AnalysisSection } from "@/features/seriesComparison/page/SeriesAnalysisViewPrimitives";
 import { useAchievementRadar } from "@/features/seriesComparison/page/useAchievementRadar";
@@ -22,29 +23,42 @@ export function AchievementRadarSection({
   seasonMasterId?: string | undefined;
   radar?: PlayerRadarDisplay | undefined;
 }) {
-  const { failed, loading, summary, players, href, radar, retained } = useAchievementRadar(
-    gameTitleId,
-    artifactId,
-    mapMasterId,
-    seasonMasterId,
-    currentRadar,
+  const { accessDenied, failed, loading, hasCurrentScores, players, href, radar, retainedAt } =
+    useAchievementRadar(gameTitleId, artifactId, mapMasterId, seasonMasterId, currentRadar);
+  const retained = retainedAt
+    ? `${formatDateTime(retainedAt)}公開の${radar ? "レーダー" : "実績"}を表示しています。`
+    : "";
+  const notice = (
+    <>
+      {failed ? (
+        <Notice tone="warning" title="実績達成の数値を取得できません">
+          {retained}
+          {accessDenied
+            ? "実績を表示する権限を確認できませんでした。"
+            : "「表示を更新」で実績を読み込み直してください。"}
+        </Notice>
+      ) : hasCurrentScores ? null : (
+        <p className={contentText.supporting} role="status">
+          {retained}
+          {loading ? "実績達成を読み込み中です。" : "実績達成は集計待ちです。"}
+        </p>
+      )}
+      {players && (seasonMasterId || mapMasterId || !radar) ? (
+        <p className={contentText.supporting}>
+          実績達成は全シーズンの通算です。
+          {mapMasterId ? "選択中のマップの実績には、全マップ共通の項目も含みます。" : null}
+        </p>
+      ) : null}
+    </>
   );
   if (radar)
     return (
-      <div className="grid gap-4">
-        <PlayerRadarSection radar={radar} achievements={players} achievementsHref={href} />
-        {failed ? (
-          <Notice tone="warning" title="実績達成の数値を取得できません">
-            {retained ? "直前に取得したレーダーを表示しています。" : "成績6軸は表示しています。"}
-            「表示を更新」で実績を読み込み直してください。
-          </Notice>
-        ) : !summary ? (
-          <p className={contentText.supporting}>
-            {retained ? "直前に取得したレーダーを表示しています。" : ""}
-            {loading ? "実績達成を読み込み中です。" : "実績達成は集計待ちです。"}
-          </p>
-        ) : null}
-      </div>
+      <PlayerRadarSection
+        radar={radar}
+        achievements={players}
+        achievementsHref={href}
+        notice={notice}
+      />
     );
   return (
     <AnalysisSection id="metric-player-radar" title="実績達成">
@@ -52,30 +66,19 @@ export function AchievementRadarSection({
         <p className={contentText.supporting}>
           この比較範囲には、成績6軸の対象となる試合がありません。
         </p>
+        {notice}
         {players ? (
           <AchievementScoreTable players={players} />
         ) : loading ? (
           <Skeleton className="h-36" />
-        ) : (
-          <p className={contentText.body}>
-            {failed
-              ? "実績の数値を取得できません。「表示を更新」で再取得してください。"
-              : "実績達成は集計待ちです。"}
-          </p>
-        )}
-        {retained ? (
-          <Notice tone={failed ? "warning" : "info"}>
-            直前に取得した実績を表示しています。
-            {failed
-              ? "取得に失敗しました。「表示を更新」で再取得してください。"
-              : "最新の実績を読み込み中です。"}
-          </Notice>
         ) : null}
-        <div>
-          <LinkButton size="sm" to={href} variant="quiet">
-            実績リストを開く
-          </LinkButton>
-        </div>
+        {accessDenied ? null : (
+          <div>
+            <LinkButton size="sm" to={href} variant="quiet">
+              実績リストを開く
+            </LinkButton>
+          </div>
+        )}
       </div>
     </AnalysisSection>
   );

@@ -15,6 +15,7 @@ export function AchievementScoreTable({ players }: { players: readonly Achieveme
   return (
     <DataTable
       caption={{ content: "実績達成の点数とポイント" }}
+      stickyRowHeader
       columns={[
         {
           key: "member",
@@ -22,13 +23,13 @@ export function AchievementScoreTable({ players }: { players: readonly Achieveme
           rowHeader: true,
           renderCell: (player) => (
             <MemberSequenceLabel memberId={player.memberId}>
-              {player.displayName}
+              <span className="whitespace-nowrap">{player.displayName}</span>
             </MemberSequenceLabel>
           ),
         },
         {
           key: "score",
-          header: "点数",
+          header: <span className="whitespace-nowrap">点数</span>,
           tabular: true,
           renderCell: (player) => (
             <span className={cn(contentText.compactPrimary, "whitespace-nowrap")}>
@@ -38,9 +39,18 @@ export function AchievementScoreTable({ players }: { players: readonly Achieveme
         },
         {
           key: "points",
-          header: "獲得／対象ポイント",
+          header: (
+            <>
+              <span className="inline-block">獲得／対象</span>
+              <span className="inline-block">ポイント</span>
+            </>
+          ),
           tabular: true,
-          renderCell: (player) => `${player.earnedPoints}／${player.totalPoints}`,
+          renderCell: (player) => (
+            <span className="whitespace-nowrap">
+              {player.earnedPoints}／{player.totalPoints}
+            </span>
+          ),
         },
       ]}
       getRowKey={(player) => player.memberId}

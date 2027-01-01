@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 
 import { AnalysisSection } from "@/features/seriesComparison/page/SeriesAnalysisViewPrimitives";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
@@ -66,8 +67,10 @@ export function PlayerRadarSection({
   radar,
   achievements,
   achievementsHref,
+  notice,
 }: {
   radar: PlayerRadarDisplay;
+  notice?: ReactNode;
   achievements?: readonly AchievementScorePlayer[] | undefined;
   achievementsHref?: string | undefined;
 }) {
@@ -110,6 +113,7 @@ export function PlayerRadarSection({
       }
     >
       <div className="grid gap-4">
+        {notice}
         {referenceScoresGrouped ? (
           <div className="flex flex-wrap items-center gap-2">
             {achievements ? <span className={contentText.supporting}>成績6軸</span> : null}

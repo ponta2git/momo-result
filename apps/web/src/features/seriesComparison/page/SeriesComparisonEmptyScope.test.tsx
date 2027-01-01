@@ -116,6 +116,11 @@ describe("SeriesComparison empty scope", () => {
     );
     const { client } = renderScope();
     const scores = await screen.findByRole("table", { name: "実績達成の点数とポイント" });
+    expect(
+      screen.getByText(
+        /実績達成は全シーズンの通算です。選択中のマップの実績には、全マップ共通の項目も含みます/u,
+      ),
+    ).toBeVisible();
     const ponta = within(scores).getByRole("row", { name: /ぽんた/u });
     expect(within(ponta).getByText("10点")).toBeVisible();
     expect(within(ponta).getByText("2／2")).toBeVisible();

@@ -108,8 +108,8 @@ export function seriesAnalysisAggregateQueryOptions(query: SeriesAnalysisQuery |
   });
 }
 
-/** Any prerequisite can withdraw access before the review itself is fetched. */
-export function reviewWithdrawal(error: unknown) {
+/** An authorization failure or expired publication invalidates previously displayed data. */
+export function analysisWithdrawal(error: unknown) {
   if (!error) return undefined;
   const problem = normalizeUnknownApiError(error);
   return problem.status === 401 || problem.status === 403 || problem.status === 410
@@ -129,7 +129,7 @@ export function seriesAnalysisReviewQueryOptions(
         return await getSeriesAnalysisReview(query, { signal });
       } catch (error) {
         // A later transport failure must not restore withdrawn match examples.
-        const problem = reviewWithdrawal(error);
+        const problem = analysisWithdrawal(error);
         if (problem) return { unavailable: problem };
         throw error;
       }

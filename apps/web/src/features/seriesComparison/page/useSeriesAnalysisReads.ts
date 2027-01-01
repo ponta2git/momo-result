@@ -24,7 +24,7 @@ import type {
 } from "@/shared/api/seriesAnalysis";
 import { readSeriesAnalysisMatchContext } from "@/shared/api/seriesAnalysisMatchContextState";
 import {
-  reviewWithdrawal,
+  analysisWithdrawal,
   seriesAnalysisOptionsQueryOptions,
   seriesAnalysisAggregateQueryOptions,
   seriesAnalysisMatchContextQueryOptions,
@@ -129,13 +129,13 @@ export function useSeriesAnalysisReads({
     matchContextQuery.data.error.status === 404 &&
     matchContextQuery.data.error.code === "NOT_FOUND";
   const reviewing = activeView === "review";
-  const contextWithdrawal = reviewing && reviewWithdrawal(matchContext.error);
+  const contextWithdrawal = reviewing && analysisWithdrawal(matchContext.error);
   // Detach on definitive refusal. Keep observing through network errors so a correction
   // or deletion can still reset the live review before its next successful read.
   const reviewParams =
     plan.kind === "review" &&
-    !reviewWithdrawal(statusQuery.error) &&
-    !reviewWithdrawal(scopeQuery.error) &&
+    !analysisWithdrawal(statusQuery.error) &&
+    !analysisWithdrawal(scopeQuery.error) &&
     !contextWithdrawal
       ? plan.query
       : undefined;
@@ -356,8 +356,8 @@ export function useSeriesAnalysisSelectionReads(requested: SeriesAnalysisSelecti
   }, [identityEnabled, refetchIdentity, refetchOptions]);
   const reviewing = normalizeSeriesAnalysisView(requested.view) === "review";
   return {
-    options: reviewing && reviewWithdrawal(optionsQuery.error) ? undefined : optionsQuery.data,
-    identity: reviewing && reviewWithdrawal(identityQuery.error) ? undefined : identityQuery.data,
+    options: reviewing && analysisWithdrawal(optionsQuery.error) ? undefined : optionsQuery.data,
+    identity: reviewing && analysisWithdrawal(identityQuery.error) ? undefined : identityQuery.data,
     identityFailed: identityQuery.isError,
     failed: shouldShowQueryError(optionsQuery) || shouldShowQueryError(identityQuery),
     loading: isInitialQueryLoading(optionsQuery),

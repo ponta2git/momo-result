@@ -2,8 +2,8 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 import {
-  formatDecimal,
   formatPercent,
+  formatRank,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import { SeriesAnalysisMatchLink } from "@/features/seriesComparison/navigation/SeriesAnalysisMatchLink";
 import { SeriesAnalysisQualityAdvisory } from "@/features/seriesComparison/SeriesAnalysisQualityAdvisory";
@@ -96,7 +96,7 @@ export function RecentRankStrips({
                     </MemberSequenceLabel>
                   </span>
                   <span className={cn(contentText.supporting, "block tabular-nums")}>
-                    平均{formatDecimal(entry?.averageRank)}位・入賞
+                    平均{formatRank(entry?.averageRank)}・入賞率
                     {formatPercent(entry?.podiumRate)}
                   </span>
                   <span className="mt-0.5 inline-flex empty:hidden">

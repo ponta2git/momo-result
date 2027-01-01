@@ -7,6 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextView } from "@/features/seriesComparison/page/SeriesAnalysisContextView";
 import { DriversView } from "@/features/seriesComparison/page/SeriesAnalysisDriversView";
 import { FlowView } from "@/features/seriesComparison/page/SeriesAnalysisFlowView";
+import {
+  DestinationOutcomeSection,
+  RevenueOutcomeSection,
+} from "@/features/seriesComparison/page/SeriesAnalysisOutcomeSections";
 import { OverviewView } from "@/features/seriesComparison/page/SeriesAnalysisOverviewView";
 import { achievementKeys } from "@/shared/api/achievementQueryOptions";
 import { makeAchievementResource } from "@/test/msw/achievementFixtures";
@@ -62,10 +66,23 @@ describe("rich series analysis views", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "ぽんたの資産傾向の詳しい根拠" }));
     expect(screen.getByText(/大勝 8億円.*惜しい2位 2億円.*大敗 12億円/u)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "目的地と順位の詳細" }));
+    const revenue = screen.getByLabelText("ぽんたの物件収益と順位");
+    expect(revenue).toHaveTextContent(/収益トップ\s*5戦・勝率 60%・入賞率 80%/u);
+    expect(revenue).toHaveTextContent(/収益トップでも未勝利\s*2\/5戦（40%）/u);
+    await user.click(screen.getByRole("button", { name: "収益と順位の詳細（ぽんた）" }));
+    expect(screen.getByLabelText("ぽんたの収益と順位の詳細")).toHaveTextContent(
+      /収益トップ以外での勝利\s*2\/7戦/u,
+    );
+    const destination = screen.getByLabelText("ぽんたの目的地到着と順位");
+    expect(destination).toHaveTextContent(/到着回数が最多（1回以上、同数含む）\s*5戦/u);
+    await user.click(screen.getByRole("button", { name: "目的地と順位の詳細（ぽんた）" }));
     const rankDetails = screen.getByLabelText("ぽんたの目的地と順位の詳細");
-    expect(rankDetails).toHaveTextContent(/目的地順位と最終順位の差\s*0\.2位/u);
-    expect(rankDetails).toHaveTextContent(/目的地への依存度\s*到着上位の試合が0\.3位上/u);
+    expect(rankDetails).toHaveTextContent(/目的地順位と最終順位の差\s*\+0\.2位/u);
+    expect(rankDetails).toHaveTextContent(
+      /到着上位と下位の平均順位差）\s*到着上位の試合が0\.3位上/u,
+    );
+    expect(rankDetails).toHaveTextContent("到着上位 7戦・下位 5戦");
+    expect(rankDetails).toHaveTextContent("到着回数が最多の内訳（5戦）");
     expect(screen.getByText("4億5000万円")).toBeInTheDocument();
     expect(screen.getByText("-5万円〜-3万円")).toBeInTheDocument();
     expect(screen.getByText("-2万円〜0円")).toBeInTheDocument();
@@ -85,6 +102,97 @@ describe("rich series analysis views", () => {
       }),
     ).toHaveAttribute("href", "/matches/match-12");
   });
+
+  it("keeps ties, measured zero rates and empty conditions separate", async () => {
+    const user = userEvent.setup();
+    const response = makeSeriesAnalysisAggregate();
+    const cells = response.revenueRankConversion[0]?.cells;
+    const cell = cells?.[0];
+    const metric = response.metricsByPlayer[0];
+    const quality = response.dataQuality.items[0];
+    if (!cells || !cell || !metric || !quality) throw new Error("revenue fixtures are required");
+    cell.revenueRank = 2;
+    cell.hasRevenueTie = true;
+    cells.push(
+      { ...cell, revenueRank: 1, count: 0, rate: null, hasRevenueTie: false },
+      { ...cell, finalRank: 2, count: 0, rate: 0, hasRevenueTie: false },
+    );
+    response.dataQuality.items.push({
+      ...quality,
+      hasTies: true,
+      metricId: "revenueOutcome.topWinRate",
+      targetCount: 5,
+    });
+    metric.revenueOutcome.lowRevenue = {
+      ...metric.revenueOutcome.lowRevenue,
+      podiumCount: 1,
+      podiumRate: 0.5,
+      qualityStatus: "reference",
+      targetCount: 2,
+      winCount: 0,
+      winRate: 0,
+    };
+    metric.destinationOutcome.top = {
+      lowerHalfCount: 0,
+      lowerHalfRate: null,
+      podiumCount: 0,
+      podiumRate: null,
+      qualityStatus: "no_target",
+      rankDistribution: [],
+      targetCount: 0,
+      winCount: 0,
+      winRate: null,
+    };
+    metric.nonRevenue.rankDelta = -0.001;
+    render(
+      <>
+        <RevenueOutcomeSection focusedItemIds={[]} response={response} />
+        <DestinationOutcomeSection response={response} />
+      </>,
+    );
+    const tiedCell = screen.getByRole("cell", { name: "収益2位から最終1位、4戦、80%、同率あり" });
+    expect(tiedCell).toHaveTextContent("同率あり");
+    expect(screen.getByRole("cell", { name: "収益1位から最終1位、対象なし" })).toHaveTextContent(
+      "—",
+    );
+    expect(screen.getByRole("cell", { name: "収益2位から最終2位、0戦、0%" })).toHaveTextContent(
+      "0%",
+    );
+    const revenue = screen.getByLabelText("ぽんたの物件収益と順位");
+    expect(revenue).toHaveTextContent("収益トップ（同率あり）");
+    await user.click(screen.getByRole("button", { name: "収益と順位の詳細（ぽんた）" }));
+    expect(screen.getByLabelText("ぽんたの収益と順位の詳細")).toHaveTextContent(
+      "差は0.01位未満（最終順位が下）",
+    );
+    expect(revenue).toHaveTextContent(
+      /収益順位が2\.5位より下\s*2戦・勝率 0%・入賞率 50%（参考値）/u,
+    );
+    expect(screen.getByLabelText("ぽんたの目的地到着と順位")).toHaveTextContent(
+      /到着回数が最多（1回以上、同数含む）\s*0戦・対象なし/u,
+    );
+  });
+
+  it.each([
+    [0, "平均順位は同じ"],
+    [null, "上位と下位の両方に試合が必要です。"],
+    [-0.25, "到着上位の試合が0.25位下"],
+    [0.001, "平均順位の差は0.01位未満"],
+  ] as const)(
+    "distinguishes arrival dependence of %s from missing data",
+    async (value, expected) => {
+      const response = makeSeriesAnalysisAggregate();
+      const metric = response.metricsByPlayer[0];
+      if (!metric) throw new Error("destination fixture is required");
+      metric.destination.dependenceScore = value;
+      if (value === null) metric.destination.lowerTargetCount = 0;
+      const user = userEvent.setup();
+      render(<DestinationOutcomeSection response={response} />);
+      await user.click(screen.getByRole("button", { name: "目的地と順位の詳細（ぽんた）" }));
+      const details = screen.getByLabelText("ぽんたの目的地と順位の詳細");
+      expect(within(details).getByText(expected)).toBeInTheDocument();
+      if (value === null) expect(details).toHaveTextContent("2.5位の5戦を除外");
+    },
+  );
 
   it("labels strengths and risks without relying on color", () => {
     const response = makeSeriesAnalysisAggregate();
@@ -136,10 +244,60 @@ describe("rich series analysis views", () => {
 
     const playOrder = screen.getByRole("table", { name: "番手別成績" });
     expect(playOrder).toHaveTextContent("差の兆し（0.5位）");
+    expect(
+      within(playOrder).getByRole("cell", { name: "ぽんた、1番手、平均1.5位、3戦、入賞率100%" }),
+    ).toBeInTheDocument();
     expect(playOrder).not.toHaveTextContent(/得意|苦手/u);
     expect(screen.getByText("目的地あり・売り場あり・この試合")).toBeInTheDocument();
-    expect(screen.getByText(/売り場あり 5\/12戦・目的地なし20%/u)).toBeInTheDocument();
+    expect(screen.getByText("売り場あり 5/12戦・うち目的地なし 1戦（20%）")).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("destination_with_shop");
+  });
+
+  it("keeps zero encounters distinct from missing conditional averages", () => {
+    const response = makeSeriesAnalysisAggregate();
+    const metric = response.metricsByPlayer[0];
+    const shop = response.cardShopDestination[0];
+    const quadrant = shop?.quadrants[0];
+    if (!metric || !shop || !quadrant) throw new Error("condition fixtures are required");
+    metric.ginji = {
+      count: 0,
+      encounterMatches: 0,
+      encounterRate: 0,
+      maxInSingleMatch: 0,
+      multiEncounterMatchCount: 0,
+      resilienceAssetsAverage: null,
+      resilienceRankAverage: null,
+      resilienceRevenueAverage: null,
+    };
+    shop.cardShopMatchCount = 0;
+    shop.cardShopWithoutDestinationCount = 0;
+    shop.cardShopWithoutDestinationRate = null;
+    quadrant.qualityStatus = "no_target";
+    quadrant.averageAssets = null;
+    quadrant.averageRevenue = null;
+    quadrant.averageRank = null;
+    quadrant.targetCount = 0;
+    quadrant.podiumRate = null;
+    quadrant.winRate = null;
+    render(
+      <ContextView
+        ownerMetric="rank.average"
+        onOwnerMetricChange={undefined}
+        focusedItemIds={[]}
+        response={response}
+        onDrilldown={vi.fn()}
+      />,
+      { wrapper: MemoryRouter },
+    );
+    expect(screen.getByText("遭遇 0/12戦")).toBeInTheDocument();
+    const ginji = screen.getByLabelText("ぽんたのスリの銀次");
+    expect(ginji).toHaveTextContent(/遭遇率\s*0%/u);
+    expect(ginji).toHaveTextContent(/遭遇時平均順位\s*—/u);
+    expect(screen.getByText("売り場あり 0/12戦")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /目的地あり・売り場あり.*対象なし/u }),
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("—位");
   });
 
   it("restores match-axis strips and the event-position matrix with result links", () => {
@@ -171,6 +329,10 @@ describe("rich series analysis views", () => {
       latestDigestMatch,
     ];
     response.matchDigest.shownCount = 2;
+    response.matchDigest.totalCount = 20;
+    response.matchDigest.hiddenCount = 18;
+    response.matchDigest.flagCounts["close_finish"] = 3;
+    response.scope.matchCount = 20;
     const recent = response.recentRanks[0];
     if (!recent) throw new Error("recent rank fixture is required");
     recent.rows = Array.from({ length: 20 }, (_, index) => {
@@ -201,7 +363,9 @@ describe("rich series analysis views", () => {
     expect(recentRankLinks.map((link) => link.getAttribute("href"))).toEqual(
       Array.from({ length: 20 }, (_, index) => "/matches/match-" + (index + 1)),
     );
-    const digest = screen.getByRole("region", { name: "直近2戦と荒れ方" });
+    const digest = screen.getByRole("region", { name: "全20戦の荒れ方" });
+    expect(within(digest).getByLabelText("荒れ方ごとの試合数")).toHaveTextContent(/接戦\s*3戦/u);
+    expect(within(digest).getByRole("heading", { name: "直近2戦の結果" })).toBeInTheDocument();
     expect(
       within(digest)
         .getAllByRole("link", { name: /試合結果を見る/u })
@@ -235,14 +399,44 @@ describe("rich series analysis views", () => {
       name: "通常試合の開催内順別傾向",
     });
     expect(within(matchNoMatrix).getByText("第1試合")).toBeInTheDocument();
+    expect(
+      within(matchNoMatrix).getByRole("cell", {
+        name: "ぽんた、第1試合、3戦、平均1.5位、入賞率100%",
+      }),
+    ).toBeInTheDocument();
     expect(within(matchNoMatrix).queryByText("第2試合")).not.toBeInTheDocument();
     expect(within(matchNoMatrix).queryByText("第4試合")).not.toBeInTheDocument();
+  });
+
+  it("hides unavailable relative flags but keeps zero counts and actual recent ranks", () => {
+    const response = makeSeriesAnalysisAggregate();
+    response.matchDigest.shownCount = 1;
+    response.matchDigest.totalCount = 1;
+    response.matchDigest.hiddenCount = 0;
+    response.scope.matchCount = 1;
+    render(
+      <MemoryRouter>
+        <FlowView
+          focusedItemIds={[]}
+          response={response}
+          onDrilldown={vi.fn()}
+          onFocusMatch={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    const digest = screen.getByRole("region", { name: "全1戦の荒れ方" });
+    expect(digest).not.toHaveTextContent(/接戦|大差/u);
+    expect(digest).toHaveTextContent(/銀次が複数回\s*0戦/u);
+    expect(digest).toHaveTextContent(/収益トップでも未勝利\s*0戦/u);
+    expect(screen.getByRole("heading", { name: "直近1戦" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "直近20戦" })).not.toBeInTheDocument();
   });
 
   it("does not invent a recent-window size when the artifact has no recent ranks", () => {
     const response = makeSeriesAnalysisAggregate();
     response.recentRanks = [];
     response.matchDigest.shownCount = 0;
+    response.matchDigest.recent = [];
     render(
       <MemoryRouter initialEntries={["/analytics/series?view=flow"]}>
         <FlowView
@@ -255,9 +449,7 @@ describe("rich series analysis views", () => {
     );
 
     expect(screen.getByRole("region", { name: "直近順位" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 2, name: "直近の試合と荒れ方" }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /直近\d+戦の結果/u })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "直近20戦" })).not.toBeInTheDocument();
     expect(screen.getByText("直近順位の対象試合はありません。")).toBeInTheDocument();
   });

@@ -6,8 +6,8 @@ import {
   MatrixRowHeader,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
-  formatDecimal,
   formatPercent,
+  formatRank,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import {
   qualityAdvisoryLabel,
@@ -94,17 +94,19 @@ function MatchNoRow({ entry }: { entry: MatchNoEntry }) {
       </MatrixRowHeader>
       {entry.players.map((player) => {
         const qualityAdvisory = qualityAdvisoryLabel(player.qualityStatus);
+        const average = formatRank(player.averageRank);
+        const podium = formatPercent(player.podiumRate);
         return (
           <MatrixCell
-            aria-label={`${player.displayName}、${formatMatchNoInEvent(entry.matchNoInEvent)}、${player.targetCount}戦${qualityAdvisory ? `、${qualityAdvisory}` : ""}、平均${formatDecimal(player.averageRank)}位、入賞${formatPercent(player.podiumRate)}`}
+            aria-label={`${player.displayName}、${formatMatchNoInEvent(entry.matchNoInEvent)}、${player.targetCount}戦${qualityAdvisory ? `、${qualityAdvisory}` : ""}、平均${average}、入賞率${podium}`}
             className="rounded-xs border border-border bg-surface px-2 py-2 text-center"
             key={player.memberId}
           >
             <strong className={cn(contentText.compactPrimary, "tabular-nums")}>
-              平均 {formatDecimal(player.averageRank)}位
+              平均 {average}
             </strong>
             <p className={cn(contentText.supporting, "mt-0.5 tabular-nums")}>
-              {player.targetCount}戦・入賞 {formatPercent(player.podiumRate)}
+              {player.targetCount}戦・入賞率 {podium}
             </p>
             {qualityAdvisory ? (
               <p className="mt-1">

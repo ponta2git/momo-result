@@ -20,7 +20,8 @@ import { FactList } from "@/shared/ui/data/FactList";
 import { compactBadgeClass, badgeToneClass } from "@/shared/ui/status/badgeRecipes";
 import { contentText } from "@/shared/ui/typography";
 
-const flagOrder = ["close_finish", "asset_blowout", "ginji_storm", "revenue_top_no_win"];
+const absoluteFlags = ["ginji_storm", "revenue_top_no_win"];
+const allFlags = ["close_finish", "asset_blowout", ...absoluteFlags];
 
 export function MatchDigestStrip({
   focusedItemIds,
@@ -33,11 +34,14 @@ export function MatchDigestStrip({
   players: SeriesComparisonAggregate["players"];
   digest: SeriesComparisonAggregate["matchDigest"];
 }) {
+  // The worker has no relative asset-gap thresholds below three matches.
+  const showRelative = digest.totalCount >= 3;
+  const flagOrder = showRelative ? allFlags : absoluteFlags;
   return (
     <div className="grid gap-4">
       <FactList
         ariaLabel="荒れ方ごとの試合数"
-        columns={4}
+        columns={showRelative ? 4 : 2}
         items={flagOrder.map((flag) => ({
           id: flag,
           label: timelineFlagLabel(flag),
@@ -45,6 +49,9 @@ export function MatchDigestStrip({
         }))}
         layout="plain"
       />
+      {digest.shownCount > 0 ? (
+        <h3 className={contentText.heading}>直近{digest.shownCount}戦の結果</h3>
+      ) : null}
       {digest.recent.length === 0 ? (
         <p className={cn(contentText.body, "py-3")}>対象試合はありません。</p>
       ) : (
@@ -52,6 +59,7 @@ export function MatchDigestStrip({
           <div className="flex min-w-max gap-4">
             {digest.recent.toReversed().map((match) => {
               const focused = focusedItemIds.includes(match.itemId);
+              const flags = match.flags.filter((flag) => flagOrder.includes(flag));
               return (
                 <article
                   className={cn(
@@ -107,10 +115,10 @@ export function MatchDigestStrip({
                     />
                   </div>
                   <div className="mt-2 flex min-h-6 flex-wrap gap-2">
-                    {match.flags.length === 0 ? (
-                      <span className={contentText.supporting}>大きな特徴なし</span>
+                    {flags.length === 0 ? (
+                      <span className={contentText.supporting}>該当なし</span>
                     ) : (
-                      match.flags.map((flag) => (
+                      flags.map((flag) => (
                         <span className={cn(compactBadgeClass, badgeToneClass.neutral)} key={flag}>
                           {timelineFlagLabel(flag)}
                         </span>

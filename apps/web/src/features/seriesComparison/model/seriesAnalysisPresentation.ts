@@ -18,6 +18,10 @@ export function formatInteger(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : integerFormatter.format(value);
 }
 
+export function formatRank(value: number | null | undefined): string {
+  return value === null || value === undefined ? "—" : `${formatDecimal(value)}位`;
+}
+
 export function formatManYen(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : formatStoredManYen(value);
 }
@@ -96,7 +100,7 @@ export function headToHeadSignalLabel(signal: string | undefined): string {
 }
 
 const timelineFlagLabels = new Map([
-  ["revenue_top_no_win", "収益首位でも未勝利"],
+  ["revenue_top_no_win", "収益トップでも未勝利"],
   ["ginji_storm", "銀次が複数回"],
   ["close_finish", "接戦"],
   ["asset_blowout", "資産差大"],

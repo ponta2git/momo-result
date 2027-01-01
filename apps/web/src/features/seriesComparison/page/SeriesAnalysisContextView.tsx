@@ -8,9 +8,9 @@ import { SeriesTrendCharts } from "@/features/seriesComparison/charts/SeriesAnal
 import { SeriesAnalysisOwnerComparison } from "@/features/seriesComparison/charts/SeriesAnalysisOwnerComparison";
 import type { OwnerMetricId } from "@/features/seriesComparison/model/seriesAnalysisOwnerMetrics";
 import {
-  formatDecimal,
   formatManYen,
   formatPercent,
+  formatRank,
 } from "@/features/seriesComparison/model/seriesAnalysisPresentation";
 import type { AnalysisViewProps } from "@/features/seriesComparison/model/seriesAnalysisViewTypes";
 import {
@@ -96,7 +96,7 @@ export const ContextView = memo(function ContextView({
                     </MemberSequenceLabel>
                   </h3>
                   <span className={cn(contentText.supporting, "tabular-nums")}>
-                    遭遇 {metric.ginji.encounterMatches}戦
+                    遭遇 {metric.ginji.encounterMatches}/{metric.denominator}戦
                   </span>
                 </div>
                 <FactList
@@ -111,7 +111,7 @@ export const ContextView = memo(function ContextView({
                     {
                       id: "rank-average",
                       label: "遭遇時平均順位",
-                      value: `${formatDecimal(metric.ginji.resilienceRankAverage)}位`,
+                      value: formatRank(metric.ginji.resilienceRankAverage),
                     },
                     {
                       id: "assets-average",

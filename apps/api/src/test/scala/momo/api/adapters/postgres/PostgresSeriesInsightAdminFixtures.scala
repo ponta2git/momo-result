@@ -131,14 +131,16 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
   protected def useConfig(key: String): IO[Unit] =
     sql"UPDATE series_insight_controls SET config_key = $key".update.run.void.transact(transactor)
 
-  // Match the non-empty populations above. The colon in a legacy ID is intentional.
-  private val scopes = fr"""
+  // The two seasons and maps stay fixed. A new match can introduce a new pair.
+  private val scopes =
+    fr"""
     (VALUES ('overall','overall',NULL,NULL),
       ('season:spring:east','season','spring:east',NULL), ('season:summer','season','summer',NULL),
-      ('map:east','map',NULL,'east'), ('map:west','map',NULL,'west'),
-      ('season_map:spring:east:east','season_map','spring:east','east'),
-      ('season_map:spring:east:west','season_map','spring:east','west'),
-      ('season_map:summer:east','season_map','summer','east')
+      ('map:east','map',NULL,'east'), ('map:west','map',NULL,'west')
+      UNION ALL
+      SELECT DISTINCT 'season_map:' || s.legacy_id || ':' || p.legacy_id, 'season_map', s.legacy_id, p.legacy_id
+      FROM matches x JOIN season_masters s ON x.season_master_id = s.id
+      JOIN map_masters p ON p.id = x.map_master_id
     ) scopes(key,kind,season,map_key)
   """
 
@@ -174,9 +176,12 @@ private[postgres] trait PostgresSeriesInsightAdminFixtures extends IntegrationSu
         outlook_reference_chunk_count, encoded_bytes, decoded_bytes, scope_keys
       )
       SELECT $artifact, g.legacy_id, s.input_revision, s.algorithm_version, s.artifact_schema_version,
-             $digest, $root, $generation, 8, 8, 0, 4 * (SELECT count(*)::int FROM matches), 3, 4, 44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches),
-             44 + $reviewSize + 8 * (SELECT count(*)::int FROM matches), ARRAY(SELECT key FROM $scopes)
+             $digest, $root, $generation, index_data.n, index_data.n, 0, 4 * m.n, 3, 4,
+             12 + 4 * index_data.n + $reviewSize + 8 * m.n,
+             12 + 4 * index_data.n + $reviewSize + 8 * m.n, index_data.keys
       FROM series_analysis_title_states s JOIN game_titles g ON g.id = s.game_title_id
+      CROSS JOIN (SELECT count(*)::int AS n, array_agg(key ORDER BY key) AS keys FROM $scopes) index_data
+      CROSS JOIN (SELECT count(*)::int AS n FROM matches) m
       WHERE g.legacy_id = ${title.value}
     """.update.run *>
       sql"""

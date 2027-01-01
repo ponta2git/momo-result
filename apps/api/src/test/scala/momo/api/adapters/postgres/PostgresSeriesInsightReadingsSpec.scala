@@ -63,8 +63,11 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
       val players = members.map(id =>
         parse(player.replace("member-1", id)).fold(error => fail(error.message), identity)
       )
-      val kind =
-        if seasonId.isDefined then "season_map" else if mapId.isDefined then "map" else "overall"
+      val kind = (seasonId, mapId) match
+        case (Some(_), Some(_)) => "season_map"
+        case (Some(_), None) => "season"
+        case (None, Some(_)) => "map"
+        case _ => "overall"
       val scope = Json.obj(
         "kind" -> Json.fromString(kind),
         "seasonMasterId" -> seasonId.fold(Json.Null)(Json.fromString),
@@ -339,6 +342,55 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
         yield
           assertWithheld(active, "generating")
           assertWithheld(stopped, "failed")
+      }
+    }
+
+  test("withdrawing a newer hold never revives a superseded proposal for that player"):
+    withLedger {
+      httpAppResource("insight-superseded").use { app =>
+        val scope = "season:summer"
+        def summer = reviewBytes(None, Some("summer")).flatMap((bytes, depth) =>
+          publishReview(scope, bytes, depth)
+        ).transact(transactor)
+        def publishAnswer(body: Json, member: Int) = request(false).flatMap(id =>
+          recordAttemptTx(
+            id,
+            scope,
+            None,
+            body.noSpaces.replace("cited", "insight-match-4"),
+            member
+          )
+            .transact(transactor)
+        )
+        def players(artifact: UUID) =
+          readPlayers(app, path(artifact).withQueryParam("seasonMasterId", "summer"))
+        for
+          _ <- seedSeason *> configure
+          initial <- summer
+          _ <- publishAnswer(PostgresSeriesReviewExamples.proposal, 0)
+          _ <- publishAnswer(PostgresSeriesReviewExamples.proposal, 1)
+          // Only the new summer publication includes the western map.
+          _ <-
+          (insertGame(5, "insight-match-4") *>
+            sql"""UPDATE matches SET map_master_id=(SELECT id FROM map_masters WHERE legacy_id='west')
+              WHERE match_no_in_event=5""".update.run *>
+            sql"""UPDATE series_analysis_title_states SET input_revision = input_revision + 1
+              WHERE current_artifact_id = $initial""".update.run).transact(transactor)
+          latest <- summer
+          prior <- players(latest)
+          _ <- publishAnswer(PostgresSeriesReviewExamples.hold, 0)
+          held <- players(latest)
+          _ <- PostgresInsightMaps.invalidateReadings(MapMasterId.unsafeFromString("west"))
+            .transact(transactor)
+          withdrawn <- players(latest)
+        yield
+          assertEquals(prior.head.hcursor.downField("previous").get[Int]("matchCount"), Right(1))
+          assertEquals(
+            held.head.hcursor.downField("current").downField("answer").get[String]("status"),
+            Right("hold")
+          )
+          assertEquals(withdrawn(1).hcursor.downField("previous").get[Int]("matchCount"), Right(1))
+          assertWithheld(withdrawn.take(1), "not_generated")
       }
     }
 

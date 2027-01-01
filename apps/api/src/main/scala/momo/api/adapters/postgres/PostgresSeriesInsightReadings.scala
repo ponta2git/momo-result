@@ -61,8 +61,10 @@ private[postgres] object PostgresSeriesInsightReadings:
           // At rollover only the unsent targets are cancelled for lack of funds.
           // A failure that happened before rollover has its own outcome.
           case Some("insufficient") if attempt.forall(_ == "cancelled") => BudgetShortfall
-          case Some(_) => Failed
-          case None => NotGenerated
+          // A map change may withdraw a successful answer without changing its charge.
+          // A fill may also have skipped this player because an answer existed at the time.
+          case _ if attempt.forall(_ == "succeeded") => NotGenerated
+          case _ => Failed
 
   private final case class Prior(
       ref: SeriesAnalysisArtifactRef,

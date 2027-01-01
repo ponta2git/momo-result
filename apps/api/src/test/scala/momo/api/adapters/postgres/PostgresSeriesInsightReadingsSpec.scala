@@ -18,7 +18,7 @@ import org.typelevel.doobie.postgres.implicits.*
 import momo.api.bootstrap.ApiApp
 import momo.api.config.AppConfig
 import momo.api.domain.SeriesInsight.{Configure, Request}
-import momo.api.domain.ids.AccountId
+import momo.api.domain.ids.{AccountId, MapMasterId}
 import momo.api.http.HttpAppTestFixtures
 import momo.api.http.HttpAssertions.{expectOk, expectStatus}
 import momo.api.testing.AppErrorAssertions.assertRight
@@ -324,6 +324,23 @@ final class PostgresSeriesInsightReadingsSpec extends PostgresSeriesInsightAdmin
             WHERE legacy_id=${operator.value}""".update.run.transact(transactor)
           after <- first(app, publication, "ready")
         yield assertEquals(after, before)
+      }
+    }
+
+  test("withdrawn readings are unavailable without turning successful deliveries into failures"):
+    withLedger {
+      httpAppResource("insight-withdrawn").use { app =>
+        for
+          _ <- setup
+          _ <- request(false).flatMap(succeed(_, PostgresSeriesReviewExamples.hold, 1, "overall"))
+          _ <- first(app, publication, "ready")
+          _ <- PostgresInsightMaps.invalidateReadings(MapMasterId.unsafeFromString("west"))
+            .transact(transactor)
+          withdrawn <- readPlayers(app, path(publication))
+          // An unreadable answer still present in storage is a genuine failure.
+          _ <- request(false).flatMap(recordAttempt(_, "overall", None))
+          _ <- first(app, publication, "failed")
+        yield assertWithheld(withdrawn, "not_generated")
       }
     }
 

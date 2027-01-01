@@ -117,22 +117,21 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
       mapIds: List[String],
   )(using identities: PostgresIdentities): ConnectionIO[DisplayMetadata] =
     val ids = identities.lookupArray(Entity.Members, memberIds)
-    val scopeName = PostgresSeriesAnalysisScopeOps.displayName(artifact.gameTitleId, scope)
-    val query =
-      fr"SELECT ${identities.wireId("m")}, m.display_name, scope.display_name FROM (SELECT" ++
-        scopeName ++
-        fr"""AS display_name) scope
-        LEFT JOIN members m ON m.id = ANY($ids)
-      """
+    val scopeName = PostgresSeriesAnalysisScopeOps.displayNameRow(artifact.gameTitleId, scope)
     for
       _ <- localStatementTimeout(config)
-      rows <- query.query[(Option[MemberDisplayNameRow], Option[String])].nel
+      rows <- PostgresReadBudget.guardedRows[(Option[MemberDisplayNameRow], String)](
+        fr"""SELECT scope.fits, ${identities.wireId("m")}, m.display_name, scope.display_name
+          FROM ($scopeName) scope LEFT JOIN members m ON m.id = ANY($ids)""",
+        math.max(1, memberIds.size),
+        "Analysis scope display name"
+      )
       maps <- if mapIds.isEmpty then Map.empty[String, String].pure[ConnectionIO]
       else
         val ids = identities.lookupArray(Entity.MapMasters, mapIds)
-        PostgresReadBudget.rows[(String, String)](
+        PostgresReadBudget.guardedRows[(String, String)](
           fr"""
-          SELECT ${identities.wireId("mm")}, name FROM map_masters mm
+          SELECT ${PostgresSeriesAnalysisScopeOps.mapNameColumns("mm")} FROM map_masters mm
           WHERE game_title_id = ${identities.lookup(
               Entity.GameTitles,
               artifact.gameTitleId.value
@@ -142,8 +141,8 @@ private[postgres] object PostgresSeriesAnalysisChunkOps:
           "Analysis map display names"
         ).map(_.toMap)
     yield DisplayMetadata(
-      rows.toList.flatMap(_._1).map(row => row.id -> row.displayName).toMap,
-      rows.head._2,
+      rows.flatMap(_._1).map(row => row.id -> row.displayName).toMap,
+      rows.headOption.map(_._2),
       maps
     )
 

@@ -173,6 +173,24 @@ final class PostgresSeriesPlayerRadarRepositorySpec extends IntegrationSuite
         assert(recovered.isRight, recovered.toString)
     }
 
+  test("radar previews distinguish an oversized map label from an invalid scope"):
+    def preview(id: String) = SeriesPlayerRadarPreviewRequest(
+      title,
+      previewId,
+      SeriesAnalysisScope.Map(MapMasterId.unsafeFromString(id))
+    )
+    for
+      _ <- seedTitle *> seedMatchPrerequisites *> seedReady
+      repository <- repo
+      _ <- sql"UPDATE map_masters SET name = repeat('x', 4096) WHERE id='east'".update.run.transact(
+        transactor
+      )
+      oversized <- repository.radarPreview(preview("east"))
+      absent <- repository.radarPreview(preview("absent"))
+    yield
+      assertEquals(oversized.left.toOption.map(_.code), Some("PAYLOAD_TOO_LARGE"))
+      assertEquals(absent.left.toOption, Some(AppError.AnalysisScopeNotFound()))
+
   test("the radar deadline includes materialization after the snapshot and returns the permit"):
     val config =
       SeriesAnalysisReadConfig.defaults.copy(decodeConcurrency = 1, readTimeout = 2.seconds)

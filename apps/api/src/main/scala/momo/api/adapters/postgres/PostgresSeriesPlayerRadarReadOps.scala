@@ -181,12 +181,12 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
 
   private def previewNormalized(request: SeriesPlayerRadarPreviewRequest)(using
       identities: PostgresIdentities): ConnectionIO[Either[AppError, String]] =
-    val validScope = PostgresSeriesAnalysisScopeOps.valid(request.gameTitleId, request.scope)
-    val scopeName = PostgresSeriesAnalysisScopeOps.displayName(request.gameTitleId, request.scope)
+    val label = PostgresSeriesAnalysisScopeOps.displayNameRow(request.gameTitleId, request.scope)
     val scope = request.scope
+    // loadDocument maps a null document to 413. An absent label row means an invalid scope.
     val query =
       fr"""
-      SELECT jsonb_build_object(
+      SELECT CASE WHEN label.fits IS FALSE THEN NULL ELSE jsonb_build_object(
         'schemaVersion', 1, 'gameTitleId', ${identities.wireReference(
           Entity.GameTitles,
           fr"p.game_title_id"
@@ -208,22 +208,20 @@ private[postgres] object PostgresSeriesPlayerRadarReadOps:
         'scope', jsonb_build_object(
           'kind', ${scope.kind}, 'key', ${scope.key},
           'seasonMasterId', ${scope.seasonMasterId.map(_.value)},
-          'mapMasterId', ${scope.mapMasterId.map(_.value)}, 'displayName',
-    """ ++ scopeName ++ fr""",
-          'state', CASE WHEN NOT (
-    """ ++ validScope ++ fr"""
-          ) THEN 'invalid'
+          'mapMasterId', ${scope.mapMasterId.map(_.value)}, 'displayName', label.display_name,
+          'state', CASE WHEN label.fits IS NULL THEN 'invalid'
           WHEN p.status <> 'ready' THEN 'awaiting_analysis'
           WHEN ${scope.key} = ANY(p.scope_keys) AND s.payload IS NULL THEN 'unavailable'
           WHEN ${scope.key} = ANY(p.scope_keys) THEN 'available' ELSE 'empty' END),
         'before', s.payload->'before', 'after', s.payload->'after',
         'beforeAchievements', s.payload->'beforeAchievements', 'afterAchievements', s.payload->'afterAchievements'
-      ) AS document
+      ) END AS document
       FROM series_radar_previews p
       JOIN series_analysis_title_states a ON a.game_title_id = p.game_title_id
       JOIN series_radar_candidates c ON c.id = p.candidate_id AND c.game_title_id = p.game_title_id
       LEFT JOIN series_radar_title_states r ON r.game_title_id = p.game_title_id
       LEFT JOIN series_radar_preview_scopes s ON s.preview_id = p.id AND s.scope_key = ${scope.key}
+      LEFT JOIN ($label) label ON true
       WHERE p.game_title_id = ${identities.lookup(
           Entity.GameTitles,
           request.gameTitleId.value

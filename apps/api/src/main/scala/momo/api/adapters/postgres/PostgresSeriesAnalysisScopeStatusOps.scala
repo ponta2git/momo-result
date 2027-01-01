@@ -6,6 +6,7 @@ import org.typelevel.doobie.implicits.*
 
 import momo.api.adapters.postgres.CanonicalIdentity.Entity
 import momo.api.adapters.postgres.PostgresMeta.given
+import momo.api.adapters.postgres.PostgresSeriesAnalysisScopeOps.{boundedName, nameFits}
 import momo.api.contracts.seriesanalysis.SeriesAnalysisArtifactContract
 import momo.api.domain.*
 import momo.api.domain.ids.GameTitleId
@@ -40,7 +41,8 @@ private[postgres] object PostgresSeriesAnalysisScopeStatusOps:
     val season = request.scope.seasonMasterId
     val map = request.scope.mapMasterId
     sql"""
-      SELECT a.id, sm.name, mm.name,
+      SELECT ${nameFits(fr"sm.name")} AND ${nameFits(fr"mm.name")},
+        a.id, ${boundedName(fr"sm.name")}, ${boundedName(fr"mm.name")},
         EXISTS(SELECT 1 FROM matches m WHERE m.game_title_id = gt.id
           AND ($season::text IS NULL OR m.season_master_id = ${identities.lookup(
         Entity.SeasonMasters,
@@ -71,11 +73,14 @@ private[postgres] object PostgresSeriesAnalysisScopeStatusOps:
         map.map(_.value)
       )}
       WHERE gt.id = ${identities.lookup(Entity.GameTitles, request.gameTitleId.value)}
-    """.query[ScopeRow].option.map {
-      case None => AppError.NotFound("game title", request.gameTitleId.value).asLeft
-      case Some(row) if request.artifactId.nonEmpty && row.artifactId.isEmpty =>
-        AppError.AnalysisArtifactExpired().asLeft
-      case Some(row) =>
+    """.query[(Boolean, ScopeRow)].option.flatMap {
+      case None =>
+        AppError.NotFound("game title", request.gameTitleId.value).asLeft.pure[ConnectionIO]
+      case Some((_, row)) if request.artifactId.nonEmpty && row.artifactId.isEmpty =>
+        AppError.AnalysisArtifactExpired().asLeft.pure[ConnectionIO]
+      case Some((false, _)) =>
+        PostgresReadBudget.reject("Analysis scope status", "oversized stored text")
+      case Some((true, row)) =>
         val invalid = List(
           Option.when(season.nonEmpty && row.seasonName.isEmpty)("seasonMasterId"),
           Option.when(map.nonEmpty && row.mapName.isEmpty)("mapMasterId"),
@@ -95,5 +100,5 @@ private[postgres] object PostgresSeriesAnalysisScopeStatusOps:
           invalid,
           row.currentHasMatches,
           row.publishedHasMatches
-        ).asRight
+        ).asRight.pure[ConnectionIO]
     }

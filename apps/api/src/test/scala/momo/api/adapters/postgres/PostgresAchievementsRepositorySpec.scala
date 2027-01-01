@@ -169,6 +169,24 @@ final class PostgresAchievementsRepositorySpec extends IntegrationSuite with Htt
   private def change(record: MatchRecord): MatchUpdate = MatchFixtures.update(record)
     .copy(updatedByAccountId = Some(account))
 
+  test("achievement labels distinguish oversized live maps from missing evidence maps"):
+    val exact = "🚀" * PostgresReadBudget.NameCodePoints
+    val missing = fresh
+    for
+      world <- seed
+      map = UUID.fromString(world.map.value)
+      refs = PostgresAchievementDisplayOps.References(Nil, List(world.map.value, missing), Nil, Nil)
+      read = PostgresAchievementDisplayOps.read(world.title, refs).transact(transactor)
+      _ <- sql"UPDATE map_masters SET name = $exact WHERE id = $map".update.run.transact(transactor)
+      accepted <- read
+      _ <- sql"UPDATE map_masters SET name = name || 'x' WHERE id = $map".update.run.transact(
+        transactor
+      )
+      rejected <- read.attempt
+    yield
+      assertEquals(accepted.maps, List(world.map.value -> exact, missing -> "削除済みマップ"))
+      assertAppException(rejected, "PAYLOAD_TOO_LARGE", "oversized stored text")
+
   test("saved order includes retired items, appends additions and rejects concurrent stale orders"):
     for
       world <- seed

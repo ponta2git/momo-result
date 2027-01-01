@@ -83,32 +83,47 @@ private[postgres] object PostgresSeriesAnalysisScopeOps:
         )
       """
 
-  def displayName(
+  // A missing side of a LEFT JOIN is not an oversized master. Keep NULL for scope validation.
+  def nameFits(column: Fragment): Fragment =
+    fr"COALESCE(char_length($column) <= ${PostgresReadBudget.NameCodePoints}, true)"
+
+  def boundedName(column: Fragment): Fragment =
+    fr"left($column, ${PostgresReadBudget.NameCodePoints})"
+
+  def mapNameColumns(alias: String)(using identities: PostgresIdentities): Fragment =
+    val name = Fragment.const(s"$alias.name")
+    fr"${nameFits(name)}, ${identities.wireId(alias)}, ${boundedName(name)}"
+
+  /** One guarded label for a valid scope, no row for an unknown or foreign master. */
+  def displayNameRow(
       gameTitleId: GameTitleId,
       scope: SeriesAnalysisScope,
   )(using identities: PostgresIdentities): Fragment = scope match
-    case SeriesAnalysisScope.Overall => fr"'総合'::text"
+    case SeriesAnalysisScope.Overall => fr"SELECT true AS fits, '総合'::text AS display_name"
     case SeriesAnalysisScope.Season(seasonId) => fr"""
-        (SELECT name FROM season_masters
+        SELECT ${nameFits(fr"name")} AS fits, ${boundedName(fr"name")} AS display_name
+        FROM season_masters
          WHERE game_title_id = ${identities.lookup(
           Entity.GameTitles,
           gameTitleId.value
-        )} AND id = ${identities.lookup(Entity.SeasonMasters, seasonId.value)})
+        )} AND id = ${identities.lookup(Entity.SeasonMasters, seasonId.value)}
       """
     case SeriesAnalysisScope.Map(mapId) => fr"""
-        (SELECT name FROM map_masters
+        SELECT ${nameFits(fr"name")} AS fits, ${boundedName(fr"name")} AS display_name
+        FROM map_masters
          WHERE game_title_id = ${identities.lookup(
           Entity.GameTitles,
           gameTitleId.value
-        )} AND id = ${identities.lookup(Entity.MapMasters, mapId.value)})
+        )} AND id = ${identities.lookup(Entity.MapMasters, mapId.value)}
       """
     case SeriesAnalysisScope.SeasonMap(seasonId, mapId) => fr"""
-        (SELECT s.name || ' / ' || m.name
+        SELECT ${nameFits(fr"s.name")} AND ${nameFits(fr"m.name")} AS fits,
+               ${boundedName(fr"s.name")} || ' / ' || ${boundedName(fr"m.name")} AS display_name
         FROM season_masters s
         JOIN map_masters m ON m.game_title_id = s.game_title_id
         WHERE s.game_title_id = ${identities.lookup(Entity.GameTitles, gameTitleId.value)}
           AND s.id = ${identities.lookup(Entity.SeasonMasters, seasonId.value)}
-          AND m.id = ${identities.lookup(Entity.MapMasters, mapId.value)})
+          AND m.id = ${identities.lookup(Entity.MapMasters, mapId.value)}
       """
 
 end PostgresSeriesAnalysisScopeOps

@@ -50,6 +50,7 @@ type SeriesAnalysisReads = {
   matchContext: {
     context: SeriesAnalysisMatchContextV3 | undefined;
     unavailable: boolean;
+    notFound: boolean;
     requested: boolean;
     failed: boolean;
     fetching: boolean;
@@ -119,6 +120,14 @@ export function useSeriesAnalysisReads({
   const matchContextParams = "matchContext" in plan ? plan.matchContext : undefined;
   const matchContextQuery = useQuery(seriesAnalysisMatchContextQueryOptions(matchContextParams));
   const matchContext = readSeriesAnalysisMatchContext(matchContextQuery);
+  // A cached refusal can outlive a failed refetch. Only a settled 404 can clear the URL.
+  const matchNotFound =
+    matchContextParams !== undefined &&
+    matchContextQuery.isSuccess &&
+    matchContextQuery.fetchStatus === "idle" &&
+    matchContextQuery.data.kind === "unavailable" &&
+    matchContextQuery.data.error.status === 404 &&
+    matchContextQuery.data.error.code === "NOT_FOUND";
   const contextWithdrawal = activeView === "review" && reviewWithdrawal(matchContext.error);
   // Detach on definitive refusal. Keep observing through network errors so a correction
   // or deletion can still reset the live review before its next successful read.
@@ -291,6 +300,7 @@ export function useSeriesAnalysisReads({
     matchContext: {
       context: matchContext.context,
       unavailable: matchContext.unavailable,
+      notFound: matchNotFound,
       requested: matchContextParams !== undefined,
       failed: shouldShowQueryError({
         error: matchContext.error,

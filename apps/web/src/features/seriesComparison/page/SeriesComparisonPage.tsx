@@ -36,14 +36,38 @@ export function SeriesComparisonPage() {
 function SeriesComparisonPageContent() {
   const comparison = useSeriesComparison();
   const { filters, focus, options, resource, status } = comparison;
-  const emptyAchievementRadar = filters.selection.gameTitleId ? (
-    <AchievementRadarSection
-      gameTitleId={filters.selection.gameTitleId}
-      artifactId={status.data?.currentArtifact?.artifactId}
-      mapMasterId={filters.selection.mapMasterId}
-      seasonMasterId={filters.selection.seasonMasterId}
-    />
-  ) : null;
+  const filtered = Boolean(filters.selection.mapMasterId || filters.selection.seasonMasterId);
+  const emptyScope = (
+    <div className="grid gap-4">
+      <EmptyState
+        icon={<BarChart3 />}
+        placement="embedded"
+        title="この範囲に確定済みの試合がありません"
+        description={
+          filtered
+            ? "シーズン・マップの選択は保持しています。条件を変更すると別の記録を確認できます。"
+            : "この作品の試合を確定すると、戦績を比較できます。"
+        }
+        action={
+          filtered ? (
+            <Button variant="secondary" onClick={comparison.actions.clearScope}>
+              全シーズン・全マップに戻す
+            </Button>
+          ) : (
+            <LinkButton to="/matches">試合一覧を開く</LinkButton>
+          )
+        }
+      />
+      {filters.selection.gameTitleId ? (
+        <AchievementRadarSection
+          gameTitleId={filters.selection.gameTitleId}
+          artifactId={status.data?.currentArtifact?.artifactId}
+          mapMasterId={filters.selection.mapMasterId}
+          seasonMasterId={filters.selection.seasonMasterId}
+        />
+      ) : null}
+    </div>
+  );
   const purposeChanging =
     resource.bundle !== undefined &&
     (filters.activeView === "outlook"
@@ -185,6 +209,7 @@ function SeriesComparisonPageContent() {
                 onRefresh={() => retry("status")}
               />
               <PurposeTabs activeView={filters.activeView} onViewChange={filters.updateView} />
+              {focus.notice ? <Notice tone="info">{focus.notice}</Notice> : null}
               {(status.loading && !status.data) ||
               (resource.loading &&
                 !resource.data &&
@@ -209,20 +234,7 @@ function SeriesComparisonPageContent() {
                   作品とシーズンの選択を保って、マップの指定を解除します。
                 </Notice>
               ) : resource.scopeState === "empty" ? (
-                <div className="grid gap-4">
-                  <EmptyState
-                    icon={<BarChart3 />}
-                    placement="embedded"
-                    title="この範囲に確定済みの試合がありません"
-                    description="シーズン・マップの選択は保持しています。条件を変更すると別の記録を確認できます。"
-                    action={
-                      <Button variant="secondary" onClick={comparison.actions.clearScope}>
-                        全シーズン・全マップに戻す
-                      </Button>
-                    }
-                  />
-                  {emptyAchievementRadar}
-                </div>
+                emptyScope
               ) : resource.scopeState === "awaiting_analysis" && status.data?.currentArtifact ? (
                 <Notice tone="info" title="この条件の分析を準備しています">
                   記録はありますが、この条件の分析結果はまだ公開されていません。計算後に状態を更新してください。
@@ -266,11 +278,6 @@ function SeriesComparisonPageContent() {
                       直前に取得した分析結果を表示しています。
                     </Notice>
                   ) : null}
-                  {focus.notice ? (
-                    <Notice tone="info" title="選択試合の強調表示を解除しました">
-                      {focus.notice}
-                    </Notice>
-                  ) : null}
                   {focus.hasError ? (
                     <Notice tone="warning" title="選択試合の分析を取得できません">
                       比較結果は表示したままです。更新すると、選択試合の読み込みを再試行します。
@@ -283,24 +290,7 @@ function SeriesComparisonPageContent() {
                       fallback={<ComparisonSkeleton view={filters.activeView} />}
                       strategy="preserve-inert"
                     >
-                      <div className="grid gap-4">
-                        <EmptyState
-                          action={
-                            filters.selection.mapMasterId || filters.selection.seasonMasterId ? (
-                              <Button variant="secondary" onClick={comparison.actions.clearScope}>
-                                全シーズン・全マップに戻す
-                              </Button>
-                            ) : (
-                              <LinkButton to="/matches">試合一覧を開く</LinkButton>
-                            )
-                          }
-                          icon={<BarChart3 />}
-                          placement="embedded"
-                          title="この範囲に確定済みの試合がありません"
-                          description="総合、別シーズン、別マップを選ぶと表示できる場合があります。"
-                        />
-                        {emptyAchievementRadar}
-                      </div>
+                      {emptyScope}
                     </StaleShield>
                   ) : (
                     <SeriesAnalysisContent

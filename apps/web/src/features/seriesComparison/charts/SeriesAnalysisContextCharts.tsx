@@ -11,6 +11,7 @@ import {
   MatrixCell,
   MatrixColumnHeader,
   MatrixRowHeader,
+  MatrixUnavailableCell,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
   cardShopKindLabel,
@@ -42,7 +43,7 @@ export function PlayOrderMatrix({
     <AnalysisMatrix ariaLabel="番手別成績" className="min-w-[42rem] table-fixed">
       <thead>
         <tr>
-          <MatrixAxisHeader className="w-32" columnLabel="番手" rowLabel="プレーヤー" />
+          <MatrixAxisHeader className="w-28 sm:w-32" columnLabel="番手" rowLabel="プレーヤー" />
           {PLAY_ORDERS.map((playOrder) => (
             <MatrixColumnHeader key={playOrder}>
               <PlayOrderMark align="center" playOrder={playOrder} />
@@ -69,13 +70,11 @@ export function PlayOrderMatrix({
                 const cell = cellByPlayOrder.get(playOrder);
                 if (!cell || cell.qualityStatus === "no_target") {
                   return (
-                    <MatrixCell
-                      aria-label={`${entry.displayName}、${playOrder}番手、対象なし`}
-                      className="rounded-xs border border-border bg-surface px-2 py-2 text-center"
+                    <MatrixUnavailableCell
+                      label={`${entry.displayName}、${playOrder}番手`}
+                      missing={!cell}
                       key={playOrder}
-                    >
-                      —
-                    </MatrixCell>
+                    />
                   );
                 }
                 const focused = focusedItemIds.includes(cell.itemId);

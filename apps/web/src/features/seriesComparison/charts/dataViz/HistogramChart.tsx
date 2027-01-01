@@ -38,7 +38,13 @@ export function DataVizHistogramChart({
         rows={bins.map((bin, index) => ({ ...bin, index }))}
         getRowKey={(bin) => String(bin.id)}
         columns={[
-          { key: "bin", header: "金額帯", rowHeader: true, renderCell: (bin) => bin.label },
+          {
+            key: "bin",
+            header: "金額帯",
+            rowHeader: true,
+            width: "clamp(7.5rem, 25vw, 12rem)",
+            renderCell: (bin) => bin.label,
+          },
           ...seriesIdentity.map((identity) => ({
             align: "right" as const,
             key: identity.id,

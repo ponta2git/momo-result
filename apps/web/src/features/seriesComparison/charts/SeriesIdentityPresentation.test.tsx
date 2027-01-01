@@ -7,6 +7,7 @@ import { MatchNoInEventMatrix } from "@/features/seriesComparison/charts/SeriesA
 import {
   CrownShareBars,
   HeadToHeadMatrix,
+  RankDistributionBars,
 } from "@/features/seriesComparison/charts/SeriesAnalysisOverviewCharts";
 import { makeSeriesAnalysisAggregate } from "@/test/msw/seriesAnalysisFixtures";
 
@@ -148,7 +149,31 @@ describe("series artifact presentation", () => {
     );
 
     const regular = screen.getByRole("table", { name: "通常試合の開催内順別傾向" });
-    expect(within(regular).getAllByRole("cell")).toHaveLength(sourceEntry.players.length);
-    expect(within(regular).queryByLabelText(/いーゆー、第1試合/u)).not.toBeInTheDocument();
+    const cells = within(regular).getAllByRole("cell");
+    expect(cells).toHaveLength(response.players.length);
+    expect(cells[0]).toHaveAccessibleName("いーゆー、第1試合、データなし");
+    expect(cells[0]).not.toHaveTextContent("0戦");
+    expect(cells[1]).toHaveAccessibleName(/ぽんた、第1試合、3戦/u);
+  });
+
+  it("does not infer zero games or wins from a missing record", () => {
+    const response = makeSeriesAnalysisAggregate();
+    const players = reversedCanonicalPlayers.slice(2);
+    render(
+      <>
+        <RankDistributionBars
+          players={players}
+          rankDistribution={response.rankDistribution}
+          focusedItemIds={[]}
+        />
+        <HeadToHeadMatrix players={players} entries={[]} />
+      </>,
+    );
+    const counts = screen.getByLabelText("いーゆーの順位回数");
+    expect(counts).toHaveTextContent("データなし");
+    expect(counts).not.toHaveTextContent(/0戦|0回/u);
+    expect(screen.getByRole("cell", { name: "いーゆー対ぽんた、データなし" })).toHaveTextContent(
+      "データなし",
+    );
   });
 });

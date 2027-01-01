@@ -127,6 +127,29 @@ test("reaches recent ranks by keyboard and opens their saved match", async ({ an
   await expect(page.getByRole("heading", { name: "第1試合の結果" })).toBeVisible();
 });
 
+test("keeps the row and its result visible together on narrow comparisons", async ({
+  analysis,
+  page,
+}) => {
+  await page.setViewportSize({ height: 812, width: 320 });
+  await openAnalysis(page, analysis);
+  const matrix = page.getByRole("region", { name: "ぽんたの順位の切り替わり", exact: true });
+  await matrix.scrollIntoViewIfNeeded();
+  await matrix.evaluate((area) => {
+    area.scrollLeft = area.scrollWidth;
+  });
+  const firstRow = matrix.getByRole("row").nth(1);
+  await expect(firstRow.getByRole("rowheader")).toBeInViewport({ ratio: 1 });
+  await expect(firstRow.getByRole("cell").last()).toBeInViewport({ ratio: 1 });
+
+  await page.getByRole("tab", { name: "今の差" }).click();
+  const basic = page.getByRole("region", { name: "プレーヤー別の順位と基礎比較" });
+  await basic.focus();
+  await page.keyboard.press("Tab");
+  await expectUnobscuredFocus(basic.getByRole("button", { name: "ぽんたの順位推移を見る" }));
+  await expect(basic.getByRole("rowheader", { name: "ぽんた" })).toBeInViewport({ ratio: 1 });
+});
+
 test("distinguishes priorities from board conditions and restores the exact action after a match", async ({
   analysis,
   page,

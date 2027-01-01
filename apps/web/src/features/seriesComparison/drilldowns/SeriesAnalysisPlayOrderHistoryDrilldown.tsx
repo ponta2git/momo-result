@@ -150,6 +150,7 @@ export function PlayOrderHistoryDrilldown({
             tabular: true,
             header: "試合",
             key: "match",
+            width: "6rem",
             renderCell: (row) => (
               <SeriesAnalysisMatchLink
                 ariaLabel={`${formatSeriesMatchIndex(row.matchIndex)}の試合結果を見る`}
@@ -221,6 +222,7 @@ export function PlayOrderHistoryDrilldown({
         getRowKey={(row) => row.itemId}
         minWidth="62rem"
         rows={payload.seriesByPlayOrder}
+        stickyRowHeader
       />
     </div>
   );

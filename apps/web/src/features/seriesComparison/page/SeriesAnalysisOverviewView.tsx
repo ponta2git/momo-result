@@ -105,6 +105,7 @@ export const OverviewView = memo(function OverviewView({
               {
                 header: "プレーヤー",
                 key: "player",
+                width: "7rem",
                 renderCell: (metric) => (
                   <MemberSequenceLabel memberId={metric.memberId}>
                     {metric.displayName}
@@ -159,17 +160,19 @@ export const OverviewView = memo(function OverviewView({
                 renderCell: (metric) => formatManYen(metric.revenue.average),
               },
               {
-                header: "推移",
+                header: "順位推移",
                 key: "history",
+                width: "9rem",
                 renderCell: (metric) => (
                   <Button
+                    aria-label={`${metric.displayName}の順位推移を見る`}
                     size="sm"
                     variant="quiet"
                     onClick={() =>
                       onDrilldown({ memberId: metric.memberId, metricId: "rank.averageHistory" })
                     }
                   >
-                    順位推移を見る
+                    推移を見る
                   </Button>
                 ),
               },
@@ -178,6 +181,7 @@ export const OverviewView = memo(function OverviewView({
             getRowKey={(metric) => metric.memberId}
             minWidth="52rem"
             rows={playerMetrics}
+            stickyRowHeader
           />
           <RankDistributionBars
             focusedItemIds={focusedItemIds}

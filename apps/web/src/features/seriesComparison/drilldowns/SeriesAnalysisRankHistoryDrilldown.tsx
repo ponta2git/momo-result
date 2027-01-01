@@ -93,6 +93,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "開催日時",
             key: "event-date",
+            width: "7rem",
             renderCell: (row) => formatDateTime(row.firstPlayedAt),
             rowHeader: true,
           },
@@ -144,6 +145,7 @@ export function RankHistoryDrilldown({
         getRowKey={(row) => row.heldEventId}
         minWidth="48rem"
         rows={payload.eventRows}
+        stickyRowHeader
       />
       <DataTable
         caption={{ content: `${playerName}の試合別平均順位推移` }}
@@ -152,6 +154,7 @@ export function RankHistoryDrilldown({
             tabular: true,
             header: "試合",
             key: "match",
+            width: "6rem",
             renderCell: (row) => (
               <SeriesAnalysisMatchLink
                 ariaLabel={`${formatSeriesMatchIndex(row.matchIndex)}の試合結果を見る`}
@@ -205,6 +208,7 @@ export function RankHistoryDrilldown({
         getRowKey={(row) => row.itemId}
         minWidth="54rem"
         rows={payload.matchRows}
+        stickyRowHeader
       />
     </div>
   );

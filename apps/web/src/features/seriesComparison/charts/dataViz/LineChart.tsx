@@ -283,13 +283,16 @@ function LineValues({
   return (
     <DataVizTable
       label={label}
-      minWidth={seriesIdentity.length > 2 ? "36rem" : "24rem"}
+      minWidth={
+        seriesIdentity.length > 2 ? "36rem" : seriesIdentity.length === 2 ? "24rem" : "100%"
+      }
       rows={[...byIndex].toSorted(([first], [second]) => first - second)}
       getRowKey={([index]) => String(index)}
       columns={[
         {
           key: "index",
           header: xAxisLabel,
+          width: "6rem",
           rowHeader: true,
           renderCell: ([index, points]) => (
             <>

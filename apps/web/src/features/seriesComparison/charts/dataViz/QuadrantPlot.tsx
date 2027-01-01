@@ -132,14 +132,20 @@ export function DataVizQuadrantPlot({
       <DataVizLegend series={seriesIdentity} />
       <DataVizTable
         label={ariaLabel}
-        minWidth="28rem"
+        minWidth="22rem"
         rows={seriesIdentity.map((identity) => ({
           ...identity,
           point: points.find((point) => point.seriesId === identity.id),
         }))}
         getRowKey={(row) => row.id}
         columns={[
-          { key: "player", header: "プレーヤー", rowHeader: true, renderCell: (row) => row.label },
+          {
+            key: "player",
+            header: "プレーヤー",
+            rowHeader: true,
+            width: "6.5rem",
+            renderCell: (row) => row.label,
+          },
           {
             align: "right",
             key: "x",

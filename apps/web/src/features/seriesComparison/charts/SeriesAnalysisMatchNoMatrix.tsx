@@ -4,6 +4,7 @@ import {
   MatrixCell,
   MatrixColumnHeader,
   MatrixRowHeader,
+  MatrixUnavailableCell,
 } from "@/features/seriesComparison/charts/SeriesAnalysisMatrix";
 import {
   formatPercent,
@@ -79,26 +80,42 @@ function MatchNoMatrix({
       </thead>
       <tbody>
         {entries.map((entry) => (
-          <MatchNoRow entry={entry} key={entry.matchNoInEvent} />
+          <MatchNoRow entry={entry} players={players} key={entry.matchNoInEvent} />
         ))}
       </tbody>
     </AnalysisMatrix>
   );
 }
 
-function MatchNoRow({ entry }: { entry: MatchNoEntry }) {
+function MatchNoRow({
+  entry,
+  players,
+}: {
+  entry: MatchNoEntry;
+  players: SeriesComparisonAggregate["players"];
+}) {
   return (
     <tr>
       <MatrixRowHeader className="py-3">
         {formatMatchNoInEvent(entry.matchNoInEvent)}
       </MatrixRowHeader>
-      {entry.players.map((player) => {
+      {players.map(({ memberId, displayName }) => {
+        const player = entry.players.find((row) => row.memberId === memberId);
+        if (!player || player.targetCount === 0) {
+          return (
+            <MatrixUnavailableCell
+              label={`${displayName}、${formatMatchNoInEvent(entry.matchNoInEvent)}`}
+              missing={!player}
+              key={memberId}
+            />
+          );
+        }
         const qualityAdvisory = qualityAdvisoryLabel(player.qualityStatus);
         const average = formatRank(player.averageRank);
         const podium = formatPercent(player.podiumRate);
         return (
           <MatrixCell
-            aria-label={`${player.displayName}、${formatMatchNoInEvent(entry.matchNoInEvent)}、${player.targetCount}戦${qualityAdvisory ? `、${qualityAdvisory}` : ""}、平均${average}、入賞率${podium}`}
+            aria-label={`${displayName}、${formatMatchNoInEvent(entry.matchNoInEvent)}、${player.targetCount}戦${qualityAdvisory ? `、${qualityAdvisory}` : ""}、平均${average}、入賞率${podium}`}
             className="rounded-xs border border-border bg-surface px-2 py-2 text-center"
             key={player.memberId}
           >

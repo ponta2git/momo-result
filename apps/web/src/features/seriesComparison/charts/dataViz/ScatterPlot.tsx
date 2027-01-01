@@ -186,26 +186,21 @@ export function DataVizScatterPlot({
       <DataVizLegend series={seriesIdentity} />
       <DataVizTable
         label={ariaLabel}
-        minWidth="44rem"
+        minWidth="32rem"
         rows={points}
         getRowKey={(point) => point.itemId}
         columns={[
           {
             key: "record",
             header: "記録",
+            width: "clamp(6.5rem, 25vw, 13rem)",
             rowHeader: true,
             renderCell: (point) => (
               <>
-                {point.label}
+                <span className="block text-balance">{point.label}</span>
                 {focusItemIdSet.has(point.itemId) ? "（この試合）" : ""}
               </>
             ),
-          },
-          {
-            key: "player",
-            header: "プレーヤー",
-            renderCell: (point) =>
-              seriesIdentity.find((identity) => identity.id === point.seriesId)?.label ?? "—",
           },
           {
             align: "right",
@@ -224,6 +219,7 @@ export function DataVizScatterPlot({
           {
             key: "match",
             header: "試合結果",
+            width: "8.5rem",
             renderCell: (point) =>
               point.href ? (
                 <LinkButton
@@ -232,7 +228,7 @@ export function DataVizScatterPlot({
                   to={point.href}
                   variant="quiet"
                 >
-                  試合結果を見る
+                  結果を見る
                 </LinkButton>
               ) : (
                 "—"
